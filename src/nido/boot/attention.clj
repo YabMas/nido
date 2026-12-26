@@ -1,9 +1,10 @@
 (ns nido.boot.attention
   "What wants a person right now, and which of it is NEW since the last look.
 
-   Four things are items here: a gate (a workstream parked on a human — the same
+   Five things are items here: a gate (a workstream parked on a human — the same
    rows the gate inbox shows), a halted coordinator, a trigger whose breaker
-   tripped on its own, and a host boot whose casualties are still owed a revive. A session blocked on a person, and a
+   tripped on its own, a host boot whose casualties are still owed a revive, and an upgrade the
+   landings owed that failed. A session blocked on a person, and a
    turn that ended on a workstream not activated, are announced apart from them, by
    blocked-notifications and turn-end-notifications. Each becomes one keyed notification; `arrivals` is the
    keys that were absent last time. Edge-triggered on purpose: a gate that sits
@@ -86,6 +87,19 @@
       :sound       sound
       :workstreams n}]))
 
+(defn- failed-upgrade-item [{:keys [commit words]}]
+  [[:failed-upgrade commit]
+   {:title   "nido · an upgrade failed"
+    :message (str "nido's services are not on " (subs (str commit) 0 (min 8 (count (str commit))))
+                  (when (not-empty words) (str ": " (excerpt words 160))))
+    :sound   sound}])
+
+(defn- cut-off-upgrade-item [{:keys [id words]}]
+  [[:cut-off-upgrade id]
+   {:title   "nido · an upgrade was not put back"
+    :message (str "an upgrade was cut off with " (excerpt words 160) " — run `nido core:upgrade`")
+    :sound   sound}])
+
 (defn ^{:malli/schema [:=> [:cat :map] [:map-of :any :map]]}
   items
   "Everything wanting a person, as {key notification}. `:gates` is
@@ -93,13 +107,17 @@
    `breakers/auto-tripped-triggers` — a trigger a person paused on purpose is
    not news to them, so user-disabled breakers are not passed here.
    `:casualties` is `work/owed-revivals`'s casualties — one per workstream — one item per boot.
+   `:failed-upgrade` is `work/failed-upgrade`'s answer, one item per commit it failed for.
+   `:cut-off-upgrade` is `runtime/recovery-given-up`'s, one item per upgrade.
    A blocked session is not an item: see blocked-notifications."
-  [{:keys [gates halt breakers casualties]}]
+  [{:keys [gates halt breakers casualties failed-upgrade cut-off-upgrade]}]
   (into {}
         (concat (map gate-item gates)
                 (when halt [(halt-item halt)])
                 (map breaker-item breakers)
-                (map casualty-item (group-by :boot-id casualties)))))
+                (map casualty-item (group-by :boot-id casualties))
+                (when failed-upgrade [(failed-upgrade-item failed-upgrade)])
+                (when cut-off-upgrade [(cut-off-upgrade-item cut-off-upgrade)]))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe [:set :any]] :map] [:vector :map]]}
   arrivals

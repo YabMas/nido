@@ -1,0 +1,79 @@
+;; Every nido:* verb of bb.edn, and how it is known to work in nido's runtime. nido.runtime-verbs-test
+;; holds this to bb.edn: a verb in no row, or in two, fails it, and so does a script that no longer
+;; runs a verb its row says it does.
+;;
+;;   :run      script under dev/runtime -> the verbs it runs for real, in a clutch's containers (or, for
+;;             the host's own verbs, on the host), or has the core run there and waits for: land:step,
+;;             land:upgrade and rebase:step, which the core alone starts
+;;   :recipe   the verbs the cutover recipe (docs/reference/cutover.md) runs, whose blocks verify-cutover.sh runs as written
+;;   :dry-run  script -> the verbs it runs with :dry-run true alone, so nothing they would do is done
+;;   :not-run  [why [verbs]]: no script runs them, and what is known of them instead
+{:run
+ {"verify-verbs.sh"
+  ["admission:status" "activate" "ask:guidance" "attach" "bench:readings" "bench:surfaces"
+   "boundary" "clutch:list" "commit:gate"
+   "container:token:list" "coordinator:halt" "coordinator:resume" "coordinator:source:list"
+   "coordinator:status" "core:install" "core:start" "core:stop" "deactivate" "design:affirm"
+   "design:diff" "design:readings" "drain:brief" "drain:census" "drain:start" "establish:start"
+   "fabric:retrace" "facets:refresh" "help" "init" "land" "land:check" "land:step" "land:upgrade" "machine:show"
+   "metrology:show" "owed" "project:list" "project:remove" "queues:show" "rebase:step" "reclaim" "recovery:failures" "reentry:report"
+   "release" "review:design" "review:loop" "review:trend" "runs:clean" "runs:import-loops" "runs:list"
+   "session:hook" "session:link:add" "session:link:list" "session:list" "spend:show"
+   "throughput" "tickets:list" "trigger:disable" "trigger:enable" "trigger:held" "trigger:list" "verify"
+   "workstream:bindings" "workstream:close" "workstream:entry:add" "workstream:list" "workstream:ref:add"
+   "workstream:screenshot:add" "workstream:show" "workstream:stage:advance" "workstream:start"
+   "workstream:tell" "workstream:watch"]
+  "verify-clutch.sh"
+  ["core:status" "core:upgrade" "design:check" "project:add" "runtime:down" "runtime:gates:replace"
+   "runtime:secret:put" "runtime:up" "test" "ui:open"]
+  "verify-sessions.sh"
+  ["bench:costs" "census" "halt" "run" "service:refresh" "session:containers" "session:destroy"
+   "session:down" "session:reset" "session:status" "session:up" "trigger:fire"]
+  "verify-cutover.sh" ["desk:install" "runtime:history:drop"]
+  "verify-retire.sh"  ["runtime:preflight" "runtime:retire-host"]
+  "verify-gate.sh"    ["runtime:gate" "runtime:image:build"]
+  "verify-signer.sh"  ["runtime:signer:key"]}
+
+ :recipe
+ ["clutch:export" "runtime:carry-credentials" "runtime:import" "session:revive"]
+
+ :dry-run
+ {"verify-clutch.sh" ["desk"]}
+
+ :not-run
+ [["the runtime's own inner step, started by a verb that is run: core:upgrade, session:up, a service's, a Job's or a chat's agent's start"
+   ["bench:surfaces:measure" "chat:relay" "runtime:job" "runtime:upgrade:run" "session:claude-token" "session:exec" "session:provision"]]
+  ["runs in the foreground until it is ended, and its program is what the clutch's own containers run"
+   ["intake:run" "nrepl" "ui"]]
+  ["needs a person's terminal"
+   ["session:shell" "tui" "work"]]
+  ["refused, or meant, for a host that runs no runtime: a clutch's life outside it"
+   ["clutch:adopt" "clutch:import" "clutch:moved-away" "clutch:split" "core:update" "notify:install"]]
+  ["the desk's own steps on the person's machine, which nido:desk starts"
+   ["desk:person" "desk:stream"]]
+  ["needs a Claude account of the person's that answers now: a token is tried before it is kept"
+   ["container:token:add" "container:token:remove" "container:token:use"]]
+  ["needs the person's Notion or Slack credential; what it does with one is unit-tested against stand-ins"
+   ["findings:file" "findings:resolve" "followup:add" "followup:check" "followup:list" "notion:auth:check"
+    "notion:auth:set" "notion:preprocess-ticket" "notion:views:check" "pickup" "slack:app-auth:check"
+    "slack:app-auth:set" "slack:auth:check" "slack:auth:set" "slack:react" "slack:reply" "ticket:append"
+    "ticket:apply" "ticket:complete" "ticket:conclude" "ticket:dismiss" "ticket:open" "ticket:promote"
+    "ticket:report" "ticket:show" "transcribe-video" "workstream:qa:notion"]]
+  ["needs brian's checkout beside nido's: verify-cutover.sh carries it, and no script syncs from it"
+   ["harness:sync"]]
+  ["needs a second clutch: verify-phonehome.sh drives the namespace it is a wrapper of"
+   ["phonehome"]]
+  ["needs a project with a service declared to be advanced"
+   ["service:advance"]]
+  ["a demonstration for a person's host, or the wrapper every admitted verb already runs through"
+   ["admission:demo" "admission:run"]]
+  ["one read of, or one command to, the core about a record this script's clutch has none of (a recovery, a
+    held fire, a cleared design, a drain's recipe, a proposal, a landing not nido:land's): it starts no Job and
+    hands no path, and the suite, which nido:land runs in the runtime, tests it"
+   ["commit:gate:settings" "coordinator:source:reset" "design:accept" "drain:answer" "drain:approve" "drain:claim" "drain:clear"
+    "drain:close" "drain:graduate" "drain:land" "drain:misfit" "drain:mode" "drain:move" "drain:plan"
+    "drain:propose" "drain:reject" "drain:return" "drain:withdraw" "establish:confirm" "establish:propose"
+    "establish:reject" "land:figures" "land:record" "phase:advance" "rebase:figures" "recovery:dismiss" "recovery:restore" "run:record"
+    "runs:show" "session:link:remove" "trigger:held:discard" "trigger:held:fire" "workstream:blocker:answer"
+    "workstream:fork" "workstream:layer:complete" "workstream:merge"
+    "workstream:pr:land" "workstream:rebase" "workstream:send-back" "workstream:settle-closed"]]]}

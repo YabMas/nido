@@ -7,6 +7,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.session.chat :as chat]
+            [canvas.session.preview :as preview]
             [canvas.ui.chat-host :as host]
             [canvas.ui.chat-change :as change]
             [canvas.ui.place :as place]
@@ -80,13 +81,18 @@
     "The side panel for the page a request draws, open or closed: the chats visible at that page's
      place, one of them open — the one the person last had open."
     {:signature [:=> [:catn [:req :map] [:open? :boolean]] :any]
-     :delegates [render signal host/router chat/transcript place/page-place change/bar chat/previewing?
+     :delegates [render signal host/router chat/transcript place/page-place change/bar preview/previewing?
                  clutch/current]})
   (Operation unseen
     "The workstream anchors with a chat pinned to them whose turn ended, or which waits on a
      permission, since the person last had it open."
     {:signature [:=> [:catn] [:set :map]]
      :delegates [chat/transcript]})
+  (Operation catch-up!
+    "As a dashboard starts, look at each chat with a turn whose end's work is owed: have it done where
+     the turn ended, watch it where it runs; a UI chat whose session is down waits until it is opened."
+    {:signature [:=> [:catn] :any]
+     :delegates [chat/end-owed? preview/previewing?]})
   (Operation handle!
     "One request under /_chat: the chats visible at the place a request states, or one request of
      one chat — its stream, a send, a stop, a permission answer, an image, opening, unlinking or
@@ -96,4 +102,4 @@
     {:signature [:=> [:catn [:req :map]] [:maybe :map]]
      :delegates [host/host host/handle! place/place place/references write-operator!
                  change/guard change/after-turn! change/publish! change/revert! change/rejoin! change/outcome-refs
-                 chat/url chat/stop! chat/previewing? clutch/current]}))
+                 preview/url preview/stop! preview/previewing? chat/stop! clutch/current]}))

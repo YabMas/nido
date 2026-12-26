@@ -354,7 +354,8 @@
    and :declared? where its opener declared them, so the machine port takes them as they are rather
    than raising them to what its JobType measured, and :cap-bytes, the memory cap of the Enclosure
    its opener starts it in, where its memory Request names one — what the gate requests for a kind
-   it holds no measurement of [request-is-the-kinds-peak]. Nil for a Job with no machine-scope
+   it holds no measurement of [request-is-the-kinds-peak] — and :request-bytes, the memory its
+   opener declared it takes, in place of any measurement. Nil for a Job with no machine-scope
    Request."
   [state t]
   (let [rs  (filter machine-scope? (get-in t [:machine :requests]))
@@ -365,7 +366,8 @@
         (int? (d/arrival t))     (assoc :arrival (d/arrival t))
         (pos-int? (:amount cpu)) (assoc :cpu (:amount cpu))
         (:declared? cpu)         (assoc :declared? true)
-        (pos-int? (:cap-bytes mem)) (assoc :cap-bytes (:cap-bytes mem))))))
+        (pos-int? (:cap-bytes mem)) (assoc :cap-bytes (:cap-bytes mem))
+        (and (:declared? mem) (pos-int? (:amount mem))) (assoc :request-bytes (:amount mem))))))
 
 (defn- lease-key
   "The key the machine port holds Job `t` of stream `ws`'s machine-scope Requests under: one per
@@ -383,7 +385,7 @@
 (declare parent-lease-key)
 
 (defn- machine-held
-  "{lease-key {:kind :type :class :cpu :declared? :cap-bytes :parent :enclosure}} — the start every admitted, running
+  "{lease-key {:kind :type :class :cpu :declared? :cap-bytes :request-bytes :parent :enclosure}} — the start every admitted, running
    Job of `states` holds on the machine's gate now (`machine-start`), with the lease key of the
    Job owning it (`parent-lease-key`), where one does, and the Enclosure its Attempt's record names
    once committed, whose members the lease covers. What the machine port keeps leased — taking
@@ -485,14 +487,17 @@
    admitted when every Request fits what is free once those admitted before it are counted — its
    machine-scope ones when `hold!` (fn [lease-key start]), `start` its `machine-start` with
    :parent, the lease key of the Job owning it where one holds a lease, takes them from the
-   machine's gate at once as one start — else Starved (once per wait); each Job whose :budget or
+   machine's gate at once as one start — else Starved (once per wait), or, where `hold!` answers
+   {:never-fits why}, ended with that, or, where it answers {:shut-out? true}, Starved holding back none; each Job whose :budget or
    schedule-to-start has run out, expired.
 
    Once the gate has refused a Job requesting CPU in a pass, no Job after it in that order requesting
    CPU that is not nested in a lease is asked of it in that pass, so a large request is never
    overtaken by a stream of smaller ones [cpu-admission]; a nested one is still asked, since its
-   parent waits on it. The refused Job can always fit at last: the gate clamps a request to its
-   capacity and admits one whatever it reads while nothing reserves CPU.
+   parent waits on it. Such a Job fits at last, as what runs ends: the gate clamps a request for CPU
+   to its capacity and admits one whatever it reads while nothing reserves CPU. One the gate says
+   only what is up keeps out — sessions, whose memory no end frees — would hold the rest until a
+   person stopped one, so the pass goes on past it, each Job after it asked as if it were not there.
 
    A Job requesting the merge lane is Starved while one opened before it waits for the lane too
    (`next-in-lane`), whatever either's class.
@@ -547,12 +552,22 @@
                  leased?  (and (not over?) counted? (not behind?)
                                (or (nil? start)
                                    (hold! (lease-key ws (update-in t [:machine :admissions] conj {}))
-                                          (cond-> start parent (assoc :parent parent)))))]
+                                          (cond-> start parent (assoc :parent parent)))))
+                 never    (:never-fits leased?)
+                 ;; Kept out by sessions alone: it waits, and those behind it are still asked for.
+                 shut-out? (:shut-out? leased?)]
              (cond
                over?
                (recur more (count-in held) out cpu-refused?)
 
-               leased?
+               ;; The host could never cover what it requests: it ends, saying so, and holds back none.
+               never
+               (recur more held
+                      (conj out (checked state now {:ws ws :key (str "dispatch/never-fits/" ws "/" k "@" pos)
+                                                    :command {:command :expire-job :job (:id t) :clock :never-fits :why never}}))
+                      cpu-refused?)
+
+               (and leased? (not shut-out?))
                (recur more
                       (count-in held)
                       (conj out (checked state now {:ws ws :key (str "dispatch/admit/" ws "/" k "@" pos)
@@ -563,7 +578,7 @@
                       (conj out (when (= :pending (get-in t [:machine :state]))
                                   (checked state now {:ws ws :key (str "dispatch/starve/" ws "/" k)
                                                       :command {:command :starve-job :job (:id t)}})))
-                      (or cpu-refused? (boolean (and counted? (:cpu start) (not behind?))))))))))
+                      (or cpu-refused? (boolean (and counted? (:cpu start) (not behind?) (not shut-out?))))))))))
      (for [[ws {:keys [state pos]}] states
            t (vals (:jobs state))
            :let [clock (some-> (:machine t) (job/expired now))]
@@ -906,7 +921,7 @@
                             :else
                             (str ". "
                                  "Direct it now, without asking anything: start_unit_job on the open unit whose working copy holds the change, "
-                                 "instructing it to run `" d/nido-cli " nido:workstream:pr:land` in that working copy — "
+                                 "instructing it to run `" d/nido-cli " workstream:pr:land` in that working copy — "
                                  "it lands by the procedure the project declares — and to report what it printed."
                                  (landing-step pr-owed? pushes?)
                                  (except-left-alone left))))
@@ -1035,8 +1050,8 @@
        "Ask the person first: have the unit holding the change put each to them in an ask that quotes what the "
        "assumption says, not its id alone, with an option to accept it and one to reject it, saying the change is "
        "then made so it no longer rests on it. The unit records an acceptance only on their word, with `" nido-verb
-       " nido:design:accept :claim <id>`, and only once they answered runs `" nido-verb
-       " nido:review:loop` in its working copy and reports the status it ends at. Run before they answered, "
+       " design:accept :claim <id>`, and only once they answered runs `" nido-verb
+       " review:loop` in its working copy and reports the status it ends at. Run before they answered, "
        "the review would end the same. Nothing is landed until it passes."))
 
 (defn- settle-the-review
@@ -1046,11 +1061,11 @@
   [slice?]
   (str "settle what its :review names — "
        (if slice?
-         (str "recording what its drain's recipe does not cover as a misfit (`" nido-verb " nido:drain:misfit`), "
+         (str "recording what its drain's recipe does not cover as a misfit (`" nido-verb " drain:misfit`), "
               "which the drain's coordinator answers, and writing no design of its own")
          (str "add each missing claim to the design, account for or privatize each "
               "public function, amend or argue each disputed claim"))
-       " — then to run `" nido-verb " nido:review:loop` again. "))
+       " — then to run `" nido-verb " review:loop` again. "))
 
 (defn- owed-under-the-queue
   "What is owed on `state` before the landing the queue is making of it can go through, or nil when
@@ -1129,7 +1144,8 @@
     (str " nido itself brings " (str/join " and " (map #(str "unit " %) units)) " onto the moved main: never direct "
          "a rebase there, whatever the refusal's words say, and tell that unit to make none. Where only that rebase "
          "can clear the refusal, direct nothing there yet: set a watch {kind: entry, entry_kind: rebased, after: "
-         after "} and end your job. You also hear it if nido cannot make the rebase.")))
+         after "} and end your job. You also hear it if nido cannot make the rebase. While "
+         "somebody is in the unit's session it waits, and only the person is told.")))
 
 (defn- refusal-direction
   "What the conductor is told at :landing-refused, from `owed`'s :refusal (its :words, :in-a-row
@@ -1172,8 +1188,8 @@
                     (str "fetch and rebase onto "
                          "main@origin (`jj git fetch`, then `jj rebase -b @ -d main@origin`) — for a PR, rebase its branch onto its "
                          "base and push it, never while the PR is in the merge queue —; resolve the conflicts; "))
-                  "run `bb nido:test` and `bb nido:land:check` (for a PR project, "
-                  "the project's own checks); then run `" nido-verb " nido:workstream:pr:land` again in that working copy, in the same job, "
+                  "run `" nido-verb " test` and `" nido-verb " land:check` (for a PR project, "
+                  "the project's own checks); then run `" nido-verb " workstream:pr:land` again in that working copy, in the same job, "
                   "and report what it printed. The unit asks the person through the core instead of landing only when it "
                   "can name, by id, the intent's done-when condition or the design claim that clearing the refusal would "
                   "break — naming it in the ask — or when the refusal names an assumption the person has not accepted: "
@@ -1194,7 +1210,7 @@
            "  Its implementation review has not passed, and Land is offered only once it has. "
            (if (:all? left)
              (waits-for-left-alone left)
-             (str "Direct the unit holding the change to run `" nido-verb " nido:review:loop` in its working copy and "
+             (str "Direct the unit holding the change to run `" nido-verb " review:loop` in its working copy and "
                   "to report the status it ends at." (except-left-alone left)))
            " Direct no landing.")
 
@@ -1265,20 +1281,20 @@
        (str "  Owed now: " the-landing " — at " at ". "
             (when review-first?
               (str "The review has not passed over the change as it stands, and no landing is let through until it has: "
-                   "have the unit below run `" nido-verb " nido:review:loop` first, in the same job, and land only where that "
+                   "have the unit below run `" nido-verb " review:loop` first, in the same job, and land only where that "
                    "ends clear — else land nothing and report the status it ended at. "))
             "Their Land still stands and no "
             "landing has merged under it: never ask them to press Land again. Unless a job of that unit is "
             "active — then wait to hear it end — or it owes a rebase said under Rebase, which goes first, direct the "
             "unit whose working copy holds the change, without asking, to run `" nido-verb
-            " nido:workstream:pr:land` in that working copy and to report what it printed. An earlier attempt may "
+            " workstream:pr:land` in that working copy and to report what it printed. An earlier attempt may "
             "have been cut off: tell the unit to check first whether main already holds the change."
             (landing-step pr-owed? pushes?))
 
        (= "slice-landing" at)
        (str "  Owed now: the landing granted on this slice — at " at ", and the grant still stands. Unless a job of its unit "
             "is active, or its change was handed over to land already — then wait to hear how that ends — direct the unit "
-            "whose working copy holds the change to run `" nido-verb " nido:workstream:pr:land` in that working copy and to "
+            "whose working copy holds the change to run `" nido-verb " workstream:pr:land` in that working copy and to "
             "report what it printed."
             (when needs-work?
               " Its last attempt was refused: where the refusal named something to clear, direct the unit to clear that first.")
@@ -1309,13 +1325,13 @@
             "the cleared design says and to RECORD it as it goes, in that working copy (the unit writes these "
             "records; you do not): each finished layer a :layer-completed, and once the whole design is built and "
             "its tests pass an :implementation-completed citing the design the :design-cleared names "
-            "({:design {:seq N}}, with :design-delta), each with `" nido-verb " nido:workstream:entry:add :project "
+            "({:design {:seq N}}, with :design-delta), each with `" nido-verb " workstream:entry:add :project "
             (some-> project name) " :ws-id " ws-id " :kind <kind> :file <edn>`. Building without recording leaves "
             "implement owed, however much is built; the implementation review is owed next.")
 
        (= :review-implementation stage)
        (str "  Owed now: the implementation review — at " at ". Direct the unit holding the change to run `"
-            nido-verb " nido:review:loop` in its working copy and to report the status it ends at. The review judges "
+            nido-verb " review:loop` in its working copy and to report the status it ends at. The review judges "
             "on the fabric every design claim the change put at stake, fixes what the judge finds broken, and records "
             "the :review; it exits 2 naming what the unit owes the design — a claim the design is missing, a public "
             "function nothing in the design accounts for, a claim the fixer disputes — which the unit adds to the "
@@ -1326,12 +1342,12 @@
        (= :plan-qa stage)
        (str "  Owed now: the QA plan — at " at ". The implementation review converged, and no QA plan with steps "
             "is recorded for " (if slice? "the slice's batch" "the governing design") ". Direct the unit holding the change to record one with `" nido-verb
-            " nido:workstream:entry:add :project " (some-> project name) " :ws-id " ws-id " :kind :qa-plan :file <edn>`: "
+            " workstream:entry:add :project " (some-> project name) " :ws-id " ws-id " :kind :qa-plan :file <edn>`: "
             "a :qa-plan citing "
             (if slice?
               "the slice's batch ({:batch {:plan P}}, P the plan on the drain its brief names)"
               "the design ({:design {:seq N}})")
-            ", in ~/Code/nido/docs/reference/qa-brief.md's sections — "
+            ", in the sections of nido's QA brief, /opt/nido/src/docs/reference/qa-brief.md (nido's own source, in every container of its runtime) — "
             ":surface :product with :roles ({:id :kind :needs} — the plan's id for each role, the project's name for it, "
             "and the state its account must be in) and :steps ({:id :role :action :expected :claims}, :role naming the "
             "declared role the step is performed as, :claims the ids of the design's claims the step exercises"
@@ -1348,14 +1364,14 @@
 
        (= :walk-qa stage)
        (str "  Owed now: the QA walk — at " at ". Direct the unit holding the change to walk the QA plan `" nido-verb
-            " nido:workstream:show` prints, step by step, through agent-browser against its session's running app "
+            " workstream:show` prints, step by step, through agent-browser against its session's running app "
             "(the app port its briefing names). Before walking, it casts every role the plan declares: for each, an "
             "account in the session's own app and database that is in the role's declared state — using the "
             "accounts and setup helpers the project's docs/reference/qa-roles.md (in its worktree) names, where it "
             "has one. When a role cannot be cast with an account in its declared state, it records no walk and "
             "asks the person, naming the role and the state it needs; it never plays a role with another account, "
             "and never walks a step as an account other than the one cast for its role. Then it keeps a screenshot of every step "
-            "with `" nido-verb " nido:workstream:screenshot:add :file <path>`, and records one :qa-walk citing the plan "
+            "with `" nido-verb " workstream:screenshot:add :file <path>`, and records one :qa-walk citing the plan "
             "({:plan {:seq N}}) with its :cast — one {:role :account} for every role, naming the account that played "
             "it — and, for every step id, a :pass, :fail or :blocked result and its screenshot digests. "
             "A step that needs the Student App is not walked and recorded :blocked: the unit first records a newer "
@@ -1369,7 +1385,7 @@
 
        (= :review-slice stage)
        (str "  Owed now: the implementation review of the slice's batch — at " at ". Direct the unit holding the change to run `"
-            nido-verb " nido:review:loop` in its working copy and to report the status it ends at. It may not land, "
+            nido-verb " review:loop` in its working copy and to report the status it ends at. It may not land, "
             "nor is its QA walked, until that review passes.")
 
        ;; One stage, two positions, two directions: what each owes is settled by a different record.
@@ -1382,7 +1398,7 @@
        (str "  Owed now: the findings left open — at " at ". Direct the unit holding the change to fix each open "
             ":findings item and, for the items fixed, to record their resolution — a :findings-resolved naming the "
             "round, the item ids and what resolved them ({:format :findings-resolved :round N :items [..] :by \"..\"}), "
-            "with `" nido-verb " nido:workstream:entry:add :project " (some-> project name) " :ws-id " ws-id
+            "with `" nido-verb " workstream:entry:add :project " (some-> project name) " :ws-id " ws-id
             " :kind :findings-resolved :file <edn>`. The workstream stays held until every item of the round is "
             "resolved; the implementation review is owed after.")
 
@@ -1392,7 +1408,7 @@
 
        :else
        (str "  Owed now: " (name stage) " (" (name mode) ") — at " at ". Direct a unit to do it; `" nido-verb
-            " nido:owed` in its working copy names it."
+            " owed` in its working copy names it."
             (when (= :land stage) (landing-step pr-owed? pushes?))))
      (when (and directs? (not (:all? left))) (except-left-alone left))
      held)))
@@ -1450,9 +1466,9 @@
              :else
              (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
                   ":layer-completed entries and an :implementation-completed citing the cleared design; then the "
-                  "implementation review, `" nido-verb " nido:review:loop` in the unit's working copy, which records "
+                  "implementation review, `" nido-verb " review:loop` in the unit's working copy, which records "
                   "the :review; then, where the project declares QA, the QA plan and a walk of it that passes. `" nido-verb
-                  " nido:owed` in a unit's working copy says which is owed now."))
+                  " owed` in a unit's working copy says which is owed now."))
            (str "  Every stage advances only by its record: direct each unit through the one owed, and on its outcome through the next."
                 (except-left-alone left))])]
     (cond
@@ -1730,7 +1746,7 @@
                                                "{kind: time, at} — a moment, epoch ms; "
                                                "any of these with `ws` (\"<project>/<ws-id>\") to watch another workstream; "
                                                "{kind: event, source, filter} — an event from a source nido already runs, named by its id, whose payload matches `filter` "
-                                               "(`" nido-verb " nido:workstream:watch :sources true` lists the ids; a refusal names them too). "
+                                               "(`" nido-verb " workstream:watch :sources true` lists the ids; a refusal names them too). "
                                                "At most eight watches are open at once; a new readiness watch on a unit's session replaces the open one.")
                             :properties {:condition {:type "object"} :why {:type "string"} :lapse_minutes {:type "number"}}
                             :required ["condition" "why"]
@@ -1990,7 +2006,9 @@
                     absent, none is read
      :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key
                     {:kind :type :class :cpu :declared? :parent}]) -> whether the machine's gate
-                    leased that start at once, in its admission class, nested in the :parent's
+                    leased that start at once — or {:never-fits why} where the host could never
+                    cover it, or {:shut-out? true} where only what sessions hold keeps it out, so
+                    the starts behind it are asked for too — in its admission class, nested in the :parent's
                     lease where one is named, :sync!
                     (fn [{lease-key {:kind :type :class :cpu :declared? :parent :enclosure}}]) keep
                     exactly those leases, taking any it does not hold, covering each one's

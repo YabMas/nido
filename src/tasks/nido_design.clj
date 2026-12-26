@@ -10,6 +10,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.boot.jobs :as jobs]
    [nido.design.check :as design]
    [nido.platform.config :as config]
    [nido.platform.task-args :as task-args]
@@ -83,8 +84,11 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   cmd
   "bb entry point: exits non-zero on a refusal, so a recipe that runs it before the push stops
-   there without anyone having to read the output."
+   there without anyone having to read the output. Outside nido's runtime its fukan readings run
+   as Jobs under the harness's Enclosure driver (`jobs/harness-outside-runtime!`), as
+   `bb nido:land:check`'s do — what `bb nido:verify` runs from a host checkout."
   [& args]
+  (jobs/harness-outside-runtime!)
   (let [code (apply check args)]
     (when-not (zero? code) (System/exit code))))
 

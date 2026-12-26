@@ -17,7 +17,10 @@
    [clojure.string :as str]
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]
+   [nido.platform.docker-gate :as docker-gate]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.launch :as launch]
+   [nido.platform.lock :as lock]
    [nido.session.commands :as commands]
    [nido.platform.config :as config]
    [nido.session.engine :as engine]
@@ -124,14 +127,18 @@
      :commit  (sh! worktree "git" "rev-parse" "HEAD")
      :git-dir (sh! worktree "git" "rev-parse" "--path-format=absolute" "--git-common-dir")}))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :Path] :Path]}
   checkout-root
-  "Where one run's committed checkout is made. Under nido's home, not the system
-   temp dir: Docker Desktop shares the home directory by default, and a project
-   command may bind-mount files of the checkout into a container."
-  [project-name session-name]
-  (str (fs/path (core/nido-home) "run-checkouts" project-name session-name
-                (str (System/currentTimeMillis) "-" (rand-int 1000000)))))
+  "Where one run's committed checkout of `worktree` is made. In nido's runtime, on the code
+   volume in the temporary directory the clutch's CI gate gives the asker working in `worktree`
+   (`docker-gate/ci-tmpdir`): a project command bind-mounts the checkout's files into CI's
+   containers, and that gate binds only under the asker's own worktree and that directory. On a
+   host, under nido's home, which Docker Desktop shares by default."
+  [project-name session-name worktree]
+  (let [run (str (System/currentTimeMillis) "-" (rand-int 1000000))]
+    (if (container/runtime?)
+      (str (fs/path (docker-gate/ci-tmpdir "/nido/code" (str worktree)) "run-checkouts" run))
+      (str (fs/path (core/nido-home) "run-checkouts" project-name session-name run)))))
 
 (defn- git-at [git-dir & args]
   ;; hooksPath off: a checkout made for one command must run none of the
@@ -159,7 +166,8 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :string :Path [:sequential :string] [:=> [:cat :Path] :any]] :any]}
   with-committed-checkout*
   "Call (f checkout-dir) with a detached git worktree of `worktree`'s committed
-   tip, removing it afterwards whatever f does. The checkout's directory has the
+   tip, removing it afterwards whatever f does; one whose run is killed first is removed with its CI
+   Job's end, which can tell by the lock held here (`container/checkout-lock`). The checkout's directory has the
    worktree's basename, so a command that names things after its checkout's
    directory names them as it would in the worktree.
 
@@ -180,8 +188,10 @@
                           "runs on a checkout of the committed tip, which would not hold them:"))
             (println dirty))
           {:exit 1})
-      (let [root (checkout-root project-name session-name)
+      (let [root (checkout-root project-name session-name worktree)
             dir  (str (fs/path root (fs/file-name worktree)))]
+        (lock/with-lock* (container/checkout-lock (str (fs/file-name root))) (str "a checkout of " session-name) {}
+         (fn []
         (fs/create-dirs root)
         (try
           (core/log-step (str "Checking out " (subs commit 0 (min 12 (count commit)))
@@ -193,29 +203,51 @@
             (try (git-at git-dir "worktree" "remove" "--force" dir)
                  (catch Exception _ nil))
             (fs/delete-tree root)
-            (try (git-at git-dir "worktree" "prune") (catch Exception _ nil))))))))
+            (try (git-at git-dir "worktree" "prune") (catch Exception _ nil))))))))))
 
-(defn- suite-runner
-  "The runner of `ref` as the :test-suite Job it is when it is project `project-name`'s declared
-   test suite ({:project-command ref} under :test-command) [jobs-by-type]; else nil."
-  [project-name ref]
-  (when (= ref (:project-command (project/test-command project-name)))
-    (or (service-job/command-runner :test-suite)
-        (throw (ex-info (str "No job port is bound in this process: " (name ref)
-                             " is " project-name "'s test suite, run only as a :test-suite Job")
-                        {:reason :no-job-port :ref ref})))))
+(defn ^{:malli/schema [:=> [:cat [:tuple :project/id :any] :Path [:sequential :string] :map] [:tuple [:sequential :string] :map]]}
+  ci-job
+  "The argv and runner options a CI command — one whose declaration says `:ci-gate true` — runs
+   with as its Job, given the `argv` and `opts` its runner was handed: working in the session's
+   `worktree`, so it runs in the session's image (the image recorded for that worktree) and its
+   directory is the CI gate's scope — where the gate lets it bind from — opened with :ci caps, so it
+   is on the CI gate's network with the gate as DOCKER_HOST, and naming its `command` ([project ref]),
+   by whose declaration the core says what one of its containers may take; changing, as it starts, into the
+   directory the command runs in (`opts` :dir, a committed checkout under the gate's temporary
+   directory for the worktree), else the worktree. Pure."
+  [command worktree argv opts]
+  [(into ["bash" "-c" "cd \"$1\" && shift && exec \"$@\"" "nido-ci" (str (or (:dir opts) worktree))] argv)
+   (-> opts (assoc :dir (str worktree)) (update :caps assoc :ci true :ci-command command))])
+
+(defn- command-runner
+  "The runner of `ref`, declared `cmd-def`, as the :test-suite Job it is — when it is project
+   `project-name`'s declared test suite ({:project-command ref} under :test-command), or its CI
+   (`:ci-gate true`), which runs as a CI Job (`ci-job`) in `worktree` [jobs-by-type] — else nil."
+  [project-name ref cmd-def worktree]
+  (let [suite? (= ref (:project-command (project/test-command project-name)))
+        ci?    (true? (:ci-gate cmd-def))]
+    (when (or suite? ci?)
+      (let [r (or (service-job/command-runner :test-suite)
+                  (throw (ex-info (str "No job port is bound in this process: " (name ref) " is "
+                                       project-name "'s " (if ci? "CI" "test suite")
+                                       ", run only as a :test-suite Job")
+                                  {:reason :no-job-port :ref ref})))]
+        (if ci?
+          (fn [argv opts] (apply r (ci-job [project-name ref] worktree argv opts)))
+          r)))))
 
 (defn- reserve!
   "Wait until the machine's containers have room for the `:memory` command `ref` declares, saying on
    stderr what it waits for, and hold that room until this process ends. A command declaring none
-   waits for nothing. Its own deadline starts only after."
+   waits for nothing, and neither does a project's CI (`:ci-gate true`): its Job requests that memory,
+   which would be counted twice. Its own deadline starts only after."
   [ref cmd-def]
-  (when-let [bytes (commands/memory-bytes ref cmd-def)]
+  (when-let [bytes (when-not (:ci-gate cmd-def) (commands/memory-bytes ref cmd-def))]
     (let [say (fn [& xs] (binding [*out* *err*] (println (str "nido: " (apply str xs))) (flush)))
           t0  (System/currentTimeMillis)
           waited? (volatile! false)]
       (admission/reserve-container!
-       {:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes bytes
+       {:memory-bytes bytes
         :on-wait (fn [why]
                    (vreset! waited? true)
                    (say (name ref) " waits for " (:memory cmd-def) " of memory — " why))})
@@ -229,7 +261,7 @@
   run-command-in-session!
   "Resolve the session worktree and run the named :project-commands entry there
    with live (inherited) IO — as a :test-suite Job when it is the project's declared
-   test suite (`suite-runner`) — with `extra-env` added to its environment when given —
+   test suite or its CI (`command-runner`) — with `extra-env` added to its environment when given —
    the shell it starts is given an environment built from this process's own, so a
    caller that must hand the command a variable (a test-slot hold) passes it here — and `args`,
    words, handed to the command after its own. One declaring a `:memory` starts once the machine's
@@ -246,8 +278,7 @@
   ([project-name session-name ref extra-env]
    (run-command-in-session! project-name session-name ref extra-env nil))
   ([project-name session-name ref extra-env args]
-  (let [runner      (suite-runner project-name ref)
-        project-dir (resolve-project-dir project-name)
+  (let [project-dir (resolve-project-dir project-name)
         worktree    (lifecycle/worktree-path project-name project-dir session-name)]
     (when-not (fs/exists? worktree)
       (throw (ex-info (str "Worktree not found for " project-name "/" session-name)
@@ -256,6 +287,7 @@
     (let [session-edn (engine/load-session-edn project-name)
           commands    (:project-commands session-edn)
           cmd-def     (commands/resolve-command commands ref)
+          runner      (command-runner project-name ref cmd-def worktree)
           context     (session-context project-name project-dir session-name worktree)
           run!        (fn [ctx]
                         (reserve! ref cmd-def)

@@ -57,6 +57,7 @@
             [nido.design.check :as design]
             [nido.platform.jj :as jj]
             [nido.platform.project :as project]
+            [nido.platform.shared-tmp :as shared-tmp]
             [nido.review.envision :as ev]
             [nido.review.launch :as launch]
             [nido.review.own-state :as own-state]
@@ -327,7 +328,7 @@
                                       (filter #(and (path-ns roots %) (not (fs/exists? (fs/path worktree %)))) (:files chg)))))
         label  (subs (goal-id worktree) 7)
         design-of (fn [store] (when store {"design" (ev/design-facts store)}))
-        none   (str (fs/create-temp-file {:prefix "nido-tip-ledger-" :suffix ".edn"}))
+        none   (shared-tmp/create-file! "nido-tip-ledger-" ".edn")
         ledger (cond-> (conj (rf/project-ledger-files project) none) ws-id (conj (rf/touch-ledger! project ws-id)))
         changed (vec (distinct (keep #(file-ns roots %) (:files chg))))
         ;; the plain tip and the base carry the digest of every function of the namespaces the
@@ -929,7 +930,7 @@
               tip-id (zipmap ids tip-ids)
               home   (ev/home project dir)
               held   (when (= :facts home) (rf/read-design project))
-              none   (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))
+              none   (shared-tmp/create-file! "nido-base-ledger-" ".edn")
               read!  #(design/liveness project dir
                                        {:ledger (cond-> (conj (rf/project-ledger-files project) none)
                                                   ws-id (conj (rf/touch-ledger! project ws-id)))

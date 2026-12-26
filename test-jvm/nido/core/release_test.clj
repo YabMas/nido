@@ -1,6 +1,6 @@
 (ns nido.core.release-test
-  "A unit's session provisioned before its first job, a session still owed made at start,
-   and an upgrade that restores the previous release when the new one does not serve."
+  "A unit's session provisioned before its first job, a session still owed made at start, one
+   upgrade at a time, a clutch's setup and the leases a start resumes."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [nido.core.api :as api]
@@ -14,7 +14,8 @@
             [nido.core.release :as release]
             [nido.core.store :as store]
             [nido.core.writer :as writer]
-            [nido.platform.launch :as launch])
+            [nido.platform.launch :as launch]
+            [nido.platform.runtime :as runtime])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
@@ -40,6 +41,28 @@
                 (deref (writer/submit! w {:key (str "provision-attempts/" ws "/" unit "/" (random-uuid)) :ws ws
                                           :command {:command :keep-provision-attempts :unit unit :record a}})
                        60000 nil))})
+
+(deftest a-core-its-store-refuses-has-looked-for-a-cut-off-upgrade-first
+  ;; a new release whose core cannot open the store never serves, and is itself what is to be undone
+  (let [home (tmp) did (atom []) op {:id "op-1" :at 5}]
+    (with-redefs-fn {#'release/reaches-runtime? (constantly true)
+                     #'release/operator-of      (fn [h] (when (= home h) op))
+                     #'release/stay-stopped!    (fn [e] (throw (ex-info "stays stopped" {} e)))
+                     #'store/open               (fn [_] (swap! did conj :store) (throw (ex-info "never migrated" {:refused :unmigrated})))
+                     #'launch/call!             (fn [argv _]
+                                                  (swap! did conj [argv ((:owner launch/*recorder*) op) (:recorded ((:owner launch/*recorder*) {:id "x"}))])
+                                                  {:exit 0})
+                     #'runtime/recover-if-cut-off!     (fn [call] (call ["docker" "x"] {}))
+                     #'runtime/watch-cut-off-upgrades! (fn [_ first-ms & _] (swap! did conj [:every first-ms]))}
+      (fn []
+        (is (thrown-with-msg? Exception #"stays stopped" (release/run! {:home home})))
+        (is (= [[["docker" "x"] {:recorded :committed :position 0 :committed-at 5} :refused] [:every 300000] :store] @did)
+            "the runtime is asked for the clutch's operator, whom the store's core recorded")
+        (testing "a look that fails keeps no core from starting"
+          (reset! did [])
+          (with-redefs-fn {#'runtime/recover-if-cut-off! (fn [_] (throw (ex-info "no runtime" {})))}
+            #(is (thrown-with-msg? Exception #"stays stopped" (release/run! {:home home}))))
+          (is (= [[:every 300000] :store] @did)))))))
 
 (deftest a-unit-s-session-is-up-before-its-first-turn
   (let [dir (tmp) s (store/open (str dir "/core.db")) calls (atom [])
@@ -172,12 +195,12 @@
 
 (deftest what-readings-go-on-from-is-tried-once-more-where-the-release-is-not-to-blame
   (let [run (fn [& answers]
-              (let [left (atom answers) said (atom [])]
-                (with-redefs [launch/call! (fn [& _] (let [a (first @left)] (swap! left rest) (if (instance? Throwable a) (throw a) a)))]
-                  [(release/make-readings! "/tree" #(swap! said conj %)) (count @left) @said])))
+              (let [left (atom answers) said (atom [])
+                    call (fn [& _] (let [a (first @left)] (swap! left rest) (if (instance? Throwable a) (throw a) a)))]
+                [(release/make-readings! call #(swap! said conj %)) (count @left) @said]))
         made  {:exit 0 :out "{:prepared :made, :groups \"g.db\"}\n" :err ""}
         said  (fn [why then] (str "The board's data could not be prepared (" why "). The current release goes on; " then))
-        once  "nido tries once more." later "nido tries again with the next landing."]
+        once  "nido tries once more." later "nothing says the release is at fault." fault "the release is at fault."]
     (is (= [{:ready "g.db"} 0 []] (run made)))
     (is (= [{:ready "g.db" :stood? true} 0 []] (run (assoc made :out "{:prepared :stands, :groups \"g.db\"}\n")))
         "one found standing is told from one made")
@@ -186,11 +209,11 @@
     (testing "one its deadline ended, and one that could not be started, as the launcher answers them"
       (doseq [[why answer] [["it did not end within 45 min" {:timed-out true}]
                             ["it could not be started: Cannot run program \"clojure\"" {:not-started true :message "Cannot run program \"clojure\""}]]]
-        (is (= [{:failed why} 0 [(said why once) (said why later)]] (run answer answer)))))
+        (is (= [{:failed why :again? true} 0 [(said why once) (said why later)]] (run answer answer)))))
     (is (= 0 (second (run {:exit 1 :err "" :out "# There is insufficient memory for the Java Runtime Environment to continue.\n"} made)))
         "a JVM the machine had no memory for says so on its stdout")
-    (is (= [{:failed "it threw"} 0 [(said "it threw" once) (said "it threw" later)]] (run (ex-info "it threw" {}) (ex-info "it threw" {}))))
-    (is (= [{:failed "no such relation"} 1 [(said "no such relation" later)]] (run {:exit 1 :out "no such relation\n" :err "trace"} made))
+    (is (= [{:failed "it threw" :again? true} 0 [(said "it threw" once) (said "it threw" later)]] (run (ex-info "it threw" {}) (ex-info "it threw" {}))))
+    (is (= [{:failed "no such relation"} 1 [(said "no such relation" fault)]] (run {:exit 1 :out "no such relation\n" :err "trace"} made))
         "the release's own code would fail again")
     (doseq [[left err] [[0 "Error occurred during initialization of VM\nCould not reserve enough space for 4194304KB object heap"]
                         [0 "Execution error (OutOfMemoryError) at java.util.Arrays/copyOf"]
@@ -295,189 +318,33 @@
       (is (nil? (store/attempt s "ws" "u1")) "a failed up keeps nothing in control: the conductor retries it")
       (finally (writer/stop! w) (store/close s)))))
 
-(defn- checkout [dir domain & [store-format converts-back? reads-format]]
-  (io/make-parents (io/file dir "src/nido/core/domain.clj"))
-  (spit (io/file dir "src/nido/core/domain.clj") domain)
-  (when store-format
-    (spit (io/file dir "src/nido/core/store.clj")
-          (str "(ns nido.core.store)\n\n(def format-version " store-format ")\n"
-               (when converts-back? "\n(def converts-back? true)\n")
-               (when reads-format (str "\n(def reads-format " reads-format ")\n")))))
-  (spit (io/file dir "deps.edn") "{}")
-  dir)
-
-(deftest an-upgrade-whose-release-does-not-serve-restores-the-previous
-  (let [home (tmp) ps (release/paths home)
-        servers (atom nil) rebuilt (atom [])
-        serve! (fn [rev]
-                 (spit (:release-file ps) (pr-str {:rev rev}))
-                 (let [f (feed/create)
-                       _ (io/make-parents (io/file (:db ps)))
-                       s (store/open (:db ps))]
-                   (reset! servers {:s s :api (api/serve! {:socket (:socket ps) :submit (fn [_] (promise))
-                                                           :position #(store/position s)
-                                                           :open-session #(feed/session f s)})})))
-        stop! #(when-let [{:keys [s api]} @servers] (api/close! api) (store/close s) (reset! servers nil))
-        ;; the supervisor runs whatever `current` points at; a release named bad never serves
-        start! #(let [cur (release/current-release ps)]
-                  (when-not (.endsWith (str cur) "bad") (serve! (.getName (io/file cur)))))
-        opts {:home home :stop! stop! :start! start! :rebuild! #(swap! rebuilt conj (.getName (io/file %)))
-              :start-others! (constantly nil) :restore-others! (constantly nil) :timeout-ms 2000}]
-    (try
-      (is (= {:live "r1"} (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "r1"))))
-      (testing "a release that serves goes live, and its fold rebuilt first when it changed"
-        (is (= {:live "r2"} (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 2") :rev "r2"))))
-        (is (= ["r1" "r2"] @rebuilt)))
-      (testing "one that does not is undone: the old fold rebuilt, the old release restored"
-        (let [r (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 3") :rev "bad"))]
-          (is (= "r2" (:restored r)))
-          (is (= ["r1" "r2" "bad" "r2"] @rebuilt))
-          (is (= "r2" (.getName (io/file (release/current-release ps)))))
-          (is (release/serving? (assoc ps :rev "r2") 2000))))
-      (testing "one the intake host or the dashboard does not start on is undone too, all three restarted on the previous"
-        (let [on (atom [])
-              start-others! #(let [cur (.getName (io/file (release/current-release ps)))]
-                               (swap! on conj cur)
-                               (when (= "r4" cur) "intake NOT restarted"))
-              restored (atom [])
-              r (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 2") :rev "r4"
-                                         :start-others! start-others!
-                                         :restore-others! #(do (swap! restored conj (.getName (io/file (release/current-release ps)))) nil)))]
-          (is (= "r2" (:restored r)))
-          (is (re-find #"intake NOT restarted" (:why r)))
-          (is (= ["r4"] @on) "the other two are started on the new release")
-          (is (= ["r2"] @restored) "and put back on the restored one")
-          (is (= "r2" (.getName (io/file (release/current-release ps)))))))
-      (finally (stop!)))))
-
-(deftest a-rollback-converts-the-store-back-when-the-release-changed-its-format
-  (let [home (tmp) ps (release/paths home) decoded (atom [])
-        ok   #(.endsWith (str (release/current-release ps)) "r1")
-        opts {:home home :stop! (fn []) :start! (fn [])
-              :rebuild! (fn [_]) :start-others! (constantly nil) :restore-others! (constantly nil)
-              :timeout-ms 200}]
-    (with-redefs [release/serving? (fn [_ _] (ok))]
-      (is (= {:live "r1"} (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "r1"))))
-      (testing "a release that does not serve on a later format is undone through the conversion, as itself"
-        (let [r (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1 true) :rev "bad"
-                                         :decode-store! #(swap! decoded conj (.getName (io/file %)))))]
-          (is (= "r1" (:restored r)))
-          (is (= ["bad"] @decoded))))
-      (testing "and without a way to convert it, the upgrade is refused before anything stops"
-        (is (re-find #":decode-store!"
-                     (:refused (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1 true) :rev "bad2"))))))
-      (testing "and a release that converts no store back is refused before anything stops, a decoder given or not"
-        (reset! decoded [])
-        (is (re-find #"converts no store back"
-                     (:refused (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1) :rev "bad4"
-                                                        :decode-store! #(swap! decoded conj %))))))
-        (is (empty? @decoded))
-        (is (ok) "the release that ran is still current"))
-      (testing "a release on the same format converts nothing"
-        (reset! decoded [])
-        (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "bad3"
-                                 :decode-store! #(swap! decoded conj %)))
-        (is (empty? @decoded))))))
-
-
-(deftest an-upgrade-asks-whether-the-release-it-would-go-back-to-reads-what-it-writes
-  (let [over (fn [old-reads new-format]
-               (let [home (tmp) ps (release/paths home) decoded (atom [])
-                     opts {:home home :stop! (fn []) :start! (fn []) :rebuild! (fn [_])
-                           :start-others! (constantly nil) :restore-others! (constantly nil) :timeout-ms 200
-                           :decode-store! #(swap! decoded conj %)}]
-                 (with-redefs [release/serving? (fn [_ _] (.endsWith (str (release/current-release ps)) "r1"))]
-                   (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 2 false old-reads) :rev "r1"))
-                   (assoc (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" new-format) :rev "bad"))
-                          :decoded @decoded :live (.getName (io/file (release/current-release ps)))))))]
-    (testing "one that reads it is put back on the store as it stands, nothing converted"
-      (is (= {:restored "r1" :decoded [] :live "r1"} (select-keys (over 3 3) [:restored :refused :decoded :live]))))
-    (testing "one that says nothing reads only what it writes: refused before anything stops"
-      (let [r (over nil 3)]
-        (is (re-find #"writes store format 3 over format 2" (str (:refused r))))
-        (is (= {:decoded [] :live "r1"} (select-keys r [:restored :decoded :live])))))
-    (testing "and so is a format later than the latest it reads"
-      (is (:refused (over 3 4))))))
-
-(deftest a-release-records-the-main-commit-it-contains
-  (let [ps (release/paths (tmp))]
-    (is (= "abc123" (release/release-base (release/install-release! ps (checkout (tmp) "fold 1") "r1" "abc123"))))
-    (is (nil? (release/release-base (release/install-release! ps (checkout (tmp) "fold 1") "r2")))
-        "a release that recorded none answers nil")))
-
-(deftest every-failure-after-the-stop-restores-and-says-whether-it-did
-  (let [home (tmp) ps (release/paths home)
-        serving (atom #{"r1"})
-        cur  #(.getName (io/file (release/current-release ps)))
-        base {:home home :stop! (fn []) :start! (fn []) :rebuild! (fn [_])
-              :start-others! (constantly nil) :restore-others! (constantly nil) :timeout-ms 200}]
-    (with-redefs [release/serving? (fn [{:keys [rev]} _] (contains? @serving (or rev (cur))))]
-      (is (= {:live "r1"} (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "r1"))))
-      (testing "an exception from :start! once current names the new release is restored, not escaped"
-        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x1"
-                                         :start! #(when (= "x1" (cur)) (throw (ex-info "supervisor refused" {})))))]
-          (is (= "r1" (:restored r)) (pr-str r))
-          (is (re-find #"supervisor refused" (:why r)))
-          (is (= "r1" (cur)))))
-      (testing "an exception from :start-others! is restored too"
-        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x2"
-                                         :start-others! #(throw (ex-info "boom" {}))))]
-          (is (= "r1" (:restored r)) (pr-str r))))
-      (testing "a previous core that does not serve again is unrestored, never restored"
-        (reset! serving #{})
-        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x3"))]
-          (is (= "r1" (:unrestored r)) (pr-str r))
-          (is (re-find #"previous release r1 did not serve" (:why r))))
-        (reset! serving #{"r1"}))
-      (testing "a :restore-others! that answers a failure is unrestored"
-        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x4"
-                                         :restore-others! (constantly "dashboard did not serve")))]
-          (is (= "r1" (:unrestored r)) (pr-str r))
-          (is (re-find #"dashboard did not serve" (:why r)))))
-      (testing "a restore step that throws does not stop the ones after it"
-        (let [stops (atom 0) others (atom 0)
-              r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x5"
-                                         :stop! #(when (= 2 (swap! stops inc)) (throw (ex-info "stop hung" {})))
-                                         :restore-others! #(do (swap! others inc) nil)))]
-          (is (= "r1" (:unrestored r)) (pr-str r))
-          (is (re-find #"stopping the core failed: stop hung" (:why r)))
-          (is (= 1 @others) "the others are still put back")
-          (is (= "r1" (cur)))))
-      (testing "a stop that fails before anything moved is refused, current left as it was"
-        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x6"
-                                         :stop! #(throw (ex-info "no manager" {}))))]
-          (is (re-find #"no manager" (:refused r)))
-          (is (= "r1" (cur))))))))
-
-(deftest a-converted-store-that-cannot-go-back-starts-no-previous-core
-  (let [home (tmp) ps (release/paths home) starts (atom [])
-        cur  #(.getName (io/file (release/current-release ps)))
-        base {:home home :stop! (fn []) :start! #(swap! starts conj (cur)) :rebuild! (fn [_])
-              :start-others! (constantly nil) :restore-others! (constantly nil) :timeout-ms 200}]
-    (with-redefs [release/serving? (fn [{:keys [rev]} _] (= "r1" rev))]
-      (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "r1"))
-      (reset! starts [])
-      (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1" 1 true) :rev "bad"
-                                       :decode-store! (fn [_] (throw (ex-info "decode broke" {})))))]
-        (is (= "r1" (:unrestored r)) (pr-str r))
-        (is (= ["bad"] @starts) "the new release started; the previous one did not")
-        (is (re-find #"decode broke" (:why r)))))))
-
 (deftest one-upgrade-at-a-time
-  (let [ps (release/paths (tmp))
-        other (.start (ProcessBuilder. ["sleep" "30"]))]
+  ;; [the upgrade lock is the kernel's]: another process holding an OS lock on core/upgrade.lock
+  ;; refuses this one, naming the holder its file names; once that process ends the lock is free —
+  ;; no pid is read, nothing goes stale.
+  (let [ps    (release/paths (tmp))
+        file  (io/file (:core ps) "upgrade.lock")
+        _     (io/make-parents file)
+        ready (io/file (:core ps) "holder-ready")
+        other (.start (ProcessBuilder.
+                       ["python3" "-c"
+                        (str "import fcntl,time\n"
+                             "f=open('" file "','a+')\n"
+                             "fcntl.lockf(f,fcntl.LOCK_EX)\n"
+                             "f.seek(0); f.truncate(); f.write('nido-x-cli\\n'); f.flush()\n"
+                             "open('" ready "','w').close()\n"
+                             "time.sleep(30)\n")]))]
     (try
-      (is (= :ran (release/with-upgrade-lock ps (constantly :ran))) "a free lock is taken")
       (is (= :ran (release/with-upgrade-lock ps #(release/with-upgrade-lock ps (constantly :ran))))
-          "its holder runs under its own hold")
-      (spit (io/file (:core ps) "upgrade.lock") (pr-str {:pid (.pid other)}))
+          "a free lock is taken, and its holder runs under its own hold")
+      (let [end (+ (System/currentTimeMillis) 10000)]
+        (while (and (not (.exists ready)) (< (System/currentTimeMillis) end)) (Thread/sleep 50)))
       (let [r (release/with-upgrade-lock ps (fn [] (throw (ex-info "must not run" {}))))]
-        (is (= (.pid other) (:held-by r)))
-        (is (re-find #"another upgrade" (:refused r))))
+        (is (= "nido-x-cli" (:held-by r)) "the refusal names the holder's container")
+        (is (re-find #"another upgrade" (str (:refused r)))))
       (.destroyForcibly other)
       (.waitFor other)
-      (is (= :ran (release/with-upgrade-lock ps (constantly :ran))) "a dead holder's lock is taken")
-      (is (not (.exists (io/file (:core ps) "upgrade.lock"))) "and let go once the thunk ends")
+      (is (= :ran (release/with-upgrade-lock ps (constantly :ran))) "an ended holder's lock is free at once")
       (finally (.destroyForcibly other)))))
 
 (deftest setting-up-a-clutch-opens-its-store-and-records-its-operator-first
@@ -528,15 +395,3 @@
             (is (= resumed (store/leases s))))
           (finally (writer/stop! w))))
       (finally (store/close s)))))
-
-(deftest a-refused-dashboard-move-says-when-the-dashboard-serves-nowhere
-  (let [home  (str (java.nio.file.Files/createTempDirectory "dash" (make-array java.nio.file.attribute.FileAttribute 0)))
-        moved (fn [serves?]
-                (with-redefs [release/install-release! (fn [& _] (throw (ex-info "disk full" {})))]
-                  (:refused (release/move-dashboard! {:home home :from-dir home :rev "r2" :timeout-ms 10
-                                                      :restart! #(throw (ex-info "must not restart" {}))
-                                                      :serves? serves?}))))]
-    (is (= "installing release r2 failed: disk full" (moved (constantly true))))
-    (is (= "installing release r2 failed: disk full; the dashboard serves on neither release" (moved (constantly false))))
-    (is (= "installing release r2 failed: disk full; the dashboard serves on neither release (checking that it serves threw: no answer)"
-           (moved (fn [_] (throw (ex-info "no answer" {}))))))))

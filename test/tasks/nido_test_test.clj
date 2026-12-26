@@ -63,8 +63,9 @@
             (is (nil? (nido-test/home-refusal link home)))
             (is (nil? (nido-test/home-refusal home link)))
             (finally (fs/delete-tree (fs/parent link))))))
-      (when (and (fs/exists? "/private/tmp")
-                 (= "/private/tmp" (str (fs/canonicalize "/tmp"))))
+      (if-not (and (fs/exists? "/private/tmp")
+                   (= "/private/tmp" (str (fs/canonicalize "/tmp"))))
+        (println "tasks.nido-test-test: /tmp is no link to /private/tmp here; the home named through both is skipped")
         (testing "the marked home is accepted named through /tmp while NIDO_HOME names it through /private/tmp"
           ;; made in this child's temp dir, which bb nido:test names through /tmp — inside its home
           (let [made        (fs/create-temp-dir {:prefix "nido-test-refusal-"})
@@ -451,6 +452,41 @@
     (is (= [true] (mapv :unnamed-failure
                         (:children (#'nido-test/suite-report 1 [{:label "bb shard 1/1" :exit 1 :failures-file f :cut-short? true}]))))
         "also where it named a failing test, which is all a rerun would run")))
+
+(deftest a-test-that-asks-docker-fails-the-run
+  ;; [a-test-that-asks-docker-fails-the-run]
+  (is (fs/starts-with? (fs/canonicalize (str (fs/which "docker"))) (fs/canonicalize (System/getenv "NIDO_MACHINE")))
+      "the docker this very shard finds is the one its run made for it")
+  (let [machine (str (fs/create-temp-dir {:prefix "asks-docker-"}))
+        out     (str (fs/path machine "out.log"))
+        ff      (str (fs/path machine "failures.edn"))
+        child   {:label "bb shard 1/1" :machine machine :out out :failures-file ff :nses ['a-test] :exit 0}
+        started (atom nil)
+        ;; what a child is started with, run here: the command of its Job, in its environment
+        run!    (fn [& argv]
+                  (with-redefs [nido-test/suite-job! (fn [argv dir env _ _] (reset! started [argv dir env]))]
+                    (#'nido-test/suite-child! argv machine machine {} out 1))
+                  (let [[argv dir env] @started]
+                    (apply p/shell {:dir dir :extra-env env :out :string :err :string :continue true} argv)))]
+    (try
+      (spit out "")
+      (spit ff (str/join "\n" (map pr-str [[:start "a-test"] [:end "a-test"]])))
+      (is (= "ok\n" (:out (run! "echo" "ok"))))
+      (is (= [0 []] ((juxt :exit :docker-calls) (#'nido-test/marked child))) "a child that asked nothing passes")
+      ;; the test it stands for passes over the failure
+      (let [r (run! "sh" "-c" "docker ps --filter 'label=a b'; echo \"answered $?\"; docker info || true")]
+        (is (= "answered 1\n" (:out r)))
+        (is (str/includes? (:err r) "a unit test asked Docker: docker ps --filter label=a b")))
+      (let [c (#'nido-test/marked child)]
+        (is (= [1 ["docker ps --filter label=a b" "docker info"]] ((juxt :exit :docker-calls) c))
+            "one that asked is no pass, though every test of it did, and each call is named")
+        (is (= -1 (:exit (#'nido-test/marked (assoc child :exit -1)))) "one that failed already keeps its exit")
+        (is (nil? (:exit (#'nido-test/marked (assoc child :exit nil)))) "one still running has none")
+        (is (= [{:child "bb shard 1/1" :exit 1 :unnamed-failure true}] (:children (#'nido-test/suite-report 1 [c]))))
+        (spit ff (str/join "\n" (map pr-str [[:start "a-test"] [:fail "a-test" "t"] [:end "a-test"]])))
+        (is (= [true] (mapv :unnamed-failure (:children (#'nido-test/suite-report 1 [c]))))
+            "also beside a failing test it named: that one passing on a rerun would hide the call"))
+      (finally (fs/delete-tree machine)))))
 
 (deftest a-release-runs-the-suite-of-the-checkout-it-records
   (let [base (fs/create-temp-dir) rel (str (fs/path base "rel")) src (str (fs/path base "src"))]

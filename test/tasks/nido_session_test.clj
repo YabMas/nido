@@ -3,6 +3,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [babashka.fs :as fs]
+   [babashka.process]
    [nido.coordinator.record.workstream]
    [nido.coordinator.work :as work]
    [nido.coordinator.record.session-events :as session-events]
@@ -32,7 +33,7 @@
    present who answers `answer`. Returns [result printed-output]."
   [{:keys [in-use machine answer]} f]
   (let [out (java.io.StringWriter.)]
-    (with-redefs [fleet/snapshot    (fn [] busy-fleet)
+    (with-redefs [fleet/snapshot    (fn [& _] busy-fleet)
                   fleet/in-use-bytes (fn [] in-use)
                   fleet/machine-bytes (fn [] machine)
                   task/interactive? (fn [] true)
@@ -50,8 +51,7 @@
           "up! alone: no workstream, no runtime key but the one it is up under or its own name"))))
 
 (deftest up-brings-a-held-session-up-on-its-workstreams-runtime
-  ;; Under its own name a held session would come up on a fresh runtime, off the database its
-  ;; workstream's runtime was isolated onto — the migration guard then refused it on the shared one.
+  ;; The workstream's key, not the session's own name, is what the session comes up under.
   (let [seen (atom [])]
     (with-redefs [lifecycle/up!          (fn [s o] (swap! seen conj [s (:runtime-key o)]))
                   state/session-home-dir (fn [_ _] "/tmp/home")
@@ -72,11 +72,11 @@
         (is (str/includes? out "bb nido:activate :project brian :ws ws-child"))
         (is (= [] @calls) "nothing is provisioned")))))
 
-(deftest destroy-touches-no-workstream
+(deftest destroy-destroys-the-session-it-is-named-once
   (let [calls (atom [])]
     (with-redefs [lifecycle/destroy! (fn [s o] (swap! calls conj [:destroy s o]))]
       (task/destroy ":project" "brian" "refshot")
-      (is (= 1 (count @calls)) "lifecycle destroy, and nothing else"))))
+      (is (= 1 (count @calls)) "one destroy of the session"))))
 
 (deftest destroy-names-the-workstream-when-it-can-be-read-and-goes-ahead-when-it-cannot
   (let [calls (atom [])
@@ -119,7 +119,7 @@
     (with-redefs [lifecycle/up!            (fn [s o] (swap! started conj [s o]))
                   state/session-home-dir   (fn [_ _] "/tmp/home")
                   lifecycle/session-weight (fn [_ _] :heavy)
-                  fleet/snapshot           (fn [] busy-fleet)
+                  fleet/snapshot           (fn [& _] busy-fleet)
                   fleet/in-use-bytes       (fn [] (* 12 gb))
                   fleet/machine-bytes      (fn [] (* 48 gb))
                   task/interactive?        (fn [] true)
@@ -137,7 +137,7 @@
     (with-redefs [lifecycle/up!            (fn [_ _] nil)
                   state/session-home-dir   (fn [_ _] "/tmp/home")
                   lifecycle/session-weight (fn [_ _] :heavy)
-                  fleet/snapshot           (fn [] busy-fleet)
+                  fleet/snapshot           (fn [& _] busy-fleet)
                   fleet/in-use-bytes       (fn [] (* 40 gb))
                   fleet/machine-bytes      (fn [] (* 48 gb))
                   task/interactive?        (fn [] true)
@@ -234,8 +234,7 @@
                     nido.platform.launch/sh!     (fn [opts & cmd]
                                                    {:exit 0 :err "" :out (if (str/ends-with? (str (:dir opts)) "conflicted") "xyz" "")})
                     fs/exists?                   (fn [p & _] (or (str/ends-with? (str p) ".jj") (.exists (java.io.File. (str p)))))]
-        (with-redefs-fn {#'task/running-conversations (constantly {"c-quiz" {:cwd "/running"}})
-                         #'task/in-warp?              (constantly true)} f))
+        (with-redefs-fn {#'task/running-conversations (constantly {"c-quiz" {:cwd "/running"}})} f))
       (finally (fs/delete-tree tmp)))))
 
 (deftest revive-dry-run-changes-nothing
@@ -263,7 +262,7 @@
           "reopened through nido's work verb, which enters the Session's chat Enclosure")
       (is (str/ends-with? (:dir (nth (first tabs) 2)) "/brian-worktrees/conflicted")
           "in the cwd it ran in"))
-    (is (str/includes? out "already running in /running"))
+    (is (str/includes? out "taken up again since the session was lost, in /running"))
     (is (= #{["brian--quiz"] ["brian--conflicted"]}
            (set (map second (filter #(= :settle (first %)) @calls)))))))
 
@@ -287,21 +286,14 @@
     (testing "revived again with the conversation running: the services alone are tried"
       (let [[out calls] (run {"c-quiz" {:cwd "/running"}} fails)]
         (is (= [[:up "quiz"]] calls) "no second tab, and still owed")
-        (is (str/includes? out "already running in /running")))
+        (is (str/includes? out "in /running — left where it runs")))
       (let [[_ calls] (run {"c-quiz" {:cwd "/running"}} (constantly nil))]
         (is (= [[:up "quiz"] [:settle ["brian--quiz"]]] calls)
-            "a start that succeeds settles it, with no second tab")))))
-
-(deftest revive-outside-warp-prints-the-command-and-opens-nothing
-  (let [calls (atom [])
-        out   (revive-world calls
-                            #(with-redefs-fn {#'task/in-warp? (constantly false)
-                                              #'lifecycle/warp? (constantly true)}
-                               (fn [] (with-out-str (task/revive)))))]
-    (is (empty? (filter #(= :tab (first %)) @calls))
-        "no tab, even where the person's desk would open one")
-    (is (str/includes? out "conflicted: cd "))
-    (is (str/includes? out "'nido:work' ':resume' 'c-conf'"))))
+            "a start that succeeds settles it, with no second tab")))
+    (testing "in nido's runtime the conversation is in the session's container, which is down"
+      (let [[out calls] (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)] (run {} fails))]
+        (is (= [[:up "quiz"]] calls) "no tab into nothing, and still owed")
+        (is (str/includes? out "quiz: its conversation opens once the session is up"))))))
 
 (deftest revive-brings-a-held-session-back-on-its-workstream
   (let [calls (atom [])
@@ -314,11 +306,9 @@
     (is (= ["ws-9"] @keys) "a revived session rejoins its workstream's runtime")))
 
 (deftest recovery-verbs-bring-a-held-session-back-on-its-workstream
-  (doseq [[verb v] [[task/reset 'reset!] [task/isolate 'isolate!] [task/share 'share!]]]
+  (doseq [[verb v] [[task/reset 'reset!]]]
     (let [seen (atom nil)]
       (with-redefs [lifecycle/reset!   (fn [_ o] (reset! seen o))
-                    lifecycle/isolate! (fn [_ o] (reset! seen o))
-                    lifecycle/share!   (fn [_ o] (reset! seen o))
                     nido.coordinator.record.workstream/of-session
                     (fn [p s] (when (= [:brian "held"] [p s]) "ws-7"))]
         (verb ":project" "brian" "held")
@@ -341,3 +331,145 @@
       (testing "the session's home itself qualifies; a directory below the home does not"
         (is (= "c-home" (:id (newest [{:id "c-home" :cwd "/homes/quiz" :last-at-ms 1}] c "quiz"))))
         (is (nil? (newest [{:id "c-below" :cwd "/homes/quiz/worktree" :last-at-ms 5}] c "quiz")))))))
+
+(deftest a-session-lost-to-a-dockerd-restart-or-the-cutover-has-its-conversation-reopened
+  ;; r6-sessions I1: neither a dockerd restart nor a cutover moves the kernel's boot, so reading
+  ;; "running" against the boot read every conversation since it as running and reopened none.
+  ;; Each casualty is read against its own loss — its record's instant (:lost-at).
+  (let [tmp   (fs/create-temp-dir)
+        base  (str (fs/create-dirs (fs/path tmp "brian-worktrees")))
+        wt    (fn [n] (str (fs/create-dirs (fs/path base n))))
+        ms    #(.toEpochMilli (java.time.Instant/parse %))
+        cs    [;; a dockerd restart: its container stopped at 10:00, the kernel booted days before
+               {:boot-id "stopped-202612201000" :instance-id "brian--docked" :project "brian"
+                :worktree (wt "docked") :registered-at "2026-12-18T09:00:00Z"
+                :lost-at "2026-12-20T10:00:00Z"}
+               ;; the cutover: exported at 12:00 on the old machine, its last event before that
+               {:boot-id "cutover-20261220T120000Z" :instance-id "brian--moved" :project "brian"
+                :worktree (wt "moved") :registered-at "2026-12-18T09:00:00Z"
+                :lost-at "2026-12-20T12:00:00Z"}
+               ;; one taken up again after its loss, in a new container: left where it runs
+               {:boot-id "stopped-202612201000" :instance-id "brian--again" :project "brian"
+                :worktree (wt "again") :registered-at "2026-12-18T09:00:00Z"
+                :lost-at "2026-12-20T10:00:00Z"}]
+        convs [{:id "c-docked" :cwd (str (fs/path base "docked")) :last-at-ms (ms "2026-12-20T09:59:00Z")}
+               {:id "c-moved" :cwd (str (fs/path base "moved")) :last-at-ms (ms "2026-12-20T11:30:00Z")}
+               {:id "c-again" :cwd (str (fs/path base "again")) :last-at-ms (ms "2026-12-20T10:30:00Z")}]
+        calls (atom [])]
+    (try
+      (let [out (with-redefs [nido.coordinator.work/owed-revivals (constantly {:casualties cs :unreadable []})
+                              casualties/settle!           (fn [c] (swap! calls conj [:settle (mapv :instance-id c)]) true)
+                              nido.platform.project/list-projects (constantly {"brian" {:directory "/x"}})
+                              lifecycle/worktrees-dir      (constantly base)
+                              state/session-home-dir       (fn [_ s] (str "/homes/" s))
+                              session-events/conversations (constantly convs)
+                              fleet/snapshot               (constantly [])
+                              fleet/machine-bytes          (constantly (* 100 1024 1024 1024))
+                              fleet/in-use-bytes           (constantly 0)
+                              ;; the kernel booted long before both losses
+                              nido.platform.process/host-boot (constantly {:id "k" :began-at "2026-12-01T00:00:00Z"})
+                              nido.platform.enclosure.container/runtime? (constantly true)
+                              lifecycle/warp?              (constantly false)
+                              lifecycle/up!                (fn [s o] (swap! calls conj [:up s (:project o)]))
+                              lifecycle/spawn-tab!         (fn [s o] (swap! calls conj [:tab s o]))
+                              nido.platform.launch/sh!     (fn [& _] {:exit 0 :err "" :out ""})
+                              fs/exists?                   (fn [p & _] (or (str/ends-with? (str p) ".jj") (.exists (java.io.File. (str p)))))]
+                  (with-out-str (task/revive)))
+            tabs (filter #(= :tab (first %)) @calls)]
+        (is (= #{"docked" "moved"} (set (map second tabs)))
+            "each lost conversation gets a tab: a resume is offered for both")
+        (is (every? #(re-find #"nido work :resume c-(docked|moved)" (:command (nth % 2))) tabs))
+        (is (re-find #"docked: asked the desk for a tab — without a desk running, type: nido shell" out)
+            "and the command is printed for a person without a desk")
+        (is (re-find #"moved: asked the desk for a tab" out))
+        (is (str/includes? out "again: conversation taken up again since the session was lost")
+            "a conversation written after its loss is left where it runs"))
+      (finally (fs/delete-tree tmp)))))
+
+
+
+(deftest a-slower-container-s-mid-turn-conversation-is-offered-back
+  ;; r7-sessions I2: one dockerd restart stops each container at its own instant and one
+  ;; stopped-<minute> record holds them; a slower container's conversation, written after the
+  ;; first stop and before its own, is read against its own container's stop (:lost-at) and offered
+  ;; back, not read as taken up again since the record's first stop.
+  (let [tmp   (fs/create-temp-dir)
+        base  (str (fs/create-dirs (fs/path tmp "brian-worktrees")))
+        wt    (fn [n] (str (fs/create-dirs (fs/path base n))))
+        ms    #(.toEpochMilli (java.time.Instant/parse %))
+        cs    [;; one dockerd restart, one stopped-<minute> record: each container at its own stop
+               {:boot-id "stopped-202612201200" :instance-id "brian--quick" :project "brian"
+                :worktree (wt "quick") :registered-at "2026-12-18T09:00:00Z"
+                :lost-at "2026-12-20T12:00:00.200Z"}
+               {:boot-id "stopped-202612201200" :instance-id "brian--slow" :project "brian"
+                :worktree (wt "slow") :registered-at "2026-12-18T09:00:00Z"
+                :lost-at "2026-12-20T12:00:03Z"}]
+        convs [{:id "c-quick" :cwd (str (fs/path base "quick")) :last-at-ms (ms "2026-12-20T11:59:00Z")}
+               ;; mid-turn: its last event after the quick container's stop, before its own
+               {:id "c-slow" :cwd (str (fs/path base "slow")) :last-at-ms (ms "2026-12-20T12:00:01Z")}]
+        calls (atom [])]
+    (try
+      (let [out (with-redefs [nido.coordinator.work/owed-revivals (constantly {:casualties cs :unreadable []})
+                              casualties/settle!           (fn [c] (swap! calls conj [:settle (mapv :instance-id c)]) true)
+                              nido.platform.project/list-projects (constantly {"brian" {:directory "/x"}})
+                              lifecycle/worktrees-dir      (constantly base)
+                              state/session-home-dir       (fn [_ s] (str "/homes/" s))
+                              session-events/conversations (constantly convs)
+                              fleet/snapshot               (constantly [])
+                              fleet/machine-bytes          (constantly (* 100 1024 1024 1024))
+                              fleet/in-use-bytes           (constantly 0)
+                              ;; the kernel booted long before both losses
+                              nido.platform.process/host-boot (constantly {:id "k" :began-at "2026-12-01T00:00:00Z"})
+                              nido.platform.enclosure.container/runtime? (constantly true)
+                              lifecycle/warp?              (constantly false)
+                              lifecycle/up!                (fn [s o] (swap! calls conj [:up s (:project o)]))
+                              lifecycle/spawn-tab!         (fn [s o] (swap! calls conj [:tab s o]))
+                              nido.platform.launch/sh!     (fn [& _] {:exit 0 :err "" :out ""})
+                              fs/exists?                   (fn [p & _] (or (str/ends-with? (str p) ".jj") (.exists (java.io.File. (str p)))))]
+                  (with-out-str (task/revive)))
+            tabs (filter #(= :tab (first %)) @calls)]
+        (is (= #{"quick" "slow"} (set (map second tabs)))
+            "the slower container's mid-turn conversation is offered back, read against its own stop")
+        (is (not (str/includes? out "taken up again"))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-conversation-written-since-the-host-started-is-running
+  ;; review3 #6: no process listing from one container sees another's agent, so a conversation is
+  ;; read running by its transcript, which every container writes to the one claude volume.
+  (let [convs [{:id "a" :last-at-ms 500} {:id "b" :last-at-ms 1500} {:id "c"}]]
+    (is (= #{"b"} (set (keys (task/running-conversations convs 1000)))))
+    (is (= {} (task/running-conversations convs nil)) "no loss instant read: none is taken as running")))
+
+(deftest a-revived-conversation-in-the-runtime-is-reopened-in-its-container-through-nido-work
+  ;; r3-sessions N1: `bb … nido:work` ran on the token the container started with; the shellrc's
+  ;; `nido work` asks the core for the account in use now. The command is the host's `nido shell`
+  ;; into the session's container, a login shell (which sources the shellrc) at the conversation's
+  ;; directory, running `nido work :resume`.
+  (let [dir (str (fs/create-temp-dir {:prefix "resume cwd"}))
+        cmd (task/resume-command true {:project "brian" :session "feat/x" :instance-id "i-1"
+                                       :id "c0nv'x" :cwd dir})
+        sh  (fn [script] (:out (babashka.process/shell {:out :string} "bash" "-c" script)))
+        ;; the host's `nido`, stubbed: each word it is given on a line
+        words (str/split-lines (sh (str "nido() { for a; do printf '%s\\n' \"$a\"; done; }; " cmd)))]
+    (try
+      (is (= ["shell" ":project" "brian" "feat/x" "--" "bash" "-lc"] (butlast words)))
+      ;; the container's `nido`, stubbed: where it runs, then its words
+      (is (= [(str (fs/canonicalize dir)) "work" ":resume" "c0nv'x" ":project" "brian" ":instance-id" "i-1"]
+             (str/split-lines (sh (str "nido() { pwd -P; for a; do printf '%s\\n' \"$a\"; done; }; " (last words))))))
+      (is (str/starts-with? cmd "nido shell ") "the host's nido function, not a quoted word")
+      (finally (fs/delete-tree dir)))))
+
+(deftest revive-in-the-runtime-opens-each-tab-through-the-desk
+  ;; r4-sessions I5: in the runtime revive only printed, though the desk opens session tabs
+  (let [calls (atom [])
+        out   (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)]
+                (revive-world calls #(with-out-str (task/revive))))
+        tabs  (filter #(= :tab (first %)) @calls)]
+    (is (= ["conflicted"] (map second tabs)) "a tab is asked of the desk for the conversation not running")
+    (let [o (nth (first tabs) 2)]
+      (is (= "nido work :resume c-conf :project brian :instance-id brian--conflicted" (:command o))
+          "running nido's work verb in the session's container, which asks the core for the account in use")
+      (is (str/ends-with? (:dir o) "/brian-worktrees/conflicted") "in the cwd it ran in"))
+    (is (str/includes? out "asked the desk for a tab"))
+    (is (str/includes? out "nido shell :project brian conflicted") "and the command is printed for a person without a desk")))
+

@@ -12,10 +12,7 @@
             [canvas.coordinator.report :as report]
             [canvas.coordinator.report.model :as model]
             [canvas.review.merge :as merge]
-            [canvas.session.briefing :as briefing]
-            [canvas.session.lifecycle :as lifecycle]
-            [canvas.session.provisioning :as provisioning]
-            [canvas.session.test-pg :as test-pg]))
+            [canvas.session.briefing :as briefing]))
 
 (Claim generation-partitions-ledger
   "Every ledger entry other than an intent, a baseline, a baseline's review or a retraction of one of those belongs to exactly one generation, the one opened by the newest :generation entry at or before it — so a :generation entry belongs to the generation it opens — and a ledger with no :generation entry is wholly its first generation. Intents, baselines, their reviews and their retractions belong to none and are read in every generation: a re-cut changes the design, not the status quo it was surveyed against, so a new generation starts from the workstream's intent and baseline, and a baseline retracted in any generation is retracted in all. reading-ledger is the one place a ledger is cut."
@@ -41,7 +38,6 @@
   "The append refuses a later design of a generation whose generation-defining ids differ from the generation's fixed ones."
   {:evidence "round" :owner workstream/record-workstream :reads [workstream/check-entry workstream/record-workstream] :kind "guarantee" :source "judged"})
 
-
 (Claim governing-design-one-reading
   "Which design governs a workstream is one ledger reading over the current generation's span, reading-ledger's current-design — the design a :between-phases close or a gate newer than every design names, else the newest design. It is asked in three places: record-generation asks it over a stored workstream; reading-standing's governing-design gives the design it names over a ledger handed to it; and record-standing gives that design, and its standing, over a stored workstream by way of reading-standing. The pipeline's position asks reading-standing, both the pure reading and the lane that fetches the ledger for it. Every reader within this record's bound that asks which design governs a workstream, the ledger's merge check and the landing included, takes it from one of those three and none takes the newest :design entry for it. A goal amendment's reading of a unit's newest design in the span asks which of that unit's designs answers its amended goal, not which design governs, and is not such a reader."
   {:evidence "round" :owner standing/record-standing :reads [standing/record-standing] :kind "guarantee" :source "judged"})
@@ -66,30 +62,6 @@
   "merge! refuses a merge whose fork base lies before the parent's current generation, naming the generation the base belongs to; a merge within one generation combines by id as it does today."
   {:evidence "round" :owner merge/merge! :reads [merge/merge!] :kind "guarantee" :source "judged"})
 
-(Claim runtime-per-workstream
-  "A runtime — one JVM and REPL, one app instance, and one database where the project gives sessions a database of their own — belongs to a workstream: the first of its sessions to come up starts it, and it stops when none of the workstream's sessions is up, and once no member left asks for a service — a conductor alone keeps no JVM running — it is restarted under what the remaining members ask for. A session that no workstream holds when it comes up has a runtime of its own, keyed by its whole project-and-session name, and once a workstream comes to hold it, it is moved onto that workstream's runtime at its next start — leaving the runtime it ran on, admitted by its destination before it leaves — while its Claude session and working copy continue, save that a move giving it another database, as one between an isolated runtime and any other does, ends its running chat and says so: an agent that ran on would keep working on the old database. Where other sessions stay on the runtime it leaves, whose chats share its chat's Enclosure, such a move ends no chat: the session's own runs on, on the old database, and the move says that, and that it has to be stopped and resumed; so does a move whose chat's Enclosure a session that moved away earlier still has its own chat in; the project's own checkout is the one exception, always a runtime of its own keyed by the project's name, which no workstream's session joins."
-  {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/runtime-of lifecycle/up! lifecycle/down!] :kind "guarantee" :source "judged"})
-
-(Claim runtime-per-workstream-union-restart
-  "A runtime provides the deduplicated union of the services its members' profiles ask for: a later session whose profile asks for nothing the runtime lacks joins it without provisioning anything but an app of the runtime that had stopped, which it starts again, and one that asks for a service it lacks, or finds the runtime running out of a member's worktree where it should run out of a checkout of its own, restarts the whole runtime under the union of every member's profile and its own while every member's Claude session and working copy continue, save that a restart giving them another database ends their running chats and says so, or, where a session that moved away still has its own chat in the Enclosure theirs run in, ends none there and says that a chat runs on, on the old database, and has to be stopped and resumed — a runtime is never grown, nor rolled back, service by service — and a restart that fails leaves the runtime down, its members continuing, until a member's start brings it up again, nothing retrying it on its own."
-  {:evidence "round" :owner provisioning/session-engine :reads [provisioning/start-session! provisioning/restart-session!] :kind "guarantee" :source "judged"})
-
-(Claim runtime-per-workstream-keyed-by-caller
-  "session-engine keys a runtime by the whole key its caller supplies, never by a path leaf, and knows nothing of workstreams; nido supplies the key."
-  {:evidence "round" :owner provisioning/session-engine :reads [provisioning/runtime-key-of provisioning/runtime-instance-id] :kind "guarantee" :source "judged"})
-
-(Claim session-own-working-copy
-  "Every session of a workstream keeps a working copy of its own, and a runtime backs onto one of two things, by the kind of the project's sessions. In a project whose sessions are jj workspaces, a runtime runs out of a checkout of its own — a jj workspace of the project whose working copy merges the working copy of every member whose profile asks for a service (a member asking for none, as a conductor does, reads no code from the runtime and is never merged) — and no member's worktree backs it: its JVM's classpath, the app's resources and templates and its generated config are that checkout's, so every file such a member changes, code or not, reaches the runtime when the checkout is brought up to date — save the config files the runtime's services rendered, which a refresh keeps, since a member's copy carries none of the runtime's ports or database, and save the files jj leaves out of a member's working-copy commit: one the project ignores, and a new one over jj's size limit for a new file, which every start, join and sync that leaves it out names with its size in a warning, refusing nothing for it — which every member's sync and every member joining or leaving does; a merge that conflicts is refused, naming the members and paths, and the runtime keeps serving the checkout it had. In a project whose sessions are git worktrees or symlinks, a runtime runs out of its starter's worktree, as the seam on those runtimes names; only such a worktree backs a runtime, and only that runtime's other members are told to load their changes. The app instance serves whatever the JVM holds."
-  {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/session-lifecycle] :kind "guarantee" :source "judged"})
-
 (Claim sessions-told-workstream-runtime
-  "Every session of a workstream is told its workstream's runtime — the nREPL, the app and the database — by its briefing and MCP config, with its own working copy as its working directory."
+  "Every session is told, by its briefing and MCP config, its own runtime — the nREPL and the app its container serves and its own copy of each of its project's services — with its own worktree as its working directory, and never another session's, one of the same workstream included."
   {:evidence "round" :owner briefing/session-launcher :reads [briefing/session-launcher] :kind "guarantee" :source "judged"})
-
-(Claim test-db-own-on-shared-runtime
-  "A session on a runtime that runs out of a worktree other than its own is handed, in the config files the runtime's services render into its worktree, a test database of its own keyed by the session — never the runtime's or another session's — and what its worktree held before is restored when it leaves the runtime, for every rendered file the project keeps a backup of (one declared :backup? false keeps none, and is left as rendered); the runtime's own test database is the one rendered where the runtime runs out of."
-  {:evidence "round" :owner test-pg/session-test-pg :reads [test-pg/member-context test-pg/ensure-session-db!] :kind "guarantee" :source "judged"})
-
-(Claim test-db-own-on-shared-runtime-destroy-drops
-  "destroy! drops a session's own test database once the session's worktree is gone — one whose worktree stays on disk keeps it [owned-destroy-unchanged] — and the runtime's only once no other session is on the runtime."
-  {:evidence "round" :owner lifecycle/destroy! :reads [lifecycle/destroy!] :kind "guarantee" :source "judged"})

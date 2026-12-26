@@ -19,7 +19,7 @@ on your own initiative.
 From this session's worktree or home, run:
 
 ```bash
-bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:activate
+nido activate
 ```
 
 - It prints `Activated …` or `… was already activated`, then an instruction.
@@ -32,9 +32,9 @@ bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:activate
 Do exactly what it says. In short: write the records the recipe owes — the
 intent, then the design, as `/design` says — **from your understanding of this
 session so far**. Do not start over to make them look independent: their bias is
-expected, and converging the design (`bb nido:review:design`) is what checks it —
+expected, and converging the design (`nido review:design`) is what checks it —
 against the design the project already declares and the code. There is no survey
-record: `bb nido:design:affirm` shows what the design already says about your
+record: `nido design:affirm` shows what the design already says about your
 scope.
 
 Keep the person's steps theirs: an intent nothing in this conversation states,
@@ -43,6 +43,6 @@ your turn saying what the person owes.
 
 ## 3. Say where it stands
 
-End with one line from `bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:owed`, so the
+End with one line from `nido owed`, so the
 person sees what the recipe owes next. From here the conduct pass starts the
 workstream's conductor once a person works in it.

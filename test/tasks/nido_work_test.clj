@@ -135,7 +135,7 @@
   ;; inside the Session's chat Enclosure, under a conversation id recorded on the Session first
   ;; [session-enclosure] [session-row].
   (let [enc      {:id "nido-enc-session-00000000000000d1" :owner {:kind :session :id "session:brian/brian--x"}
-                  :class :session :driver :darwin :caps {} :capabilities {}}
+                  :class :session :driver :process-group :caps {} :capabilities {}}
         recorded (atom [])
         handed   (atom nil)]
     (with-redefs [lifecycle/session-from-cwd (fn [] {:project "brian" :session "fix/x" :worktree "/wt"
@@ -167,7 +167,7 @@
   ;; on the Session, and resumed inside its chat Enclosure, where it stands (Claude finds a
   ;; conversation by the directory it ran in).
   (let [enc      {:id "nido-enc-session-00000000000000d2" :owner {:kind :session :id "session:brian/brian--x"}
-                  :class :session :driver :darwin :caps {} :capabilities {}}
+                  :class :session :driver :process-group :caps {} :capabilities {}}
         recorded (atom [])
         handed   (atom nil)]
     (with-redefs [service-job/*port* {:session-key (fn [p i] (str "session:" p "/" i))

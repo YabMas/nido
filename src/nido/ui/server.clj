@@ -17,18 +17,26 @@
             [nido.coordinator.view.spend :as spend-view]
             [nido.platform.admission :as admission]
             [nido.platform.core :as core]
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.runtime :as runtime]
             [nido.platform.host :as host]
             [nido.platform.process :as proc]
             [nido.platform.project :as project]
             [nido.session.fleet :as fleet]
+            [nido.session.preview :as preview]
             [nido.ui.dev :as dev]
             [nido.coordinator.control :as control]
             [nido.coordinator.control.release :as control-release]
             [nido.libraries.dock.frame :as frame]
+            [nido.libraries.ui.catalog-page :as catalog-page]
             [nido.libraries.ui.wire :as wire]
+            [nido.ui.catalog :as catalog]
             [nido.ui.catalog.chat :as catalog-chat]
+            [nido.ui.chat-host :as chat-host]
             [nido.ui.side-chat :as side-chat]
+            [nido.ui.person-key :as person-key]
             [nido.ui.presentation :as presentation]
+            [nido.ui.session-route :as session-route]
             [nido.ui.structure :as structure]
             [nido.ui.domain :as domain]
             [nido.libraries.ui.block :as block]
@@ -101,14 +109,10 @@
     {:status 404 :body ""}))
 
 (defn- qa-screenshot-response
-  "A QA walk's screenshot by `digest`, read through the work plane and answered in the media type
-   it was kept with — or 404 when nothing is kept by it. Cached for good: a digest names its bytes."
+  "A QA walk's screenshot by `digest`, read through the work plane and answered as the image its bytes
+   are (`chat-host/image-answer`) — or 404 when no image is kept by it."
   [digest]
-  (if-let [{:keys [mime data]} (work/qa-screenshot digest)]
-    {:status 200
-     :headers {"Content-Type" mime "Cache-Control" "public, max-age=31536000, immutable"}
-     :body (java.io.ByteArrayInputStream. (.decode (java.util.Base64/getDecoder) ^String data))}
-    {:status 404 :body ""}))
+  (chat-host/image-answer (work/qa-screenshot digest) :public))
 
 ;; ---------------------------------------------------------------------------
 ;; Routing
@@ -227,21 +231,8 @@
                             (update-in g [:grouped :winding-down]
                                        (fn [rows]
                                          (mapv (fn [row]
-                                                 (let [facts (work/machine-facts project (:sessions row))
-                                                       ;; One row per runtime: a workstream's
-                                                       ;; sessions share one, on one app port.
-                                                       total (->> (vals facts)
-                                                                  (filter :live?)
-                                                                  (map (juxt :app-port identity))
-                                                                  (into {})
-                                                                  vals
-                                                                  (mapcat (juxt :repl-rss :pg-rss))
-                                                                  (remove nil?)
-                                                                  (reduce + 0))
-                                                       err   (get ws-errors
-                                                                  (str project "/" (:ws-id row)))]
+                                                 (let [err (get ws-errors (str project "/" (:ws-id row)))]
                                                    (cond-> row
-                                                     (pos? total) (assoc :rss-str (proc/human-bytes total))
                                                      (and err (not (:pending? row))) (assoc :error-msg err))))
                                                rows)))))
                         groups)))))))
@@ -281,6 +272,18 @@
                                      rows)))
     screen))
 
+(defn- key-command
+  "The command that hands a browser this clutch's dashboard key, as it is typed on the machine the
+   clutch runs on, whatever `nido` drives there."
+  []
+  (str "docker exec " (:cli (runtime/names (str (System/getenv "NIDO_CLUTCH")))) " nido ui:open"))
+
+(defn- acting
+  "What a page says of a click refused for want of the key (`views/shell`): the command, or none in a
+   preview; nil outside the runtime, where no key is asked."
+  []
+  (when (container/runtime?) {:command (when-not (preview/previewing?) (key-command))}))
+
 (defn- rail-ctx
   "Chrome context: the slice or page that is `active`, the focused project, the tally of what
    needs the person the screen was derived with — so the top bar and the home list count from one
@@ -292,6 +295,7 @@
    :kind        (:kind screen)
    :tally       (:tally screen)
    :daemon      (read-rail-daemon)
+   :acting      (acting)
    :projects    (project-names)})
 
 (defn- rail-status
@@ -330,7 +334,8 @@
    `over-budget?` reads as \"the machine is already past the line\", which is
    what ambient chrome should say."
   [_]
-  (let [rows (fleet/snapshot)
+  (let [rows (fleet/snapshot (machine-view/container-usage (str (fs/path (core/nido-home) "metrology"))
+                                                           (System/currentTimeMillis)))
         t    (fleet/totals rows nil)]
     (assoc (select-keys t [:sessions :fleet :in-use :machine])
            :over?       (fleet/over-budget? t)
@@ -446,7 +451,7 @@
     {:current  now
      :previous (when (and then (<= 0 (- (:at-ms now) (:at-ms then)) host-rate-window-ms)) then)
      :pid      pid
-     :gate     (try (admission/shared-status) (catch Throwable _ nil))}))
+     :gate     (try (admission/status) (catch Throwable _ nil))}))
 
 (defn- host-model
   "The host card's model from the host as last read, and when: `[HostModel Taken]`, the model nil
@@ -461,22 +466,14 @@
 
 ;; ── the queues ───────────────────────────────────────────────────────────────
 
-(def ^:private cpu-reading-every-ms
-  "How often Metrology's fast pass renews the CPU reading a page takes from the gate's directory."
-  15000)
-
 (defn- queues-model
   "The queues as last read and when, `[model ages]`: the model nil before the first, and ages the
-   page's Taken as :queues and, where the gate's CPU is the shared reading, that reading's own as
-   :cpu."
+   page's Taken as :queues."
   []
   (let [[model taken] (held/newest :queues {:every-ms 4000 :bound-ms live-bound-ms
                                             :read (fn [_] (queues-view/read-at (System/currentTimeMillis)
-                                                                               (admission/shared-status)))})
-        cpu-at        (get-in model [:gate :cpu :load-at])]
-    [model (cond-> {:queues taken}
-             cpu-at (assoc :cpu {:at cpu-at :old? (> (- (System/currentTimeMillis) cpu-at)
-                                                     (* 2 cpu-reading-every-ms))}))]))
+                                                                               (admission/status)))})]
+    [model {:queues taken}]))
 
 ;; ── the release ──────────────────────────────────────────────────────────────
 
@@ -512,10 +509,11 @@
   "One window's model, now: the fleet's snapshot and the gate's status handed to the read model,
    which View may not read itself. Neither read throwing costs more than its own section."
   [window]
-  (let [fleet (try (let [rows (fleet/snapshot)] {:readable? (fleet/signals-ok? rows) :rows rows})
+  (let [root (str (fs/path (core/nido-home) "metrology"))
+        fleet (try (let [rows (fleet/snapshot (machine-view/container-usage root (System/currentTimeMillis)))]
+                     {:readable? (fleet/signals-ok? rows) :rows rows})
                    (catch Throwable _ nil))
-        gate (try (admission/shared-status) (catch Throwable _ nil))
-        root (str (fs/path (core/nido-home) "metrology"))]
+        gate (try (admission/status) (catch Throwable _ nil))]
     (machine-view/model (machine-view/gather root (System/currentTimeMillis) window {:fleet fleet :gate gate}))))
 
 (defn- machine-model
@@ -579,7 +577,9 @@
                                  (review-queues)
                                  {:casualties (try (:casualties (work/shown-revivals)) (catch Throwable _ []))
                                   :refused    (held-notices :refused-sessions #(work/refused-sessions))
-                                  :flaky      (held-notices :flaky-tests #(work/flaky-tests))}
+                                  :flaky      (held-notices :flaky-tests #(work/flaky-tests))
+                                  :upgrade    (try (work/failed-upgrade) (catch Throwable _ :unreadable))
+                                  :cut-off    (try (runtime/recovery-given-up) (catch Throwable _ nil))}
                                  host
                                  release
                                  (schedules-model)
@@ -964,6 +964,8 @@
                              (dev/note-stopped! project session))
                            (catch Exception e (ex-message e)))]
               (refresh-acted! project ws-id)
+              ;; a row whose every session is down leaves the board, and its error with it
+              (when err (binding [*out* *err*] (println (str "[nido ui] winding down " k ": " err))))
               (if err
                 (dev/set-app-state! k :failed err)
                 (dev/clear-app-state! k)))))
@@ -1018,8 +1020,9 @@
         (refresh-acted! project ws-id)
         (ws-pane-fragment-response project ws-id nil (parse-json-text raw)))
 
-      ;; POST /operations/release/update — the person's Update: bring this clutch's nido checkout
-      ;; onto origin's main and run the gated upgrade from it. The only caller of update!.
+      ;; POST /operations/release/update — the person's Update: the gated upgrade onto the release
+      ;; image built from what this clutch follows (main, or the newest release tag) in the origin store. The only caller of update!; a refusal is
+      ;; kept as the newest upgrade's outcome, so the page says it.
       (= ["operations" "release" "update"] segs)
       (do (let [r (control-release/update!)]
             (when-let [why (:refused r)]
@@ -1181,7 +1184,7 @@
       {:status 204 :headers {}}
 
       :else
-      (html-response 404 (views/not-found-page)))))
+      (html-response 404 (views/not-found-page (acting))))))
 
 (defn- ws-redirect
   "302 to the workstream's own page — where a gate is answered."
@@ -1233,6 +1236,7 @@
    :left-out
    [{:route "/favicon.png, /favicon.ico, /nido-logo.png" :why "images a page loads, not pages"}
     {:route "/qa/screenshot/:digest" :why "a QA walk's screenshot, an image a pane loads, not a page"}
+    {:route wire/bundle-path :why "Datastar, the script every page loads, not a page"}
     {:route "/_dock/:asset" :why "the dock frame's scripts and styles, which a page loads, not pages"}
     {:route "/_live" :why "the one stream a page opens once it has loaded, pushing the fragments it names"}
     {:route "/system, /drains, /gate/:project/:ws-id" :why "redirects to a listed page"}
@@ -1503,6 +1507,10 @@
         (and (= 4 (count segments)) (= "_fragment" (first segments)) (= "workstream-page" (nth segments 1)))
         (ws-page-fragment-response (nth segments 2) (nth segments 3) (view-state req))
 
+        ;; GET /_wire/datastar.js — Datastar, the release's own copy
+        (= wire/bundle-path uri)
+        (wire/bundle)
+
         ;; GET /_dock/:asset — the dock frame's scripts and styles (nido.libraries.dock.frame/asset)
         (and (= 2 (count segments)) (= "_dock" (first segments)))
         (if-let [{:keys [content-type body]} (frame/asset (second segments))]
@@ -1522,7 +1530,7 @@
           (page-response project (views/workstream-page (rail-ctx req :workstreams project screen) screen)))
 
         ;; GET /qa/screenshot/:digest — a QA walk's screenshot, through the work plane, as the
-        ;; media type it was kept with. A digest names its bytes, so it never changes.
+        ;; image its bytes are. A digest names its bytes, so it never changes.
         (and (= 3 (count segments)) (= ["qa" "screenshot"] (subvec segments 0 2)))
         (qa-screenshot-response (nth segments 2))
 
@@ -1531,7 +1539,7 @@
         (ws-redirect (nth segments 1) (nth segments 2))
 
         :else
-        (html-response 404 (views/not-found-page))))))
+        (html-response 404 (views/not-found-page (acting)))))))
 
 (defn- presentation-forward
   "A request under /presentation/app/<project>/, whatever its method, answered by that project's
@@ -1548,12 +1556,102 @@
         {:status 405 :headers {"Allow" "GET, POST"} :body ""}
 
         :else
-        (presentation/forward (java.net.URLDecoder/decode ^String (nth segs 2) "UTF-8")
+        (person-key/framed (presentation/forward (java.net.URLDecoder/decode ^String (nth segs 2) "UTF-8")
                               {:method       request-method
                                :path         (str/join "/" (drop 3 segs))
                                :query-string query-string
                                :body         (some-> body slurp)
-                               :content-type (get headers "content-type")})))))
+                               :content-type (get headers "content-type")}))))))
+
+(defn- key-cookie
+  "The name of the cookie an earlier release had a browser hold the clutch's dashboard key in, which
+   authorizes nothing and is cleared wherever it is still sent (`without-old-cookie`)."
+  []
+  (str "nido_key_" (str/replace (str (or (System/getenv "NIDO_CLUTCH") "legacy")) #"[^A-Za-z0-9_]" "_")))
+
+(defn- without-old-cookie
+  "Response `resp` to `req`, telling a browser that still sends `key-cookie` to forget it: a browser
+   sends a cookie to every port of its host name, so whatever else is published on localhost is
+   handed the key in it."
+  [{:keys [headers]} resp]
+  (cond-> resp
+    (and (map? resp) (re-find (re-pattern (str "(?:^|;\\s*)" (key-cookie) "=")) (str (get headers "cookie"))))
+    (assoc-in [:headers "Set-Cookie"] (str (key-cookie) "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"))))
+
+(defn- same-key? [a b]
+  (boolean (and (string? a) (string? b)
+                (java.security.MessageDigest/isEqual (.getBytes ^String a "UTF-8") (.getBytes ^String b "UTF-8")))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
+  person-key-refusal
+  "The response refusing request `req` for want of the clutch's dashboard key `the-key`
+   (`runtime/ui-key`), or nil where it may go on: every request that is not a read (GET, HEAD) —
+   an answer, a hold, an Update, a session verb — carries the key as its x-nido-key header, which the
+   dashboard's own pages send once the person's browser was handed it (`nido.ui.person-key`), and
+   which no cookie stands in for; but a framed page's (`person-key/framed-post?`), which acts on
+   nothing of the dashboard's. A read asks for none and acts on nothing, though opening a chat's stream
+   or an explorer by GET can start its agent's container, held to its memory cap; no other GET starts one. Outside the runtime, where no control volume holds a key, nothing is asked. In
+   it, a key that cannot be read refuses every such request. Pure."
+  [{:keys [request-method headers] :as req} the-key]
+  (when (and (not (#{:get :head} request-method))
+             (container/runtime?)
+             (not (person-key/framed-post? req))
+             (not (same-key? the-key (get headers "x-nido-key"))))
+    {:status 403 :headers {"Content-Type" "text/plain; charset=utf-8"}
+     :body (if (preview/previewing?)
+             "nido: this is a preview of a session's code, which only reads: nothing pressed here acts.\n"
+             (str "nido: this browser has not been given the dashboard's key, so it reads but does not act.\n"
+                  "On the machine the clutch runs on, run\n  " (key-command) "\nand open the address it prints in this browser.\n"))}))
+
+(defn- enter-route
+  "/_enter?key=<key>: the address `nido ui:open` prints. With the clutch's key it answers the page that
+   keeps it in this browser's storage for the dashboard's origin (`person-key/enter-page`), never
+   stored by a cache nor named to another site; with any other, 403."
+  [{:keys [uri query-string]} the-key]
+  (when (= "/_enter" uri)
+    (let [k (some->> query-string (re-find #"(?:^|&)key=([0-9a-f]+)") second)]
+      (if (same-key? the-key k)
+        {:status 200 :headers {"Content-Type" "text/html; charset=utf-8" "Cache-Control" "no-store"
+                               "Referrer-Policy" "no-referrer"}
+         :body (person-key/enter-page)}
+        {:status 403 :headers {"Content-Type" "text/plain; charset=utf-8"} :body "nido: not the dashboard's key\n"}))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  wrap-person-key
+  "Wrap a handler so a request that acts goes on only with the clutch's dashboard key
+   (`person-key-refusal`), /_enter hands a browser that key (`enter-route`), and a cookie an earlier
+   release kept it in is cleared (`without-old-cookie`). The key is read at each request (`runtime/ui-key`), made on first use."
+  [handler]
+  (fn [req]
+    (let [k (when (container/runtime?) (runtime/ui-key))]
+      (without-old-cookie req
+                          (or (enter-route req k)
+                              (person-key/preflight req)
+                              (person-key-refusal req k)
+                              (handler req))))))
+
+(def ^:private page-policy
+  "The Content-Security-Policy of the dashboard's own pages: Datastar and the dock's scripts from the
+   dashboard itself, and the inline scripts its pages carry."
+  (wire/script-policy [(person-key/script) (catalog/host-script) (catalog-page/picker-script)]))
+
+(defn ^{:malli/schema [:=> [:cat fn?] fn?]}
+  wrap-page-policy
+  "Wrap a handler so every page it answers runs the dashboard's own scripts alone (`page-policy`): the
+   key its browser holds is readable to any script of it. Any other answer runs none
+   (`wire/inert-headers`), and none is taken for another type than it says. One that
+   carries a policy keeps it: a framed page, which has no origin. A stream that stays open writes
+   its own head (`nido.ui.live`, the chat host), and says the same."
+  [handler]
+  (fn [req]
+    (let [resp (handler req)
+          type (str/lower-case (str (get-in resp [:headers "Content-Type"])))]
+      (cond-> resp
+        (map? resp)
+        (update :headers #(merge (cond (str/starts-with? type "text/html") (assoc wire/inert-headers "Content-Security-Policy" page-policy)
+                                       (str/starts-with? type "text/event-stream") (dissoc wire/inert-headers "Content-Security-Policy")
+                                       :else wire/inert-headers)
+                                 %))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   handle-request [{:keys [request-method] :as req}]
@@ -1572,11 +1670,19 @@
 ;; ---------------------------------------------------------------------------
 ;; Whose requests are answered
 
-(def ^:private own-names
-  "The names a browser reaches the dashboard by: the server listens on the loopback interface alone,
-   and a desk forwards it to the same interface of the person's machine. The port is not asked for,
-   since a desk may forward it to another."
-  #{"localhost" "127.0.0.1" "[::1]"})
+(defn- clutch-name [] (System/getenv "NIDO_CLUTCH"))
+
+(defn- own-names
+  "The names the dashboard is reached by, lower-case: the loopback interface's, where a browser or a
+   desk's forward finds it; in nido's runtime the dashboard's container's own, by which the clutch's
+   other containers ask it; and in a preview's process those the preview is reached by
+   (`preview/own-names`). Each exact: a session's app is under a name of localhost's too. The port
+   is not asked for, since a desk may forward it to another."
+  []
+  (into #{"localhost" "127.0.0.1" "[::1]"}
+        (map str/lower-case)
+        (cond (preview/previewing?) (preview/own-names)
+              (container/runtime?)  (some-> (clutch-name) not-empty runtime/names :dashboard vector))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
   foreign-refusal
@@ -1589,16 +1695,22 @@
    - One that only reads, which the browser says another origin's page makes for itself, in a frame,
      as an image or by a script: some start a helper process, and a framed page can be made to be
      clicked. A link followed into the dashboard is answered.
+   A request of a page the dashboard frames as one of no origin (`person-key/framed`) says of itself
+   what another site's would; it is answered under the address its frame was given, or where it
+   reads Datastar's script (`person-key/of-a-frame?`), while its Origin names none.
    A request that says nothing of these comes from no browser page, and is answered."
-  [{:keys [request-method headers]}]
+  [{:keys [request-method headers] :as req}]
   (let [header  (fn [k] (some-> (get headers k) str/trim not-empty str/lower-case))
         host    (header "host")
         origin  (header "origin")
         site    (header "sec-fetch-site")
         foreign (and site (not (#{"same-origin" "none"} site)))]
     (cond
-      (and host (not (own-names (str/replace host #":\d*$" ""))))
+      (and host (not ((own-names) (str/replace host #":\d*$" ""))))
       (str "the dashboard answers to localhost and 127.0.0.1, not to " host)
+
+      (and (contains? #{nil "null"} origin) (person-key/of-a-frame? req))
+      nil
 
       (#{:get :head} request-method)
       (when (and foreign (not= "document" (header "sec-fetch-dest")))
@@ -1610,13 +1722,14 @@
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   wrap-own-pages
   "Wrap a handler so a request `foreign-refusal` names a reason for is refused with it, 403, before
-   the handler sees it, and leaves one line in the daemon log."
+   the handler sees it, and leaves one line in the daemon log. A request under an address a frame was
+   given (`person-key/frame-address`) goes on as one for the address it stands for."
   [handler]
-  (fn [req]
-    (if-let [why (foreign-refusal req)]
-      (do (println (str "[nido] refused " (name (:request-method req)) " " (pr-str (:uri req)) ": " (pr-str why)))
+  (fn [asked]
+    (if-let [why (foreign-refusal (person-key/unframed asked))]
+      (do (println (str "[nido] refused " (name (:request-method asked)) " " (pr-str (:uri asked)) ": " (pr-str why)))
           {:status 403 :headers {"Content-Type" "text/plain; charset=utf-8"} :body (str "nido: " why ".\n")})
-      (handler req))))
+      (handler (person-key/unframed asked)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Slow-request log
@@ -1722,11 +1835,18 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   start!
-  "Start the dashboard server on `:port` of the loopback interface only. From
-   another machine it is reached through the port a desk forwards over its ssh
-   connection, never over the network directly. Every request runs through
-   handle-request and its wrappers — the refusal of other sites' requests, before
-   everything, then the slow-request log around the poll coalescing — called through their vars, so a definition evaluated at the REPL
+  "Start the dashboard server on `:port` of the interface NIDO_UI_BIND names — the loopback
+   interface where it names none. In nido's runtime it names every interface of the dashboard's
+   container (`nido.platform.runtime/role-argv`), which the runtime's host publishes on its own
+   loopback alone; on the clutch's network every session and Job container reaches it as
+   nido-<c>-dashboard, and only a holder of the clutch's key acts through it
+   (`wrap-person-key`). From another machine it is reached through the port a desk forwards over
+   its ssh connection, never over the network directly. The port is the session route's
+   front (`session-route/front!`): a connection naming a session's app is joined
+   to that app, every other to this server's own loopback port. Every request runs through
+   handle-request and its wrappers — the refusal of other sites' requests before any that acts
+   (`wrap-own-pages`), then the person's key, then the slow-request log around the poll
+   coalescing — called through their vars, so a definition evaluated at the REPL
    answers the next request."
   [{:keys [port] :or {port 8800}}]
   (when-let [old @server-atom]
@@ -1735,10 +1855,17 @@
   (work/hold!)
   ;; Through the vars, on every request: a value captured here would go on answering with the code
   ;; the server started on, whatever the REPL redefines.
-  (let [stop-fn (http/run-server (fn [req] ((#'wrap-own-pages (#'wrap-slow-request-log (#'coalesce-polls #'handle-request))) req))
-                                 {:ip "127.0.0.1" :port port})]
+  ;; The published port is the session route's front, which joins a connection naming a session's
+  ;; app to that app byte for byte and every other to this server, on a loopback port of its own.
+  (let [inner   (http/run-server (fn [req] ((#'wrap-page-policy (#'session-route/wrap (#'wrap-own-pages (#'wrap-person-key (#'wrap-slow-request-log (#'coalesce-polls #'handle-request)))))) req))
+                                 {:ip "127.0.0.1" :port 0})
+        front   (session-route/front! {:ip (or (System/getenv "NIDO_UI_BIND") "127.0.0.1") :port port
+                                       :inner-port (:local-port (meta inner))})
+        stop-fn (fn [] (front) (inner))]
     (reset! server-atom stop-fn)
     (println (str "[nido] Dashboard running at http://localhost:" port))
+    ;; what a turn left owing that ended, or runs on, since the dashboard before this one went
+    (future (try (side-chat/catch-up!) (catch Throwable _ nil)))
     stop-fn))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}

@@ -7,6 +7,7 @@
    [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.enclosure.container :as container]
    [nido.design.check]
    [nido.platform.project]
    [nido.session.agent-guidance]
@@ -19,10 +20,14 @@
    :project-name "brian"
    :worktree     "/tmp/wt"
    :source-dir   "/tmp/src"
-   :app-port     4794
-   :app-url      "http://doc-room.brian.localhost:4794"
-   :nrepl-port   65250
-   :pg-port      7194
+   :app-url      "http://doc-room.brian.localhost:8800"
+   :services     {:container "nido-m-brian-doc-room"
+                  :repl {:host "nido-m-brian-doc-room" :port 7888}
+                  :app {:url "http://doc-room.brian.localhost:8800"}
+                  :exports {"services.pg.host" "pg.brian" "services.pg.port" "5432"
+                            "services.pg.db" "doc_room" "services.pg.user" "doc_room"
+                            "services.pg.password" "password"
+                            "services.repl.host" "nido-m-brian-doc-room" "services.repl.port" "7888"}}
    :profile      {:services :all}
    :links        []})
 
@@ -62,7 +67,7 @@
         pinned (str (@#'launcher/clutch-env) "bb --config '")]
     (is (not (str/includes? doc "{{nido}}")) "no placeholder is left")
     (is (str/includes? doc (str pinned)) "the briefing's commands carry the session's clutch")
-    (doseq [task ["nido:session:sync" "nido:session:down :project brian" "nido:session:status :project brian"]]
+    (doseq [task ["nido:session:down :project brian" "nido:session:status :project brian"]]
       (is (re-find (re-pattern (str (java.util.regex.Pattern/quote pinned) "[^']*bb\\.edn' "
                                     (java.util.regex.Pattern/quote task)))
                    doc)
@@ -167,7 +172,7 @@
       (is (str/includes? doc "stop at the edge")
           "and must not sweep past it — the bound is what makes the rule safe"))
     (testing "the pointer resolves from any session, and names what reviews against it"
-      (is (str/includes? doc "~/Code/nido/docs/reference/comments.md")
+      (is (str/includes? doc "/opt/nido/src/docs/reference/comments.md")
           "the doctrine lives in the root checkout, which is already on --add-dir")
       (is (str/includes? doc "lane-comments")))
     (testing "spelling stays the project's"
@@ -208,7 +213,7 @@
       (is (str/includes? doc "too big")
           "an undescribable change is a /stack finding, not a prose finding"))
     (testing "the pointer resolves from any session, and the gap is stated"
-      (is (str/includes? doc "~/Code/nido/docs/reference/descriptions.md")
+      (is (str/includes? doc "/opt/nido/src/docs/reference/descriptions.md")
           "the doctrine lives in the root checkout, which is already on --add-dir")
       (is (str/includes? doc "Nothing\nchecks it")
           "no lane and no gate — the briefing must say so rather than imply cover"))
@@ -220,7 +225,7 @@
             "the description section should be a pointer plus a summary")))))
 
 (deftest render-context-names-the-test-verb
-  (doseq [ctx [base-ctx (assoc base-ctx :profile {:services :none} :app-port nil :nrepl-port nil :pg-port nil)]]
+  (doseq [ctx [base-ctx (assoc base-ctx :profile {:services :none} :services nil)]]
     (let [doc (@#'launcher/render-context ctx)]
       (is (str/includes? doc "Run a full test suite through nido's test verb — `")
           "every session is told to run full suites through the slot")
@@ -594,17 +599,40 @@
         (with-registry
           {:mcp-servers chiasmus-entry}
           (fn []
-            (let [servers (:mcpServers (@#'launcher/mcp-config
-                                        "brian" wt
-                                        {:db-name "d" :db-user "u" :db-password "p"} 6145))]
+            (let [servers (:mcpServers (@#'launcher/mcp-config "brian" wt (:services base-ctx)))]
               (testing "servers the repo commits pass through"
                 (is (= "npx" (get-in servers [:chrome-devtools :command]))))
               (testing "servers the nido registry declares are added"
                 (is (= ["-y" "chiasmus"] (get-in servers [:chiasmus :args]))))
-              (testing "the repo's stale postgres is replaced by this session's"
-                (is (re-find #"localhost:6145/d"
-                             (last (get-in servers [:postgres :args])))))))))
+              (testing "the repo's postgres is replaced by this session's own database copy, by its exports"
+                (is (= "postgresql://doc_room:password@pg.brian:5432/doc_room"
+                       (last (get-in servers [:postgres :args])))))
+              (testing "a session service, which exports no database, gets none"
+                (is (= #{:chrome-devtools :chiasmus :postgres} (set (keys servers)))))))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest every-database-copy-a-session-is-exported-gets-a-postgres-server
+  (with-registry {}
+    (fn []
+      (let [servers (:mcpServers (@#'launcher/mcp-config
+                                  "brian" nil
+                                  {:exports {"services.a.host" "a.p" "services.a.port" "5432"
+                                             "services.a.db" "s" "services.a.user" "s"
+                                             "services.b.host" "b.p" "services.b.port" "5433"
+                                             "services.b.db" "t" "services.b.user" "t"
+                                             "services.docs.url" "http://docs.p:8080"}}))]
+        (is (= "postgresql://s@a.p:5432/s" (last (get-in servers [:postgres :args]))))
+        (is (= "postgresql://t@b.p:5433/t" (last (get-in servers [:postgres-b :args]))))
+        (is (= 2 (count servers)) "a service exporting no database is offered none")))))
+
+(deftest the-postgres-server-is-the-image-s-own-in-the-runtime
+  (let [entry (fn [runtime?]
+                (with-redefs [container/runtime? (constantly runtime?)]
+                  (get-in (@#'launcher/mcp-config "brian" nil (:services base-ctx)) [:mcpServers :postgres])))
+        in (entry true) out (entry false)]
+    (is (= "mcp-server-postgres" (:command in)) "nothing is asked of a registry")
+    (is (= [(last (:args out))] (:args in)))
+    (is (= "npx" (:command out)))))
 
 (deftest mcp-config-keeps-other-servers-when-session-has-no-postgres
   ;; A lite/no-DB session used to get no .mcp.json at all, losing every server.
@@ -615,7 +643,7 @@
         (with-registry
           {:mcp-servers chiasmus-entry}
           (fn []
-            (let [servers (:mcpServers (@#'launcher/mcp-config "brian" wt nil nil))]
+            (let [servers (:mcpServers (@#'launcher/mcp-config "brian" wt nil))]
               (is (contains? servers :chiasmus))
               (is (contains? servers :chrome-devtools))
               (testing "no postgres entry is invented without a port"
@@ -628,7 +656,7 @@
       (fs/create-dirs (fs/path tmp "wt"))
       (with-registry {} (fn []
                           (is (nil? (@#'launcher/mcp-config
-                                     "brian" (str (fs/path tmp "wt")) nil nil)))))
+                                     "brian" (str (fs/path tmp "wt")) nil)))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest mcp-config-survives-a-malformed-repo-mcp-json
@@ -641,7 +669,7 @@
         (with-registry
           {:mcp-servers chiasmus-entry}
           (fn []
-            (let [servers (:mcpServers (@#'launcher/mcp-config "brian" (str wt) nil nil))]
+            (let [servers (:mcpServers (@#'launcher/mcp-config "brian" (str wt) nil))]
               (is (= #{:chiasmus} (set (keys servers))))))))
       (finally (fs/delete-tree tmp)))))
 
@@ -653,7 +681,7 @@
         (with-registry
           {:mcp-servers chiasmus-entry}
           (fn []
-            (let [servers (:mcpServers (@#'launcher/mcp-config "brian" wt nil nil))]
+            (let [servers (:mcpServers (@#'launcher/mcp-config "brian" wt nil))]
               (is (= "npx" (get-in servers [:chiasmus :command])))))))
       (finally (fs/delete-tree tmp)))))
 
@@ -665,33 +693,12 @@
           {}
           (fn []
             (let [path (launcher/write-session-mcp!
-                        "brian" "sess" "/nonexistent-wt"
-                        {:db-name "d" :db-user "u" :db-password "p"} 5599)]
+                        "brian" "sess" "/nonexistent-wt" (:services base-ctx))]
               (is (= (launcher/session-mcp-path "brian" "sess") path))
               (is (fs/exists? path))
               (let [cfg  (json/parse-string (slurp path) keyword)
                     conn (-> cfg :mcpServers :postgres :args last)]
-                (is (re-find #"localhost:5599/d" conn)))))))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest sessions-sharing-a-runtime-keep-their-own-mcp-config
-  ;; Two sessions on one runtime share its database, but each worktree commits
-  ;; its own servers: neither session's launch input may overwrite the other's.
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (let [wt-a (write-worktree-mcp! (fs/path tmp "a") {:only-a {:command "a"}})
-            wt-b (write-worktree-mcp! (fs/path tmp "b") {:only-b {:command "b"}})
-            pg   {:db-name "d" :db-user "u" :db-password "p"}]
-        (with-redefs [core/nido-home (constantly (str tmp))]
-          (with-registry
-            {}
-            (fn []
-              (let [pa (launcher/write-session-mcp! "brian" "a" wt-a pg 5599)
-                    pb (launcher/write-session-mcp! "brian" "b" wt-b pg 5599)
-                    servers #(set (keys (:mcpServers (json/parse-string (slurp %) keyword))))]
-                (is (not= pa pb))
-                (is (= #{:only-a :postgres} (servers pa)))
-                (is (= #{:only-b :postgres} (servers pb))))))))
+                (is (re-find #"@pg.brian:5432/doc_room" conn)))))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest write-session-mcp-writes-registry-servers-without-pg
@@ -702,7 +709,7 @@
           {:mcp-servers chiasmus-entry}
           (fn []
             (let [path (launcher/write-session-mcp!
-                        "brian" "sess" "/nonexistent-wt" nil nil)]
+                        "brian" "sess" "/nonexistent-wt" nil)]
               (is (some? path) "a DB-less session still needs its other servers")
               (let [cfg (json/parse-string (slurp path) keyword)]
                 (is (contains? (:mcpServers cfg) :chiasmus)))))))
@@ -714,9 +721,9 @@
       {}
       (fn []
         (is (nil? (launcher/write-session-mcp!
-                   "brian" "y" "/nonexistent-wt" nil nil)))
+                   "brian" "y" "/nonexistent-wt" nil)))
         (is (nil? (launcher/write-session-mcp!
-                   "brian" "y" "/nonexistent-wt" {:db-name "d"} nil)))))))
+                   "brian" "y" "/nonexistent-wt" {:exports {"services.pg.db" "d"}})))))))
 
 (deftest a-session-left-with-no-server-keeps-no-mcp-config
   ;; Written while its runtime had a database; restarted lite, it names no server. The config the
@@ -727,10 +734,9 @@
         (with-registry
           {}
           (fn []
-            (let [path (launcher/write-session-mcp! "brian" "s" "/nonexistent-wt"
-                                                    {:db-name "d" :db-user "u" :db-password "p"} 5599)]
+            (let [path (launcher/write-session-mcp! "brian" "s" "/nonexistent-wt" (:services base-ctx))]
               (is (fs/exists? path))
-              (is (nil? (launcher/write-session-mcp! "brian" "s" "/nonexistent-wt" nil nil)))
+              (is (nil? (launcher/write-session-mcp! "brian" "s" "/nonexistent-wt" nil)))
               (is (not (fs/exists? path)))))))
       (finally (fs/delete-tree tmp)))))
 
@@ -742,7 +748,7 @@
   (let [s (#'launcher/render-context
            {:project-name "brian" :session-name "fix/x"
             :worktree "/wt" :source-dir "/wt"
-            :nrepl-port 5000 :app-port 6000 :pg-port 5599
+            :services (:services base-ctx)
             :profile {:services :all} :links [] :project-briefing nil})]
     (is (re-find #"Services are already running" s))   ; services note kept
     (is (re-find #"session:status" s))                 ; lifecycle folded in
@@ -775,71 +781,38 @@
     (testing "repeats that shell variables do not persist between commands"
       (is (re-find #"(?i)do not persist between commands" s)))))
 
-(deftest session-briefing-returns-rendered-string
-  ;; session-briefing wires persisted state -> render-context. Stub the reads
-  ;; it actually uses, matched to the real session.edn structure that
-  ;; rerender-briefing! reads: {:context {:session {:project-dir …}
-  ;;                                      :repl {:port …} :app {:port …}
-  ;;                                      :pg {:port …}}}.
-  (with-redefs [state/read-session        (fn [_id] {:context {:session {:project-dir "/wt"}
-                                                               :repl {:port 5000}
-                                                               :app  {:port 6000}
-                                                               :pg   {:port 5599}}})
-                links/read-links          (fn [_id] [])
-                launcher/read-project-briefing (fn [_] nil)]
-    (is (string? (launcher/session-briefing "brian" "fix/x" "brian--x")))))
-
-(deftest a-joiner-is-told-to-load-its-changes-from-its-own-working-copy
-  ;; b joined the runtime a started: the JVM's classpath is a's working copy, so a `:reload` would
-  ;; load a's file. b's briefing says how to load its own; a's, whose copy the JVM runs, does not.
-  (let [rt {:project-dir "/wt-a" :members {"/wt-a" "a" "/wt-b" "b"}
-            :context {:session {:project-dir "/wt-a"} :repl {:port 5000}}}]
-    (with-redefs [state/read-session             (fn [_id] rt)
-                  links/read-links               (fn [_id] [])
-                  launcher/read-project-briefing (fn [_] nil)]
-      (let [b (launcher/session-briefing "brian" "b" "brian--ws")
-            a (launcher/session-briefing "brian" "a" "brian--ws")]
-        (is (str/includes? b "(load-file \"/wt-b/"))
-        (is (str/includes? b "started in /wt-a"))
-        (is (not (str/includes? a "Loading your changes"))))
-      (testing "a worktree-cwd launch on the shared runtime is told too"
-        (is (str/includes? (launcher/live-services-prompt "brian--ws" nil) "(load-file"))
-        (is (str/includes? (launcher/live-services-prompt "brian--ws" "/wt-b") "(load-file \"/wt-b/")
-            "by its own working copy's path when it is given")
-        (is (not (str/includes? (launcher/live-services-prompt "brian--ws" "/wt-a") "load-file"))
-            "and not at all when its copy is the one the JVM runs out of")))
-    (with-redefs [state/read-session (fn [_id] (assoc rt :members {"/wt-a" "a"}))]
-      (is (not (str/includes? (launcher/live-services-prompt "brian--ws" nil) "load-file"))
-          "nothing to say while the JVM's own working copy is the only one on it"))))
-
 (defn- nido-task
   "A nido task run under nido's own bb.edn — the one form that resolves from a working copy of
    any project, whose own bb.edn has no nido tasks."
   [task]
   (str "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' " task))
 
-(deftest a-session-on-a-checkout-runtime-is-told-to-sync
-  ;; The runtime runs out of its own checkout, the merge of every member's working copy: every
-  ;; member, the one that started it included, is told to sync, and nobody to load-file.
-  (let [rt {:project-dir "/state/rt/checkout" :checkout "/state/rt/checkout"
-            :members {"/wt-a" "a" "/wt-b" "b"}
-            :context {:session {:project-dir "/state/rt/checkout"} :repl {:port 5000}}}]
-    (with-redefs [state/read-session             (fn [_id] rt)
-                  links/read-links               (fn [_id] [])
-                  launcher/read-project-briefing (fn [_] nil)]
-      (doseq [who ["a" "b"]]
-        (let [b (launcher/session-briefing "brian" who "brian--ws")]
-          (is (str/includes? b (nido-task "nido:session:sync")))
-          (is (not (str/includes? b "load-file")))))
-      (is (str/includes? (launcher/live-services-prompt "brian--ws" "/wt-a")
-                         (nido-task "nido:session:sync")))
-      (is (not (str/includes? (launcher/live-services-prompt "brian--ws" "/wt-a") "load-file")))
-      (testing "the link and lifecycle verbs it hands the session resolve without nido's shell function"
-        (let [b (launcher/session-briefing "brian" "a" "brian--ws")]
-          (doseq [task ["nido:session:link:add" "nido:session:link:list" "nido:session:status"
-                        "nido:session:destroy"]]
-            (is (str/includes? b (nido-task task)) task))
-          (is (not (re-find #"`nido session:" b))))))))
+(deftest a-briefing-gives-the-repl-host-and-every-export-its-up-recorded
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (spit (str (fs/path tmp "services.edn")) (pr-str (:services base-ctx)))
+      (with-redefs [state/instance-state-dir       (fn [_id] tmp)
+                    state/read-registry            (fn [] {"/wt" {:project-name "brian" :session-name "doc-room"}})
+                    links/read-links               (fn [_id] [])
+                    launcher/read-project-briefing (fn [_] nil)]
+        (let [b (launcher/session-briefing "brian" "doc-room" "brian--x")]
+          (is (str/includes? b "- worktree: /wt"))
+          (is (str/includes? b "- app: http://doc-room.brian.localhost:8800"))
+          (is (str/includes? b "- nrepl: nido-m-brian-doc-room:7888"))
+          (is (str/includes? b "- services.pg.host: pg.brian"))
+          (is (str/includes? b "- services.pg.db: doc_room"))
+          (is (str/includes? b "clj-nrepl-eval --host nido-m-brian-doc-room -p 7888"))
+          (is (str/includes? b "## Services are already running"))
+          (testing "the link and lifecycle verbs it hands the session resolve without nido's shell function"
+            (doseq [task ["nido:session:link:add" "nido:session:link:list" "nido:session:status"
+                          "nido:session:destroy"]]
+              (is (str/includes? b (nido-task task)) task))
+            (is (not (re-find #"`nido session:" b)))))
+        (testing "a session whose up recorded nothing is still starting"
+          (fs/delete (fs/path tmp "services.edn"))
+          (is (str/includes? (launcher/session-briefing "brian" "doc-room" "brian--x")
+                             "## Services are starting"))))
+      (finally (fs/delete-tree tmp)))))
 
 (deftest rerender-briefing-writes-claude-and-agents-files
   (let [tmp  (fs/create-temp-dir)
@@ -849,10 +822,8 @@
       (fs/create-dirs home)
       (fs/create-dirs wt)
       (with-redefs [state/session-home-dir       (fn [_project _session] (str home))
-                    state/read-session           (fn [_id] {:context {:session {:project-dir (str wt)}
-                                                                      :repl    {:port 5000}
-                                                                      :app     {:port 6000}
-                                                                      :pg      {:port 5599}}})
+                    state/instance-state-dir     (fn [_id] (str tmp))
+                    state/read-registry          (fn [] {(str wt) {:project-name "brian" :session-name "fix/x"}})
                     links/read-links             (fn [_id] [])
                     launcher/read-project-briefing (fn [_] nil)]
         (launcher/rerender-briefing! "brian" "fix/x" "brian--x")
@@ -989,11 +960,11 @@
 
 (deftest render-context-says-services-are-starting-until-a-port-is-known
   (let [booting (@#'launcher/render-context
-                  (dissoc base-ctx :app-port :app-url :nrepl-port :pg-port))
+                  (dissoc base-ctx :app-url :services))
         running (@#'launcher/render-context base-ctx)
         lite    (@#'launcher/render-context
                   (-> base-ctx
-                      (dissoc :app-port :app-url :nrepl-port :pg-port)
+                      (dissoc :app-url :services)
                       (assoc :profile {:services []})))]
     (is (str/includes? booting "## Services are starting"))
     (is (not (str/includes? booting "already running"))

@@ -50,12 +50,12 @@ path on `/sessions/`: the **first** segment after it is `<project>`; the **rest*
 (which may contain slashes, e.g. `fix/add-delay`) is `<session>`. Sanity-check
 that cwd contains a `worktree` symlink and a `bb.edn`.
 
-Do **not** trust `bb nido:session:link:list`'s echoed session name for
+Do **not** trust `nido session:link:list`'s echoed session name for
 slash-namespaced sessions — it can mis-resolve (`feat/x/y` → `feat`). Derive
 `<project>`/`<session>` yourself from cwd as above.
 
 If cwd is not a session home, stop and tell the user to run it from one
-(`bb nido:session:enter :project <p> <session>` lands there).
+(`nido shell :project <p> <session>`, then `cd` to the session home its briefing names).
 
 ## 2. Acquire the stack
 
@@ -223,13 +223,13 @@ cat > /tmp/impl-completed.edn <<'EDN'
  :design       {:seq <seq of the design this work was done under>}
  :design-delta {:held? true}}
 EDN
-bb nido:ticket:append :project <project> :br <BR-####> :kind implementation-completed \
+nido ticket:append :project <project> :br <BR-####> :kind implementation-completed \
   :file /tmp/impl-completed.edn
 ```
 
 ### `:design` — which design this work was done under
 
-**Required whenever the workstream has a `:design` record** (`bb nido:workstream:show`);
+**Required whenever the workstream has a `:design` record** (`nido workstream:show`);
 omit the key when there is none — the append refuses a citation that resolves to
 no design. Name the design you actually built against — the one the
 `:design-cleared` entry names, which is the record `/continue-ticket`
@@ -240,7 +240,7 @@ done under, that is a finding for your report, not a seq to guess.
 
 ### `:design-delta` — did what landed match what we said?
 
-**Only when the workstream has a `:design` record** (`bb nido:workstream:show`);
+**Only when the workstream has a `:design` record** (`nido workstream:show`);
 omit the key entirely when there is none, which is normal for scratch work.
 
 This is the one moment the question is cheap. You are holding the whole change
@@ -278,7 +278,7 @@ cat > /tmp/impl-completed.edn <<'EDN'
  :design       {:seq <seq of the design this work was done under>}
  :design-delta {:held? true}}
 EDN
-bb nido:ticket:append :project <project> :br <BR-####> :kind implementation-completed \
+nido ticket:append :project <project> :br <BR-####> :kind implementation-completed \
   :file /tmp/impl-completed.edn
 ```
 
@@ -373,7 +373,7 @@ cat > /tmp/blocker.edn <<'EDN'
            {:label   "<the other branch>"
             :summary "<what taking it means>"}]}
 EDN
-bb nido:ticket:append :project <project> :br <BR-####> :kind blocker :file /tmp/blocker.edn
+nido ticket:append :project <project> :br <BR-####> :kind blocker :file /tmp/blocker.edn
 ```
 
 **A choice goes in `:options`, not in `:needs` prose.** The append is REJECTED if

@@ -10,7 +10,7 @@
    event is acked only once the caller's callback answers that it may be — an unacked envelope
    is redelivered by Slack — and one carrying nothing the caller takes is acked on receipt.
 
-   `http-request` (from the client), `nido.platform.secrets/sh!` and `open-websocket` are the redef seams."
+   `http-request` (from the client) and `open-websocket` are the redef seams."
   (:require
    [babashka.http-client.websocket :as ws]
    [cheshire.core :as json]

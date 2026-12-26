@@ -1,16 +1,17 @@
 (ns canvas.claims.ui-hot-reload
   "The claims the ui-hot-reload design commits nido to: a landing is classified from what its arc
    changes against the declared bands, a Surface-only one runs the tests that reach Surface and moves the
-   dashboard alone onto a release of its own, and every other landing upgrades all three services
-   onto one release.
+   dashboard's container alone onto a release of its own, and every other landing upgrades every
+   role of the clutch onto one release.
 
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.tasks.nido-container :as nido-container]
             [canvas.tasks.nido-land :as land]
             [canvas.session.chat :as chat]
             [canvas.tasks.nido-test :as nido-test]
-            [canvas.core.release :as core-release]
+            [canvas.platform.runtime :as runtime]
             [canvas.tasks.nido-core :as nido-core]))
 
 (Claim footprint-derived-from-declaration
@@ -22,29 +23,37 @@
   {:evidence "round" :owner land/gate! :reads [land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim surface-landing-moves-the-dashboard-alone
-  "An upgrade owed only Surface-only landings restarts the dashboard alone, where it does not run a release that holds them yet, onto a release of the newest of those landings, a commit of origin's main and not always its newest, taken from the checkout the mothership's registry names for the nido project once that checkout is rebased onto it. The release is of that commit alone: nothing the checkout carries unlanded is in it, as nothing is in a full upgrade's."
+  "An upgrade owed only Surface-only landings asks the core, by the newest one's commit marked Surface-only, to move the dashboard alone onto a release of that commit [surface-landing-moves-the-dashboard-alone-read-by-the-upgrader]; where it moved, the verb prints one `land · ` line saying the dashboard moved onto the landing and the core was not upgraded. Where the upgrader refuses that for what that release holds outside the dashboard, the landings owe the whole clutch's upgrade from then on, which begins, as any, once its data is made; that is no failure and no try. An upgrade owed any landing not Surface-only asks for the whole clutch."
   {:evidence "round" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
+
+(Claim surface-landing-moves-the-dashboard-alone-read-by-the-upgrader
+  "upgrade-dashboard! moves the dashboard's container alone onto a release only where every namespace outside the Surface band, and the pinned dependencies, are what the release the running core's container runs says it holds, whoever asked. Any other release, or one of the two that does not say, is refused, naming what differs, and nothing is stopped by it."
+  {:evidence "test" :owner runtime/platform-runtime :reads [runtime/upgrade-dashboard! runtime/outside-difference] :kind "guarantee" :source "judged"})
+
+(Claim a-dashboard-landing-s-release-is-of-its-commit
+  "upgrade-run builds the release of a landing whose dashboard alone is owed from a clean export of the commit that landing goes onto, one origin's main holds, and every release image is built saying what it holds outside the dashboard."
+  {:evidence "test" :owner nido-container/nido-container :reads [nido-container/upgrade-run nido-container/record-outside-dashboard!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-move-leaves-the-core-release
-  "A move of the dashboard alone leaves core/current naming the release the core runs."
-  {:evidence "round" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
-
-
+  "A move of the dashboard alone stops none of the core, intake and cli containers, each of which keeps the release it runs."
+  {:evidence "round" :owner runtime/upgrade-dashboard! :reads [runtime/upgrade-dashboard!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-keeps-a-release-only-once-it-serves
-  "The dashboard keeps the release a Surface-only landing moved it onto only once it serves there; otherwise its release link is put back on the release it ran and it is restarted there, and the line of the upgrade verb that moves it says the dashboard was not moved and why. Once it has begun the move, that verb does not return before the dashboard serves on one of the two, or says that it serves on neither."
-  {:evidence "round" :owner core-release/core-release :reads [core-release/core-release] :kind "guarantee" :source "judged"})
+  "The dashboard keeps the release a Surface-only landing (or nido core:upgrade :only dashboard) moved it onto only once it serves there; otherwise the dashboard container set aside is put back and must serve again. The move is recorded set aside before the dashboard is stopped, so one cut off is put back by the recovery that puts back any cut-off upgrade. Once it has begun the move, upgrade-dashboard! does not return before the dashboard serves on one of the two, or answers that it serves on neither."
+  {:evidence "round" :owner runtime/upgrade-dashboard! :reads [runtime/upgrade-dashboard!] :kind "guarantee" :source "judged"})
+
+(Claim dashboard-keeps-a-release-only-once-it-serves-printed
+  "Where the dashboard did not keep the release, upgrade-run's verdict line says it was not moved and why: `dashboard move REFUSED — <why> — restored <previous>` only where the one set aside serves again, and `dashboard move FAILED — <why> — previous <previous> not restored` where it serves on neither."
+  {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-moves-all-three
-  "upgrade! points the dashboard's release link at the release it points current at, so an upgrade that goes live leaves all three services on one release whatever a Surface-only landing moved the dashboard onto before it; a restore puts each link back on the release it pointed at before the upgrade."
-  {:evidence "round" :owner core-release/upgrade! :reads [core-release/upgrade!] :kind "guarantee" :source "judged"})
+  "upgrade! replaces the dashboard's container with the others onto the release it moves the core onto, so an upgrade that goes live leaves every role on one release whatever a Surface-only landing moved the dashboard onto before it, and drops the record of the dashboard's own release; a restore puts each container back as it ran before the upgrade."
+  {:evidence "round" :owner runtime/upgrade! :reads [runtime/upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim status-names-each-services-release
-  "bb nido:core:status names the release each of the three services runs — the core's (current), the intake host's and the dashboard's — so two releases running at once never read as one."
+  "bb nido:core:status names the release each of the core, intake and dashboard containers runs, and says so when the dashboard runs another release than the core, so two releases running at once never read as one."
   {:evidence "round" :owner nido-core/status :reads [nido-core/status] :kind "guarantee" :source "judged"})
 
-
 (Claim published-landing-outlives-its-dashboard
-  "The end of the dashboard process that published a landing (publish!) does not end that landing."
+  "The end of the dashboard process that published a landing (publish!) does not end that landing. In nido's runtime the landing runs as a :publish Job, in a container of its own the core owns, which holds no merge lane — the :landing Job it opens for its gate takes it — and the Job itself appends the landing's output and its exit line to the publish's kept file, so a dashboard whose container was replaced, by the upgrade a landing leaves owed or any other, ends nothing, and the one that took its place reads how the landing ended from that file. Which Job it is is kept beside the file: where the Job recorded no exit — cancelled, its budget run out, reaped — the dashboard asks the core how it ended and records that end there, which then says the landing may have pushed."
   {:evidence "round" :owner chat/publish! :reads [chat/publish!] :kind "guarantee" :source "judged"})
-

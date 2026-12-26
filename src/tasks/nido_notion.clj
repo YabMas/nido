@@ -4,11 +4,12 @@
    inherits the creator's read access without per-database Connection approval."
   (:require
    [clojure.string :as str]
-   [nido.notion.client :as notion]))
+   [nido.notion.client :as notion]
+   [nido.session.container :as csession]))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   auth-set
-  "bb nido:notion:auth:set — read a token from stdin, store in macOS Keychain.
+  "bb nido:notion:auth:set — read a token from stdin, keep as the clutch's credential (nido.platform.secrets: its secrets volume in nido's runtime).
    Stdin is echoed (Babashka can't trivially disable terminal echo); the user
    should clear their terminal scrollback after running this."
   [& _args]
@@ -21,23 +22,24 @@
       :else
       (let [{:keys [exit err]} (notion/keychain-set! token)]
         (if (zero? exit)
-          (println "Token stored. Run `bb nido:notion:auth:check` to verify, then `bb nido:coordinator:restart`.")
+          (do (println "Token stored. Run `bb nido:notion:auth:check` to verify, then restart intake, which reads it at its start: `docker restart nido-<clutch>-intake` on the runtime's host.")
+              (some-> (csession/running-before-note "nido-notion") println))
           (do (println "security failed (exit" exit ").")
               (println err)
               (System/exit exit)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   auth-check
-  "bb nido:notion:auth:check — print whether the keychain has a token."
+  "bb nido:notion:auth:check — print whether the clutch keeps a token."
   [& _args]
   (let [token (notion/keychain-token)]
     (cond
       (nil? token)
-      (do (println "No Notion token in keychain. Run `bb nido:notion:auth:set`.")
+      (do (println "No Notion token in the clutch's secrets. Run `bb nido:notion:auth:set`.")
           (System/exit 1))
 
       (str/blank? token)
-      (do (println "Keychain entry is empty.") (System/exit 1))
+      (do (println "Stored credential is empty.") (System/exit 1))
 
       :else
-      (println "Notion token present in keychain (length" (count token) ")."))))
+      (println "Notion token present in the clutch's secrets (length" (count token) ")."))))

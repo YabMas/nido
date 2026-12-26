@@ -121,8 +121,8 @@
     {:signature [:=> [:catn [:event :map]] :any]})
   (Operation run!
     "Run the intake host until the process ends: register the source plugins — the :github adapter
-     given its landings reading and the Notion adapters their linked-pages reading — warn of a
-     cluster home whose projects declare different :db-users, start the collector, then tick."
+     given its landings reading and the Notion adapters their linked-pages reading — start the
+     collector, then tick."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]}
     (Claim intake-host-serves-no-person
       "run! says that the intake host serves no person before it starts its loop, so what a source,

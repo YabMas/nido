@@ -1,0 +1,25 @@
+;; Session profiles for nido's own sessions.
+;;
+;; Adding this file REPLACES the builtin registry (nido.session.profiles/
+;; builtin-registry), so :full has to be restated here even though it is
+;; unchanged — a profile the file omits is unknown, not defaulted.
+;;
+;; :lite exists for the review-analysis Run: it reads a finished run under
+;; its clutch's home (runs/) and nido's own source, writes an artifact and a ledger entry,
+;; and needs neither a worktree of its own nor an nREPL. A symlink to the main
+;; checkout is what makes it cheap enough to fire after every review loop —
+;; a git-worktree strategy would mint a jj workspace per analysed run.
+;;
+;; The symlink target is the MAIN checkout, so anything running under :lite is
+;; read-only with respect to code by contract, not by sandbox. The analysis
+;; skill states that prohibition; nothing enforces it.
+
+{:profiles
+ {:full
+  {:services :all
+   :worktree {:strategy :git-worktree}}
+
+  :lite
+  {:services []
+   :worktree {:strategy :symlink
+              :target   "/nido/code/nido"}}}}

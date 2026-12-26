@@ -19,6 +19,7 @@
    is rendered at most once a pass."
   (:require [clojure.string :as str]
             [nido.coordinator.work :as work]
+            [nido.libraries.ui.action :as action]
             [nido.libraries.ui.wire :as wire]
             [org.httpkit.server :as http]))
 
@@ -49,7 +50,7 @@
   [period-s url]
   {:data-live (str period-s ":" url)
    (keyword (str "data-on-interval__duration." period-s "s"))
-   (str "!document.hidden && Date.now() - $_liveSeen > " silent-ms " && @get('" url "')")})
+   (str "!document.hidden && Date.now() - $_liveSeen > " silent-ms " && " (action/request :get url))})
 
 (def ^{:malli/schema :map} opener
   "Attributes of the one element per page that opens the tab's stream, naming every `site` the page
@@ -225,6 +226,7 @@
      req
      {:on-open  (fn [ch]
                   (http/send! ch {:status 200 :headers {"Content-Type"  "text/event-stream"
+                                                        "X-Content-Type-Options" "nosniff"
                                                         "Cache-Control" "no-cache"}} false)
                   (swap! streams assoc ch
                          {:req   (dissoc req :async-channel :body)

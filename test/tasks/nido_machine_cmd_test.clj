@@ -21,7 +21,7 @@
 (deftest every-section-of-the-model-is-printed
   (let [out (printed (model))]
     (doseq [h ["The host now" "Over the window" "Top consumers by owner" "Live sessions and their Enclosures"
-               "By workstream" "By lane" "By stage" "JVMs" "Databases" "The cost of each landed change"
+               "By workstream" "By lane" "By stage" "JVMs" "The cost of each landed change"
                "Idle and resident" "Memory admission" "Spent on failed or redone work" "Saturation"
                "waits per trigger" "Unattributed"]]
       (is (str/includes? out h) h))
@@ -31,8 +31,7 @@
       (is (str/includes? out "nido/feat") "the idle-resident session")
       (is (str/includes? out "appeared review job j-loop · workstream nido/ws-1") "a spike, with the events beside it")
       (is (str/includes? out "it ended failed"))
-      (is (str/includes? out "unmeasured — cannot read pressure") "the gate's status")
-      (is (str/includes? out "12 of 100") "a database cluster's connections on its unit's row"))
+      (is (str/includes? out "unmeasured — cannot read pressure") "the gate's status"))
     (testing "a partial figure is marked and its note says why; an unavailable one is a dash with why"
       (is (re-find #"≈\d" out))
       (is (str/includes? out "read from its live members' /proc/<pid>/io"))
@@ -53,3 +52,6 @@
 
 (deftest an-unreadable-machine-says-so
   (is (= "The machine could not be read: no store\n" (printed {:unreadable "no store"}))))
+
+(deftest a-column-with-nothing-in-it-prints
+  (is (= "  a\n  b\n" (with-out-str (#'cmd/table ["a" ""] [["b" nil]])))))

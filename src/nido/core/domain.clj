@@ -129,7 +129,7 @@
                         ; :started. Absent until the first.
    ;; :serving     #{}  ; on a Session's stream alone, from its opening: the ids of its service Jobs,
                         ; not its database's, opened after its latest down and not ended
-                        ; (`serves?`) — what `session-members-up` reads.
+                        ; (`serves?`). Who is up is read off the sessions' heartbeats, never here.
    ;; :settled-clients [] ; the settled client Jobs held, oldest to settle first. Absent until the first.
    :operator-asks {}    ; ask-id  -> {:id :binds #{job-id} :concerns unit-id|nil :status :content}
    :landing-order #{}   ; #{[before after]}: `after` lands only once `before` has merged
@@ -151,8 +151,10 @@
    ;; :queued-landing {} ; the workstream's one change in the landing queue, a QueuedLanding
                         ; (`nido.core.landing`): absent while none is queued
    ;; :unpaid-landings [] ; the landings no core upgrade has put the services onto yet, each
-                        ; {:commit :at :place :dashboard-only :failed?}, :place the log position its
-                        ; push was admitted at. Absent until the first.
+                        ; {:commit :at :place :dashboard-only :failed? :tries :tried-at :retry-at :words},
+                        ; :place the log position its push was admitted at; :tries how many tries of
+                        ; the upgrade in a row started none while it was owed, the last at :tried-at
+                        ; for the reason :words, the next no earlier than :retry-at. Absent until the first.
    ;; :pushes      {}   ; commit -> the log position its push was admitted at, until main is known
                         ; to hold the commit or to have refused it. Absent until the first.
    ;; :hand-pushes {}   ; of those, the ones a person's landing made, commit -> {:at :flaky
@@ -363,6 +365,18 @@
                    by   (rebase/owed-by u main)]
              :when (and by (= :open (:status u)) (not (landing-queued? state (:id u))))]
          {:unit (:id u) :project (:project u) :onto (:commit main) :by by})))
+
+(defn ^{:malli/schema [:=> [:cat :map :int] [:maybe :map]]} rebase-held-back
+  "The rebase the core owes and has tried in vain for longest, as {:unit :since :words}
+   (`rebase/held-back`), or nil when none has been for long enough to say at `now`."
+  [state now]
+  (when-not (:closed? state)
+    (->> (for [{:keys [unit project]} (rebases-owed state)
+               :let [held (rebase/held-back (get-in state [:units unit]) (get-in state [:mains project]) now)]
+               :when held]
+           (assoc held :unit unit))
+         (sort-by :since)
+         first)))
 
 (defn- owes-rebase? [state unit-id]
   (some #(= unit-id (:unit %)) (rebases-owed state)))
@@ -1083,59 +1097,33 @@
 (defmethod evolve :operator-day-accounted [state {:keys [day]}]
   (update state :operator-days (fnil conj #{}) day))
 
-(defmethod evolve :session-down [state {:keys [at chat dirs]}]
-  ;; The Session's latest down. It ends nothing here: the reaper ends every service Job opened
-  ;; before it, and its Enclosure [service-launch-unawaited]; the Session's Owner stays held, so
-  ;; its next bring-up opens Jobs under it again. A down that says nothing of the chat ends it, as
-  ;; every down recorded before one could say so did. One that keeps it (:kept, a restart) leaves
-  ;; it running on this Session, and one that names another Session leaves it running on that one,
-  ;; :dirs being where it runs: what the reaper records it there by, should nobody else.
+(defmethod evolve :session-down [state {:keys [at]}]
+  ;; The Session's latest down, which ends its chat with it. It ends nothing here: the reaper ends
+  ;; every service Job opened before it, and its Enclosure [service-launch-unawaited], and each
+  ;; chat's; the Session's Owner stays held, so its next bring-up opens Jobs under it again.
   ;; Which Jobs serve is worked out of them all, since the times of a log written before
   ;; `next-times` gave them may step back: a Job the log holds before this down can read as opened
   ;; after it.
-  (cond-> (assoc state :down-at at)
-    (:serving state) (assoc :serving (into #{} (keep (fn [[id t]] (when (serves? at t) id))) (:jobs state)))
-    (not= :kept chat) (update :chat-ends (fnil conj []) (cond-> {:at at}
-                                                                 chat (assoc :to chat)
-                                                                 dirs (assoc :dirs dirs)))))
+  (cond-> (-> state (assoc :down-at at) (dissoc :members-left))
+    (:serving state) (assoc :serving (into #{} (keep (fn [[id t]] (when (serves? at t) id))) (:jobs state)))))
 
 (defmethod evolve :chat-enclosure-opened [state {:keys [enclosure at moved]}]
   ;; Every chat Enclosure the Session opened, kept so the reaper ends each one opened before a
-  ;; down it finds committed [reap-converges]; :moved, on one that came with a chat from another
-  ;; Session, is what that chat is metered from here, and with a :to, the chat that left to that one.
-  (update state :chat-enclosures (fnil conj [])
-          (cond-> {:enclosure enclosure :at at} moved (assoc :moved moved))))
-
-(defn ^{:malli/schema [:=> [:cat :map [:? ifn?]] [:set :string]]}
-  session-members-up
-  "The names of the members of the Session whose stream state is `state` that are up as the core
-   knows it [session-members]: one that runs no service while it is a member, and one that does
-   while a Job of its Session serves (`:serving`, which the fold keeps) — the reaper ends
-   one whose program is gone. A Session that never opened a Job cannot say whether its services run
-   (one brought up before they ran as Jobs): its serving members are up as `unknown-up?` answers of
-   each, none when it is not given."
-  ([state] (session-members-up state nil))
-  ([state unknown-up?]
-   (let [jobs    (:jobs state)
-         serving (if-let [ids (:serving state)]
-                   (boolean (seq ids))
-                   ;; A core older than :serving serves a state without it, which this reader works
-                   ;; out of the Jobs. It goes once no such core can be read [readings arc, layer 15].
-                   (boolean (some #(serves? (:down-at state) %) (vals jobs))))]
-     (into #{}
-           (keep (fn [[n m]]
-                   (when (cond (:lite? m)   true
-                               (seq jobs)   serving
-                               unknown-up?  (unknown-up? m)
-                               :else        false)
-                     n)))
-           (:members state)))))
+  ;; down it finds committed [reap-converges]. A log from before nido's runtime also holds chats
+  ;; that moved between Sessions: one that came (`moved`'s :from) is this Session's until its next
+  ;; down, and a record that one left (its :to) opened no Enclosure.
+  (cond-> state
+    (not (:to moved)) (update :chat-enclosures (fnil conj []) {:enclosure enclosure :at at})))
 
 (defmethod evolve :session-member-joined [state {:keys [name member at]}]
   (assoc-in state [:members name] (assoc member :at at)))
 
 (defmethod evolve :session-member-left [state {:keys [name]}]
-  (update state :members dissoc name))
+  ;; Where it worked is kept until the Session's next down, which meters its chat there too: a
+  ;; session that leaves others up commits no down of its own [session-row].
+  (let [worktree (get-in state [:members name :worktree])]
+    (cond-> (update state :members dissoc name)
+      worktree (update :members-left (fnil conj #{}) [name worktree]))))
 
 (defmethod evolve :chat-conversation-recorded [state {:keys [conversation at]}]
   ;; conversation id -> when it was last recorded: a chat records its conversation at each start
@@ -1565,7 +1553,7 @@
   [state hears]
   (without-moot-hand-overs (update state :inbox merge hears)))
 
-(defmethod evolve :job-expired [state {:keys [job clock at]}]
+(defmethod evolve :job-expired [state {:keys [job clock why at]}]
   ;; Its budget ran out: the job is cancelled as a store cancel is — the runner ends its Attempt
   ;; on reading it — and its unit hears it ended. An asked Job's pending call goes with it: every
   ;; open operator ask binding it is withdrawn, which resolves that ask's sibling calls with a
@@ -1578,12 +1566,14 @@
         state (reduce #(close-ask %1 (:id %2) :withdrawn {:refused clock}) state withdrawn)]
     (cond-> (-> state
                 (update-in [:jobs job] #(-> % (assoc :status :cancelled :ended-by clock
-                                                     :detail {:reason clock})
+                                                     :detail (cond-> {:reason clock} why (assoc :why why)))
                                             (dissoc :call)
                                             (move {:event :expired :clock clock :at at})))
                 (under-merge job :cancelled))
       (core-rebase? t)                       (rebase-tried t {:outcome :failed :onto (get-in t [:spec :rebase-onto])
-                                                              :words "the rebase ran out of time"} at)
+                                                              :words (if (= :never-fits clock)
+                                                                       (str "the machine can never run the rebase: " why)
+                                                                       "the rebase ran out of time")} at)
       (and unit (:unit-of-work state))       (assoc-in [:units unit :status] :finished)
       (and unit (not (:unit-of-work state))) (hear-later (job-ended-item t :cancelled false))
       (conductor-job? t)                     (heard-again (:hears t)))))
@@ -1922,14 +1912,22 @@
                        (cond-> {:commit commit :at at :dashboard-only (boolean dashboard-only?)}
                          place (assoc :place place)))))))
 
-(defmethod evolve :upgrade-answered [state {:keys [commits paid? at]}]
+(defmethod evolve :upgrade-put-off [state {:keys [commits tries retry-at words at]}]
+  (update state :unpaid-landings
+          (partial mapv #(cond-> % (some #{(:commit %)} commits)
+                                 (-> (assoc :tried-at at :retry-at retry-at)
+                                     (cond-> tries (assoc :tries tries :words words)))))))
+
+(defmethod evolve :upgrade-answered [state {:keys [commits paid? words at]}]
   (let [named? (comp (set commits) :commit)]
     (update (cond-> state
               (and paid? at (some #{(:joined-push state)} commits)) (assoc :joined-paid-at at))
             :unpaid-landings
             #(if paid?
                (vec (remove named? %))
-               (mapv (fn [l] (cond-> l (named? l) (assoc :failed? true))) %)))))
+               (mapv (fn [l] (cond-> l (named? l) (-> (dissoc :tries :tried-at :retry-at :words)
+                                                      (assoc :failed? true)
+                                                      (cond-> words (assoc :words words))))) %)))))
 
 (defmethod evolve :grant-spent [state {:keys [grant]}]
   (update state :grants dissoc grant))
@@ -2271,18 +2269,11 @@
     :else (accept {:event :operator-opened
                    :operator (cond-> (select-keys operator [:id]) now (assoc :at now))})))
 
-(defmethod decide :commit-session-down [state {:keys [now chat dirs]}]
-  ;; `chat` says what becomes of the Session's chat: nil ends it, :kept leaves it running through
-  ;; a restart, and another Session's id leaves it running there, in `dirs`, all in the one commit.
+(defmethod decide :commit-session-down [state {:keys [now]}]
   (cond
     (not (:session-stream state)) (refuse :not-a-session)
     (nil? now)                    (refuse :down-needs-a-clock)
-    (not (or (nil? chat) (= :kept chat)
-             (and (string? chat) (seq chat) (not= chat (get-in state [:session-stream :id])))))
-    (refuse :down-chat-unreadable)
-    :else (accept (cond-> {:event :session-down :at now}
-                    chat                              (assoc :chat chat)
-                    (and (string? chat) (seq dirs)) (assoc :dirs (vec dirs))))))
+    :else (accept {:event :session-down :at now})))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :boolean]} session-command?
   "Whether `command`, decided against stream state `state`, is on a Session's stream: one the state
@@ -2300,270 +2291,46 @@
   (let [now (cond-> (max wall any) session? (max (inc session)))]
     {:any now :session (if session? now session)}))
 
-(defn- chat-since
-  "When the Session whose stream state is `state` last stopped holding a chat, by a down that ended
-   it or left it to another Session: 0 when none did. What the Session holds of its chat was
-   recorded after it."
-  [state]
-  (or (:at (peek (:chat-ends state))) 0))
-
-(defn- held-chats
-  "The chat Enclosures `state`'s Session holds now, oldest first, as they were recorded: not the
-   records of a chat that left to another Session, which hold none."
-  [state]
-  (filterv #(and (> (:at %) (chat-since state)) (not (get-in % [:moved :to])))
-           (:chat-enclosures state)))
-
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
   session-chat-enclosure
-  "The Enclosure the Session whose stream state is `state` runs its chat in now: the latest
-   recorded since a down last ended its chat or left it to another Session, or nil when none was
-   [session-enclosure]."
+  "The Enclosure the Session whose stream state is `state` runs its chat in now: the one opened
+   after its latest down, or nil when none was [session-enclosure]."
   [state]
-  (:enclosure (peek (held-chats state))))
-
-(defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]}
-  session-chat-enclosures
-  "Every Enclosure the Session whose stream state is `state` holds a chat in now: its own, and any
-   that came with a chat from another Session."
-  [state]
-  (into [] (comp (map :enclosure) (distinct)) (held-chats state)))
-
-(defn ^{:malli/schema [:=> [:cat :map] [:set :string]]}
-  session-chat-others
-  "The other Sessions a chat of the Session whose stream state is `state` ever came from or left to:
-   the owner of each chat Enclosure recorded on it, where every such chat began, and each Session
-   one left to. Followed from Session to Session they reach every one that may hold a chat of this
-   one's, since each move is recorded where it left."
-  [state]
-  (disj (into #{} (remove nil?)
-              (concat (mapcat (fn [{:keys [enclosure moved]}] [(get-in enclosure [:owner :id]) (:to moved)])
-                              (:chat-enclosures state))
-                      (map :to (:chat-ends state))))
-        (get-in state [:session-stream :id])))
+  (let [down (or (:down-at state) 0)]
+    (some (fn [{:keys [enclosure at]}] (when (> at down) enclosure))
+          (rseq (or (:chat-enclosures state) [])))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:set :string]]}
   session-chat-conversations
-  "The conversations the Session whose stream state is `state` recorded its chat running since a
-   down last ended its chat or left it to another Session: those its next down's AccountingRow
-   carries [session-row]."
+  "The conversations the Session whose stream state is `state` recorded its chat running since its
+   latest down: those its next down's AccountingRow carries [session-row]."
   [state]
-  (let [from (chat-since state)]
-    (into #{} (keep (fn [[id at]] (when (> at from) id))) (:chat-conversations state))))
+  (let [down (or (:down-at state) 0)]
+    (into #{} (keep (fn [[id at]] (when (> at down) id))) (:chat-conversations state))))
 
-(defn- in-dirs?
-  "Whether a chat run in `dirs` is that of the session whose directories are `in`."
-  [in dirs]
-  (boolean (some (set in) dirs)))
-
-(defn- chat-transfers
-  "The moves of a chat here or away recorded on `state`'s Session since a down last ended its chat,
-   oldest first and each once, however many Enclosures came with it: {:at :dirs :from :windows} for
-   one that came, named by the Session it left and when it left it (`:from`), {:at :dirs :to
-   :windows} for one that left."
+(defn ^{:malli/schema [:=> [:cat :map] [:set [:tuple :string :string]]]}
+  session-carried
+  "[name worktree] of every session the Session whose stream state is `state` carried since its latest
+   down, those that left it since among them: where its next down's AccountingRow meters its chat
+   [session-row]."
   [state]
-  (->> (:chat-enclosures state)
-       (filter #(and (:moved %) (> (:at %) (chat-since state))))
-       (map #(assoc (:moved %) :at (:at %)))
-       (reduce (fn [ts {:keys [from dirs] :as t}]
-                 (if (and from (some #(and (= from (:from %)) (= (set dirs) (set (:dirs %)))) ts))
-                   ts
-                   (conj ts t)))
-               [])))
+  (into (or (:members-left state) #{})
+        (keep (fn [[nm {:keys [worktree]}]] (when worktree [nm worktree])))
+        (:members state)))
 
-(defn- chat-legs
-  "The chats of `state`'s Session that are metered apart from its own window, as {:dirs
-   :conversations :since :until :began}: the directories a session that moved here or away with its
-   chat runs its agent in, and from when, and until when where that has an end, this Session's next
-   row carries what is spent there; `:began` is when that chat began. Each transfer here
-   (`chat-transfers`) brings the windows the Session it left had not accounted for, from this
-   Session's latest down once that is after it came. A later one of the same session is another
-   chat, so the windows before it end where it began. One that left counts nowhere here, its
-   `:since` nil — the Session it left to carries it — until its session is a member here again,
-   from then on."
-  [state]
-  (let [down     (or (:down-at state) 0)
-        recorded (session-chat-conversations state)
-        ends-at  (fn [until began] (if until (min until began) began))
-        legs     (reduce
-                  (fn [legs {:keys [at to dirs windows]}]
-                    (let [same? #(in-dirs? dirs (:dirs %))]
-                      (if to
-                        (conj (into [] (remove same?) legs) {:dirs dirs :left at})
-                        (let [began (apply min (map #(or (:began %) (:since %)) windows))]
-                          (into (into [] (comp (remove #(and (same? %) (:left %)))
-                                               (map #(cond-> % (same? %) (update :until ends-at began))))
-                                      legs)
-                                (map #(assoc % :dirs dirs :here at))
-                                windows)))))
-                  [] (chat-transfers state))]
-    (for [{:keys [dirs left here since until began conversations]} legs
-          :let [back  (when left
-                        (some (fn [[_ m]] (when (and (in-dirs? dirs [(:worktree m)]) (> (:at m) left)) (:at m)))
-                              (:members state)))
-                here  (if left back here)
-                since (if left back since)
-                since (when since (if (>= down here) down since))]]
-      (cond-> {:dirs          (vec dirs)
-               :conversations (into recorded conversations)
-               :since         (when-not (and since until (>= since until)) since)
-               :began         (or began since)}
-        until (assoc :until until)))))
-
-(defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]}
-  session-chat-windows
-  "What the next down of the Session whose stream state is `state` meters its chat from, as windows
-   {:since :until :conversations :codex-since :dirs :but-dirs}: the Claude `:conversations` it recorded,
-   read from `:since` on, nil being their start; and the terminal Codex chats, which name none, read
-   from `:codex-since` on, none of them where it is nil. Both are read in `:dirs`, or where a window
-   names none in every directory of the Session but `:but-dirs`, and before `:until` where it has
-   one, so no two windows hold the same spend. The first is the Session's own
-   chat, from its latest down. One follows for each chat that came from another Session, from when
-   that one last accounted for it; one that left to another Session is in none. So what a chat
-   spent is on one row and never on two [session-row]."
-  [state]
-  (let [down  (:down-at state)
-        legs  (chat-legs state)
-        ;; a chat's window opens when its Enclosure first did: with none there was no chat
-        since (or down (some->> (:chat-enclosures state) (remove :moved) (keep :at) seq (apply min)))]
-    (into [{:since down :conversations (session-chat-conversations state)
-            :codex-since since
-            :but-dirs (into #{} (mapcat :dirs) legs)}]
-          (for [{:keys [since] :as leg} legs :when since]
-            (-> leg (dissoc :began) (assoc :codex-since since))))))
-
-(defn ^{:malli/schema [:=> [:cat :map :string [:sequential :string]] [:maybe :map]]}
-  session-chat-to-carry
-  "What Session `to` records of the chat run in `dirs` it takes over from the Session whose stream
-   state is `state`: {:enclosures :windows :left-at}, `:windows` being the {:since :until
-   :conversations :began} this Session's rows do not account for, and `:left-at` when the chat left
-   it for `to`, nil where no leaving is recorded yet; nil when there is no chat. Read after the down
-   that left it to `to`, or while this Session is still up for others, where one recorded as
-   leaving already answers the windows it left with."
-  [state to dirs]
-  (let [ends   (:chat-ends state)
-        down?  (and (empty? (held-chats state)) (= to (:to (peek ends))))
-        before (cond-> state down? (update :chat-ends pop))
-        held   (held-chats before)
-        legs   (filter #(in-dirs? dirs (:dirs %)) (chat-legs before))
-        gone   (when (and (seq legs) (not-any? :since legs))
-                 (last (filter #(in-dirs? dirs (:dirs %)) (chat-transfers before))))
-        since  (or (:down-at state) (some->> (seq held) (map :at) (apply min)))
-        joined (some (fn [[_ m]] (when (in-dirs? dirs [(:worktree m)]) (:at m))) (:members before))]
-    (when (seq held)
-      (merge {:enclosures (into [] (comp (map :enclosure) (distinct)) held)}
-             (cond
-               (and (not down?) (= to (:to gone)))
-               {:windows (:windows gone) :left-at (:at gone)}
-
-               :else
-               {:windows (or (seq (for [leg legs :when (:since leg)] (dissoc leg :dirs)))
-                             ;; its session's own chat, or one it began here since another left
-                             [{:since         (if (:to gone) (:at gone) since)
-                               :conversations (into (session-chat-conversations before)
-                                                    (mapcat #(mapcat :conversations (get-in % [:moved :windows])))
-                                                    held)
-                               :began         (max (apply min (map :at held)) (or joined 0))}])
-                :left-at (when down? (:at (peek ends)))})))))
-
-(defn ^{:malli/schema [:=> [:cat :map [:map-of :string [:maybe :map]]] :map]}
-  without-unreceived-leavings
-  "Session state `state` without each leaving of a chat that the Session it left to, read in `others`
-   by its key, never recorded: its mover lost the core, was refused, or died between the two, and the
-   session never left, so the chat is this one's still and on its row [session-row]."
-  [state others]
-  (let [sid   (get-in state [:session-stream :id])
-        lost? (fn [{:keys [at moved]}]
-                (and (:to moved)
-                     (not-any? #(and (= {:session sid :left-at at} (get-in % [:moved :from]))
-                                     (= (set (:dirs moved)) (set (get-in % [:moved :dirs]))))
-                               (:chat-enclosures (get others (:to moved))))))]
-    (cond-> state
-      (some (comp :to :moved) (:chat-enclosures state))
-      (update :chat-enclosures #(filterv (complement lost?) %)))))
-
-(defn- as-left
-  "Session state `st` as the down `end` that left its chat to another Session left it: what it
-   recorded since says nothing of that chat."
-  [st {:keys [at] :as end}]
-  (let [until (fn [ms] (filterv #(<= (:at %) at) ms))]
-    (-> st
-        (assoc :down-at at :chat-ends (conj (filterv #(< (:at %) at) (:chat-ends st)) end))
-        (update :chat-enclosures until)
-        (update :members (fn [ms] (into {} (filter (fn [[_ m]] (<= (or (:at m) 0) at))) ms))))))
-
-(defn ^{:malli/schema [:=> [:cat [:map-of :string :map]] [:sequential :map]]}
-  uncarried-chats
-  "The commands, {:key :ws :command}, recording each chat a down of a Session of `states` left to
-   another Session on that one, where it is not recorded yet [session-enclosure] [session-row]: its
-   mover records it right after the down, and one that died or lost the core in between never does.
-   What each records is what its mover would, named by the same move, so whichever lands first is the
-   one. None once the Session it was left to had a down that ended or left what it held since, which
-   is why whoever commits a down of that Session makes them first."
-  [states]
-  (for [[k st] states
-        :when (:session-stream st)
-        {:keys [at to dirs] :as end} (:chat-ends st)
-        :let [dest (get states to)
-              from {:session k :left-at at}]
-        :when (and to (seq dirs) (:session-stream dest)
-                   (not-any? #(>= (:at %) at) (:chat-ends dest)))
-        :let [{:keys [enclosures windows]} (session-chat-to-carry
-                                            (as-left (without-unreceived-leavings st states) end) to dirs)
-              carried (into #{} (keep #(when (= from (get-in % [:moved :from])) (get-in % [:enclosure :id])))
-                            (:chat-enclosures dest))]
-        :when (not-every? (comp carried :id) enclosures)]
-    {:key (str "chat-enclosure/" to "/" (:id (first enclosures)) "/" k "/" at) :ws to
-     :command {:command :open-chat-enclosure :enclosure (first enclosures) :beside (vec (rest enclosures))
-               :completing? true
-               :moved {:from from :dirs (vec dirs) :windows (vec windows)}}}))
-
-(defmethod decide :open-chat-enclosure [state {:keys [enclosure beside now moved completing?]}]
+(defmethod decide :open-chat-enclosure [state {:keys [enclosure now]}]
   ;; A Session's chat runs in one Enclosure of its own per bring-up, owned by the Session; a second
-  ;; opened before its next down is refused, naming the one that stands. One that came with a chat
-  ;; from another Session (`moved`) is that one's by its owner, and stands beside any other. It is
-  ;; recorded by what moved — the Session it left, when it left it (`moved`'s :from) and the
-  ;; directories it runs in — never by who holds the Enclosure: several chats may come in one, and
-  ;; one session's may come again. The same move recorded twice is refused, and changes nothing.
-  ;; One naming the Session a chat left to (`moved`'s :to) opens nothing: it records that the chat run
-  ;; in those directories, in an Enclosure this Session holds for others still, is that one's now.
-  ;; One `completing?` a move whose mover did not record it here is refused once a down here ended
-  ;; or left what this Session held since: recorded after it, a chat that ended would be held again.
-  ;; A chat that comes in several Enclosures names the others `beside` the first: all are recorded in
-  ;; the one commit, or none is, so no move is ever half made.
-  (let [sid  (get-in state [:session-stream :id])
-        {:keys [to from dirs windows]} moved
-        came (fn [e] [(get-in e [:enclosure :id]) (get-in e [:moved :from]) (set (get-in e [:moved :dirs]))])
-        encs (into [enclosure] beside)
-        carried? (fn [enc] (some #(= (came {:enclosure enc :moved moved}) (came %)) (:chat-enclosures state)))]
+  ;; opened before its next down is refused, naming the one that stands.
+  (let [sid (get-in state [:session-stream :id])]
     (cond
       (not sid)   (refuse :not-a-session)
       (nil? now)  (refuse :chat-enclosure-needs-a-clock)
-      (not (and (or (empty? beside) (and moved (not to)))
-                (every? #(and (map? %) (string? (:id %)) (= :session (:class %))
-                              (if moved
-                                (= :session (get-in % [:owner :kind]))
-                                (= {:kind :session :id sid} (:owner %))))
-                        encs)))
+      (not (and (map? enclosure) (string? (:id enclosure)) (= :session (:class enclosure))
+                (= {:kind :session :id sid} (:owner enclosure))))
       (refuse :chat-enclosure-not-the-sessions)
-      (and to (or (not (string? to)) (= to sid)))
-      (refuse :chat-enclosure-left-to-no-session)
-      (and to (not (some #(= (:id enclosure) (get-in % [:enclosure :id])) (held-chats state))))
-      (refuse :chat-enclosure-not-held)
-      (and moved (not to) (not (and (string? (:session from)) (int? (:left-at from)))))
-      (refuse :chat-enclosure-moved-from-no-session)
-      (and moved (not (and (seq dirs) (seq windows) (every? (comp int? :since) windows))))
-      (refuse :chat-enclosure-moved-from-no-time)
-      (and moved (not to) (every? carried? encs))
-      (refuse :chat-already-carried :from from)
-      (and completing? from (>= (chat-since state) (:left-at from)))
-      (refuse :chat-ended-since :from from)
-      (and (not moved) (session-chat-enclosure state))
+      (session-chat-enclosure state)
       (refuse :chat-enclosure-open :enclosure (session-chat-enclosure state))
-      :else (apply accept
-                   (for [enc encs :when (not (and moved (not to) (carried? enc)))]
-                     (cond-> {:event :chat-enclosure-opened :enclosure enc :at now}
-                       moved (assoc :moved (select-keys moved [:from :to :dirs :windows]))))))))
+      :else (accept {:event :chat-enclosure-opened :enclosure enclosure :at now}))))
 
 (def ^:private member-keys
   "What a Session records of each session it carries: nido's own decisions about it — its
@@ -3199,15 +2966,16 @@
     :else (accept {:event :unit-goal-retracted :unit unit})))
 
 (def ^{:malli/schema :string} nido-cli
-  "How a turn the core runs calls nido: with the config of the release its clutch has installed,
-   which every service and turn of the clutch runs, under the home its environment names (the
-   legacy home where none is named). A checkout of nido elsewhere on the machine may be stale, or
-   absent, so a lever printed with one runs code the clutch does not."
-  "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\"")
+  "How a turn the core runs calls nido: the `nido` command every image of nido's runtime carries —
+   `nido <verb> [args]` runs the release the container runs (its /opt/nido/src bb.edn) from the
+   working directory, under the home its environment names. A verb follows it without its
+   `nido:`. A checkout of nido elsewhere may be stale, or absent, so a lever printed with one would
+   run code the clutch does not."
+  "nido")
 
 (def ^{:malli/schema :string} rebase-verb
   "nido's seat verb a unit rebases onto its workstream's noted main with, as a job runs it."
-  (str nido-cli " nido:workstream:rebase"))
+  (str nido-cli " workstream:rebase"))
 
 (def ^:private read-only-preamble
   (str "nido's recipe runs on this workstream and its design is not cleared, so this job may not "
@@ -3561,12 +3329,17 @@
       (attempt-recorded? t)                       (refuse :attempt-already-recorded :job job :attempt (:attempt t))
       :else (accept {:event :job-unadmitted :job job :at now}))))
 
-(defmethod decide :expire-job [state {:keys [job clock now]}]
+(defmethod decide :expire-job [state {:keys [job clock why now]}]
   (let [t (get-in state [:jobs job])]
     (cond
       (nil? t)                         (refuse :no-such-job :job job)
       (nil? now)                       (refuse :expiry-needs-a-clock)
       (not (#{:running :asked :resolved} (:status t))) (refuse :job-not-running :job job :status (:status t))
+      ;; the machine's gate refused what a waiting Job requests, for good
+      (= :never-fits clock)
+      (if-let [no (second (waiting-job state job))]
+        no
+        (accept {:event :job-expired :job job :clock clock :why why :at now}))
       (not= clock (some-> (:machine t) (job/expired now))) (refuse :clock-not-run-out :job job :clock clock)
       :else (accept {:event :job-expired :job job :clock clock :at now}))))
 
@@ -3578,17 +3351,21 @@
 
 (def ^:private service-lifetime
   "A session service Job's Timeouts: no clock — it runs until its Session goes down or its
-   process ends [service-jobs]."
+   process ends."
   {:until :session-down})
 
 (defn- memory-request-of
   "The machine-scope memory Request a Job makes: `memory-request`, naming `cap` — the memory cap of
    the Enclosure its opener will start it in, in bytes — where its opener named one, which the
-   machine's gate requests for a kind it holds no measurement of [request-is-the-kinds-peak]."
-  [cap]
-  (cond-> memory-request (pos-int? cap) (assoc :cap-bytes cap)))
+   machine's gate requests for a kind it holds no measurement of [request-is-the-kinds-peak]; and
+   the bytes `declared`, marked :declared? and taken as they are, where its opener said what it
+   takes: a CI Job, whose containers are no Enclosure's."
+  [cap declared]
+  (cond-> memory-request
+    (pos-int? cap)      (assoc :cap-bytes cap)
+    (pos-int? declared) (assoc :amount declared :declared? true)))
 
-(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu memory-cap job-recorded? position]}]
+(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu memory-cap memory job-recorded? position]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
     (cond
       (nil? now)                                (refuse :open-needs-a-clock)
@@ -3634,7 +3411,7 @@
                :requests [] :timeouts service-lifetime}
               {:event :job-admitted :job job :at now})
       :else
-      (let [requests (into [(memory-request-of memory-cap) (cpu-request-of type cpu)]
+      (let [requests (into [(memory-request-of memory-cap memory) (cpu-request-of type cpu)]
                            (map (fn [r] {:resource r :amount 1})) (get type-exclusives type))]
         ;; Its :budget is its own — no clock of its opener's cuts it; a Job owned by another is
         ;; ended when that one ends (`owner-ended-events`).
@@ -3645,7 +3422,7 @@
                   (map? review) (assoc :review (select-keys review [:loop :round :role :attempt]))
                   ;; the process that opened it and awaits it, which the reaper reads until an
                   ;; Attempt's record binds a Launcher of its own
-                  (map? launcher) (assoc :launcher (select-keys launcher [:host :pid :process-started]))
+                  (map? launcher) (assoc :launcher (select-keys launcher [:host :pid :process-started :start-ticks]))
                   ;; the position its commit takes: its place in the order Jobs were opened
                   position (assoc :position position)))))))
 
@@ -3830,15 +3607,22 @@
                                                         (name cause) words))))))
 
 (defn- landing-question
-  "The event asking the person about a change whose landing was interrupted too often: once for each
-   time it reaches the cap, so a change that reaches it again is asked about again."
-  [state unit words]
-  (let [n (inc (count (filter #(= :landing-interrupted (:kind %)) (vals (:operator-asks state)))))]
+  "The event asking the person about a change whose landing was interrupted too often, or which the
+   machine can never run (`:cause` :never-fits, whose `:words` hold what it asks and what there is):
+   once for each time, so a change that comes to it again is asked about again."
+  [state unit {:keys [cause words]}]
+  (let [never? (= :never-fits cause)
+        n (inc (count (filter #(= :landing-interrupted (:kind %)) (vals (:operator-asks state)))))]
     {:event :landing-ask-raised :ask (str "landing interrupted " unit " " n) :unit unit
-     :content {:question "This landing keeps being interrupted. Try it again?"
-               :explored (str "Nothing was found wrong with the change: " (policy/of [:landing :max-interruptions])
-                              " attempts in a row ended before they could say whether it lands. The last one: "
-                              words)
+     :content {:question (if never?
+                           "This landing needs more of the machine than it will ever have. Try it again?"
+                           "This landing keeps being interrupted. Try it again?")
+               :explored (if never?
+                           (str "Nothing was found wrong with the change: its landing was not started, and trying again changes nothing until this does. "
+                                words)
+                           (str "Nothing was found wrong with the change: " (policy/of [:landing :max-interruptions])
+                                " attempts in a row ended before they could say whether it lands. The last one: "
+                                words))
                :options [{:option landing-again
                           :consequence "It keeps its place in the queue and is tried from the start."}
                          {:option landing-sent-back
@@ -3854,7 +3638,7 @@
       [nil why]
       [(cond-> [(landing-entry state now unit (if (= :preparing (:step q)) :prepare :land) job outcome)
                 (cond-> {:event :landing-ended :unit unit :outcome outcome} now (assoc :at now))]
-         (= :asks-person (:step after)) (conj (landing-question state unit (:words outcome))))
+         (= :asks-person (:step after)) (conj (landing-question state unit outcome)))
        nil])))
 
 (defn- queued-here
@@ -4025,11 +3809,35 @@
                     :dashboard-only? (boolean dashboard-only?)}))
         (refuse :nothing-to-record)))))
 
-(defmethod decide :answer-upgrade [state {:keys [commits paid? now]}]
+(defn- put-off-upgrade
+  "The answer to a try of the owed upgrade that started none — the `tries`th in a row, `words` why,
+   begun at `started-at` where the core saw it end — for the landings of `state` among `commits`: it
+   stays owed, its next try after a growing wait, or has failed once it was tried as often as
+   `landing/put-off` allows. A try is counted once, whoever tells of it. One that found another
+   upgrade under way (`behind?`) is no try: the count stays, and it is looked at again soon."
+  [state {:keys [commits tries words started-at behind? now]}]
+  (let [open (filter #(and (some #{(:commit %)} commits) (not (:failed? %))) (:unpaid-landings state))
+        new  (remove #(and started-at (:tried-at %) (>= (:tried-at %) started-at)) open)
+        now  (or now 0)
+        off  (if behind? {:retry-at (landing/after-another now)} (landing/put-off {:tries (dec tries)} now))]
+    (cond
+      (empty? open) (refuse :no-such-landing-owed)
+      (empty? new)  (refuse :upgrade-try-already-counted)
+      (:over? off)  (accept {:event :upgrade-answered :commits (mapv :commit open) :paid? false :at now
+                             :words (str "it was tried " tries " times in a row and never went through. The last time: "
+                                         (or (not-empty words) "no reason was given"))})
+      :else         (accept (merge {:event :upgrade-put-off :commits (mapv :commit new) :at now}
+                                   (when-not behind? {:words words})
+                                   (select-keys off [:tries :retry-at]))))))
+
+(defmethod decide :answer-upgrade [state {:keys [commits paid? tries behind? words now] :as command}]
   (let [owed (filterv (set commits) (map :commit (:unpaid-landings state)))]
-    (if (seq owed)
-      (accept (cond-> {:event :upgrade-answered :commits owed :paid? (boolean paid?)} now (assoc :at now)))
-      (refuse :no-such-landing-owed))))
+    (cond
+      (empty? owed)                (refuse :no-such-landing-owed)
+      (and (not paid?) (or behind? (pos-int? tries))) (put-off-upgrade state command)
+      :else (accept (cond-> {:event :upgrade-answered :commits owed :paid? (boolean paid?)}
+                      now (assoc :at now)
+                      (and words (not paid?)) (assoc :words words))))))
 
 (defn- attempt-ms
   "What the core itself timed of an attempt whose process reported no ending: how long landing Job
@@ -4066,10 +3874,12 @@
                                  (let [by (:ended-by ended)]
                                    {:outcome :interrupted :ms (attempt-ms ended (:step q) now)
                                     :cause (cond (= :budget by)                     :timed-out
+                                                 (= :never-fits by)                 :never-fits
                                                  (= :cancelled (:status ended))     :cancelled
                                                  (not (attempt-recorded? ended))    :not-started
                                                  :else                              :died)
                                     :words (cond (= :budget by)                  "The attempt ran past its time limit."
+                                                 (= :never-fits by)              (str "The machine can never run it: " (get-in ended [:detail :why]))
                                                  (= :takeover by)                "A person took the unit over."
                                                  (= :concerned-ask by)           "A question to you about this change stopped the attempt."
                                                  (= :cancelled (:status ended))  "The attempt was cancelled."
@@ -4395,6 +4205,13 @@
            (cond-> {:unit (:id u) :cwd cwd :detail detail}
              why-kept (assoc :why-kept why-kept))))))
 
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} failed-upgrade
+  "Of the landings of `state` whose upgrade failed, the one pushed last — {:commit :place :words},
+   :words why — or nil. It reads so until an upgrade a later landing owes pays it."
+  [state]
+  (some-> (last (sort-by #(:place % 0) (filter :failed? (:unpaid-landings state))))
+          (select-keys [:commit :place :words])))
+
 (defn- workstream-summary
   [state]
   (let [{:keys [project title external-refs facets intake created-at]} (:identity state)
@@ -4420,6 +4237,7 @@
       :running?      (boolean (some #(= :running (:status %)) (vals (:jobs state))))
       :held?         (boolean (and (seq open-us) (every? :held? open-us)))}
       (seq refused) (assoc :refused-sessions refused)
+      (failed-upgrade state) (assoc :failed-upgrade (failed-upgrade state))
       (:review-claim state) (assoc :review-claim (:review-claim state)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} summary
@@ -4427,6 +4245,7 @@
    refs, facets and birth, whether it is closed, where its ledger stands, whether a job runs or a
    person holds its units, and the ids of the asks awaiting the person. `:asking?` is whether a
    person owes it a move now — an open ask on a workstream that is not closed.
+   `:failed-upgrade` (`failed-upgrade`) is there only when there is one.
    `:refused-sessions` (`refused-sessions`) is there only when some unit's destroy was refused, so a
    summary kept before the key existed still reads equal to its state's.
 

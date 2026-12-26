@@ -287,5 +287,5 @@
       ((:notice! core) project ws-id (str "establish-rejected-" proposal-seq)
        (str "The person rejected Establish proposal " proposal-seq ": " (:rejection rejected)
             "\nKeep stress-testing the pattern, and propose again with "
-            "`bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:establish:propose :file <proposal.edn>`.")))
+            "`nido establish:propose :file <proposal.edn>`.")))
     r))

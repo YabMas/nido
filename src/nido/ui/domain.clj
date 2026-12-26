@@ -13,16 +13,16 @@
    because the vocabulary is declared in the code and a person's checkout is not main. Once the
    reading finds a vocabulary, an explorer is started over the same tree with the `domain` plane,
    and the page frames it through `forward`, under `/domain/explorer/<project>/`, so the drawing
-   shares the dashboard's origin and its port never reaches a browser."
+   shares the dashboard's origin and its port never reaches a browser. The explorer ends by itself —
+   unused for fifteen minutes, or for a start that needs its room — while the reading stays; the
+   next request for the drawing starts another over the same tree."
   (:require [babashka.fs :as fs]
-            [babashka.http-client :as http]
             [clojure.string :as str]
-            [hiccup2.core :as h]
             [nido.design.check :as design]
             [nido.design.explorer :as explorer]
             [nido.platform.jj :as jj]
             [nido.platform.project :as project]
-            [nido.ui.registry :as registry]))
+            [nido.ui.explorer-frame :as frame]))
 
 (def default-view
   "The view the drawing opens on: the domain plane, each vocabulary holding its shapes and each
@@ -51,6 +51,19 @@
   [project dir]
   (vec (distinct (cons (or (:src (design/design-of project dir)) "src") (design/spec-dirs project)))))
 
+(defn- draw!
+  "Start the drawing of `project`'s vocabulary over `dir`; nil where it could not be started."
+  [project dir]
+  (try (explorer/start! project dir {:plane "domain"}) (catch Exception _ nil)))
+
+(defn- redraw!
+  "Start held `entry`'s drawing again where its explorer's status is one of `over`."
+  [project entry over]
+  (locking held
+    (let [{:keys [dir explorer]} @entry]
+      (when (and explorer (over (:status (explorer/address explorer))))
+        (swap! entry assoc :explorer (draw! project dir))))))
+
 (defn- read!
   "Read `project`'s vocabulary in `dir` into `entry`'s reading, and start the drawing once there is
    a vocabulary to draw. Runs on a thread of its own; whatever it throws is the reading's failure."
@@ -64,9 +77,7 @@
       (when (identical? entry (get-in @held [project :entry]))
         (swap! entry assoc
                :reading r
-               :explorer (when (= :read (:status r))
-                           (try (explorer/start! project dir {:plane "domain"})
-                                (catch Exception _ nil))))))))
+               :explorer (when (= :read (:status r)) (draw! project dir)))))))
 
 (defn- answer
   "What a held entry says to the page: its reading, and where its drawing is."
@@ -85,7 +96,8 @@
 
    A reading fukan did not finish stays what the page shows until the person asks for it again
    with `:reread?` — a visit that restarted it silently would never let the failure be read, and
-   the page's own reload while it reads would retry it without end."
+   the page's own reload while it reads would retry it without end. A drawing that has ended, or
+   failed, is started again."
   ([project] (ensure! project nil))
   ([project {:keys [reread?]}]
    (locking held
@@ -98,7 +110,8 @@
 
          (and (= commit (:commit cur))
               (not (and reread? (= :undecidable (:status (:reading @(:entry cur)))))))
-         (answer (:entry cur))
+         (do (redraw! project (:entry cur) #{:ended :failed})
+             (answer (:entry cur)))
 
          :else
          (do (when cur (release! @(:entry cur)))
@@ -112,42 +125,19 @@
                                               :error (str "main (" commit ") could not be written out" (when why (str ": " why)))}))
                (answer entry))))))))
 
-(defn- notice
-  "A page standing in for the drawing while it cannot answer, in the dashboard's own stylesheet so
-   the frame reads as part of the page around it; `refresh?` asks the browser to try again shortly."
-  [text refresh?]
-  {:status  (if refresh? 503 502)
-   :headers {"Content-Type" "text/html; charset=utf-8" "Cache-Control" "no-store"}
-   :body    (str (h/html [:html
-                          [:head [:meta {:charset "utf-8"}]
-                           (when refresh? [:meta {:http-equiv "refresh" :content "2"}])
-                           [:style (h/raw (registry/assembled-stylesheet))]]
-                          [:body.notice-page
-                           [:p.meta.notice-text text]]]))})
-
 (defn ^{:malli/schema [:=> [:cat :string :string [:maybe :string]] :map]}
   forward
   "Answer a request for `path` under `project`'s drawing with what its explorer answers, or with a
-   notice while it is starting, after it failed, or before there is one. Reads the held entry only:
-   what starts one is a visit to the slice, so a page left open never starts anything."
+   notice while it is starting, after it failed, or before there is one (`frame/answer`). A request
+   to one that has ended starts it again over the tree the reading holds; with no reading held — a
+   page left open across a dashboard's restart — the reading is started, as a visit does. An open
+   page asks for nothing on its own, so only a person's use starts one."
   [project path query-string]
-  (let [{:keys [explorer reading]} (some-> (get-in @held [project :entry]) deref)
-        {:keys [status port error]} (when explorer (explorer/address explorer))]
-    (case status
-      :serving
-      (try
-        (let [resp (http/get (str "http://localhost:" port "/" path
-                                  (when (seq query-string) (str "?" query-string)))
-                             {:throw false})]
-          {:status  (:status resp)
-           :headers (select-keys (:headers resp) ["content-type" "cache-control"])
-           :body    (:body resp)})
-        (catch Exception e
-          (notice (str "The drawing stopped answering: " (ex-message e)
-                       "\nReload the Domain page to start it again.")
-                  false)))
-      :starting (notice (str "Starting fukan's explorer over " project "'s vocabulary…") true)
-      :failed   (notice (str "fukan's explorer did not start:\n\n" error) false)
-      (if (= :reading (:status reading))
-        (notice (str "Reading " project "'s vocabulary on main…") true)
-        (notice "Nothing is drawn for this project. Open the Domain page." false)))))
+  (when-not (get @held project) (ensure! project))
+  (let [entry (get-in @held [project :entry])
+        {:keys [explorer reading]} (some-> entry deref)]
+    (cond
+      explorer (frame/answer explorer {:path path :query-string query-string
+                                       :what (str project "'s vocabulary") :again! #(redraw! project entry #{:ended})})
+      (= :reading (:status reading)) (frame/notice (str "Reading " project "'s vocabulary on main…") true)
+      :else (frame/notice "Nothing is drawn for this project. Open the Domain page." false))))

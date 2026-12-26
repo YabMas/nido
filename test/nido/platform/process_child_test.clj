@@ -88,13 +88,15 @@
 (deftest an-exit-note-runs-while-its-work-is-in-flight
   (let [ran   (atom 0)
         going (promise)
-        done  (promise)]
-    (future (nprocess/with-exit-note #(swap! ran inc)
-              (fn [] (deliver going true) @done)))
+        done  (promise)
+        work  (future (nprocess/with-exit-note #(swap! ran inc)
+                        (fn [] (deliver going true) @done)))]
     @going
     (is (= 1 (nprocess/run-exit-notes!)))
     (is (= 1 @ran))
-    (deliver done true)))
+    ;; ended here, so its note is gone before the next test counts them
+    (deliver done true)
+    @work))
 
 (deftest a-note-that-throws-does-not-take-the-hook-down-with-it
   ;; Shutdown is the one moment where an exception costs more than what it was
@@ -102,15 +104,16 @@
   (let [ran    (atom 0)
         ok?    (promise)
         one    (promise)
-        two    (promise)]
-    (future (nprocess/with-exit-note #(throw (ex-info "boom" {}))
-              (fn [] (deliver one true) @ok?)))
-    @one
-    (future (nprocess/with-exit-note #(swap! ran inc) (fn [] (deliver two true) @ok?)))
+        two    (promise)
+        thrower (future (nprocess/with-exit-note #(throw (ex-info "boom" {}))
+                          (fn [] (deliver one true) @ok?)))
+        _      @one
+        noter  (future (nprocess/with-exit-note #(swap! ran inc) (fn [] (deliver two true) @ok?)))]
     @two
     (is (= 1 (nprocess/run-exit-notes!)) "only the note that returned is counted")
     (is (= 1 @ran) "and the one after it still ran")
-    (deliver ok? true)))
+    (deliver ok? true)
+    (run! deref [thrower noter])))
 
 (deftest the-notes-are-written-before-the-children-are-reaped
   ;; The ordering is the claim. Destroying a child unblocks the thread reading

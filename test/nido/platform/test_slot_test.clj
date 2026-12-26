@@ -8,7 +8,7 @@
    [nido.platform.core :as core]
    [nido.platform.test-slot :as slot]))
 
-;; Every test runs against a slot directory of its own, never the machine's /tmp/nido-test-slot:
+;; Every test runs against a slot directory of its own, never the machine's (<machine directory>/test-slot/slot):
 ;; in-process through the module's seams, and in a process of its own through NIDO_TEST_SLOT_ROOT.
 
 (def ^:private dir (atom nil))
@@ -117,6 +117,15 @@
         (deliver ra true) @a
         (is (wait-until 5000 #(deref ran)))
         @q))))
+
+(deftest a-hold-is-this-process-s-own-only-when-it-took-it
+  (let [own? #(slot/with-slot {:worktree "/w/a" :command "a"} {:on-wait (fn [_])} (fn [h] (slot/own? h)))]
+    (is (true? (own?)) "it waited for it itself")
+    (slot/with-slot {:worktree "/w/a" :command "a"} {}
+                    (fn [h]
+                      (reset! env (slot/hold-env h))
+                      (is (false? (own?)) "it runs under the hold of the process that started it")))
+    (is (true? (own?)) "the hold its environment names is gone, so it took one of its own")))
 
 (deftest hold-env-and-isolated-env
   (let [order (atom []) ra (promise)

@@ -488,6 +488,11 @@
       :session  (str (:session first-f))
       :message  (clamp (innermost-message first-f) 400)
       :failures (str/join "," (map :id fs))
+      ;; the sessions the recovery acts on: the core grants its turn's Jobs exactly these on
+      ;; core.sock (`nido.core.release/ws-sessions`), so it may reset or destroy what failed
+      :sessions (str/join "," (distinct (keep #(when (and (:project %) (:session %))
+                                                 (str (name (:project %)) "/" (:session %)))
+                                              fs)))
       :count    (str (count fs))})))
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
@@ -552,7 +557,7 @@
   "What this source delivers: one variant, a due cause of kept start failures."
   [:map [:kind [:= "start-failures"]] [:adapter [:= adapter]] [:id :string]
    [:title :string] [:cause :string] [:project :string] [:session :string]
-   [:message :string] [:failures :string] [:count :string]])
+   [:message :string] [:failures :string] [:sessions {:optional true} :string] [:count :string]])
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []

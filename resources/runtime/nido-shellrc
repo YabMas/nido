@@ -1,0 +1,37 @@
+# nido's shell setup for every interactive shell in the runtime (sourced from /etc/bash.bashrc and
+# /etc/profile.d): what a person's or an agent's shell in a session or Job container needs.
+
+# A login shell's /etc/profile sets PATH anew, without the image's own directories.
+case ":$PATH:" in *:/opt/nido/bin:*) ;; *) PATH="$PATH:/opt/nido/bin:/opt/nido/tools/node/bin"; export PATH;; esac
+
+# Bare git in a session worktree — a non-colocated jj workspace nested inside its project's
+# colocated checkout — finds no .git of its own and silently binds to the PARENT checkout. Fail
+# loudly instead, unless git's root is nested inside the jj root (a nearer real .git is right).
+git() {
+  local top jjroot
+  top=$(command git rev-parse --show-toplevel 2>/dev/null)
+  jjroot=$(command jj root 2>/dev/null)
+  if [ -n "$jjroot" ] && [ -n "$top" ] && [ "$top" != "$jjroot" ] && case "$top" in "$jjroot"/*) false;; *) true;; esac; then
+    echo "nido: bare git binds to the SOURCE repo here ($top), not this jj workspace ($jjroot)." >&2
+    echo "   Use jj: jj st | jj log | jj diff | jj show <rev> | jj file show -r <rev> <path>" >&2
+    return 1
+  fi
+  command git "$@"
+}
+
+# NOTION_TOKEN, which a project's `bb notion:*` tasks read, is given to every Job and session
+# container by the core when it starts it — never read here from a file no such container mounts.
+
+# The Claude account in use now, asked of the core at each agent start — never the token the
+# container was given when it was created, which a `token:use` or a spent account has since
+# replaced. Exported into this shell's environment, never written into an argv.
+_nido_fresh_claude_token() {
+  local t
+  t=$(command nido session:claude-token 2>/dev/null) && [ -n "$t" ] && export CLAUDE_CODE_OAUTH_TOKEN="$t"
+  return 0
+}
+claude() { _nido_fresh_claude_token; command claude "$@"; }
+nido() {
+  case "${1:-}" in work|work:*) _nido_fresh_claude_token;; esac
+  command nido "$@"
+}

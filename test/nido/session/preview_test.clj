@@ -3,11 +3,18 @@
    [babashka.classpath :as cp]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
+   [nido.platform.enclosure :as enclosure]
+   [nido.platform.enclosure.container :as container]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
-   [org.httpkit.client :as http]
-   [nido.session.preview :as pv]))
+   [nido.session.container :as csession]
+   [nido.session.lifecycle :as lifecycle]
+   [nido.session.preview :as pv]
+   [nido.session.state :as state]
+   [nido.test.lifecycle :as test-lifecycle]
+   [org.httpkit.client :as http]))
 
 (deftest releasing-a-preview-forgets-every-copy-of-its-port
   ;; A refresh that fails releases the preview's port; a later start must pick one again, never
@@ -15,7 +22,7 @@
   (let [k ["p" (str "s-" (random-uuid))] released (atom [])
         f (#'pv/pid-file k)]
     (with-redefs [proc/release-ports! (fn [o] (swap! released conj o))]
-      (swap! @#'pv/previews assoc k {:port 4242 :pid nil :code "/x"})
+      (swap! @#'pv/previews assoc k {:port 4242 :pid nil})
       (fs/create-dirs (fs/parent f))
       (spit f (pr-str {:pid 999999999 :port 4242}))
       (#'pv/release! k)
@@ -32,8 +39,8 @@
     (spit f (pr-str {:pid 999999999 :port 24242}))
     (with-redefs [pv/free-port (constantly 9123)
                   pv/code-dir  (constantly "/code")
-                  pv/start!    (fn [_ _ port] (reset! started port) (str "http://localhost:" port))]
-      (#'pv/url "p" (second k))
+                  pv/start!    (fn [_ _ port] (reset! started port) {:pid 1 :port port})]
+      (pv/url "p" (second k))
       (is (= 9123 @started))
       (is (not (fs/exists? f)) "the record is forgotten"))))
 
@@ -44,7 +51,7 @@
                   pv/code-dir           (constantly "/code")
                   pv/start!             (fn [& _] (throw (ex-info "load error" {})))
                   proc/release-ports!   (fn [o] (swap! released conj o))]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"load error" (#'pv/url "p" (second k))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"load error" (pv/url "p" (second k))))
       (is (= [(str "preview:" (first k) "/" (second k))] @released)))))
 
 (deftest a-start-that-throws-after-caching-its-process-stops-it-before-letting-the-port-go
@@ -56,10 +63,11 @@
       (with-redefs [pv/free-port        (constantly 9125)
                     pv/code-dir         (constantly "/code")
                     pv/start!           (fn [k _ port]
-                                          (swap! @#'pv/previews assoc k {:port port :pid (.pid ^Process live) :code "/code"})
+                                          (swap! @#'pv/previews assoc k (merge {:port port :pid (.pid ^Process live)}
+                                                                               (#'pv/identity-of (.pid ^Process live))))
                                           (throw (ex-info "pid file not written" {})))
                     proc/release-ports! (fn [_] nil)]
-        (is (thrown? clojure.lang.ExceptionInfo (#'pv/url "p" (second k))))
+        (is (thrown? clojure.lang.ExceptionInfo (pv/url "p" (second k))))
         (is (not (.isAlive ^Process live)) "the cached process is stopped")
         (is (nil? (get @@#'pv/previews k))))
       (finally (.destroyForcibly ^Process live)))))
@@ -111,3 +119,343 @@
         (is (= ["/wt/src" "/wt/resources" "/wt/test" "/m2/malli.jar" "/wt/libraries/dock/src"]
                (str/split (#'pv/classpath "/wt") #":"))))
       (finally (fs/delete-tree home)))))
+
+(deftest in-the-runtime-a-preview-is-opened-by-name-never-at-a-port-of-the-container
+  (let [s "chat-1"]
+    (with-redefs-fn {#'pv/start-if-none! (constantly {:port 9126})}
+      (fn []
+        (with-redefs [container/runtime? (constantly false)]
+          (is (= "http://127.0.0.1:9126" (pv/url "nido" s))))
+        (with-redefs [container/runtime? (constantly true)]
+          (is (re-matches #"http://chat-1\.nido\.preview\.localhost(:\d+)?" (pv/url "nido" s)))
+          (is (not (re-find #"9126" (pv/url "nido" s)))))))))
+
+(defn- with-listener
+  "`f` called with the port of a socket that listens on the loopback."
+  [f]
+  (with-open [ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))]
+    (f (.getLocalPort ss))))
+
+(deftest a-running-preview-is-found-by-the-name-its-url-gives-it
+  (with-listener
+    (fn [port]
+      (let [s "explore/x" part (csession/session-part s)]
+        (swap! @#'pv/previews assoc ["nido" s] {:port port :pid 1} ["nido" "dead"] {:port 1 :pid 999999999})
+        (try
+          (is (= {:host "127.0.0.1" :port port} (pv/running-at part "nido") (pv/running-at part "NIDO")))
+          (is (nil? (pv/running-at "explore-x" "nido")) "not another session's")
+          (is (nil? (pv/running-at "dead" "nido")) "one that answers no more is none")
+          (finally (swap! @#'pv/previews dissoc ["nido" s] ["nido" "dead"])))))))
+
+(deftest a-recorded-pid-another-process-has-now-is-forgotten-never-signalled
+  ;; r11-sessions I2: a replaced dashboard's container numbers its processes from 1 again, so the
+  ;; recorded pid is some other process's
+  (let [k ["p" (str "s-" (random-uuid))] f (#'pv/pid-file k)
+        other (.start (ProcessBuilder. ^java.util.List ["sleep" "30"]))
+        pid (.pid ^Process other)
+        mine (#'pv/identity-of pid)
+        stop! (fn [m] (spit f (pr-str m)) (with-redefs [proc/release-ports! (constantly nil)] (pv/stop! "p" (second k))))]
+    (fs/create-dirs (fs/parent f))
+    (try
+      (doseq [[what m] {"an earlier release's record"      {:pid pid :port 4242}
+                        "one of a process started earlier" (assoc mine :pid pid :port 4242 :started (dec (:started mine)))
+                        "one of another container"         (assoc mine :pid pid :port 4242 :host "gone")}]
+        (stop! m)
+        (is (.isAlive ^Process other) what)
+        (is (not (fs/exists? f)) (str what " is forgotten")))
+      (stop! (assoc mine :pid pid :port 4242))
+      (is (not (.isAlive ^Process other)) "the very process recorded is stopped")
+      (finally (.destroyForcibly ^Process other)))))
+
+(deftest in-the-runtime-a-preview-runs-in-a-container-of-its-own
+  ;; r11-sessions I1: the dashboard's container holds the secrets and the control socket, so no
+  ;; session's code runs in it
+  (with-listener
+    (fn [port]
+      (let [k ["p" (str "s-" (random-uuid))] started (atom nil) ended (atom [])
+            run (fn [runtime?]
+                  (with-redefs [container/runtime?          (constantly runtime?)
+                                launch/operator-enclosure   (constantly {:id "op" :class :operator :owner {:kind :operator :id "o"}})
+                                enclosure/make              (fn [owner class opts] {:id "nido-b-job-1" :class class :owner owner :caps (:caps opts)})
+                                enclosure/reached-at        (constantly "127.0.0.1")
+                                enclosure/end!              (fn [_ id] (swap! ended conj id) {:ended true})
+                                enclosure/remove!           (fn [_ id] (swap! ended conj [:removed id]) {:removed true})
+                                launch/start-owned!         (fn [enc argv _ _] (reset! started {:enc enc :argv argv}) {:started true :pid 999999999})
+                                proc/release-ports!         (constantly nil)
+                                pv/free-port                (constantly port)
+                                pv/code-dir                 (constantly (System/getProperty "java.io.tmpdir"))]
+                    (pv/refresh! "p" (second k))
+                    (let [r {:enc (:enc @started) :argv (:argv @started) :record (read-string (slurp (#'pv/pid-file k)))}]
+                      (when runtime?
+                        (testing "one a replaced dashboard left is still reached, and is ended by id"
+                          (swap! @#'pv/previews dissoc k)
+                          (is (= {:host "127.0.0.1" :port port} (pv/running-at (csession/session-part (second k)) "p")))
+                          (pv/stop! "p" (second k))
+                          (is (= ["nido-b-job-1" [:removed "nido-b-job-1"]] @ended))))
+                      (swap! @#'pv/previews dissoc k)
+                      r)))]
+        (let [{:keys [enc argv record]} (run true)]
+          (is (= [:job {:kind :operator :id "o"}] ((juxt :class :owner) enc)))
+          (is (some #{"NIDO_UI_BIND=0.0.0.0"} argv) "reached over the clutch's network")
+          (is (some #{(str "NIDO_PREVIEW=" (csession/host-of "p" (second k)) ".preview.localhost 127.0.0.1")} argv)
+              "it is told the names it is reached by: a browser's, and its container's")
+          (is (not-any? #(re-find #"SECRETS|CTL_SOCKET|/nido/(secrets|ctl)" (str %)) argv))
+          (is (= {:enclosure "nido-b-job-1" :port port} record)))
+        (let [{:keys [enc argv]} (run false)]
+          (is (= :operator (:class enc)) "a host has the one Enclosure")
+          (is (some #{"NIDO_PREVIEW=127.0.0.1"} argv))
+          (is (some #{"NIDO_UI_BIND=127.0.0.1"} argv)))))))
+
+(deftest a-container-still-being-started-is-not-one-that-ended
+  ;; until the run that starts it returns, the runtime holds no such container
+  (let [k ["p" (str "s-" (random-uuid))] starter (.start (ProcessBuilder. ^java.util.List ["sleep" "1"]))
+        asked-while-starting (atom false) ended (atom [])]
+    (with-redefs [container/runtime?        (constantly true)
+                  launch/operator-enclosure (constantly {:id "op" :class :operator :owner {:kind :operator :id "o"}})
+                  enclosure/make            (fn [owner class _] {:id "nido-ctr-1" :class class :owner owner})
+                  enclosure/reached-at      (constantly "127.0.0.1")
+                  enclosure/exit-status     (fn [& _] (when (.isAlive ^Process starter) (reset! asked-while-starting true)) {:gone true})
+                  enclosure/end!            (fn [_ id] (swap! ended conj id) {:ended true})
+                  enclosure/remove!         (constantly {:removed true})
+                  launch/start-owned!       (fn [& _] {:started true :pid (.pid ^Process starter)})
+                  proc/release-ports!       (constantly nil)
+                  pv/free-port              (constantly 1)
+                  pv/code-dir               (constantly (System/getProperty "java.io.tmpdir"))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"exited while starting" (pv/refresh! "p" (second k))))
+      (is (not @asked-while-starting) "judged only once its start has returned")
+      (is (= ["nido-ctr-1"] (distinct @ended)) "and what was started is ended")
+      (is (not (fs/exists? (#'pv/pid-file k)))))))
+
+(deftest forwarding-starts-no-preview
+  ;; the request that forwards carries no key, and starting one runs a session's code
+  (with-redefs [pv/start! (fn [& _] (throw (ex-info "started" {})))]
+    (let [r (pv/forward! "p" (str "s-" (random-uuid)) {:request-method :get :uri "/_catalog" :headers {}})]
+      (is (= 503 (:status r)))
+      (is (str/includes? (:body r) "No preview")))))
+
+;; ── its end, and its admission ───────────────────────────────────────────────
+
+(defn- in-a-container
+  "`f` run where previews run in containers of their own, on `port`; `held` collects {:argv :ended}."
+  [port held f]
+  (with-redefs [container/runtime?        (constantly true)
+                launch/operator-enclosure (constantly {:id "op" :class :operator :owner {:kind :operator :id "o"}})
+                enclosure/make            (fn [owner class _] {:id "nido-ctr-9" :class class :owner owner})
+                enclosure/reached-at      (constantly "127.0.0.1")
+                enclosure/exit-status     (fn [_ id] (if (some #{id} (:ended @held)) {:gone true} {}))
+                enclosure/end!            (fn [_ id] (swap! held update :ended conj id) {:ended true})
+                enclosure/remove!         (constantly {:removed true})
+                launch/start-owned!       (fn [_ argv _ _] (swap! held update :argv conj argv) ((:on-start @held (fn []))) {:started true :pid 999999999})
+                proc/release-ports!       (constantly nil)
+                pv/free-port              (constantly port)
+                pv/code-dir               (constantly (System/getProperty "java.io.tmpdir"))]
+    (f)))
+
+(deftest a-preview-nobody-uses-ends-by-itself
+  (with-listener
+    (fn [port]
+      (let [s (str "s-" (random-uuid)) k ["p" s] held (atom {:ended [] :argv []})
+            minutes #(* 60000 %) now (System/currentTimeMillis)]
+        (in-a-container port held
+          (fn []
+            (pv/refresh! "p" s)
+            (reset! held {:ended [] :argv []})
+            (swap! @#'pv/uses assoc k {:last now})
+            (#'pv/reap-idle! (+ now (minutes 29)))
+            (is (empty? (:ended @held)))
+            (testing "a page left open on it keeps it"
+              (pv/joined! (csession/session-part s) "P"
+                          (fn [] (#'pv/reap-idle! (+ (System/currentTimeMillis) (minutes 600)))))
+              (is (empty? (:ended @held))))
+            (testing "one a replaced dashboard left counts from when it is first seen"
+              (swap! @#'pv/uses dissoc k)
+              (swap! @#'pv/previews dissoc k)
+              (#'pv/reap-idle! now)
+              (#'pv/reap-idle! (+ now (minutes 29)))
+              (is (empty? (:ended @held)))
+              (#'pv/reap-idle! (+ now (minutes 30)))
+              (is (= ["nido-ctr-9"] (:ended @held)))
+              (is (not (fs/exists? (#'pv/pid-file k)))))))))))
+
+;; ── its session's end ────────────────────────────────────────────────────────
+
+(defn- with-a-turn
+  "`(f run held s)` over session `feat` of brian (`nido.test.lifecycle`) whose preview runs, while a
+   chat's turn runs in it that refreshes the preview as it ends — which it does as its agent's
+   container is removed, by whichever call removes that. `(run verb)` runs a lifecycle verb on it."
+  [opts f]
+  (with-listener
+    (fn [port]
+      (test-lifecycle/with-session opts
+        (fn [wt _]
+          (let [k ["brian" "feat"] turn? (atom true)
+                turn-ends (fn [& _] (when (compare-and-set! turn? true false) (pv/refresh! "brian" "feat")) {:gone 1})
+                down csession/down! destroy csession/destroy!
+                held (atom {:ended [] :argv [] :ports 0})]
+            (in-a-container port held
+              (fn []
+                (with-redefs-fn {#'pv/code-dir (constantly wt)
+                                 #'lifecycle/verb-here? (constantly true)
+                                 #'lifecycle/refuse-not-owned! (constantly nil)
+                         #'lifecycle/keep-uncommitted-work! (constantly nil)
+                                 #'proc/release-ports! (fn [_] (swap! held update :ports inc))
+                                 #'csession/end-chats! turn-ends
+                                 #'csession/down!    (fn [& a] (turn-ends) (apply down a))
+                                 #'csession/destroy! (fn [& a] (turn-ends) (apply destroy a))
+                                 #'lifecycle/remove-git-worktree! (fn [_ wt & _] (fs/delete-tree wt))}
+                  (fn []
+                    (try
+                      (pv/refresh! "brian" "feat")
+                      ;; the down runs in a container of its own, which knows the preview by its record alone
+                      (swap! @#'pv/previews dissoc k)
+                      (reset! held {:ended [] :argv [] :ports 0})
+                      (f (fn [verb] (verb "feat" {:project "brian"})) held k)
+                      (finally (swap! @#'pv/previews dissoc k)))))))))))))
+
+(deftest a-preview-ends-with-its-session-though-a-turn-runs-in-it
+  (doseq [[verb run] {"down" lifecycle/down! "destroy" lifecycle/destroy! "reset" lifecycle/reset!}]
+    (with-a-turn {}
+      (fn [verb! held k]
+        (verb! run)
+        (is (= ["nido-ctr-9"] (:ended @held)) (str verb ": the one that ran is ended, its lease with it"))
+        (is (empty? (:argv @held)) (str verb ": the turn's end started no other"))
+        (is (not (fs/exists? (#'pv/pid-file k))) (str verb ": no record is left"))
+        (is (nil? (get @@#'pv/previews k)) verb)
+        (is (pos? (:ports @held)) (str verb ": its port is given back"))))))
+
+(deftest a-session-that-ended-has-no-preview-until-its-next-up
+  (with-a-turn {}
+    (fn [verb! held _]
+      (verb! lifecycle/down!)
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"is down; bring it up first" (pv/url "brian" "feat")))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"is down" (pv/ensure! "brian" "feat")))
+      (is (nil? (pv/refresh! "brian" "feat")) "a turn's end says nothing of it")
+      (is (empty? (:argv @held)))
+      (is (= :ran (pv/unless-destroyed "brian" "feat" (constantly :ran))) "its worktree is still worked in")
+      (verb! lifecycle/up!)
+      (is (string? (pv/url "brian" "feat")) "an up allows it again")
+      (is (= 1 (count (:argv @held))))
+      (verb! lifecycle/destroy!)
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"has no worktree" (pv/url "brian" "feat")))
+      (is (nil? (pv/unless-destroyed "brian" "feat" #(throw (ex-info "jj ran" {})))) "and no jj runs in it")
+      (is (not (fs/exists? (#'pv/held-file ["brian" "feat"]))) "nothing is left of it"))))
+
+(deftest a-refresh-that-starts-nothing-is-silent-only-of-a-session-that-is-down
+  ;; round 13, 15 and 16
+  (let [s (str "s-" (random-uuid)) up? (atom false) entry (atom {:instance-id "x" :boot-verb "v"})]
+    (with-redefs [pv/code-dir (constantly (System/getProperty "java.io.tmpdir"))
+                  lifecycle/session-coords (constantly {:wt-path "/wt" :instance-id "x"})
+                  state/read-registry (fn [] {"/wt" @entry})
+                  lifecycle/runtime-of (fn [n opts] (is (= [s {:project "p"}] [n opts])) (when @up? {:instance-id "x"}))]
+      (pv/hold! "p" s :down)
+      (is (nil? (pv/refresh! "p" s)) "down: nobody looks at it")
+      (reset! up? true)
+      (is (nil? (pv/refresh! "p" s)) "coming up again: it is being brought up already")
+      (reset! entry {:instance-id "x" :container "c"})
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo (re-pattern (str "nido session:up :project p " s "\\)")) (pv/refresh! "p" s))
+          "a session that still runs is told why, with a command that works")
+      (pv/allow! "p" s))))
+
+(deftest a-worktree-is-not-touched-once-its-destroy-has-begun
+  (let [s (str "s-" (random-uuid))]
+    (with-redefs [pv/code-dir (constantly (System/getProperty "java.io.tmpdir"))]
+      (is (= :ran (pv/unless-destroyed "p" s (constantly :ran))) "of one never up")
+      (pv/hold! "p" s :destroy)
+      (is (nil? (pv/unless-destroyed "p" s (constantly :ran))))
+      (pv/allow! "p" s))))
+
+(deftest a-down-finds-the-preview-whose-start-came-first
+  ;; the start holds the session's standing until its container is made and recorded
+  (let [s (str "s-" (random-uuid)) held (atom {:ended [] :argv []}) starting (promise) go (promise)]
+    (with-listener
+      (fn [port]
+        (in-a-container port held
+          (fn []
+            (swap! held assoc :on-start (fn [] (deliver starting true) (deref go 5000 nil)))
+            (let [start (future (pv/refresh! "p" s))
+                  _     (deref starting 5000 nil)
+                  down  (future (pv/hold! "p" s :down) (fs/exists? (#'pv/pid-file ["p" s])))]
+              (is (= :waits (deref down 300 :waits)))
+              (deliver go true)
+              (is (true? (deref down 5000 nil)) "once it may go on, the record is there to end it by")
+              (deref start 5000 nil)
+              (pv/stop! "p" s)
+              (is (= ["nido-ctr-9"] (:ended @held)))
+              (pv/allow! "p" s))))))))
+
+(deftest a-down-that-could-not-end-its-chats-or-preview-still-stops-the-container-and-says-so
+  (doseq [run [lifecycle/down! lifecycle/destroy! lifecycle/reset!]]
+    (test-lifecycle/with-session {}
+      (fn [wt {:keys [down destroy up]}]
+        (with-redefs-fn {#'csession/end-chats! (fn [& _] {:gone 0 :why "the runtime did not say which chats"})
+                         #'pv/stop!            (fn [& _] (throw (ex-info "The preview's container could not be stopped: no answer" {})))
+                         #'pv/code-dir         (constantly wt)
+                         #'lifecycle/refuse-not-owned! (constantly nil)
+                         #'lifecycle/keep-uncommitted-work! (constantly nil)
+                         #'lifecycle/remove-git-worktree! (fn [_ wt & _] (fs/delete-tree wt))}
+          (fn []
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?s)did not say which chats.*could not be stopped"
+                                  (run "feat" {:project "brian"})))
+            (is (= [1 (if (= run lifecycle/destroy!) 1 0)] [(count @down) (count @destroy)])
+                "the session's own container is ended all the same, a destroy's before its worktree is looked at")
+            (is (= (if (= run lifecycle/reset!) 1 0) (count @up)) "and a reset brings it up again")))))))
+
+;; ── a start given up ─────────────────────────────────────────────────────────
+
+(deftest a-start-given-up-that-could-not-be-ended-is-tried-again
+  (let [s (str "s-" (random-uuid)) k ["p" s] held (atom {:ended [] :argv []}) answers? (atom false)]
+    (in-a-container 1 held
+      (fn []
+        (with-redefs [pv/start-timeout-ms 200
+                      pv/used! (constantly nil)
+                      enclosure/end! (fn [_ id] (if @answers?
+                                                  (do (swap! held update :ended conj id) {:ended true})
+                                                  {:ended false :why "the core did not answer"}))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?s)did not start in time.*the core did not answer" (pv/refresh! "p" s)))
+          (is (= "nido-ctr-9" (:enclosure (read-string (slurp (#'pv/pid-file k))))) "the record stays")
+          (#'pv/reap-idle! (System/currentTimeMillis))
+          (is (fs/exists? (#'pv/pid-file k)) "while nothing answers")
+          (reset! answers? true)
+          (#'pv/reap-idle! (System/currentTimeMillis))
+          (is (= ["nido-ctr-9"] (:ended @held)) "the next pass ends it")
+          (is (not (fs/exists? (#'pv/pid-file k)))))))))
+
+(deftest a-preview-the-core-refused-says-why
+  (let [s (str "s-" (random-uuid)) held (atom {:ended ["nido-ctr-9"] :argv []}) log (str (fs/create-temp-file))]
+    (spit log "container name is taken\n")
+    (in-a-container 1 held
+      (fn []
+        (with-redefs [launch/start-owned! (fn [& _] {:started true :pid 999999999 :start-log log})]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"exited while starting: container name is taken" (pv/refresh! "p" s))))))))
+
+(deftest a-preview-is-admitted-before-it-starts-and-says-when-it-waits
+  (with-listener
+    (fn [port]
+      (let [s (str "s-" (random-uuid)) k ["p" s] wait (#'pv/wait-file k) up? (atom false)
+            held (atom {:ended [] :argv [] :on-start #(spit wait "")})]
+        (with-redefs [pv/wait-told-ms 100 pv/listening? (fn [_] @up?)]
+          (in-a-container port held
+            (fn []
+              (let [e (try (pv/ensure! "p" s) nil (catch clojure.lang.ExceptionInfo e e))]
+                (is (pv/waiting? e))
+                (is (re-find #"waits for memory" (ex-message e)) "whoever asked is told"))
+              (let [argv (first (:argv @held)) after #(second (drop-while (complement #{%}) argv))]
+                (is (= ":preview" (after ":kind")) "it runs under a lease of its kind")
+                (is (= ":person" (after ":class")))
+                (is (= "true" (after ":endless")) "which says that no start's wait ends it")
+                (is (some #{(str "NIDO_ADMISSION_WAIT_FILE=" wait)} argv)))
+              (is (empty? (:ended @held)) "and it goes on waiting")
+              (is (pv/waiting? (try (pv/ensure! "p" s) nil (catch clojure.lang.ExceptionInfo e e))))
+              (is (= 1 (count (:argv @held))) "asked for again, it is the one that waits")
+              (let [came-up (future (pv/await-started! "p" s))]
+                (fs/delete-if-exists wait)
+                (reset! up? true)
+                (is (true? (deref came-up 5000 nil)) "admitted, it starts by itself")
+                (is (false? (pv/ensure! "p" s))))
+              (testing "stopped, it waits no more"
+                (reset! up? false)
+                (spit wait "")
+                (pv/stop! "p" s)
+                (is (= ["nido-ctr-9"] (:ended @held)))
+                (is (not (fs/exists? wait)))
+                (is (false? (pv/await-started! "p" s)))))))))))

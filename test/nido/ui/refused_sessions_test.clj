@@ -137,4 +137,15 @@
       (doseq [t ["a.b-test/c" "2 landings: " "ws-2 at 01234567 on 2026-12-20" "ws-1 at ba987654 on 2026-12-19"]]
         (is (str/includes? html t) t)))
     (is (str/includes? (cards {:casualties [] :refused [] :flaky nil}) "Flaky tests"))
-    (is (not (str/includes? (cards {:casualties [] :refused [] :flaky []}) "Flaky tests")))))
+    (is (not (str/includes? (cards {:casualties [] :refused [] :flaky []}) "Flaky tests")))
+    (testing "an upgrade given up on is said, with why and what puts it in"
+      (let [html (cards {:casualties [] :refused [] :flaky [] :upgrade {:commit "0123456789ab" :place 1 :words "the host path is gone"}})]
+        (doseq [t ["Failed upgrade" "01234567" "the host path is gone" "nido core:upgrade"]]
+          (is (str/includes? html t) t)))
+      (is (str/includes? (cards {:flaky [] :refused [] :upgrade :unreadable}) "could not be read"))
+      (is (not (str/includes? (cards {:casualties [] :refused [] :flaky [] :upgrade nil}) "Failed upgrade"))))
+    (testing "so is one cut off that nido stopped putting back"
+      (let [html (cards {:casualties [] :refused [] :flaky [] :cut-off {:id "u1" :words "core set aside, and 5 recoveries failed: no space"}})]
+        (doseq [t ["Cut-off upgrade" "5 recoveries failed: no space" "nido core:upgrade"]]
+          (is (str/includes? html t) t)))
+      (is (not (str/includes? (cards {:casualties [] :refused [] :flaky [] :cut-off nil}) "Cut-off upgrade"))))))

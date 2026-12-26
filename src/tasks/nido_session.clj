@@ -5,28 +5,24 @@
    Kwargs and the positional may appear in any order.
 
    Surface:
-     up       create worktree (if missing) + start PG/JVM/app — idempotent
-     down     stop the session, leave worktree + state on disk
-     reset    nuclear: down → drop PGDATA → re-clone template → up
-     destroy  down + remove worktree
-     enter    select session for the parent shell — writes the session-home
-              path to ~/.nido/.last-cd; pair with the `nido` shell wrapper
-              to actually `cd` (see Nido's CLAUDE.md). Pass :cd worktree to
-              land in the code instead of the session-home.
-     status   per-session liveness + ports
-     sync-runtime  bring the runtime's checkout up to date with every member's working copy
+     up       create worktree (if missing) + bring the session's container and its
+              project's services up — idempotent
+     down     stop the session's container, leave worktree + state on disk
+     reset    stop, release the session's copies of its project's services, up
+     destroy  remove the container, release its copies, remove the worktree
+     shell    where a shell in the session's container is (the host's `nido shell`)
+     status   per-session state
      list     project-wide overview
      revive   bring back the sessions a host boot took down, and reopen their conversations
+     containers  the clutch's containers and their state, asked of the core
 
    Examples:
      bb nido:session:up      :project brian feat-auth
      bb nido:session:up      :project brian feat-auth :base develop
      bb nido:session:up      :project brian fix-bug   :branch existing-branch
-     bb nido:session:up      :project brian feat-auth :jvm-heap-max 1500m
      bb nido:session:up      :project brian feat-auth :yes true   # skip the budget question
      bb nido:session:down    :project brian feat-auth
-     bb nido:session:enter   :project brian feat-auth
-     bb nido:session:enter   :project brian feat-auth :cd worktree
+     bb nido:session:shell   :project brian feat-auth
      bb nido:session:reset   :project brian feat-auth
      bb nido:session:destroy :project brian feat-auth :delete-branch? true
      bb nido:session:status  :project brian feat-auth
@@ -34,21 +30,25 @@
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
+   [clojure.edn]
    [clojure.string :as str]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.record.session-events :as session-events]
    [nido.coordinator.work :as work]
+   [nido.core.client :as client]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.core :as core]
    [nido.platform.clutch :as clutch]
+   [nido.metrology.store :as store]
    [nido.platform.launch :as launch]
    [nido.platform.process :as process]
    [nido.platform.project :as project]
    [nido.platform.task-args :as task-args]
    [nido.session.casualties :as casualties]
-   [nido.session.cold-starts :as cold-starts]
    [nido.session.fleet :as fleet]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.revive :as revive]
+   [nido.session.container :as csession]
    [nido.session.state :as state]))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -146,14 +146,22 @@
   (flush)
   (contains? #{"y" "yes"} (some-> (read-line) str/trim str/lower-case)))
 
+(defn- fleet-usage
+  "What each container of the runtime holds now, {container-name bytes}, as the collector last
+   recorded it (`:unit/mem-bytes` in the last two minutes of Metrology's store), or nil where the
+   store could not be read."
+  []
+  (try (store/newest-values (str (fs/path (core/nido-home) "metrology")) :unit/mem-bytes
+                            (System/currentTimeMillis) 120000)
+       (catch Exception _ nil)))
+
 (defn- budget-ok?
   "True when the session should boot. Prints the fleet report first, and asks
    before booting one that is projected to cross the budget.
 
-   Probes nothing unless a human is actually there to answer. That guard is not
-   only about hangs: the snapshot shells out to `lsof` and `ps`, and every
-   programmatic `up` — a test, a script, a resume — would otherwise pay for a
-   report nobody reads. A non-interactive caller behaves exactly as it did
+   Probes nothing unless a human is actually there to answer: every programmatic
+   `up` — a test, a script, a resume, a verb the core runs for the cli — would
+   otherwise pay for a report nobody reads. A non-interactive caller behaves exactly as it did
    before this existed.
 
    Returns true for a session that is already live (`up` is idempotent and
@@ -164,7 +172,7 @@
   (if (or (:yes opts) (not (interactive?)))
     true
     (try
-      (let [rows   (fleet/snapshot)
+      (let [rows   (fleet/snapshot (fleet-usage))
             live?  (some #(and (= project (:project %)) (= session (:session %))) rows)
             totals (fleet/totals rows project)]
         (cond
@@ -192,32 +200,30 @@
     ;; Declining is an ordinary outcome, not a failure — it prints one line
     ;; and stops, rather than throwing a task error at someone who said no.
     (do (println "Aborted — no session started.") nil)
-    (let [_    (lifecycle/up! session opts)
+    (let [{:keys [warning]} (lifecycle/up! session opts)
           home (state/session-home-dir project session)]
       (println)
       (println (str "Session ready: " project "/" session))
       (when (false? (:wait opts))
         (println (str "  services are starting in the background — "
                       "bb nido:session:status :project " project " " session)))
-      (println (str "  cd " home))
-      (println (str "  bb nido:session:enter :project " project " " session))
+      (println (str "  nido shell :project " project " " session))
+      (when warning (println (str "  warning: " warning)))
       {:home home})))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   up
   "Bring the named session up. Creates the worktree (if missing) and the
-   session home, prints the session-home path the user can cd into to start
-   their preferred agent (claude, codex, …), and leaves PG/JVM/app booting in
-   the background. `:wait true` returns only once they are up. Idempotent —
+   session home, prints how to reach it (`nido shell <session>`, where the person
+   starts their preferred agent — claude, codex, …), and leaves its container coming
+   up in the background. `:wait true` returns only once they are up. Idempotent —
    running on a live session refreshes the session-home artifacts but doesn't
-   restart services. Kwargs like :base, :branch, :session-profile, :jvm-heap-max
-   flow into `up!`.
+   restart services. Kwargs like :base, :branch, :session-profile flow into `up!`.
 
    The session is a person's own and no workstream's: it records nothing as work. A workstream's
    session is the core's to provision, so `:ws-id` is refused with the activation that does it.
-   A session a workstream already holds comes up on that workstream's runtime, as every other
-   starting verb brings it: under its own name it would be a fresh runtime, without the database
-   the workstream's was isolated onto.
+   A session a workstream already holds comes up on that workstream's runtime — the core's
+   Session it is on — as every other starting verb brings it.
 
    Reports what the live fleet already costs before starting anything, and asks
    first when this session is projected to push the machine past the budget.
@@ -296,7 +302,7 @@
   "Physical RAM and committed memory, each nil when unreadable, and each project's typical session
    cost in the live fleet."
   []
-  (let [rows (try (fleet/snapshot) (catch Exception _ []))]
+  (let [rows (try (fleet/snapshot (fleet-usage)) (catch Exception _ []))]
     {:physical  (fleet/machine-bytes)
      :committed (fleet/in-use-bytes)
      :typical   (into {} (for [p (distinct (keep :project rows))]
@@ -321,61 +327,99 @@
                                    "; bring it back with :only " (or session (:instance-id casualty)))
            :gone              "  worktree is gone"))))
 
-(defn- resume-command
-  "The command that reopens conversation `id` of runtime `instance-id` of `project`'s Session
-   where it ran, typed into a person's terminal: nido's `work` verb against this clutch, which
-   records the conversation on the Session and starts it inside the Session's chat Enclosure, as
-   every start of a Session's chat is [session-enclosure] [session-row]."
-  [project instance-id id]
-  (str (clutch/shell-env (clutch/child-env))
-       (str/join " " (map process/quoted ["bb" "--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
-                                          "nido:work" ":resume" id ":project" (name project)
-                                          ":instance-id" instance-id]))))
+(defn ^{:malli/schema [:=> [:cat :boolean :map] :string]}
+  resume-command
+  "The command that reopens conversation `:id` of runtime `:instance-id` of `:project`'s Session
+   `:session` where it ran (`:cwd`), typed into a person's terminal: nido's `work` verb against this
+   clutch, which records the conversation on the Session and starts it inside the Session's chat
+   Enclosure, as every start of a Session's chat is [session-enclosure] [session-row]. In nido's
+   runtime (`runtime?`) the conversation lives in the session's container, so the command is the
+   host's `nido shell` into it running a login shell, whose `nido work` asks the core for the
+   Claude account in use now (resources/runtime/nido-shellrc) — never the token the container was
+   started with, which a reboot gap may have spent. Pure."
+  [runtime? {:keys [project session instance-id id cwd]}]
+  (if runtime?
+    ;; a word that needs no quoting is typed as it is, so the line reads as a person would type it
+    (let [q (fn [w] (let [w (str w)] (if (re-matches #"[A-Za-z0-9_:/.=@%+,-]+" w) w (process/quoted w))))]
+      (str/join " " (cons "nido" (map q ["shell" ":project" (name project) (str session) "--" "bash" "-lc"
+                                         (str "cd " (q cwd) " && nido work :resume " (q id)
+                                              " :project " (q (name project)) " :instance-id " (q instance-id))]))))
+    (str (clutch/shell-env (clutch/child-env))
+         (str/join " " (map process/quoted ["bb" "--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
+                                            "nido:work" ":resume" id ":project" (name project)
+                                            ":instance-id" instance-id])))))
 
-(defn- running-conversations
-  "Every conversation Claude Code lists with a live process (`claude agents --json --all`), keyed
-   by its session id; empty when the listing cannot be read."
-  []
-  (try (into {} (for [r (json/parse-string (:out (launch/sh! {:timeout-ms 30000} "claude" "agents" "--json" "--all")) true)
-                      :when (:pid r)]
-                  [(:sessionId r) r]))
-       (catch Exception _ {})))
+(defn ^{:malli/schema [:=> [:cat [:sequential :map] [:maybe :int]] :map]}
+  running-conversations
+  "The conversations of `convs` (`session-events/conversations`) taken up again since their session
+   was lost at `lost-ms` — their transcript written since — keyed by id: in nido's runtime each
+   runs in a container of its own, which no process listing from here sees, but every container
+   writes its transcript to the one claude volume. `lost-ms` is the casualty's own instant, its
+   `:lost-at`: its own container's stop where one was held (a dockerd restart stops each at its own
+   instant), else its record's :began-at (the host boot, or the export that carried it here) —
+   never the kernel's boot, which neither a dockerd restart nor a cutover moves.
+   Empty where that instant is unknown, so every conversation is offered. Pure."
+  [convs lost-ms]
+  (if-not lost-ms
+    {}
+    (into {} (for [c convs :when (and (:id c) (int? (:last-at-ms c)) (> (:last-at-ms c) lost-ms))]
+               [(:id c) c]))))
 
-(defn- in-warp?
-  "Whether this terminal is Warp — the one where a revive opens a tab. Read from the terminal
-   itself, not from where the person's desk is: a desk elsewhere opens tabs for the person, but a
-   revive run outside Warp prints its commands instead."
-  []
-  (= "WarpTerminal" (System/getenv "TERM_PROGRAM")))
+(defn- lost-ms
+  "When casualty `c` was lost (its :lost-at), in epoch ms, or nil where unreadable."
+  [c]
+  (try (some-> (:lost-at c) java.time.Instant/parse .toEpochMilli)
+       (catch Exception _ nil)))
+
+(defn- word
+  "`w` as a person types it at a prompt: as it is where it needs no quoting, else quoted."
+  [w]
+  (let [w (str w)] (if (re-matches #"[A-Za-z0-9_:/.=@%+,-]+" w) w (process/quoted w))))
 
 (defn- reopen!
-  "Open `conversation` of runtime `instance-id` of `project`'s Session where it ran: a typed
-   command in a Warp tab at its recorded cwd, or — outside Warp — the command and its directory
-   printed for a person to run. A conversation already running is left where it is and said to be."
+  "Open `conversation` of runtime `instance-id` of `project`'s Session where it ran: in nido's
+   runtime, a tab the person's desk opens in the session's container at its recorded cwd, the
+   command printed too; else a typed command in a Warp tab at that cwd, or — outside Warp — the
+   command and its directory printed for a person to run. A conversation already running is left where it is and said to be."
   [project instance-id session conversation running]
   (cond
     (nil? conversation)
     (println (str "    " session ": no conversation recorded — nothing to reopen"))
 
     (running (:id conversation))
-    (println (str "    " session ": conversation already running in " (:cwd (running (:id conversation)))
-                  " — reach it with `claude agents`"))
+    (println (str "    " session ": conversation taken up again since the session was lost, in "
+                  (:cwd (running (:id conversation))) " — left where it runs"))
 
-    (in-warp?)
-    (do (lifecycle/spawn-tab! session {:dir (:cwd conversation)
-                                     :command (resume-command project instance-id (:id conversation))})
+    (container/runtime?)
+    ;; its conversation is in the session's container: the person's desk opens a tab there
+    ;; (`nido shell` into it, at its cwd), running `nido work` in a login shell — which asks the
+    ;; core for the account in use now (r4-sessions I5). The command is printed too, for a person
+    ;; whose desk is not running.
+    (do (lifecycle/spawn-tab! session {:project (name project) :dir (:cwd conversation)
+                                       :command (str/join " " (map word ["nido" "work" ":resume" (:id conversation)
+                                                                         ":project" (name project)
+                                                                         ":instance-id" instance-id]))})
+        (println (str "    " session ": asked the desk for a tab — without a desk running, type: "
+                      (resume-command true {:project project :session session :instance-id instance-id
+                                            :id (:id conversation) :cwd (:cwd conversation)}))))
+
+    (lifecycle/warp?)
+    (do (lifecycle/spawn-tab! session {:project (name project) :dir (:cwd conversation)
+                                       :command (resume-command false {:project project :instance-id instance-id
+                                                                       :id (:id conversation)})})
         (println (str "    " session ": reopened in a new tab")))
 
     :else
     (println (str "    " session ": cd " (:cwd conversation) " && "
-                  (resume-command project instance-id (:id conversation))))))
+                  (resume-command false {:project project :instance-id instance-id :id (:id conversation)})))))
 
 (defn- revived-services?
   "Bring the services of `session` of `project` up on its workstream's runtime. False when the
    start failed, having said why, that the services are down, and what tries them again."
   [project session]
   (println (str "  ↑ " project "/" session))
-  (try (lifecycle/up! session (on-its-workstream project session {:project project}))
+  (try (when-let [w (:warning (lifecycle/up! session (on-its-workstream project session {:project project})))]
+         (println (str "    " session ": warning: " w)))
        true
        (catch Exception e
          (println (str "    " session ": services are down — could not be brought up: " (ex-message e)
@@ -386,8 +430,9 @@
   revive
   "Bring back the workstreams that died with the host: plan from those owed a revive — open, and
    holding a session a person works in — bring the admitted ones up in order on that session, and
-   reopen its latest conversation where it ran, also when its services could not be started: they
-   are said to be down, and the next revive tries them again. A workstream only Runs worked, and a conductor, are
+   reopen its latest conversation where it ran — on a host also when its services could not be
+   started; in nido's runtime the conversation runs in the session's container, so there it waits for
+   them. Services that stay down are said to be, and the next revive tries them again. A workstream only Runs worked, and a conductor, are
    the daemon's, never revived here. A dry run prints the plan and changes nothing.
 
      bb nido:session:revive                       # newest first, under the memory budget
@@ -417,7 +462,9 @@
 
       :else
       (let [convs   (session-events/conversations)
-            running (running-conversations)
+            ;; per casualty: what counts as taken up again is read against when that session
+            ;; was lost, never the kernel's boot (r6-sessions I1)
+            running (fn [c] (running-conversations convs (lost-ms c)))
             session (into {} (map (fn [[c s]] [(:instance-id c) s])) named)
             only    (when-let [w (names :only)] (set (map (comp :instance-id first) (pick w))))
             facts   (mapv (fn [[c s]]
@@ -432,7 +479,7 @@
             sname   #(get session (get-in % [:facts :casualty :instance-id]))]
         (println (str "Revive plan — " (count rows) " workstream" (when (not= 1 (count rows)) "s")
                       " that died with the host:"))
-        (doseq [r rows] (println (plan-line r (sname r) running)))
+        (doseq [r rows] (println (plan-line r (sname r) (running (get-in r [:facts :casualty])))))
         (when-not (:dry-run opts)
           (println)
           (doseq [{:keys [row facts] :as r} rows
@@ -445,10 +492,14 @@
                                  (revived-services? (get-in facts [:casualty :project]) s))]
                 (try
                   ;; The reopened conversation is the Session's chat again: the command reopening it
-                  ;; records it on the Session and starts it in the Session's chat Enclosure. It
-                  ;; needs none of the services, so a start that failed does not keep it closed.
-                  (reopen! (get-in facts [:casualty :project]) (get-in facts [:casualty :instance-id])
-                           s (:conversation facts) running)
+                  ;; records it on the Session and starts it in the Session's chat Enclosure. On a
+                  ;; host it needs none of the services, so a start that failed does not keep it
+                  ;; closed; in the runtime it runs in the session's container, which such a start
+                  ;; leaves down.
+                  (if (and (not started?) (container/runtime?))
+                    (println (str "    " s ": its conversation opens once the session is up"))
+                    (reopen! (get-in facts [:casualty :project]) (get-in facts [:casualty :instance-id])
+                             s (:conversation facts) (running (:casualty facts))))
                   ;; Left unsettled, the casualty is offered again, and the next revive retries the
                   ;; services while it finds the conversation running.
                   (when started? (casualties/settle! [(:casualty facts)]))
@@ -528,10 +579,9 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   reset
-  "Nuclear recovery: bring the session down, drop its PGDATA, then bring
-   it back up against a fresh template clone. Use after
-   `bb nido:template:pg:refresh` or when a session has wedged into a
-   bad state."
+  "Recovery: stop the session's container, release its copy of each of its project's services,
+   then bring it up with fresh copies — after a service's data was refreshed, or when a session's
+   database has wedged into a bad state."
   [& args]
   (let [[pos opts] (task-args/split-args args)
         project (require-project opts)
@@ -554,7 +604,9 @@
    Pass :delete-branch? true to also drop the git branch.
    Uncommitted work in a jj workspace is kept in a commit of its own, which the output says how to
    get back. The commit names the workstream that has the session, when the core can say which.
-   A plain git worktree holding uncommitted work is refused; :force true removes it all the same."
+   A plain git worktree holding uncommitted work is refused; :force true removes it all the same.
+   A worktree that cannot be removed keeps the rest of the session: the refusal says how to go on.
+   Refused, forced or not, where the core did not commit the session's down."
   [& args]
   (let [[pos opts] (task-args/split-args args)
         project (require-project opts)
@@ -562,32 +614,6 @@
     (lifecycle/destroy! session (if-let [ws (and (not (:workstream opts)) (known-workstream project session))]
                                   (assoc opts :workstream ws)
                                   opts))))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  enter
-  "Hand off a cwd to the parent shell via `~/.nido/.last-cd`. Paired with
-   a tiny shell function (see Nido's CLAUDE.md → Shell wrapper) the user
-   lands in the chosen directory with no nested shell.
-
-   `:cd home` (default) → session-home (CLAUDE.md, .mcp.json live here).
-   `:cd worktree`       → the worktree symlink, falling back to the
-                          on-disk worktree path when the session-home
-                          is gone.
-   `:auto-up true`      → bring the session up first (idempotent). The
-                          TUI runs screen uses this so `↵` on a
-                          downed run transparently resumes.
-
-   Refuses if the session is down and `:auto-up` was not passed, or if
-   `:cd worktree` is requested and neither the session-home symlink nor
-   the on-disk worktree exists."
-  [& args]
-  (let [[pos opts] (task-args/split-args args)
-        project    (require-project opts)
-        session    (require-session-name pos)
-        opts'      (cond-> (on-its-workstream project session opts)
-                     (contains? opts :auto-up) (-> (assoc :auto-up? (:auto-up opts))
-                                                   (dissoc :auto-up)))]
-    (lifecycle/enter! session opts')))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   status
@@ -599,22 +625,6 @@
     (lifecycle/status session opts)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  sync-runtime
-  "Bring the checkout the runtime of the session the current directory belongs to — its worktree
-   or its session home — runs out of up to date with every member's working copy. Run it after
-   changing files; the project's reload then reads them. Exits 1, changing nothing, when the
-   working copies conflict or no session is found here.
-   Usage: bb nido:session:sync"
-  [& _]
-  (try
-    (if-let [dir (lifecycle/sync! (or (lifecycle/worktree-from-cwd) (str (fs/cwd))))]
-      (println "Runtime checkout up to date:" dir)
-      (println "This runtime runs out of a member's worktree; load your changes with load-file."))
-    (catch clojure.lang.ExceptionInfo e
-      (binding [*out* *err*] (println (ex-message e)))
-      (exit! 1))))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   list-sessions
   "List every session for a project."
   [& args]
@@ -623,50 +633,123 @@
     (require-no-positional pos)
     (lifecycle/list-all opts)))
 
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  cold-starts
-  "Print a project's on-demand JVM cold starts, oldest first — one session's when it is named:
-   when each was asked for, how it ended, how long it took, read from its two instants, and that
-   it was not admitted against the fleet's memory budget.
-   Usage: bb nido:session:cold-starts :project <p> [<session>]"
-  [& args]
-  (let [[pos opts] (task-args/split-args args)
-        project (require-project opts)
-        session (first pos)
-        rows    (cold-starts/starts project (some-> session str))]
-    (if (empty? rows)
-      (println (str "No on-demand JVM start recorded for " project (when session (str "/" session))))
-      (do (println "On-demand JVM starts are not admitted against the fleet's memory budget.")
-          (doseq [{:keys [session port requested-at outcome cause admission] :as r} rows
-                  :let [ms (cold-starts/duration-ms r)]]
-            (println (str requested-at "  " session "  " (name (or port :repl)) "  "
-                          (name outcome) "  "
-                          (if ms (format "%.1fs" (/ ms 1000.0)) "?")
-                          "  admission " (name (or admission :bypassed))
-                          (when cause (str "  — " cause)))))))))
+;; ── nido's runtime: a verb container's verb ─────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  isolate
-  "Switch a session to a private Postgres clone so it can run destructive
-   tests without affecting the shared cluster. Reverse with `share`.
-   Usage: bb nido:session:isolate :project <p> <session>"
+  exec
+  "bb nido:session:exec <verb> <session> <opts-edn> — what a verb container runs
+   (`nido.platform.runtime/start-session-verb!`): session verb `verb` of `session` with `opts`,
+   here, where the runtime is reached; its answer printed on one line after
+   `lifecycle/result-mark`, or its failure — message and data — after `lifecycle/error-mark`, exiting
+   1. An up, a restart or a reset enters host admission as a session start — under the session's
+   lock, once the session is addressable (`lifecycle/*admit*`), so a destroy asked while it is
+   queued waits behind it; a down, a destroy or a service verb waits for nothing. `provision` is the core's verb for a unit's session
+   (`tasks.nido-session-provision`), its args the opts' :args, printing its own result."
+  [verb session opts-edn]
+  (let [opts (clojure.edn/read-string opts-edn)
+        nm   (when-not (= "-" session) session)]
+    (try
+      (let [r (binding [lifecycle/*admit*
+                        (when (#{"up" "reset" "restart"} verb)
+                          (delay ((requiring-resolve 'nido.platform.admission/enter!)
+                                  :session-start {:owner {:kind :verb :id (str "nido:session:" verb)}
+                                                  :on-wait #(println (str "nido admission: waiting to bring " session " up — " %))})))]
+                (case verb
+                "up"        (lifecycle/up! nm opts)
+                "down"      (lifecycle/down! nm opts)
+                "restart"   (lifecycle/restart! nm opts)
+                "reset"     (lifecycle/reset! nm opts)
+                "destroy"   (lifecycle/destroy! nm opts)
+                "service"   (lifecycle/service! (keyword (name (:service-verb opts))) nm opts)
+                "provision" (apply (requiring-resolve 'tasks.nido-session-provision/provision) (:args opts))))]
+        (println (str lifecycle/result-mark (pr-str (lifecycle/plain-data r))))
+        (flush)
+        (exit! 0))
+      (catch Throwable t
+        (println (str lifecycle/error-mark
+                      (pr-str {:message (or (ex-message t) (str t))
+                               :data (lifecycle/plain-data (ex-data t))})))
+        (flush)
+        (exit! 1)))))
+
+;; ── nido's runtime: a session's shell, a project's services ─────────────────
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  shell
+  "bb nido:session:shell :project <p> <session> — in nido's runtime, print where a shell in the
+   session's container is: its container, its worktree and the user it runs as, tab-separated on
+   one line. The host's `nido shell` reads it and runs `docker exec -it` with the person's own
+   runtime CLI; nothing here reaches the runtime."
   [& args]
   (let [[pos opts] (task-args/split-args args)
         project (require-project opts)
         session (require-session-name pos)]
-    (lifecycle/isolate! session (on-its-workstream project session opts))))
+    (when-not (container/runtime?)
+      (binding [*out* *err*] (println "nido:session:shell names a session's container in nido's runtime"))
+      (exit! 1))
+    (let [{:keys [wt-path]} (lifecycle/session-coords session {:project project})
+          clutch (or (not-empty (System/getenv "NIDO_CLUTCH")) "legacy")]
+      (println (str (csession/container-name clutch project session) "\t" wt-path "\t"
+                    (or (container/own-user) "")))
+      nil)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  share
-  "Switch a session back to the shared Postgres cluster, dropping its private
-   clone. Usage: bb nido:session:share :project <p> <session>"
+  claude-token
+  "bb nido:session:claude-token — in a container of nido's runtime, print the Claude token an
+   agent started now runs under (`nido.session.container/claude-token`), for the shell's `claude`
+   wrapper to export (nido-shellrc). Refuses a terminal on stdout: a token is captured, never
+   shown."
+  [& _]
+  (if (System/console)
+    (do (binding [*out* *err*]
+          (println "nido:session:claude-token prints a token for a shell to capture, never to a terminal"))
+        (exit! 2))
+    (if-let [t (csession/claude-token)]
+      (do (print t) (flush))
+      (exit! 1))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  containers
+  "bb nido:session:containers [:project <p> [<session>]] — the clutch's containers, asked of the
+   core (`nido.platform.runtime/containers`), one line each: name, state, status, its nido.*
+   labels. Narrowed to a project's sessions and services, and with a session to that session's
+   container, its project's services and the verb containers working on it. Reachable from any
+   container of the clutch — a recovery's Job included — where `docker ps` is not."
   [& args]
   (let [[pos opts] (task-args/split-args args)
-        project (require-project opts)
-        session (require-session-name pos)]
-    (lifecycle/share! session (on-its-workstream project session opts))))
+        a (client/runtime! :containers (cond-> {}
+                                         (:project opts) (assoc :project (name (:project opts)))
+                                         (first pos)     (assoc :session (str (first pos)))))]
+    (if-let [cs (:containers a)]
+      (doseq [{:keys [name state status labels]} cs]
+        (println (str/join "  " [name state (str "(" status ")")
+                                 (str/join " " (map (fn [[k v]] (str k "=" v)) labels))])))
+      (do (binding [*out* *err*]
+            (println (str "nido:session:containers: " (or (:refused a) (:cause a) (:why a) (pr-str a)))))
+          (exit! 1)))))
 
+(defn- service-verb [verb args]
+  (let [[pos opts] (task-args/split-args args)
+        _project (require-project opts)
+        svc (some-> (first pos) str)]
+    (when (and (not= :up verb) (nil? svc))
+      (binding [*out* *err*] (println (str "name the service: nido:service:" (name verb) " :project <p> <service>")))
+      (exit! 1))
+    (try (prn (lifecycle/service! verb svc opts))
+         (catch clojure.lang.ExceptionInfo e
+           (binding [*out* *err*] (println (ex-message e)))
+           (exit! 1)))))
 
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  service-advance
+  "bb nido:service:advance :project <p> <service> — replace a project service's container with one
+   on the image its declaration names now, keeping its data (`lifecycle/service!`)."
+  [& args]
+  (service-verb :advance args))
 
-
-
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  service-refresh
+  "bb nido:service:refresh :project <p> <service> — renew a project service's data by its
+   declaration's `:refresh` steps, each run in a container of its own (`lifecycle/service!`)."
+  [& args]
+  (service-verb :refresh args))

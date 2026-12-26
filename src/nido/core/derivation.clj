@@ -39,6 +39,7 @@
             [nido.core.fold :as fold]
             [nido.core.latency :as latency]
             [nido.core.policy :as policy]
+            [nido.core.store :as core-store]
             [nido.core.streams :as streams]
             [nido.core.vocab :as vocab]
             [nido.libraries.murmur.blob :as blob]
@@ -87,14 +88,16 @@
 
 (defn- file-names
   "The names of the two stores: what they hold is of this home and of the homes its records can have
-   been carried from (`origins`, in one order whatever the machine's list says); the groups, of the
+   been carried from (`origins`, in one order whatever the machine's list says) and, where an import
+   carried its log here, of the `moves` its blobs are read through; the groups, of the
    definitions of `vocab` as well — its every relation, its admission and its residency — and the
    parses of the parser whose code key is `parser`. A release's own directory is in neither."
-  [home origins vocab parser]
-  {:groups (str "groups-" store-format "-" (short-hash [home origins]) "-"
+  [home origins moves vocab parser]
+  (let [under (cond-> [home origins] (seq moves) (conj (into (sorted-map) moves)))]
+  {:groups (str "groups-" store-format "-" (short-hash under) "-"
                 (short-hash [(into (sorted-map) (:hashes vocab)) (get-in vocab [:admission :declared]) (get-in vocab [:residency :declared])])
                 ".db")
-   :parses (str "parses-" store-format "-" (short-hash [home origins parser]) ".db")})
+   :parses (str "parses-" store-format "-" (short-hash (conj under parser)) ".db")}))
 
 (defn- whole-mark
   "The file beside the store of groups named `n` in `dir` that says it was once folded to the log's
@@ -446,7 +449,7 @@
 (defn- write-status!
   "Write what the derivation is doing to its file, whole or not at all. A status that cannot be
    written stops nothing."
-  [{:keys [home status steps commits life turned-at] :as d}]
+  [{:keys [home status steps commits life turned-at mark] :as d}]
   ;; what is told is taken before the writing: what changes meanwhile is still to be told
   (let [s @status behind (lag d)]
     (try
@@ -456,6 +459,7 @@
         (spit tmp (pr-str (merge s
                                  {:at at
                                   :pid (.pid (java.lang.ProcessHandle/current))
+                                  :mark mark
                                   :lag behind
                                   :heap-after-collection-mb (guard/after-collection-mb)
                                   :store-bytes (reduce + (map #(.length ^java.io.File %) (store-files (store-dir home))))
@@ -623,14 +627,16 @@
 
 (defn- made-under
   "What the stores of the release this code is are made under, over the log of `home`: its checked
-   vocabulary, the stores' names, and how a path in a content is read under the home."
+   vocabulary, the stores' names, how a path in a content is read under the home, and how a blob's
+   value reads since an import carried the log here (`core-store/relocation`)."
   [home code]
   (let [code (code)
         vocab (checked-vocabulary code)
         {:keys [rehome origins]} (clutch/rehoming)
+        {:keys [moves relocate]} (core-store/relocation (str (io/file home "core")))
         parser (symbol (namespace vocab/entry-reader))]
-    {:vocab vocab :resolve-paths #(clutch/resolve-home-refs home % rehome)
-     :names (file-names home origins vocab
+    {:vocab vocab :relocate (or relocate identity) :resolve-paths #(clutch/resolve-home-refs home % rehome)
+     :names (file-names home origins moves vocab
                         (or (get code parser)
                             (throw (ex-info "the entries' parser has no code key" {:ns parser}))))}))
 
@@ -640,11 +646,11 @@
    made under `made-under`'s answer: {:engine :from :given :parses :log-end}, `log-end` answering the
    position of the log's last commit now. Whatever was opened is closed when
    `f` ends."
-  [{:keys [home] :as d} {:keys [vocab names resolve-paths]} groups parses f]
+  [{:keys [home] :as d} {:keys [vocab names resolve-paths relocate]} groups parses f]
   (let [dir (io/file home "core")
         lg (mlog/open (str dir "/murmur.db") vocab {:blobs (blob/directory (str dir "/blobs") {:root home}) :read-only true})
-        fetch (fn [dig] (vocab/blob-value (or (blob/fetch (:blobs lg) dig)
-                                              (throw (ex-info "a blob the log names is not held" {:digest dig ::machine? true})))))]
+        fetch (fn [dig] (relocate (vocab/blob-value (or (blob/fetch (:blobs lg) dig)
+                                                        (throw (ex-info "a blob the log names is not held" {:digest dig ::machine? true}))))))]
     (try
       (raise! d (or ((get-in lg [:storage :last])) 0))
       (reset! (:names d) names)
@@ -720,8 +726,8 @@
 
 (defn- derivation-of
   "What a derivation over the log under `home` keeps of itself, on no thread yet."
-  [{:keys [home code commits when-settled dir]}]
-  {:home home :code code :commits commits :when-settled (or when-settled always-settled)
+  [{:keys [home code commits when-settled dir mark]}]
+  {:mark mark :home home :code code :commits commits :when-settled (or when-settled always-settled)
    ;; where its stores lie
    :dir (or dir (store-dir home))
    :committed (AtomicLong. 0) :stopping (atom false)
@@ -867,7 +873,8 @@
      :commits  the writer's window of commit times (`nido.core.latency`), told beside its own
      :when-settled (fn [f]) calls `f`, and answers true, where no release is being put in place of
                another, and lets none begin until `f` ended; else nil. The stores of other releases are
-               deleted only so (default: it always calls it)"
+               deleted only so (default: it always calls it)
+     :mark     what tells this start of a core from every other, written with what it says"
   [{:keys [home] :as opts}]
   (let [d (derivation-of opts)
         t (doto (Thread. ^Runnable #(run-loop d) "nido-core-derivation") (.setDaemon true))]

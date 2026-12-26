@@ -2,13 +2,17 @@
   "The dispatcher (nido.core.buffer) over the Job machine the domain keeps: Jobs open Pending, are
    admitted while their Requests fit the catalogue, Starved while they do not, and Aborted once a
    trigger's :budget of admitted time runs out."
-  (:require [clojure.string :as str]
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.core.buffer :as b]
             [nido.core.domain :as d]
+            [nido.boot.jobs]
             [nido.core.release]
             [nido.platform.admission]
-            [nido.test.sessions :as sessions]))
+            [nido.platform.enclosure.container]
+            [nido.test.sessions :as sessions]
+            [nido.ui.chat-change]))
 
 (def spec {:executor :fake :instructions "i"})
 
@@ -115,6 +119,21 @@
       (is (= :aborted (get-in t [:machine :state])))
       (is (= [:cancelled :budget] [(:status t) (:ended-by t)]) "cancelled as a store cancel is, so the runner ends its Attempt")
       (is (= :finished (get-in s ["work:p/a" :state :units "a" :status])) "and its UnitOfWork is over"))))
+
+(deftest a-job-the-host-can-never-cover-ends-saying-so
+  (let [a      (fire "a" 100 {:budget-ms 1000})
+        job    (key (first (:jobs a)))
+        states {"work:p/a" {:state a} "work:p/b" {:state (fire "b" 110 {:budget-ms 1000})}}
+        hold!  (fn [k _] (if (.contains ^String k "p/a") {:never-fits "a start of kind x can never start here"} true))
+        ds     (remove nil? (#'b/dispatch states 200 hold!))
+        s      (apply-all states 200 ds)
+        t      (get-in s ["work:p/a" :state :jobs job])]
+    (is (= [:expire-job :admit-job] (mapv (comp :command :command) ds)) "the one behind it is admitted in the same pass")
+    (is (= :failed (get-in t [:machine :state])))
+    (is (= {:reason :never-fits :why "a start of kind x can never start here"} (:detail t)))
+    (testing "an admitted Job is not ended so"
+      (let [r (step! a {:command :admit-job :job job :now 100})]
+        (is (:refused (d/decide r {:command :expire-job :job job :clock :never-fits :why "w" :now 200})))))))
 
 (deftest held-time-spends-no-budget-and-a-held-job-holds-no-unit
   (let [ws  (reduce step! d/empty-state
@@ -409,6 +428,23 @@
       ((:sync! port) desired)
       (is (= 2 (count @calls)) "a lease held is not taken twice"))))
 
+(deftest a-running-job-whose-lease-was-lost-is-never-ended-for-one-the-gate-calls-impossible
+  ;; round 12, decision 18: the gate's :never-fits ends a Job that waits, and only that
+  (let [s     (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                  (step! {:command :open-job :job "p" :type :review :owner {:kind :workstream :id "p/ws-1"}
+                          :budget-ms 60000 :spec {} :now 100})
+                  (step! {:command :admit-job :job "p" :now 110}))
+        states {"p/ws-1" {:state s}}
+        asked  (atom 0)
+        port   (#'nido.core.release/machine-port (constantly nil))]
+    (with-redefs [nido.platform.admission/try-admit! (fn [_ _] (swap! asked inc) {:starved "never" :never-fits "never"})]
+      ((:sync! port) (#'b/machine-held states))
+      ((:sync! port) (#'b/machine-held states))
+      (is (= 2 @asked) "asked for again at each sync, and nothing thrown")
+      (is (empty? (remove nil? (#'b/dispatch states 200 (:hold! port)))) "no command for it"))
+    (is (= :job-not-waiting
+           (get-in (d/decide s {:command :expire-job :job "p" :clock :never-fits :why "never" :now 200}) [:refused :reason])))))
+
 (deftest a-core-that-starts-again-adopts-the-leases-a-core-before-it-took
   ;; The stopped core: its Jobs' leases name their Enclosures, so they outlived it on the gate. The
   ;; core after it finds each under its key and takes none of them again.
@@ -419,6 +455,7 @@
     (with-redefs [nido.platform.admission/keyed     (fn [k] (get held (subs k (inc (count home)))))
                   nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj opts) {:id "L-new"})
                   nido.platform.admission/contain!   (fn [l c] (swap! calls conj [:contain c]) (assoc l :container c))
+                  nido.platform.enclosure/made-here? (constantly true)
                   nido.platform.enclosure/members    (fn [_ id] {:members (if (= "e2" id) [4242] [])})]
       (is (true? ((:hold! port) "k1" {:kind :agent-run})) "held: the lease the core before it took")
       ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"}})
@@ -439,6 +476,7 @@
     (with-redefs [nido.platform.admission/keyed      (constantly nil)
                   nido.platform.admission/try-admit! (fn [_ _] {:id "L1"})
                   nido.platform.admission/contain!   (fn [l c] (swap! contained conj c) (assoc l :container c))
+                  nido.platform.enclosure/made-here? (constantly true)
                   nido.platform.enclosure/members    (fn [_ _] {:members @members})]
       ((:hold! port) "k1" {:kind :agent-run})
       ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"}})
@@ -459,7 +497,7 @@
                                             {:refused {:reason :stale-attempt}}
                                             {:events [{:event :attempt-recorded :at 1}]}))
                                p))
-                   (fn [ws job enc starter] ((:expect! port) ws job enc starter)))]
+                   (:expect! port))]
     (with-redefs [nido.platform.admission/keyed      (constantly nil)
                   nido.platform.admission/try-admit! (fn [_ opts] {:id (str "L-" (:key opts))})
                   nido.platform.admission/contain!   (fn [l c] (swap! contained conj [(:id l) c]) l)]
@@ -471,17 +509,6 @@
       (is (= [[(str "L-" (nido.core.release/nido-home) "#p/ws-1/j/2") {:enclosure "e1" :awaiting? true}]]
              @contained)
           "the Job's latest lease awaits the Enclosure, before the record is answered")
-      (reset! contained [])
-      (let [here @@#'nido.core.release/this-host]
-        @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1 :enclosure "e3"
-                                         :bound {:launcher {:host here :pid 4321 :process-started 99}}}})
-        @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "jj" :attempt 1 :enclosure "e4"
-                                         :bound {:launcher {:host (str here "-elsewhere") :pid 4321}}}}))
-      (is (= [[(str "L-" (nido.core.release/nido-home) "#p/ws-1/j/2")
-               {:enclosure "e3" :awaiting? true :starter {:pid 4321 :start 99}}]
-              [(str "L-" (nido.core.release/nido-home) "#p/ws-1/jj/1") {:enclosure "e4" :awaiting? true}]]
-             @contained)
-          "the Launcher the record binds, on this host, is named as the one that will start it")
       (reset! contained [[:earlier]])
       @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "refuse" :attempt 1 :enclosure "e2"}})
       @(submit {:ws "p/ws-1" :command {:command :admit-job :job "jj"}})
@@ -493,7 +520,7 @@
         submit (#'nido.core.release/attempt-awaited
                 (fn [env] (swap! sent conj env)
                   (doto (promise) (deliver {:events [{:event :attempt-recorded :at 1}]})))
-                (fn [_ _ _ _] (throw (ex-info "the gate refused the write" {}))))
+                (fn [_ _ _] (throw (ex-info "the gate refused the write" {}))))
         o      @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1
                                                 :enclosure "e1"}})]
     (is (= :lease-not-awaited (get-in o [:refused :reason])) "answered refused, never committed")
@@ -545,6 +572,7 @@
     (with-redefs [nido.platform.admission/keyed      (constantly nil)
                   nido.platform.admission/try-admit! (fn [_ _] {:id "L1"})
                   nido.platform.admission/contain!   (fn [l c] (swap! contained conj c) l)
+                  nido.platform.enclosure/made-here? (constantly true)
                   nido.platform.enclosure/members    (fn [_ _] {:members @members})]
       ((:hold! port) "p/ws-1/j/0" {:kind :fukan})
       ((:expect! port) "p/ws-1" "j" "e1")
@@ -604,7 +632,7 @@
         submit    (#'nido.core.release/attempt-awaited
                    (fn [env] (swap! sent conj env)
                      (doto (promise) (deliver {:events [{:event :attempt-recorded :at 1}]})))
-                   (fn [ws job enc starter] ((:expect! port) ws job enc starter))
+                   (:expect! port)
                    (:admit! port))]
     (with-redefs [nido.platform.admission/keyed      (constantly nil)
                   nido.platform.admission/try-admit! (fn [_ _] (if @starve? {:starved "full"} {:id "L1"}))
@@ -628,7 +656,7 @@
           submit (#'nido.core.release/attempt-awaited
                   (fn [env] (swap! sent conj env)
                     (doto (promise) (deliver {:events [{:event :attempt-recorded :at 1}]})))
-                  (fn [_ _ _ _] (throw (ex-info "the gate refused the write" {})))
+                  (fn [_ _ _] (throw (ex-info "the gate refused the write" {})))
                   (fn [_ _] "p/ws-1/j/1"))
           o      @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1 :enclosure "e1"}})]
       (is (= :not-admitted (get-in o [:refused :reason])))
@@ -791,6 +819,15 @@
              (dispatched {"work:p/a" {:state (fire "a" 100 sweep)} "work:p/b" {:state (fire "b" 110 sweep)}}
                          200 hold!))))))
 
+(defn- published-type
+  "The JobType a publish from the dashboard runs its landing as in nido's runtime."
+  []
+  (let [asked (atom nil)]
+    (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)
+                  nido.boot.jobs/background-runner (fn [type] (reset! asked type) (fn [_ _] {:answer (future nil)}))]
+      ((:job! (#'nido.ui.chat-change/landing-job)) ["bb" "nido:land"] {:dir "/w"}))
+    @asked))
+
 (deftest a-landing-holds-the-merge-lane
   (let [op    "operator:clutch"
         open  (fn [st job type now]
@@ -808,6 +845,16 @@
     (is (some #{{:resource "merge-lane" :amount 1}}
               (get-in (open st "settle-1" :landing-settle 130) [:jobs "settle-1" :machine :requests]))
         "main is read for a push by hand only where none can be on its way"))
+  (testing "a landing published from the dashboard holds no lane, so the :landing Job it opens is admitted beside it"
+    (let [op   "operator:clutch"
+          open (fn [st job type now]
+                 (step! st {:command :open-job :job job :type type :owner {:kind :operator :id op}
+                            :budget-ms 60000 :spec {} :now now :stream op}))
+          st   (-> (step! d/empty-state {:command :open-operator :operator {:id op} :now 1})
+                   (open "outer" (published-type) 100))
+          st   (step! st {:command :admit-job :job "outer" :now 110})
+          ds   (remove nil? (#'b/dispatch {op {:state (open st "inner" :landing 120)}} 200 (constantly true)))]
+      (is (= [["inner" :admit-job]] (map (juxt (comp :job :command) (comp :command :command)) ds)))))
   (testing "a Job the core starts whose spec names the type requests it as a client's does"
     (let [started  #(step! d/empty-state {:command :start-job :job "j" :unit nil :now 100
                                           :spec {:instructions "x" :job-type %}})
@@ -911,6 +958,57 @@
       ((:hold! port) "k2" {:kind :agent-run :type :agent}))
     (is (= [8589934592 nil] @calls) "the Enclosure's cap where the Job names one; else the gate's own")))
 
+(deftest a-job-that-declares-its-memory-is-admitted-for-it
+  ;; decision 28: a CI Job was admitted for what an agent's run was measured at, 487 MB, whatever its
+  ;; containers may take
+  (let [gib (* 1024 1024 1024)
+        own {:kind :workstream :id "p/ws-1"}
+        s   (step! (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                   {:command :open-job :job "c" :type :test-suite :owner own :budget-ms 60000 :spec {} :now 100
+                    :memory-cap (* 12 gib) :memory (* 29 gib)})
+        start (#'b/machine-start s (get-in s [:jobs "c"]))
+        asked (atom nil)]
+    (is (= (* 29 gib) (:request-bytes start)))
+    (with-redefs [nido.platform.admission/try-admit! (fn [_ opts] (reset! asked (:request-bytes opts)) {:id "L"})]
+      ((:hold! (#'nido.core.release/machine-port (constantly nil))) "k" start))
+    (is (= (* 29 gib) @asked) "the gate is asked for it, over what its kind was measured at")
+    (let [runs (step! s {:command :admit-job :job "c" :now 110})
+          held #(#'b/machine-held {"p/ws-1" {:state %}})]
+      (is (= [(* 29 gib)] (map :request-bytes (vals (held runs)))))
+      (doseq [end [:completed :failed :cancelled]]
+        (is (= {} (held (step! runs {:command :record-outcome :job "c" :outcome end :now 120})))
+            (str "one that ended " end " holds none of it"))))
+    (is (nil? (:request-bytes (#'b/machine-start s (update-in (get-in s [:jobs "c"]) [:machine :requests]
+                                                              (partial mapv #(dissoc % :declared?))))))
+        "one that declares none is charged as before")))
+
+(deftest an-explorer-is-admitted-as-its-own-kind
+  (let [kinds (atom [])
+        port  (#'nido.core.release/machine-port (constantly nil))]
+    (with-redefs [nido.platform.admission/try-admit! (fn [kind _] (swap! kinds conj kind) {:id (str "L" (count @kinds))})]
+      ((:hold! port) "k1" {:kind :agent-run :type :explorer})
+      ((:hold! port) "k2" {:kind :agent-run :type :fukan-check})
+      ((:hold! port) "k3" {:kind :agent-run :type :landing}))
+    (is (= [:explorer :fukan :agent-run] @kinds) "never against what a check peaks at")))
+
+(deftest a-lease-that-held-no-longer-as-its-enclosure-is-named-is-taken-anew
+  ;; Its Attempt's process was seen only after the lease had ended: the Job runs, so it is admitted
+  ;; again under its key rather than kept as leased by one the gate no longer holds.
+  (let [taken (atom 0)
+        port  (with-bindings {#'nido.core.release/*probe-ms* 3600000}
+                (#'nido.core.release/machine-port (constantly nil)))]
+    (with-redefs [nido.platform.admission/keyed      (constantly nil)
+                  nido.platform.admission/try-admit! (fn [_ _] {:id (str "L" (swap! taken inc))})
+                  nido.platform.admission/contain!   (fn [l c] (when (= "L2" (:id l)) (assoc l :container c)))
+                  nido.platform.admission/release!   (constantly nil)
+                  nido.platform.enclosure/made-here? (constantly true)
+                  nido.platform.enclosure/members    (fn [_ _] {:members [4242]})]
+      ((:hold! port) "k1" {:kind :fukan})
+      (dotimes [_ 3]
+        ((:sync! port) {"k1" {:kind :fukan :enclosure "e1"}})
+        (Thread/sleep 5100))
+      (is (= 2 @taken) "taken once more, and kept once its Enclosure is named"))))
+
 (deftest a-job-the-gate-refused-cpu-is-not-overtaken-by-a-younger-one
   (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
         own {:kind :workstream :id "p/ws-1"}
@@ -940,6 +1038,37 @@
     (is (= {"big" :admit-job "small" :admit-job "child" :admit-job} (cmds s))
         "once the gate takes it — as it always can, a request clamped and nothing reserving —
          the line moves on in the same pass")))
+
+(deftest a-job-only-sessions-keep-out-holds-back-none-behind-it-that-fits
+  ;; Through the real gate: 6 GiB free over the headroom and no lease that will end, so the big Job
+  ;; waits for a session to be stopped, and the small one behind it, which fits, is admitted.
+  (let [gib  (* 1024 1024 1024)
+        dir  (fs/create-temp-dir {:prefix "nido-dispatch-gate"})
+        ws   (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own  {:kind :workstream :id "p/ws-1"}
+        s    (-> ws (client-job "big" :test-suite own 100 200) (client-job "small" :review-judge own 110 100))
+        s    (assoc-in s [:jobs "big" :machine :requests 0 :kind] :big)
+        port (#'nido.core.release/machine-port (constantly nil))
+        free (atom (+ (* 6 gib) @#'nido.platform.admission/headroom-bytes))]
+    (try
+      (with-redefs-fn {#'nido.platform.admission/*root*            (constantly dir)
+                       #'nido.platform.admission/*log-root*        (constantly (fs/path dir "log"))
+                       #'nido.platform.admission/*read-host*       (fn [] {:available-bytes @free :pressure 0.0 :load 0.0
+                                                                           :cores 14 :processes []})
+                       #'nido.platform.admission/*read-cost-table* (constantly {:big {:peak-bytes (* 8 gib)}
+                                                                                :agent-run {:peak-bytes gib}})}
+        (fn []
+          (let [cmds #(into {} (map (juxt (comp :job :command) (comp :command :command)))
+                            (remove nil? (#'b/dispatch {"p/ws-1" {:state s}} 200 (:hold! port))))]
+            (is (= {"big" :starve-job "small" :admit-job} (cmds)))
+            (testing "a session stopped, it fits and goes first"
+              (reset! free (* 64 gib))
+              (is (= {"big" :admit-job "small" :admit-job} (cmds)))))
+          ((:sync! port) {})))
+      (finally
+        (doseq [id (keys @@#'nido.platform.admission/locks)] (#'nido.platform.admission/drop-lock! id))
+        (reset! @#'nido.platform.admission/held {})
+        (fs/delete-tree dir)))))
 
 (deftest a-job-requesting-no-cpu-is-not-held-behind-a-refused-one
   (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})

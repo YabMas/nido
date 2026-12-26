@@ -59,6 +59,8 @@
       ["nido-jobs.slice" :unit/oom-kills nil]
       (counter from 4 (+ from (* 3 h)) 4 (+ from (* 3 h) (* 20 s)) 5 to 5)
       ["nido-core.service" :unit/oom-kills nil] (counter from 0 (+ from (* 12 h)) 2 (- to s) 2)
+      ["nido-b-core" :unit/oom-kills nil] (counter from 0 (+ from (* 12 h)) 1 (- to s) 1)
+      ["nido-b-p-my-core" :unit/oom-kills nil] (counter from 0 (+ from (* 12 h)) 1 (- to s) 1)
       ["host" :host/psi-memory-some-us nil] (counter from 0 (+ from (* 10 h)) (* 360 1000000))
       ["host" :host/psi-cpu-some-us nil] (counter from 1000 (+ from (* 10 h)) 1000)}}))
 
@@ -97,12 +99,13 @@
     (is (number? lambda-w) "L and λW both given, so a person can compare them")))
 
 (deftest what-started-outside-admission-and-what-the-kernel-killed-in-services
-  (let [r (reading records)]
+  (let [r (reading (assoc records :clutches ["b"]))]
     (is (= ["nido-run-p:wsX-t-1-aaaaaaaaaaaaaaaa.scope"] (get-in r [:unadmitted :jobs-slice-units]))
         "a job scope that appeared in the day and no admission names")
     (is (= :unknown (get-in r [:unadmitted :started-by-services])) "no census was taken that day")
     (is (= :unknown (get-in r [:unadmitted :jobs-slice])))
-    (is (= {"nido-core.service" 2} (:service-oom-kills r)))
+    (is (= {"nido-core.service" 2 "nido-b-core" 1} (:service-oom-kills r))
+        "a clutch's service container by its exact name, never a session whose name ends like one")
     (is (< (Math/abs (- 1.0 (get-in r [:pressure :memory-some :pct]))) 1e-9)
         "360 s stalled over the 10 h the series covers: 1%")
     (is (= 0.0 (get-in r [:pressure :cpu-some :pct])))))
@@ -136,6 +139,49 @@
         (is (= 1 (get-in r3 [:unadmitted :jobs-slice])))
         (is (= 1 (get-in r3 [:unadmitted :started-by-services])))
         (is (= {:agent-run 1} (get-in r3 [:unadmitted :started-by-services-kinds])))))))
+
+(defn- census
+  "A census taken in `service`'s container of clutch `c`, `m` minutes into the day."
+  [c service m & procs]
+  {:at (+ from (* m 60000)) :clutch c :host (str "nido-" c "-" (name service)) :services [service]
+   :started-by-services (vec (for [pid procs] {:pid pid :started "Wed Dec 16 09:00:00 2026" :command "claude -p x"
+                                               :service service :kind :agent-run}))})
+
+(defn- unadmitted [censuses & [clutches]]
+  (:unadmitted (reading (assoc records :censuses (vec censuses) :clutches (or clutches ["a"])))))
+
+(defn- counts [u] (into {} (map (juxt (juxt :clutch :service) :count)) (:services u)))
+
+(deftest each-service-is-counted-from-its-own-container-s-census
+  (testing "joined: a pid in two containers is two processes, and one in two censuses is one"
+    (let [u (unadmitted [(census "a" :core 0 11) (census "a" :intake 0 11) (census "a" :dashboard 0)
+                         (census "a" :core 1 11) (census "a" :intake 1) (census "a" :dashboard 1)])]
+      (is (= {["a" :core] 1 ["a" :intake] 1 ["a" :dashboard] 0} (counts u)))
+      (is (= 2 (:started-by-services u)))))
+  (testing "a service no census looked at is unknown, and so is the sum"
+    (let [u (unadmitted [(assoc (census "a" :intake 0) :jobs-slice [{:enclosure "e1"}])])]
+      (is (= {["a" :core] :unknown ["a" :intake] 0 ["a" :dashboard] :unknown} (counts u)))
+      (is (= :unknown (:started-by-services u)))
+      (is (= 1 (:jobs-slice u)))))
+  (testing "one whose censuses stopped while others went on is unknown, what it saw kept"
+    (let [u (unadmitted (concat (for [m (range 0 60)] (census "a" :intake m))
+                                (for [m (range 0 60)] (census "a" :dashboard m))
+                                (for [m (range 0 30)] (census "a" :core m 11))))
+          core (first (filter #(= :core (:service %)) (:services u)))]
+      (is (= {:count :unknown :seen 1 :censuses 30} (select-keys core [:count :seen :censuses])))
+      (is (= 0 ((counts u) ["a" :intake])))
+      (is (= :unknown (:started-by-services u)))))
+  (testing "a restart's gap, shorter than ten minutes, leaves it known"
+    (is (= 1 ((counts (unadmitted (concat (for [m (range 0 60)] (census "a" :intake m))
+                                          (for [m (concat (range 0 20) (range 26 60))] (census "a" :core m 11)))))
+              ["a" :core]))))
+  (testing "a clutch the machine lists and nobody looked at is unknown, never left out"
+    (let [u (unadmitted (for [s [:core :intake :dashboard]] (census "a" s 0)) ["a" "b"])]
+      (is (= 0 ((counts u) ["a" :core])))
+      (is (= :unknown ((counts u) ["b" :core])))
+      (is (= :unknown (:started-by-services u)))))
+  (testing "no census could list the Job containers"
+    (is (= :unknown (:jobs-slice (unadmitted [(census "a" :core 0)]))))))
 
 (deftest a-day-with-no-records-is-unknown-never-an-error
   (let [r (reading {:from from :to to :now to :admissions [] :events [] :series {}})]

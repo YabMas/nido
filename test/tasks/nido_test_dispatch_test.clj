@@ -7,6 +7,7 @@
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as cws]
    [nido.platform.core :as core]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.project :as project]
    [nido.platform.test-slot :as test-slot]
    [nido.session.run :as session-run]
@@ -19,9 +20,11 @@
 (defn- observed
   "Run `(dispatch args)` with nothing real started: which suite ran, with what options and shard
    count, whether it held the slot, and what a declared command was handed."
-  [args {:keys [session test-command why]}]
+  [args {:keys [session test-command why runtime?] :or {runtime? true}}]
   (let [seen (atom {:held 0})]
-    (with-redefs [tasks.nido-test/session-here     (constantly session)
+    (with-redefs [tasks.nido-test/register-harness-driver! #(swap! seen update :harness (fnil inc 0))
+                  container/runtime?               (constantly runtime?)
+                  tasks.nido-test/session-here     (constantly session)
                   tasks.nido-test/unbuildable      (constantly why)
                   tasks.nido-test/run-argv         (fn [_ argv] (test-slot/with-slot {} {} (fn [_] (swap! seen assoc :argv argv) 0)))
                   tasks.nido-test/run-children!    (fn [opts n _report] (swap! seen assoc :suite opts :shards n) 0)
@@ -43,7 +46,8 @@
     (let [r (observed [":only" "nido.platform"] {:session session :test-command {:project-command :ci}})]
       (is (= 0 (:held r)) "no slot is taken, in a session or outside one")
       (is (= "nido.platform" (str (:only (:suite r)))) "nido's own suite, narrowed")
-      (is (= (min 10 half) (:shards r)))))
+      (is (= (min 10 half) (:shards r)))
+      (is (= 1 (:harness r)) "nido's own suite runs its children in the harness's driver")))
   (is (= 0 (:held (observed [":namespaces" "[a.b-test]"] {:session nil})))))
 
 (deftest a-full-run-of-nidos-own-suite-holds-the-slot-and-sizes-for-the-machine
@@ -70,7 +74,20 @@
         (is (= ["brian" "feat" :ci {"NIDO_TEST_SLOT_LEASE" "h-1"}]
                (update (:declared r) 3 select-keys ["NIDO_TEST_SLOT_LEASE"])))
         (is (= 3 (:exit r)) "the run exits with the command's code")
-        (is (nil? (:suite r)) "nido's own suite does not run")))
+        (is (nil? (:suite r)) "nido's own suite does not run")
+        (is (nil? (:harness r))
+            "r3-sessions B2: its Job is a real one — a CI Job reaches the CI gate — not the harness's")))
+    (testing "a command run through the slot opens a real Job too"
+      (let [r (with-redefs [tasks.nido-test/cwd (constantly "/w")] (observed ["--" "nido" "run" "ci"] {:session s}))]
+        (is (= ["nido" "run" "ci"] (:argv r)))
+        (is (nil? (:harness r)))))
+    (testing "outside the runtime no driver of nido's encloses a Job: both run in the harness's driver"
+      (let [r (observed [] {:session s :test-command {:project-command :ci} :runtime? false})]
+        (is (= 1 (:harness r)))
+        (is (= 3 (:exit r))))
+      (let [r (with-redefs [tasks.nido-test/cwd (constantly "/w")]
+                (observed ["--" "nido" "run" "ci"] {:session s :runtime? false}))]
+        (is (= 1 (:harness r)))))
     (testing "none declared, or a shape platform-project refuses: refused by name, nothing run"
       (doseq [tc [nil {:error :undeclared-test-command :value "bb ci"}]]
         (let [r (observed [] {:session s :test-command tc})]
@@ -262,6 +279,25 @@
   (is (= {"NIDO_ADMISSION_ROOT" "/m/admission"}
          (select-keys (#'tasks.nido-test/test-gate-env "/m") ["NIDO_ADMISSION_ROOT"]))
       "the admission gate a child gets is as it was"))
+
+(deftest a-suite-child-reads-only-what-the-suite-names
+  ;; The image a child's Job runs in sets variables of its own, so the child's command drops every
+  ;; one the suite does not name: one nobody has thought of yet included.
+  (let [env (assoc (#'tasks.nido-test/suite-env "/tmp/nt-abc" {"NIDO_TEST_KEPT" "a \"b\" $c"}) "NIDO_ENCLOSURE" "e")
+        r   (apply p/shell {:out :string :continue true
+                            :extra-env (merge env (zipmap ["NIDO_RUNTIME" "NIDO_SECRETS" "NIDO_CTL_SOCKET" "NIDO_JOB_TOKEN"
+                                                            "GH_TOKEN" "CLAUDE_CODE_OAUTH_TOKEN" "NIDO_CORE_JOB"
+                                                            "JJ_CONFIG" "GIT_CONFIG_COUNT" "GIT_CONFIG_KEY_0" "GIT_CONFIG_VALUE_0"
+                                                            "SSH_AUTH_SOCK" "SOMETHING_NEW"] (repeat "1")))}
+                   (#'tasks.nido-test/allowed-only (keys env) ["sh" "-c" "env; printf '%s\n' \"KEPT:$NIDO_TEST_KEPT\""]))
+        got (into #{} (map #(first (str/split % #"=" 2))) (str/split-lines (:out r)))]
+    (is (zero? (:exit r)))
+    (is (empty? (remove (into #{"PWD" "SHLVL" "_" "OLDPWD"} (keys env)) (remove #(str/starts-with? % "KEPT:") got))))
+    (is (str/includes? (:out r) "KEPT:a \"b\" $c") "its value as it is")
+    (is (not-any? #(re-find #"^(GIT_CONFIG|JJ_CONFIG|SSH_)" %) got)
+        "no signer: what the suite's tests commit is never signed by the clutch's key")
+    (is (= ["suite@nido.invalid" "suite@nido.invalid"] (map env ["GIT_AUTHOR_EMAIL" "JJ_EMAIL"]))
+        "and a commit has an author anywhere, git's or jj's")))
 
 ;; ── The verb, in processes of its own, at a slot made here ──────────────────
 

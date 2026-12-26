@@ -15,7 +15,7 @@ poller needs to react when the PR later merges.
 
 ## Preconditions
 
-- You are in a nido session home (`~/.nido/sessions/<project>/<session>/`).
+- You are in a nido session home (`$NIDO_HOME/sessions/<project>/<session>/`).
 - `cd worktree` reaches the code; the branch has commits to push.
 - `gh` is authenticated (it uses the machine's GitHub auth).
 
@@ -61,7 +61,7 @@ poller needs to react when the PR later merges.
    title and body, and **lead the body with a Design section** — the diff is
    already in the PR, so re-describing it spends the reviewer's attention on what
    they can already see. What they cannot reconstruct is the intent. Read the
-   workstream's design record (`bb nido:workstream:show :project <p> :ref <ref>`)
+   workstream's design record (`nido workstream:show :project <p> :ref <ref>`)
    and lift from it:
 
    ```markdown
@@ -137,14 +137,14 @@ poller needs to react when the PR later merges.
 
    ```bash
    cd ..    # back to the session home
-   bb nido:session:link:add :type :pr :url "<pr-url>" :title "<pr-title>"
+   nido session:link:add :type :pr :url "<pr-url>" :title "<pr-title>"
    ```
 
 6. **Stamp the workstream `:github` ref** — the key the merge poller matches on,
    and the same call that files the `:pr-opened` event on the report timeline:
 
    ```bash
-   bb nido:workstream:ref:add :project <project> :ws-id <workstream-id> \
+   nido workstream:ref:add :project <project> :ws-id <workstream-id> \
      :adapter github :id "<owner>/<repo>#<number>" :url "<pr-url>" :title "<pr-title>" \
      :summary "<one line, in design terms: what this makes true of the system —
                 the record's :summary, not a restatement of the diff. Refs BR-####>" \
@@ -157,7 +157,7 @@ poller needs to react when the PR later merges.
    stack).
 
    **`:design` is required whenever the workstream has a `:design` record**
-   (`bb nido:workstream:show`); omit it when there is none. Name the design you
+   (`nido workstream:show`); omit it when there is none. Name the design you
    built against — the one the `:design-cleared` entry names.
    **Do not copy the newest `:design` seq off the ledger**: a design appended
    while you worked is one this PR was never made under. Without it on a designed
@@ -183,7 +183,7 @@ brian ticket carried no claim, so the link existed only on one laptop.
 the project's, never nido's:
 
 ```bash
-cat ~/.nido/projects/<project>/github.edn
+cat $NIDO_HOME/projects/<project>/github.edn
 ```
 
     :delivery-claim {:prefix "BR-" :verb "Closes"}
@@ -386,7 +386,7 @@ NEXT shipment, so its bottom ref files a fresh `:pr-opened` and needs the
 
 ```bash
 cd ..
-bb nido:workstream:ref:add :project <project> :ws-id <workstream-id> \
+nido workstream:ref:add :project <project> :ws-id <workstream-id> \
   :adapter github :id "<owner>/<repo>#<bottom-number>" :url "<bottom-pr-url>" :title "<stack title>" \
   :summary "<one line: what the stack does; N layers: <slug>, <slug>, <slug>; refs BR-####>" \
   :design <seq of the design this work was done under>
@@ -400,7 +400,7 @@ One session `:pr` link per PR would be noise — link the bottom PR, since GitHu
 stack map is reachable from any member:
 
 ```bash
-bb nido:session:link:add :type :pr :url "<bottom-pr-url>" :title "<stack title>"
+nido session:link:add :type :pr :url "<bottom-pr-url>" :title "<stack title>"
 ```
 
 ## Done

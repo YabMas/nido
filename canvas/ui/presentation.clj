@@ -12,8 +12,8 @@
 
    HIDES where a project's catalog is served — which live session's app, at which path the
    project declares, or the dashboard itself for nido — and that the browser reaches it only
-   through a forward under the project's prefix, so the framed page shares the dashboard's origin
-   and no app port ever leaves the dashboard. Like `ui-structure`, the catalog for brian runs in
+   through a forward under the project's prefix, so no app port ever leaves the dashboard; the
+   browser holds the framed page as an origin of its own, which reads none of the dashboard's storage. Like `ui-structure`, the catalog for brian runs in
    brian's process, so nido frames it and never renders it; unlike it, the forward carries a
    request's method and body, because a catalog's controls post."
   (Operation target

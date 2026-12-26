@@ -49,6 +49,16 @@
                                        {:wrong why} where the rows held were found not to be the core's
                                        (`nido.core.derivation/subscribe!`)
      {:op :position}                -> {:position p}, the last transaction of the log it holds
+     {:op :runtime :verb v :arg a [:env {name value}] [:token t]}
+                                    -> the runtime command a process that reaches no runtime
+                                       asks the core to make for it, as the core answers it
+                                       (`nido.platform.runtime/answer`): a Job's container
+                                       started, read, ended or removed, a session verb, or an
+                                       upgrade begun. Served by the command socket — for a
+                                       container whose token `t` the core handed it, and only
+                                       for Jobs it opened and session verbs — and by the control
+                                       socket, which only the clutch's privileged containers
+                                       mount, for everything.
    A read may name `:at-least` a position — the one a command was answered with — and is then
    answered once the server holds that position, or {:error :behind :position p :at-least n} when
    it does not within `:await`'s deadline: so whoever sent a command reads what it wrote.
@@ -58,6 +68,7 @@
    optional, an op whose function is not given being one it does not serve:
      :submit        (fn [envelope]) -> a promise of the outcome (`nido.core.writer/submit!`)
      :position      (fn []) -> the last position held
+     :runtime       (fn [{:keys [verb arg env]}]) -> the answer to a runtime command
      :await         (fn [pos]) -> whether `pos` is held, waiting for it under a deadline
      :admit         (fn [f]) -> what (f) answers, once a read may run — answered and its reply
                     written out to text, or a subscription's catch-up read: how a server bounds
@@ -182,7 +193,7 @@
 (defn- answer
   "The reply to `req`, or ::read when it is a read to answer from the session — which the caller
    answers and sends under the server's admission."
-  [{:keys [submit position await open-session]} req]
+  [{:keys [submit position await open-session] :as handlers} req]
   (cond
     (= ::malformed (:op req))
     {:error :malformed}
@@ -194,6 +205,12 @@
 
     (= :position (:op req))
     (if position {:position (position)} {:error :not-served-here :op :position})
+
+    (= :runtime (:op req))
+    (if-let [f (:runtime handlers)]
+      (try (f (select-keys req [:verb :arg :env :token]))
+           (catch Exception e {:error :runtime-failed :message (or (ex-message e) (str (class e)))}))
+      {:error :not-served-here :op :runtime})
 
     (and (or (reads (:op req)) (#{:subscribe :follow} (:op req))) (not open-session))
     {:error :not-served-here :op (:op req)}
@@ -298,6 +315,37 @@
   [conn req]
   (send! (:writer conn) req)
   (some-> (next-line! conn) edn/read-string))
+
+(def ^:private answer-ms
+  "How long one question whether a daemon answers waits. A daemon may take the connection and say
+   nothing, its process stuck, and a read of its reply would then never end."
+  5000)
+
+(declare disconnect)
+
+(defn ^{:malli/schema [:=> [:cat :string] :any]} answer-of
+  "What the daemon listening at `socket` replies when asked for its position, or nil where nothing
+   listens there or no reply came within `answer-ms`: whether it answers, asked so that the asking
+   always ends."
+  [socket]
+  (let [reply (promise)
+        conn  (atom nil)
+        t     (doto (Thread. ^Runnable
+                             (fn []
+                               (deliver reply (try (let [c (connect socket)]
+                                                     (reset! conn c)
+                                                     (try (request c {:op :position}) (finally (disconnect c))))
+                                                   (catch Throwable _ nil)))))
+                (.setDaemon true)
+                (.setName "nido-answer-of")
+                (.start))
+        r     (deref reply answer-ms ::none)]
+    (if (not= ::none r)
+      r
+      ;; either ends what the thread is blocked in: the connecting, or the reading
+      (do (.interrupt t)
+          (some-> @conn disconnect)
+          nil))))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] :nil]} subscribe
   "Turn connection `conn` into a subscription from position `from`; read it with `next-message`."

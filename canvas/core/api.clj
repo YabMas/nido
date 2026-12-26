@@ -29,6 +29,11 @@
   (Operation request
     "Send one request and answer its reply."
     {:signature [:=> [:catn [:conn :map] [:req :map]] :any]})
+  (Operation answer-of
+    "What a daemon replies when asked for its position, or nil where none listens or none replies
+     within a few seconds: a question that always ends."
+    {:signature [:=> [:catn [:socket :string]] :any]
+     :delegates [connect request disconnect]})
   (Operation subscribe
     "Turn a connection into a feed subscription from a position."
     {:signature [:=> [:catn [:conn :map] [:from :int]] :nil]})

@@ -27,39 +27,27 @@
   {:evidence "round" :owner agent/launch! :reads [agent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim metrology-measures-named-units
-  "Every Point Metrology reads or stores names its unit as one of: a cgroup unit's name — one of nido.slice's class slices (nido-jobs.slice, nido-sessions.slice, nido-operator.slice), a cgroup directly under one (an Enclosure, or a scope an older release placed), or a nido-*.service a user manager runs; for a JVM the :jvm pass reads, the deepest scope or service unit in that process's cgroup path, whichever unit that is, since the pass reads every Java process the host runs; on a host with no cgroup tree (macOS) a live Enclosure's id or a running launchd dev.nido.* service's label; \"host\"; a whole block device, or the device a filesystem's df line names; a named directory's path; an agent conversation or subagent, agent/<provider>/… (read back only by agent-unit); or agent-pass, the mark of an :agents pass. metrology-sample resolves no unit to a session, run or workstream: a unit's owner is decoded only by Metrology's readers — Machine, from the Enclosure the core records under its name, and the throughput reading, which reads a unit's class and owner kind off its name (enclosure owner-of, process scope-owner)."
+  "Every Point Metrology reads or stores names its unit as one of: a cgroup unit's name — one of nido.slice's class slices (nido-jobs.slice, nido-sessions.slice, nido-operator.slice), a cgroup directly under one (an Enclosure, or a scope an older release placed); for a JVM the :jvm pass reads, the deepest unit in that process's cgroup path, whichever unit that is, since the pass reads every Java process the host runs; \"host\"; a whole block device, or the device a filesystem's df line names; a named directory's path; an agent conversation or subagent, agent/<provider>/… (read back only by agent-unit); or agent-pass, the mark of an :agents pass. metrology-sample resolves no unit to a session, run or workstream: a unit's owner is decoded only by Metrology's readers — Machine, from the Enclosure the core records under its name, and the throughput reading, which reads a unit's class and owner kind off its name (enclosure owner-of, process scope-owner)."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/Point] :kind "guarantee" :source "judged"})
 
 (Claim samplers-read-fixtures
-  "host-points, unit-points, jvm-points, pg-points and dir-points are pure functions of a root directory or a captured tool output and a time; only sample! reads the live host or runs a tool. A figure with no source at all (a JVM without hsperfdata, a cluster that refuses the login) yields no point, never a zero."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
+  "host-points, unit-points, jvm-points and dir-points are pure functions of a root directory or a captured tool output and a time; only sample! reads the live host or runs a tool. A figure with no source at all (a JVM without hsperfdata) yields no point, never a zero."
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/host-points sample/unit-points sample/jvm-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
 
 (Claim the-catalog-covers-the-survey
-  "metric-catalog names, and the samplers read: host CPU time, load, PSI (cpu, memory, io), MemAvailable, swap, disk I/O and free space, open fds, and whether the io controller is present; per unit memory current and peak, CPU time, pids, PSI and I/O bytes; per JVM — each JVM its own series — heap, GC time, threads and metaspace, and the live-JVM count; per Postgres cluster each database's size, a series per database, and its connections; and the size of each named nido directory."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/metric-catalog sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points] :kind "guarantee" :source "judged"})
+  "metric-catalog names, and the samplers read: host CPU time, load, PSI (cpu, memory, io), MemAvailable, swap, disk I/O and free space, open fds, and whether the io controller is present; per unit memory current and peak, CPU time, pids, PSI and I/O bytes; per JVM — each JVM its own series — heap, GC time, threads and metaspace, and the live-JVM count; and the size of each named nido directory."
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/metric-catalog sample/host-points sample/unit-points sample/jvm-points sample/dir-points] :kind "guarantee" :source "judged"})
 
 (Claim every-sampler-has-a-fixture-test
-  "Every figure metric-catalog names is read in a test by its sampler from a fixture /proc or /sys/fs/cgroup tree or a recorded tool output, with no live host, and the test states the value it expects; unit I/O is tested both from io.stat and from the /proc/<pid>/io fallback; and the Postgres tests cover a test-pg cluster — pg-points reads its recorded output, and the login sample! uses for a :pg scope is tested for each of the four homes, test-pg's included."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
+  "Every figure metric-catalog names is read in a test by its sampler from a fixture /proc or /sys/fs/cgroup tree or a recorded tool output, with no live host, and the test states the value it expects; unit I/O is tested both from io.stat and from the /proc/<pid>/io fallback."
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/host-points sample/unit-points sample/jvm-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
 
 (Claim unit-io-from-io-stat
-  "unit-points reads a unit's I/O bytes from its cgroup's io.stat, or, where the unit's cgroup has no io.stat (the io controller is not delegated to the user manager), sums /proc/<pid>/io over the unit's live member processes and marks every such point :partial true, because the I/O of members that already exited is not in it; a unit's I/O comes from one source per pass, never both, and host-points reports io-controller as 1 when io is listed in the cgroup.controllers of nido.slice and 0 when it is not, read from the root like any other figure."
+  "unit-points reads a unit's I/O bytes from its cgroup's io.stat, or, where the unit's cgroup has no io.stat (the runtime's root cgroup does not hand the io controller to the cgroups below it), sums /proc/<pid>/io over the unit's live member processes and marks every such point :partial true, because the I/O of members that already exited is not in it; a unit's I/O comes from one source per pass, never both, and host-points reports io-controller as 1 when io is listed in the runtime's root cgroup.subtree_control and 0 when it is not, read from the root like any other figure."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/unit-points sample/host-points] :kind "guarantee" :source "judged"})
 
-(Claim unit-io-from-io-stat-io-accounting
-  "The systemd driver places every Enclosure's scope with IOAccounting=yes, so where io is delegated (nido's docs give the person's one-time root step: the drop-in /etc/systemd/system/user@.service.d/50-nido-io-delegate.conf holding [Service] Delegate=cpu cpuset io memory pids, then systemctl daemon-reload, then a restart of the user manager — logging out of every session and back in, or, where lingering keeps the manager running, a reboot), systemd enables it down to each scope."
-  {:evidence "round" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
-
-(Claim pg-reads-as-the-owner
-  "sample! reads each Postgres cluster whose postmaster runs in a nido unit — every cgroup the unit census finds, its class slices excepted, so a cluster is read once, as the unit it runs in — its home and id read off the data directory its postmaster was started with (-D in its /proc cmdline: <nido home>/<home>/<id>/pg-data, home one of state, shared, templates or test-pg), with one psql over TCP to 127.0.0.1 at the port the cluster's own postmaster.pid records, against the maintenance database postgres, as the :db-user its :db-user-by-home hands for that home, with no password, and reads no session state to find a cluster."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/sample! sample/pg-points] :kind "guarantee" :source "judged"})
-
-(Claim pg-reads-as-the-owner-login-per-home
-  "run! hands the collector a :db-user-by-home holding one login per cluster home, the :db-user of the first project by name that declares a cluster there, and where the projects declaring clusters in one home declare different :db-users it warns once at start, naming the home, each :db-user with the projects declaring it, and the login the collector uses there."
-  {:evidence "round" :owner intake/run! :reads [intake/run!] :kind "guarantee" :source "judged"})
-
 (Claim sampler-tools-are-time-limited
-  "Every subprocess sample! starts — df on a :fast pass, jstat twice per JVM on a :jvm pass, psql once per cluster on a :pg pass, du once per directory on a :dirs pass — runs under a per-call time limit (df 5 s, jstat 10 s, psql 10 s, du 300 s). A call that has not exited at its limit is killed with every process it started and answers nothing: it costs that pass only the points that call would have read — the host's free-space points for df, that JVM's for jstat, that cluster's for psql, that directory's for du — and sample! still answers every other point, so the pass appends as any pass does and the :fast pass, the downsample after it and the store's 15-minute hold deadline never wait on a hung tool. A test runs each of the four through a fixture tool that hangs and asserts the pass ends within the limit, with that call's points missing and the others present."
+  "Every subprocess sample! starts — df on a :fast pass, jstat twice per JVM on a :jvm pass, du once per directory on a :dirs pass — runs under a per-call time limit (df 5 s, jstat 10 s, du 300 s). A call that has not exited at its limit is killed with every process it started and answers nothing: it costs that pass only the points that call would have read — the host's free-space points for df, that JVM's for jstat, that directory's for du — and sample! still answers every other point, so the pass appends as any pass does and the :fast pass, the downsample after it and the store's 15-minute hold deadline never wait on a hung tool. A test runs each of the three through a fixture tool that hangs and asserts the pass ends within the limit, with that call's points missing and the others present."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/sample! sample/metrology-sample] :kind "guarantee" :source "judged"})
 
 (Claim counters-at-rest-rates-derived
@@ -95,15 +83,15 @@
   {:evidence "round" :owner series/metrology-series :reads [series/window-stats series/rates series/spikes] :kind "guarantee" :source "judged"})
 
 (Claim units-appear-and-vanish
-  "append! derives lifecycle events from :fast passes alone: each unit a :fast pass covers that the newest :fast pass before it, across collector restarts, did not cover is recorded as appeared, and each unit that one covered and this one does not as vanished, each event carrying the unit name and this pass's :at; the first :fast pass the store ever holds records every unit it covers as appeared, a :jvm, :pg or :dirs pass records no lifecycle event whatever it covered, and events reads them back."
+  "append! derives lifecycle events from :fast passes alone: each unit a :fast pass covers that the newest :fast pass before it, across collector restarts, did not cover is recorded as appeared, and each unit that one covered and this one does not as vanished, each event carrying the unit name and this pass's :at; the first :fast pass the store ever holds records every unit it covers as appeared, a :jvm or :dirs pass records no lifecycle event whatever it covered, and events reads them back."
   {:evidence "round" :owner store/metrology-store :reads [store/append! store/events] :kind "guarantee" :source "judged"})
 
 (Claim units-appear-and-vanish-one-append-per-pass
-  "collect! brings every pass to the store as one append! of {:kind :at :covered :points} — the pass kind (:fast, :jvm, :pg or :dirs), its time, what it covered and the points it read — where a :fast pass covers every unit directly under nido-jobs.slice and nido-sessions.slice and each of nido's service units that its walk of the cgroup tree found, the empty set included, and a walk that does not complete fails the pass, which then appends nothing."
+  "collect! brings every pass to the store as one append! of {:kind :at :covered :points} — the pass kind (:fast, :jvm or :dirs), its time, what it covered and the points it read — where a :fast pass covers every container of the clutch the runtime listed — its services', its sessions' and its Jobs' — and each class slice whose cgroup its walk of the cgroup tree found, the empty set included, and a listing the runtime does not answer or a walk that does not complete fails the pass, which then appends nothing."
   {:evidence "round" :owner collector/collect! :reads [collector/collect!] :kind "guarantee" :source "judged"})
 
 (Claim the-daemon-collects-outside-the-halt
-  "The collector start! starts runs a :fast pass (host and units) every 15 seconds, :jvm every 60 seconds, :pg every 5 minutes and :dirs every hour, and downsamples after each :fast pass; a pass may fail — sample! answers it failed, or the previous pass of its kind is still running when it is due — and then nothing of it is appended and no other pass waits on it, and the halt is never a cause of a skip."
+  "The collector start! starts runs a :fast pass (host and units) every 15 seconds, :jvm every 60 seconds and :dirs every hour, and downsamples after each :fast pass; a pass may fail — sample! answers it failed, or the previous pass of its kind is still running when it is due — and then nothing of it is appended and no other pass waits on it, and the halt is never a cause of a skip."
   {:evidence "round" :owner collector/daemon-collector :reads [collector/start! collector/collect!] :kind "guarantee" :source "judged"})
 
 (Claim the-daemon-collects-outside-the-halt-own-thread
@@ -119,7 +107,7 @@
   {:evidence "round" :owner cmd/nido-metrology-cmd :reads [cmd/show-cmd cmd/nido-metrology-cmd] :kind "guarantee" :source "judged"})
 
 (Claim the-fleet-reads-linux-memory
-  "On a host with /proc/meminfo, machine-bytes is its MemTotal and in-use-bytes is MemTotal minus MemAvailable; sysctl and vm_stat are read only where there is no /proc."
+  "machine-bytes is the runtime's /proc/meminfo MemTotal and in-use-bytes is MemTotal minus MemAvailable, nil where it cannot be read."
   {:evidence "round" :owner fleet/session-fleet :reads [fleet/machine-bytes fleet/in-use-bytes] :kind "guarantee" :source "judged"})
 
 (Claim each-jvm-and-database-is-a-series
@@ -127,9 +115,9 @@
   {:evidence "round" :owner store/metrology-store :reads [store/append! store/downsample! store/read-window store/latest] :kind "guarantee" :source "judged"})
 
 (Claim each-jvm-and-database-is-a-series-labelled
-  "jvm-points answers one point per JVM per figure, labelled with that JVM's pid and never summed over a unit's JVMs, and pg-points one :pg/db-size-bytes point per database, labelled with its name. Any point's :label is what metric-catalog says that metric's label names, and a metric whose entry names none carries none."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/Point sample/jvm-points sample/pg-points] :kind "guarantee" :source "judged"})
+  "jvm-points answers one point per JVM per figure, labelled with that JVM's pid and never summed over a unit's JVMs. Any point's :label is what metric-catalog says that metric's label names, and a metric whose entry names none carries none."
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/Point sample/jvm-points] :kind "guarantee" :source "judged"})
 
 (Claim a-catalog-entry-says-its-source
-  "Each metric in metric-catalog states its layer (host, unit, jvm, pg, dir or agent), whether it is a counter or a gauge, its unit of measure, what its label names where its points carry one, and the source its sampler reads it from."
+  "Each metric in metric-catalog states its layer (host, unit, jvm, dir or agent), whether it is a counter or a gauge, its unit of measure, what its label names where its points carry one, and the source its sampler reads it from."
   {:evidence "round" :owner sample/metric-catalog :reads [sample/metric-catalog] :kind "guarantee" :source "judged"})

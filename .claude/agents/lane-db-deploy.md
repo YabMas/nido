@@ -1,1 +1,1 @@
-/Users/yabmas/Code/brian/.claude/agents/lane-db-deploy.md
+/nido/code/brian/.claude/agents/lane-db-deploy.md

@@ -97,3 +97,138 @@
   (with-redefs [process/host-boot    (constantly boot)
                 state/casualties-dir (constantly "/dev/null/cannot")]
     (is (= :failed (:outcome (casualties/record! [(entry "a" "/w" nil)]))))))
+
+(defn- on-ws [session wt at]
+  (assoc (entry "brian--ws-1" wt at) :runtime-key "ws-1" :session-name session))
+
+(deftest each-session-on-one-runtime-is-a-casualty-of-its-own
+  ;; The sessions of one workstream share an instance, and each is a container of its own.
+  (doseq [[how hold!] {"a reboot"  casualties/record!
+                       "its stop"  (fn [es] (casualties/record-stopped!
+                                             (mapv #(vector {:id "stopped-1" :began-at (:began-at boot)} %) es)))}]
+    (testing how
+      (let [registry (atom {})]
+        (with-dirs registry
+          (fn [tmp]
+            (let [wt     #(str (fs/create-dirs (fs/path tmp %)))
+                  before "2026-10-24T12:00:00Z"
+                  owed   #(mapv :session (:casualties (casualties/unsettled)))]
+              (hold! [(on-ws "mine" (wt "mine") before) (on-ws "unit" (wt "unit") before)
+                      (on-ws "third" (wt "third") before)])
+              (hold! [(on-ws "mine" (wt "mine") "2026-10-24T09:00:00Z")])
+              (is (= ["mine" "third" "unit"] (owed)) "each is held, once")
+              (reset! registry {(wt "unit") (on-ws "unit" (wt "unit") "2026-10-25T12:00:00Z")})
+              (is (= ["mine" "third"] (owed)) "one that came back settles no other")
+              (is (true? (casualties/settle! (filterv #(= "third" (:session %))
+                                                      (:casualties (casualties/unsettled))))))
+              (is (= ["mine"] (owed)) "nor does one a revive settled")
+              (is (= {["brian" "third"] (:began-at boot)} (:settled (casualties/unsettled)))))))))))
+
+(deftest a-record-settled-by-instance-is-read-still
+  (with-dirs (atom {})
+    (fn [tmp]
+      (let [wt  #(str (fs/create-dirs (fs/path tmp %)))
+            dir (fs/create-dirs (fs/path tmp "casualties"))
+            h   (fn [e] {:instance-id (:instance-id e) :entry e})]
+        (spit (str (fs/path dir "b.edn"))
+              (pr-str {:boot boot :settled #{"brian--ws-1"}
+                       :casualties [(h (on-ws "mine" (wt "mine") nil))
+                                    (h (assoc (on-ws "other" (wt "other") nil) :instance-id "brian--ws-2"))]}))
+        (is (= ["other"] (mapv :session (:casualties (casualties/unsettled)))))
+        (let [taken (casualties/take-projects! ["brian"])]
+          (is (= #{"brian--ws-1"} (:settled (first taken))) "and a split carries its mark"))))))
+
+(deftest a-session-the-runtime-stopped-is-a-casualty-of-that-stop
+  ;; r4-sessions I8: a Docker daemon restart stops every session container and leaves the host
+  ;; boot as it was, so no reboot's record named them and nothing offered their revive.
+  (let [now (.toEpochMilli (java.time.Instant/parse "2026-12-20T12:10:00Z"))
+        e   (fn [id c at] {:instance-id id :project-name "brian" :project-dir (str "/w/" id)
+                           :container c :created-at at :session-name id})
+        es  [(e "a" "nido-b-brian-a" "2026-12-20T09:00:00Z")
+             (e "run" "nido-b-brian-run" "2026-12-20T09:00:00Z")
+             (e "fresh" "nido-b-brian-fresh" "2026-12-20T09:00:00Z")
+             (e "after" "nido-b-brian-after" "2026-12-20T12:05:00Z")
+             (e "nobox" nil "2026-12-20T09:00:00Z")]
+        st  {"nido-b-brian-a"     {:running false :finished-at "2026-12-20T12:00:03.123Z"}
+             "nido-b-brian-run"   {:running true :finished-at "0001-01-01T00:00:00Z"}
+             "nido-b-brian-fresh" {:running false :finished-at "2026-12-20T12:09:30Z"}
+             "nido-b-brian-after" {:running false :finished-at "2026-12-20T12:00:03Z"}}
+        out (casualties/stopped es st now)]
+    (is (= ["a"] (map (comp :instance-id second) out))
+        "stopped, after it was registered, past the grace a down takes; a running one, one stopped a
+         moment ago (a down in progress), one registered since its stop and one with no container are not")
+    (is (= {:id "stopped-20261220T1200" :began-at "2026-12-20T12:00:03.123Z"} (ffirst out)))
+    (let [tmp (fs/create-temp-dir)]
+      (try
+        (with-redefs [nido.session.state/casualties-dir (constantly (str tmp))
+                      nido.session.state/read-registry (constantly {})]
+          (let [wt (str (fs/create-dirs (fs/path tmp "w" "a")))]
+            (is (= :held (:outcome (casualties/record-stopped!
+                                    [[(ffirst out) (assoc (second (first out)) :project-dir wt)]])))))
+          (is (= ["a"] (map :instance-id (:casualties (casualties/unsettled))))
+              "so session:revive offers it, and the banner counts it")
+          (is (= "2026-12-20T12:00:03.123Z" (:lost-at (first (:casualties (casualties/unsettled)))))
+              "lost at its container's stop — what revive reads its conversation against (r6-sessions I1)"))
+        (finally (fs/delete-tree tmp))))))
+
+(deftest each-container-stopped-in-one-minute-is-lost-at-its-own-stop
+  ;; r7-sessions I2: one dockerd restart stops each container at its own instant, and one
+  ;; stopped-<minute> record holds them all; each casualty is lost at its own container's stop,
+  ;; never the first one held that minute — a slower container's agent may write after the first
+  ;; stop and before its own.
+  (let [now (.toEpochMilli (java.time.Instant/parse "2026-12-20T12:10:00Z"))
+        tmp (fs/create-temp-dir)
+        e   (fn [id] {:instance-id id :project-name "brian"
+                      :project-dir (str (fs/create-dirs (fs/path tmp "w" id)))
+                      :container (str "nido-b-brian-" id) :created-at "2026-12-20T09:00:00Z"
+                      :session-name id})
+        st  {"nido-b-brian-quick" {:running false :finished-at "2026-12-20T12:00:00.200Z"}
+             "nido-b-brian-slow"  {:running false :finished-at "2026-12-20T12:00:03Z"}}
+        out (casualties/stopped [(e "quick") (e "slow")] st now)]
+    (try
+      (with-redefs [nido.session.state/casualties-dir (constantly (str tmp))
+                    nido.session.state/read-registry (constantly {})]
+        (is (= #{"stopped-20261220T1200"} (set (map (comp :id first) out))) "one record for the minute")
+        (is (= :held (:outcome (casualties/record-stopped! out))))
+        (is (= {"quick" "2026-12-20T12:00:00.200Z" "slow" "2026-12-20T12:00:03Z"}
+               (into {} (map (juxt :instance-id :lost-at)) (:casualties (casualties/unsettled))))
+            "each lost at its own container's stop"))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest one-dismiss-after-a-reboot-settles-both-of-its-records
+  ;; r5-sessions N1: a reboot holds a session twice — in the record of its container's stop at
+  ;; shutdown and in the boot's — and a dismiss settled only the newer, so it was offered again
+  (let [registry (atom {})]
+    (with-dirs registry
+      (fn [tmp]
+        (let [wt (str (fs/create-dirs (fs/path tmp "a")))
+              e  (assoc (entry "brian--a" wt "2026-10-24T12:00:00Z") :container "nido-b-brian-a")]
+          (casualties/record-stopped! [[{:id "stopped-20261025T0955" :began-at "2026-10-25T09:55:00Z"} e]])
+          (casualties/record! [e])
+          (let [[c :as cs] (:casualties (casualties/unsettled))]
+            (is (= 1 (count cs)) "offered once")
+            (is (= (:id boot) (:boot-id c)) "at the newer of its two records")
+            (is (true? (casualties/settle! cs))))
+          (is (= [] (:casualties (casualties/unsettled))) "and once dismissed there, not offered again"))))))
+
+(deftest brought-up-since-its-loss-is-read-against-its-own-stop
+  ;; r8-sessions N3: one stopped-<minute> record; A stops at M:05 and is held, B registered at M:30
+  ;; and stopped unannounced at M:50. B's entry is older than B's own loss, so B is still owed —
+  ;; not read as brought up since the record's first stop.
+  (let [now (.toEpochMilli (java.time.Instant/parse "2026-12-20T12:10:00Z"))
+        tmp (fs/create-temp-dir)
+        e   (fn [id at] {:instance-id id :project-name "brian"
+                         :project-dir (str (fs/create-dirs (fs/path tmp "w" id)))
+                         :container (str "nido-b-brian-" id) :created-at at :session-name id})
+        a   (e "a" "2026-12-20T09:00:00Z")
+        b   (e "b" "2026-12-20T12:00:30Z")
+        st  {"nido-b-brian-a" {:running false :finished-at "2026-12-20T12:00:05Z"}
+             "nido-b-brian-b" {:running false :finished-at "2026-12-20T12:00:50Z"}}
+        out (casualties/stopped [a b] st now)]
+    (try
+      (with-redefs [nido.session.state/casualties-dir (constantly (str tmp))
+                    nido.session.state/read-registry (constantly {"wa" a "wb" b})]
+        (is (= :held (:outcome (casualties/record-stopped! out))))
+        (is (= #{"a" "b"} (set (map :instance-id (:casualties (casualties/unsettled)))))
+            "B, registered before its own stop, is still owed a revive"))
+      (finally (fs/delete-tree tmp)))))

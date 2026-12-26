@@ -241,7 +241,7 @@ disproved.
   start the next one in the same turn:
 
   ```bash
-  bb nido:workstream:layer:complete :layer <n> :of <N> :bookmark <session>--<slug> \
+  nido workstream:layer:complete :layer <n> :of <N> :bookmark <session>--<slug> \
     :claims <claim-id>,<claim-id>
   ```
 
@@ -317,7 +317,7 @@ SRC=$(cd .jj && cd "$(dirname "$(cat repo)")/.." && pwd)
 ### Deriving `<session>`
 
 Layer bookmarks are prefixed with the session name, so several steps need it.
-Derive it from cwd rather than from `bb nido:session:link:list`, whose echoed
+Derive it from cwd rather than from `nido session:link:list`, whose echoed
 name mis-resolves slash-namespaced sessions (`feat/x/y` → `feat`): a session home
 is `…/.nido/sessions/<project>/<session>/`, so split the path on `/sessions/` —
 the **first** segment after it is `<project>`, and the **rest** (slashes and all)
@@ -620,7 +620,7 @@ Two more cases take `Refs`, not `Closes`:
   is how a ticket gets marked delivered by a PR that never touched it.
 
 **The verb and which ticket ids may carry it are the project's, not nido's.**
-Read `~/.nido/projects/<project>/github.edn` for a `:delivery-claim` key:
+Read `$NIDO_HOME/projects/<project>/github.edn` for a `:delivery-claim` key:
 
     :delivery-claim {:prefix "BR-" :verb "Closes"}
 

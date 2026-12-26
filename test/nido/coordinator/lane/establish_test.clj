@@ -56,7 +56,7 @@
             [[opened brief]] @(:opened core)]
         (is (est/establish? (ws/read-ws p id)))
         (is (= id opened))
-        (is (str/includes? brief "nido:establish:propose") "the guideline names the propose verb")
+        (is (str/includes? brief "nido establish:propose") "the guideline names the propose verb")
         ;; A claim's verdict lapses with the code it reads, never with a text file, so this is
         ;; what fails when the guideline stops saying it.
         (is (str/includes? brief "**Propose before you land anything.**") "and the order")

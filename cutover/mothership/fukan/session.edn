@@ -1,0 +1,14 @@
+;; nido session config for fukan — in nido's runtime. No project services; the session's nREPL is a
+;; process in the session container, on all interfaces at 7888, so a unit's turn in a Job container
+;; reaches it as <session container>:7888. The release image carries fukan's toolchain (a JDK and the
+;; Clojure CLI); its Maven jars land in the clutch's cache volume (/nido/cache/m2, through the
+;; CLJ_CONFIG nido gives every session and Job: /opt/nido/work-clojure).
+{:setup
+ [{:name "warm-deps" :command "clojure -P -M:test:dev:nrepl" :timeout-ms 1800000}]
+
+ :services
+ [{:name    :repl
+   :scope   :session
+   :port    7888
+   :command "clojure -J-Xmx2g -M:test:dev:nrepl --bind 0.0.0.0 --port 7888"
+   :ready-timeout-ms 600000}]}

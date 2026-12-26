@@ -12,29 +12,23 @@
             [canvas.design.explorer :as explorer]
             [canvas.platform.admission :as admission]
             [canvas.platform.host :as host]
-            [canvas.session.chat :as chat]
             [canvas.session.fleet :as fleet]
             [canvas.session.lifecycle :as lifecycle]
             [canvas.session.misc :as misc]
-            [canvas.session.postgres :as postgres]
             [canvas.strata :as strata]))
 
 
-
-(Claim admission-is-host-wide-preview-exempt
-  "session-preview's dashboard process is the one heavy start declared outside the admission gate: it takes no lease."
-  {:evidence "round" :owner chat/session-preview :reads [chat/session-preview chat/refresh!] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases
   "Every fukan process design-check starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. The lease is the one the core's dispatcher took for the Job, and once a process runs in the Job's Enclosure it names that Enclosure, so it is held while that Enclosure has a process [held-is-read-off-the-kernel] — through a core that stops — and a core that starts again finds it under the Job's key and admits the Job no second time."
   {:evidence "round" :owner check/design-check :reads [check/check check/elements check/fukan-argv] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-explorer
-  "Every fukan process design-explorer starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. The lease is the one the core's dispatcher took for the Job, and once a process runs in the Job's Enclosure it names that Enclosure, so it is held while that Enclosure has a process [held-is-read-off-the-kernel] — through a core that stops — and a core that starts again finds it under the Job's key and admits the Job no second time."
+  "Every fukan process design-explorer starts runs under a lease of the explorer kind, whose request is what an explorer is measured to use — a fukan process that stays up, not a check that peaks and ends — held for the process's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. The lease is the one the core's dispatcher took for the Job, and once a process runs in the Job's Enclosure it names that Enclosure, so it is held while that Enclosure has a process [held-is-read-off-the-kernel] — through a core that stops — and a core that starts again finds it under the Job's key and admits the Job no second time."
   {:evidence "round" :owner explorer/design-explorer :reads [explorer/start! explorer/design-explorer] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-lifecycle
-  "Every start of a session's services or JVM a session-lifecycle verb makes, and an on-demand JVM's start on its first connection, runs under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]."
+  "Every bring-up of a session's container and its services a session-lifecycle verb makes runs, in the verb container that makes it, under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. What the bring-up needs that another start's admission may hold back — its briefing's rendered design, a service of its project that has yet to be built — is had before that lease is asked for, so a start waits for admission holding none [no-hold-and-wait]."
   {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/up! lifecycle/restart! lifecycle/reset!] :kind "guarantee" :source "judged"})
 
 (Claim a-sample-counts-a-container-s-script
@@ -42,15 +36,11 @@
   {:evidence "round" :owner misc/measure-costs! :reads [misc/measure-costs!] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-bench
-  "Every fukan process and session sample the cost bench starts runs under a lease of its kind and does not start before admission, and a bench sample's measured peak covers only the job's own processes, never the admission wrapper it runs under."
-  {:evidence "round" :owner misc/bench-memory :reads [misc/measure-costs! misc/run-all!] :kind "guarantee" :source "judged"})
-
-(Claim fukan-and-bringup-take-leases-postgres
-  "Every Postgres cluster start services-postgresql makes, whoever asks for it, runs under the session-start lease of the start covering it, or one with-start-admission takes, and does not start before admission."
-  {:evidence "round" :owner postgres/services-postgresql :reads [postgres/pg-ctl-start! postgres/with-start-admission] :kind "guarantee" :source "judged"})
+  "Every sample the cost bench starts runs as a Job of its kind and does not start before admission, and a bench sample's measured peak is its Job's container's memory alone."
+  {:evidence "round" :owner misc/measure-costs! :reads [misc/measure-costs!] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped
-  "The dashboard's Machine page lists the gate's status and every session up and idle past a declared period, with its service scopes' current memory, as a candidate to stop."
+  "The dashboard's Machine page lists the gate's status and every session up and idle past a declared period, with its Enclosures' current memory, as a candidate to stop."
   {:evidence "round" :owner machine-view/view-machine :reads [machine-view/model machine-view/gather] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped-never-stopped

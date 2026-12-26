@@ -4,18 +4,11 @@
    The TUI handles all interactive input (lists, modals, text input) while
    charm owns the terminal. Every session/ticket-mutating verb (`:up` `:down`
    `:destroy` `:add` `:promote`) now runs IN-APP (async, spinner) and stays in
-   the TUI. The only action that reaches this wrapper is `:enter`,
-   which MUST exit the process for the cwd handoff (see below). So this wrapper
-   has shrunk to: run-once → if the action is an enter, hand off and exit;
-   otherwise (just `:quit`) stop.
-
-   `:enter` doesn't spawn a subshell. bb cannot change its parent shell's
-   cwd, so the action writes the session-home path to
-   `~/.nido/.last-cd` and exits; a tiny zsh function (documented in
-   nido's CLAUDE.md) reads the file and `cd`s the user there. This
-   replaces an earlier shell-spawn approach that died inside the JVM
-   under JLine post-charm — the parent-shell handoff is both more
-   robust and what the user actually wanted (no nested shell).
+   the TUI. The only action that reaches this wrapper is `:enter`, outside a
+   terminal that opens tabs for the person: the TUI quits and this wrapper prints
+   the `nido shell` command that opens a shell in the session's container — the
+   TUI runs in the clutch's cli container, which reaches none of the person's
+   terminals. Otherwise (just `:quit`) it stops.
 
    Errors that escape the action handler — or the charm event loop —
    would otherwise flash by for a single frame before bb exits, which
@@ -28,8 +21,7 @@
   (:require
    [babashka.fs :as fs]
    [nido.platform.core :as core]
-   [nido.ui.tui :as tui]
-   [tasks.nido-session :as session])
+   [nido.ui.tui :as tui])
   (:import
    [java.io PrintWriter StringWriter]))
 
@@ -52,12 +44,10 @@
 (defn- run-action [action]
   (try
     (case (first action)
-      :enter     (let [[_ p s target] action]
-                   (session/enter ":project" p s ":cd" (name target))))
+      :enter     (let [[_ p s] action]
+                   (println (str "Enter " p "/" s ": nido shell :project " p " " s))))
     ;; All session/ticket-mutating verbs (:up :down :destroy :add :promote)
-    ;; now run in-app (async, with a spinner) and never reach this wrapper.
-    ;; Only :enter remains — it MUST exit the process so the parent shell
-    ;; wrapper can pick up the cwd handoff.
+    ;; run in-app (async, with a spinner) and never reach this wrapper.
     (catch Throwable t
       (log-throwable! t (str "action failed: " (pr-str action)))
       (binding [*err* *err*]
@@ -70,7 +60,7 @@
   (try
     ;; No loop: every mutating verb runs in-app now, so run-once returns exactly
     ;; once — either :quit (stop) or an :enter action that is terminal
-    ;; (writes ~/.nido/.last-cd; we exit so the parent shell picks up the cwd).
+    ;; (it names the `nido shell` command for the person to run).
     (let [action (tui/run-once)]
       (cond
         (= :quit action)

@@ -227,7 +227,10 @@
      A render that did not finish answers `:undecidable`, never `:unmodelled`."
     {:signature [:=> [:catn [:project-name :project/id] [:worktree :string]
                             [:scope [:? [:maybe :any]]]] DesignDocument]
-     :delegates [design-of]})
+     :delegates [design-of]}
+    (Claim a-render-waits-a-minute-for-room
+      "describe answers :undecidable, and withdraws the render's Job, where that Job has not been admitted a minute after it was asked for: a session's start, which holds a lease while it renders its briefing, never waits without bound for room only the end of such starts would make."
+      {:evidence "round" :kind "guarantee" :source "judged"}))
   (Operation fukan-revision
     "Which fukan the configured command resolves in `worktree` — the directory the check runs it
      in — read as a check starts: the root that provides fukan on the command's classpath and the

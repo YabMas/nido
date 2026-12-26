@@ -1,6 +1,6 @@
 (ns nido.coordinator.lane.brief
   "Put an untriaged ticket's own words on its workstream ledger when a person
-   starts it, read with the keychain's Notion credential.
+   starts it, read with the clutch's stored Notion credential.
 
    A ticket started without triage — a pickup, an accepted proposal filed
    elsewhere — reaches its workstream with nothing on the ledger saying what was
@@ -12,7 +12,7 @@
    Two properties are the point:
 
    - **It does not depend on the session's Notion access.** The credential is
-     read from the Keychain by nido; a session that reaches for `bb notion:*`
+     the one nido holds on the clutch's secrets volume; a session that reaches for `bb notion:*`
      without `NOTION_TOKEN` gets a missing-credential error and has historically
      read it as having no Notion access at all. The ledger entry is already
      there before the agent starts.

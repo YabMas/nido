@@ -314,7 +314,10 @@
    answers of it, off the entry `cw` its caller read, what it would answer once settled, and the
    four facts that cost a read of their own, each of these a delay (`reading.board`)."
   [project ws-id cw]
-  (let [core (some-> cw :state answers/of)]
+  (let [core (some-> cw :state answers/of
+                     ;; whether a rebase has been held back for long is a matter of the time now, so
+                     ;; it is asked at each read and is in no answer a relation keeps
+                     (assoc :rebase-held-back (domain/rebase-held-back (:state cw) (System/currentTimeMillis))))]
     {:project      project
      :core         core
      :core-settled (when cw (delay (answers/settled (:state cw))))
@@ -2135,6 +2138,24 @@
          (assoc t :project (name pname)))
        (sort-by (comp str :at first :landings) #(compare %2 %1))
        vec))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :map]]}
+  failed-upgrade
+  "The upgrade a landing leaves owed that failed and is not tried again until another change lands:
+   {:commit :place :words}, words being why, of the landing pushed last, or nil when there is none.
+   Read off the core's summaries of every registered project and of the operator's stream, which
+   holds a landing made for no workstream. A read that fails throws, so a surface says it could not
+   read rather than that none failed."
+  []
+  (->> (concat (for [[pname _] (config/read-projects)
+                     [_ sm] (replica/derived (str (name pname) "/")
+                                             #(core-client/value! (core-client/summaries pname) :summaries))]
+                 (:failed-upgrade sm))
+               (for [[_ st] (core-client/value! (core-client/states (core-client/operator-key)) :states)]
+                 (domain/failed-upgrade st)))
+       (remove nil?)
+       (sort-by #(:place % 0))
+       last))
 
 (def ^:private canonical-default-target
   "Fallback when a project hasn't configured a default for the action."
@@ -4238,29 +4259,20 @@
 (defn ^{:malli/schema [:=> [:cat :project/id [:? [:set :string]]] :any]}
   live-session-names
   "Set of session names for `project` that are up — of `names` alone when given, no other session's
-   liveness being asked — as the core knows it: the members of the
-   project's Sessions `domain/session-members-up` reads as up — a member that runs no service while
-   it is one, and one whose Session has a service Job running, which the Session's own state says
-   (`:serving`), so a read works through none of its Jobs. THE liveness oracle of the surfaces: the TUI, the
-   board's held rows and winding-down band, the pane's machine facts and bring-down! read this one
-   fn; the session band's own mechanics read the registry. Read through the replica's copy of the
-   project's Session streams (`session:<project>/…`, their own project as the store keys them), so a
-   render reading it is told when a Session moves, and a sweep inside a feed-backed view that is
-   current reads nothing of the core for it [records-read-from-core-sweep].
-
-   A runtime brought up before its services ran as Jobs (2026-12-08) opened none, so the core
-   cannot say whether it runs: its serving members are probed on their ports as before, until it
-   is brought up again. Look back: none should remain past 2026-12-25."
+   liveness being asked: every session the registry records whose container runs now, read off its
+   heartbeat (`sstate/session-live?`) — which any container of the clutch reads without the runtime,
+   and which a stopped, crashed or rebooted container stops. THE liveness oracle of the surfaces: the
+   TUI, the board's held rows and winding-down band, the pane's machine facts and bring-down! read
+   this one fn."
   ([project] (live-session-names project nil))
   ([project names]
-   (into #{}
-         (comp (map (fn [[_ st]] (cond-> st names (update :members select-keys names))))
-               (filter #(seq (:members %)))
-               (mapcat (fn [st]
-                         (domain/session-members-up
-                          st (fn [m] (boolean (some #(and (pos-int? %) (proc/tcp-open? %))
-                                                    [(:app-port m) (:nrepl-port m)])))))))
-         (:states (replica/project (str "session:" (name project)) [])))))
+   (let [p (name project)]
+     (into #{}
+           (keep (fn [[_ e]] (when (and (= p (:project-name e)) (:session-name e)
+                                        (or (nil? names) (contains? names (:session-name e)))
+                                        (sstate/session-live? e))
+                               (:session-name e))))
+           (sstate/read-registry)))))
 
 (defn- activation-unit
   "The unit workstream `ws-id`'s newest activation opened, as its entry names it; one that names
@@ -4292,11 +4304,18 @@
    person works in (`person-session`: an open unit no trigger opened, on a workstream that is no
    drain's slice) and carries that session, with its worktree, even when the runtime was last
    registered under another (its conductor's): a workstream only Runs worked is the daemon's to
-   account for, a slice its drain's, and a conductor the conduct pass's to start. A casualty whose workstream
+   account for, a slice its drain's, and a conductor the conduct pass's to start. Each session has
+   a casualty of its own, so that session's own is the one offered where it was lost too; another's
+   offers it only while it is down and nobody has revived or dismissed it since that other one came
+   up, and is settled as that session's. A casualty whose workstream
    cannot be read, or that names none, is owed nothing: every revive offered is known to be an
    open workstream holding a person's session."
   []
-  (let [{:keys [casualties] :as unsettled} (casualties/unsettled)
+  (let [{:keys [casualties settled] :as unsettled} (casualties/unsettled)
+        answered? (fn [{:keys [project registered-at]} session]
+                    (or (contains? (live-session-names project #{session}) session)
+                        (when-let [at (get settled [project session])]
+                          (or (nil? registered-at) (pos? (compare at registered-at))))))
         owed (keep (fn [{:keys [project runtime-key] :as c}]
                      (let [p (keyword project)
                            w (when runtime-key (try (cws/read-ws p runtime-key) (catch Exception _ nil)))]
@@ -4312,41 +4331,45 @@
                                          (catch Exception _ nil))]
                              ;; Its own worktree or nothing: the one the casualty was registered
                              ;; under may be another session's.
-                             (when wt
-                               (assoc c :session (:name s) :worktree (str wt))))))))
-                   casualties)]
-    (assoc unsettled :casualties
-           (->> owed
-                (reduce (fn [[seen acc] c]
-                          (let [k [(:project c) (or (:runtime-key c) (:instance-id c))]]
-                            (if (seen k) [seen acc] [(conj seen k) (conj acc c)])))
-                        [#{} []])
-                second))))
+                             (cond
+                               (nil? wt)                    nil
+                               (= (:name s) (:session c))   (assoc c :worktree (str wt))
+                               (answered? c (:name s))      nil
+                               :else (assoc c :session (:name s) :worktree (str wt)
+                                            :key [project (:name s)] ::for-another? true)))))))
+                   casualties)
+        of-ws (fn [c] [(:project c) (or (:runtime-key c) (:instance-id c))])
+        ;; its own before another's, then the one last registered
+        first-of (fn [cs] (first (sort-by :registered-at #(compare %2 %1)
+                                          (or (seq (remove ::for-another? cs)) cs))))
+        by-ws (group-by of-ws owed)]
+    (-> unsettled
+        (dissoc :settled)
+        (assoc :casualties (mapv #(dissoc (first-of (by-ws %)) ::for-another?) (distinct (map of-ws owed)))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   bring-down!
   "Down every live session of a workstream — the winding-down band's one action.
    Synchronous and slow (lifecycle/down! per session); callers own async + UI
-   optimism. Returns {:downed [names]}."
+   optimism. Every one is tried; where any failed this then throws, naming each with why.
+   Returns {:downed [names]}."
   [project ws-id]
   (let [live  (live-session-names project)
         names (->> (cws/sessions project ws-id)
                    (map :name)
                    (filterv live))]
-    (doseq [n names]
-      (lifecycle/down! n {:project (name project)}))
+    (when-let [failed (seq (keep (fn [n] (try (lifecycle/down! n {:project (name project)}) nil
+                                              (catch Exception e [n (or (ex-message e) (str e))])))
+                                 names))]
+      (throw (ex-info (str/join " " (for [[n why] failed] (str n ": " (str/replace why #"[.\s]*$" "."))))
+                      {:failed (mapv first failed)})))
     {:downed names}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :Path] [:vector :map]]}
   machine-rows
-  "Machine facts for every worktree of one project: registry entry, liveness as the core knows it
-   (`live-session-names`),
-   RSS for the repl JVM + PG, and the configured heap ceiling. No UI-optimistic
-   state — that is a surface concern injected by callers that need it.
-
-   The RSS is the runtime's, which every session on it shares, and the PG's, which in shared mode
-   every session of the project shares: :runtime and :pg-pid name what each was read from, so a
-   sum across rows counts each once."
+  "Machine facts for every worktree of one project: its registry entry, liveness as the core
+   knows it (`live-session-names`), and the container of nido's runtime it runs in. No
+   UI-optimistic state — that is a surface concern injected by callers that need it."
   [project-name project-dir]
   (let [base     (lifecycle/worktrees-dir project-name project-dir)
         registry (sstate/read-registry)
@@ -4355,39 +4378,27 @@
       (->> (fs/list-dir base)
            (filter fs/directory?)
            (map (fn [d]
-                  (let [nm       (str (fs/file-name d))
-                        wt-path  (str d)
-                        entry    (get registry wt-path)
-                        live?    (contains? up nm)
-                        iid      (:instance-id entry)
-                        repl-rss (when (and live? (:repl-pid entry))
-                                   (proc/rss-bytes (:repl-pid entry)))
-                        session  (when (and live? iid) (sstate/read-session iid))
-                        pg-pid   (when session
-                                   (get-in session [:service-states :pg :pg-pid]))
-                        pg-rss   (when (and live? pg-pid) (proc/rss-bytes pg-pid))
-                        heap-max (when session
-                                   (get-in session [:context :session :jvm :heap-max]))]
-                    {:name nm :wt-path wt-path :entry entry :live? live?
-                     :runtime iid :pg-pid pg-pid
-                     :repl-rss repl-rss :pg-rss pg-rss :heap-max heap-max})))
+                  (let [nm      (str (fs/file-name d))
+                        wt-path (str d)
+                        entry   (get registry wt-path)]
+                    {:name nm :wt-path wt-path :entry entry :live? (contains? up nm)
+                     :runtime (:instance-id entry) :container (:container entry)})))
            (sort-by :name)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :map]}
   machine-facts
-  "Machine facts for `names` (sessions of `project`), keyed by session name.
-   The workstream pane's per-session ports/RSS/heap column feed."
+  "Machine facts for `names` (sessions of `project`), keyed by session name: whether each is up,
+   its app's URL and the container it runs in. The workstream pane's environment feed."
   [project names]
   (let [dir  (:directory (get (project/list-projects) (name project)))
         keep (set names)]
     (into {}
-          (for [{:keys [name entry live? runtime pg-pid repl-rss pg-rss heap-max]}
+          (for [{:keys [name entry live? runtime container]}
                 (machine-rows (clojure.core/name project) dir)
                 :when (contains? keep name)]
-            [name {:live? live? :url (:url entry)
-                   :pg-port (:pg-port entry) :nrepl-port (:nrepl-port entry)
-                   :app-port (:app-port entry) :runtime runtime :pg-pid pg-pid
-                   :repl-rss repl-rss :pg-rss pg-rss :heap-max heap-max}]))))
+            [name {:live? live? :url (or (:url entry)
+                                         (when (:route entry) (lifecycle/app-url (clojure.core/name project) name)))
+                   :runtime runtime :container container}]))))
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
   all-grouped

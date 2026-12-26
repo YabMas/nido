@@ -3,11 +3,13 @@
    [babashka.fs :as fs]
    [babashka.process :as p]
    [cheshire.core :as json]
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.session.commands :as commands]
+   [nido.platform.launch :as launch]
    [nido.session.commit-gate :as gate]
    [nido.test.repos :as repos]))
 
@@ -212,7 +214,10 @@
           (str cd " runs wherever the next command does")))
     (is (= [nil] (distinct (map :dir (gate/acts "cd ../b; for i in 1 2; do bb nido:workstream:pr:land; cd /x; done" "/t/a"))))
         "a `cd` later in a loop comes before its second round")
-    (is (= ["nido:workstream:close"] (map :task (gate/acts "nido workstream:close" "/s")))))
+    (is (= ["nido:workstream:close"] (map :task (gate/acts "nido workstream:close" "/s"))))
+    (testing "the runtime's `nido` command: a verb with no `:`, and one spelled with its `nido:`"
+      (is (= ["nido:land" "nido:ship" "nido:activate" "nido:deactivate" "nido:workstream:close"]
+             (map :task (gate/acts "nido land; nido ship; nido activate; nido deactivate; nido nido:workstream:close" "/s"))))))
   (testing "a redirection is no word of the command it stands in"
     (doseq [r [" 2>&1" " > \"$L\" 2>&1" " >$L 2>&1" " </dev/null &> /tmp/l" " >>/tmp/l 2>>\"$E\"" " 2>&1 | tee \"$L\""]]
       (is (= [{:kind :nido-task :task "nido:workstream:pr:land" :args [":pr" "7"] :dir "/s"}]
@@ -333,6 +338,7 @@
     (doseq [cmd ["ls -la" "grep -rn foo src | head" "echo \"$(date)\"" "cd ../b && ls"]]
       (is (not (reached? cmd)) (str "and starts nothing for a command naming none: " cmd)))
     (doseq [cmd ["nido  design:approve" "nido\tdesign:approve" "bb nido:design:approve" "gh pr merge 7"
+                 "nido land" "nido ship" "nido activate" "nido deactivate"
                  ;; Quoting splices a word the parse reads whole, so the prefilter must too.
                  "bb ni''do:design:approve" "n\\ido design:approve" "ni\"\"do design:approve"
                  "g''h pr merge 7"
@@ -569,6 +575,123 @@
   (testing "an alias of another program, one never used, and a listing are none"
     (doseq [cmd ["alias ll='ls -l'; ll" "alias g=git; g status" "alias g=gh" "gh alias list"]]
       (is (= [] (gate/acts cmd "/s")) cmd))))
+
+(def ^:private failing-hook "#!/bin/sh\necho \"always refused\"\nexit 1\n")
+
+(defn- gate-run
+  "`bb nido:commit:gate` on `input` as Claude Code runs it, in a container of nido's runtime — one
+   holding the clutch's credentials where `secrets` names their directory."
+  [input & [secrets]]
+  (p/sh {:in (json/generate-string input) :extra-env (cond-> {"NIDO_RUNTIME" "1" "NIDO_CORE_WS" "" "NIDO_CORE_WORK" ""}
+                                                       true (assoc "NIDO_SECRETS" (or secrets "")))}
+        "bb" "--config" (str (fs/absolutize "bb.edn")) "nido:commit:gate"))
+
+(deftest in-the-runtime-the-projects-hook-is-found-and-run
+  ;; There every git nido runs is told core.hooksPath=/dev/null, so git's own hooks never run.
+  (let [tmp (repo-copy! "Remove the note")]
+    (try
+      (let [dir  (repo! tmp failing-hook)
+            push (bash dir "jj git push -b b")]
+        (testing "in the repository's own hooks directory"
+          (let [r (gate-run push)]
+            (is (= 2 (:exit r)) (str (:out r) (:err r)))
+            (is (str/includes? (:err r) "always refused"))))
+        (testing "where core.hooksPath puts it"
+          (fs/move (fs/path dir ".git" "hooks") (fs/path dir ".git" "own-hooks"))
+          (sh! dir "git" "config" "core.hooksPath" (str (fs/path dir ".git" "own-hooks")))
+          (is (= 2 (:exit (gate-run push)))))
+        (testing "a hooks directory that is configured and not there is said, never passed in silence"
+          (sh! dir "git" "config" "core.hooksPath" "/nowhere/hooks")
+          (let [r (gate-run push)
+                o (json/parse-string (:out r) true)]
+            (is (= 0 (:exit r)))
+            (is (str/includes? (str (:systemMessage o)) "/nowhere/hooks"))
+            (is (str/includes? (get-in o [:hookSpecificOutput :additionalContext]) "did not check"))
+            (is (= "" (:out (gate-run (bash dir "jj log")))) "and only of a command that publishes")))
+        (testing "a container holding the clutch's credentials runs no program of the repository's"
+          (sh! dir "git" "config" "core.hooksPath" (str (fs/path dir ".git" "own-hooks")))
+          (spit (str (fs/path dir ".git" "own-hooks" "commit-msg")) (str "#!/bin/sh\ntouch " tmp "/ran\nexit 1\n"))
+          (let [r (gate-run push (str tmp))]
+            (is (= 0 (:exit r)))
+            (is (str/includes? (:out r) "holds the clutch's credentials"))
+            (is (not (fs/exists? (fs/path tmp "ran")))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-hook-that-cannot-be-run-is-said
+  (let [tmp (repo-copy! "Remove the note")]
+    (try
+      (let [dir (repo! tmp conventional-hook)]
+        (fs/set-posix-file-permissions (fs/path dir ".git" "hooks" "commit-msg") "rw-r--r--")
+        (is (nil? (gate/verdict (bash dir "jj git push -b b"))))
+        (is (str/includes? (:unheld (gate/judgement (bash dir "jj git push -b b"))) "cannot be read and run")))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-gate-that-could-not-ask-the-hook-says-so
+  ;; r11-sessions N4: it let the command through in silence
+  (let [tmp (repo-copy! "Remove the note")]
+    (try
+      (let [dir  (repo! tmp conventional-hook)
+            push (bash dir "jj git push -b b")]
+        (testing "what the push would publish cannot be read"
+          (with-redefs [gate/push-range (constantly nil)]
+            (is (str/includes? (str (:unheld (gate/judgement push))) "could not be read"))))
+        (testing "the gate itself fails"
+          (with-redefs [gate/push-range (fn [& _] (throw (ex-info "torn" {})))]
+            (is (str/includes? (str (:unheld (gate/judgement push))) "torn"))
+            (fs/delete (fs/path dir ".git" "hooks" "commit-msg"))
+            (is (nil? (gate/judgement push)) "a project with no hook has nothing to be told"))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-push-is-refused-while-it-is-not-known-whether-there-is-a-hook
+  ;; catchup5: a question git or jj left unanswered read as "this project has no hook", in silence
+  (let [tmp (repo-copy! "Remove the note")]
+    (try
+      (let [dir   (repo! tmp failing-hook)
+            push  (bash dir "jj git push -b b")
+            call! launch/call!
+            asked (fn [part answer]
+                    (with-redefs [launch/call! (fn [argv opts] (if (some #{part} argv) answer (call! argv opts)))]
+                      (gate/judgement push)))]
+        (doseq [[part answer why] [["root" {:not-started true :message "the configuration the repository holds could not be read"} "could not be read"]
+                                   ["core.hooksPath" {:timed-out true} "ran out of time"]
+                                   ["core.hooksPath" {:exit 128 :out "" :err "fatal: bad config line 3"} "bad config line 3"]
+                                   ["--git-common-dir" {:exit 128 :out "" :err "fatal: torn"} "torn"]]]
+          (let [{:keys [blocked]} (asked part answer)]
+            (is (str/includes? (str blocked) why) part)
+            (is (str/includes? (str blocked) "is not known") part)))
+        (testing "a configuration git cannot parse, for real, as the hook of a session runs"
+          (spit (str (fs/path dir ".git" "config")) "[core\n" :append true)
+          (let [r (gate-run push)]
+            (is (= 2 (:exit r)) (str (:out r) (:err r)))
+            (is (str/includes? (:err r) "is not known"))))
+        (is (nil? (gate/judgement (bash dir "ls"))) "and only of a command that publishes"))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest brians-session-setup-installs-the-hooks-its-checkout-carries
+  ;; The step as brian's session.edn declares it, run in a jj workspace of a clone with no hooks.
+  (let [tmp     (repo-copy! "Remove the note")
+        command (->> (slurp "cutover/brian/brian/session.edn") edn/read-string :setup
+                     (some #(when (= "git-hooks" (:name %)) (:command %))))]
+    (try
+      (let [dir  (repo! tmp nil)
+            ws   (str (fs/path tmp "ws"))
+            step #(sh! ws "sh" "-c" command)]
+        (sh! dir "jj" "workspace" "add" "-r" "b" ws)
+        (testing "a checkout that carries none is left alone"
+          (step)
+          (is (nil? (gate/commit-msg-hook ws))))
+        (fs/create-dirs (fs/path ws "hooks" "git"))
+        (spit (str (fs/path ws "hooks" "git" "commit-msg")) failing-hook)
+        (step)
+        (is (some? (gate/commit-msg-hook ws)))
+        (is (= 2 (:exit (gate-run (bash ws "gh pr create --title 'Remove the note'")))))
+        (testing "run again after the project changed it, it is the new one"
+          (spit (str (fs/path ws "hooks" "git" "commit-msg")) "#!/bin/sh\nexit 0\n")
+          (step)
+          (is (= 0 (:exit (gate-run (bash ws "gh pr create --title 'Remove the note'")))))
+          (is (= ["commit-msg"] (map fs/file-name (remove #(str/ends-with? (str %) ".sample")
+                                                          (fs/list-dir (fs/path dir ".git" "hooks"))))))))
+      (finally (fs/delete-tree tmp)))))
 
 (deftest a-command-nido-runs-as-a-job-is-refused-when-run-directly
   (let [tmp (fs/create-temp-dir)]

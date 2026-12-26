@@ -360,7 +360,7 @@ bb -e '(require (quote [nido.coordinator.record.workstream :as ws]))
 # 3. Amend the design record: append a new :design carrying :supersedes
 #    {:seq <n> :why "phase 1 landed; gate met by <evidence>"}. Never edit the old
 #    entry — the superseded record staying put is the point (/design §5).
-bb nido:workstream:entry:add :project <p> :ws-id <ws-id> :kind design :file /tmp/design.edn
+nido workstream:entry:add :project <p> :ws-id <ws-id> :kind design :file /tmp/design.edn
 ```
 
 Then build phase N+1 in a fresh session, which reads the ledger through
@@ -377,7 +377,7 @@ obligation stops depending on memory.
 ### Reading the plan back
 
 ```bash
-bb nido:workstream:show :project <p> :ref <ref>
+nido workstream:show :project <p> :ref <ref>
 ```
 
 The design record renders its phases with each one's gate, what is live

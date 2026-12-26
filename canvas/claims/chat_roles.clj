@@ -6,7 +6,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.session.chat :refer [session-chat session-preview]]
+            [canvas.session.chat :refer [session-chat]]
+            [canvas.session.preview :refer [session-preview]]
             [canvas.ui.catalog-chat :refer [ui-catalog-chat]]
             [canvas.ui.chat-change :refer [ui-chat-change]]
             [canvas.ui.side-chat :refer [ui-side-chat AnchorEntry]]
@@ -29,7 +30,7 @@
   {:evidence "round" :owner ui-chat-change :reads [ui-chat-change canvas.ui.chat-change/guard canvas.ui.chat-change/after-turn! canvas.ui.chat-change/rejoin! canvas.ui.chat-change/publish! canvas.ui.chat-change/revert! canvas.ui.chat-change/bar] :kind "guarantee" :source "judged"})
 
 (Claim ui-chat-previews-at-its-place
-  "When a ui chat's turn ends its session's preview is refreshed, and its open row offers the page its latest message was sent from as that preview serves it, opened in a tab of its own at the preview's loopback URL, so the dashboard the person browses serves none of the session's code until a Publish lands it."
+  "When a ui chat's turn ends its session's preview is refreshed, and its open row offers the page its latest message was sent from as that preview serves it, opened in a tab of its own at the preview's own URL, so the dashboard the person browses serves none of the session's code until a Publish lands it."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim preview-hosts-no-chat
@@ -45,8 +46,12 @@
   {:evidence "round" :owner ui-chat-change :reads [canvas.ui.chat-change/guard canvas.ui.chat-change/publish! canvas.ui.chat-change/revert!] :kind "guarantee" :source "judged"})
 
 (Claim ui-chat-closes-clean
-  "A ui chat's close is decided inside ui-chat-change's guard for its session, so no send is accepted while it is decided, and is refused while its session holds an unlanded change or a publish runs, or when session-chat's reset! refuses to end its conversation because a turn runs or a send has not begun its turn; a close that is taken has ended that conversation, stops its session's preview through session-preview's stop! and destroys its session, worktree included."
+  "A ui chat's close is decided inside ui-chat-change's guard for its session, so no send is accepted while it is decided, and is refused while its session holds an unlanded change or a publish runs, or when session-chat's reset! refuses to end its conversation because a turn runs or a send has not begun its turn; a close that is taken has ended that conversation, stops its session's preview through session-preview's stop! and destroys its session, worktree included, and the chat is closed only once that is done. Until then it is shown and accepts no send, publish, revert or preview."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
+
+(Claim ui-chat-says-a-refused-destroy
+  "Where the destroy of a ui chat's session, its close taken, is refused or fails, the chat stays open and says in its conversation why, with the refusal's own way out and the command that destroys the session. While that destroy left the worktree partly removed, the chat accepts no send, publish, revert or preview and shows no change, and closing it again goes on with the destroy. A destroy that has not ended within a fixed bound is said there the same way, with the command, and the chat may then be closed again; it goes on accepting nothing until a destroy ends, a late one that succeeds still closes the chat, and one whose close was superseded reports no failure."
+  {:evidence "test" :owner ui-side-chat :reads [ui-side-chat canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim chat-block-offers-roles
   "The chat block shows each listed chat's role on its row and offers the roles it is given as one choice, beside New chat, through the house controls; the empty panel draws no choice of its own, and its first message starts a chat in the role chosen there. What a role does is decided outside the block."

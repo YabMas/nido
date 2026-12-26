@@ -195,6 +195,7 @@
                   (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
                                 rcwd/owner        owner
                                 rcwd/session-ws   owner
+                                nido.platform.enclosure.container/runtime? (constantly true)
                                 land/prepare-and-gate!  (fn [& _] [nil {:outcome :landed :commit sha :flaky [] :ms {}} false])
                                 land/keep-hand-landing! (fn [& _])]
                     [(land/land ":cwd" "/wt") (str out)]))))]
@@ -1458,3 +1459,13 @@
       (is (not (contains? r :prepared)) "what was added since the start is never landed by it")
       (is (str/includes? out "land REFUSED · the change moved while it was reviewed"))
       (is (not (babashka.fs/exists? at-review))))))
+
+(deftest in-the-runtime-only-a-registered-mothership-lands-nido
+  (let [refusal #(with-redefs [nido.platform.clutch/current (constantly %1)
+                               nido.platform.enclosure.container/runtime? (constantly %2)]
+                   (#'land/not-the-mothership))]
+    (is (nil? (refusal [:legacy "/Users/p/.nido"] false)) "a host not yet adopted lands from its legacy home")
+    (is (re-find #"registered in no clutches.edn" (str (:words (refusal [:legacy "/nido/machine/homes/x"] true))))
+        "in the runtime a home no list names is no mothership")
+    (is (re-find #"clutch brian" (str (:words (refusal [:clutch {:name "brian" :mothership? false}] true)))))
+    (is (nil? (refusal [:clutch {:name "mothership" :mothership? true}] true)))))

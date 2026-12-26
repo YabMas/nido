@@ -37,29 +37,22 @@
 
 (deftest the-page-says-how-the-last-update-went
   (let [f (views/release-fragment (assoc read-standing :behind 1)
-                                  {:outcome :unrestored :log "/l" :release "r1" :why "dashboard did not serve" :checkout-back false})]
+                                  {:outcome :unrestored :log "/l" :release "r1" :why "dashboard did not serve" :checkout-back true})]
     (is (str/includes? f "could not be brought back to serving"))
-    (is (str/includes? f "NOT put back")))
-  (testing "whether the checkout was put back, with every outcome that knows it"
-    (doseq [outcome [:restored :kept :unrestored]
-            :let [f #(views/release-fragment read-standing {:outcome outcome :log "/l" :release "r1" :why "w" :checkout-back %})]]
-      (is (str/includes? (f true) "the checkout was put back") outcome)
-      (is (str/includes? (f false) "the checkout was NOT put back") outcome)))
-  (is (str/includes? (views/release-fragment read-standing {:outcome :kept :log "/l" :release "r1" :why "w" :checkout-back true})
-                     "The upgrade did not start: w. Release r1 goes on; the checkout was put back."))
+    (is (not (str/includes? f "put back")) "an upgrade moves no checkout, so none is said put back"))
   (is (str/includes? (views/release-fragment read-standing {:outcome :upgraded :log "/l" :release "r2"}) "release r2 is live"))
-  (testing "a refusal says it changed nothing only while the checkout is where it stood"
-    (is (str/includes? (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w" :checkout-back true})
-                       "changed nothing"))
-    (let [f (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w" :checkout-back false})]
-      (is (not (str/includes? f "changed nothing")) f)
-      (is (str/includes? f "left its checkout changed") f))))
+  (is (str/includes? (views/release-fragment read-standing {:outcome :dashboard-moved :log "/l" :release "r3" :core "r2"})
+                     "The dashboard alone moved onto release r3; the core and the intake host still run r2")
+      "a Surface-only landing's dashboard move reads as what it did")
+  (is (str/includes? (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w" :checkout-back true})
+                     "changed nothing: w")))
 
 (deftest a-clutch-following-releases-reads-behind-its-tag
   (let [s (assoc read-standing :target "release/2026-12-16-2" :behind 4)]
     (is (= "4 behind release/2026-12-16-2" (card s)))
     (is (= "4 behind main" (card (assoc s :target "main@origin"))))
-    (is (str/includes? (views/release-fragment s nil) "Update to release/2026-12-16-2 (4 behind)"))))
+    (is (str/includes? (views/release-fragment s nil) "Update to release/2026-12-16-2 (4 behind)"))
+    (is (str/includes? (views/release-fragment s nil) "built from the release release/2026-12-16-2"))))
 
 (deftest the-page-shows-origins-main-whatever-the-clutch-follows
   (let [row (fn [standing]

@@ -11,62 +11,56 @@
     (when content (spit (str (fs/path (:core ps) "upgrade.lock")) content))
     ps))
 
-(def ^:private dead-pid 999999)
+(deftest a-lock-file-a-gone-holder-left-holds-nothing
+  (testing "whatever a holder that ended left in the file — a pid that may be live in this
+            container's namespace among them — the kernel released its lock when it ended"
+    (doseq [content [(pr-str {:pid 1}) (pr-str {:pid 7}) "" "garbage{" "nido-mothership-cli\n"]]
+      (let [ps (home-with-lock! content)]
+        (is (= :ran (release/with-upgrade-lock ps (constantly :ran))) (pr-str content))))))
 
-(deftest a-lock-whose-holder-is-gone-is-taken-and-released
-  (doseq [content [(pr-str {:pid dead-pid}) "" "garbage{"]]
-    (let [ps (home-with-lock! content)]
-      (is (= :ran (release/with-upgrade-lock ps (constantly :ran))) (pr-str content))
-      (is (not (fs/exists? (fs/path (:core ps) "upgrade.lock"))) "released once the body returns"))))
+(deftest a-step-under-the-hold-takes-it-again
+  (let [ps (home-with-lock! nil)]
+    (is (= :inner (release/with-upgrade-lock ps #(release/with-upgrade-lock ps (constantly :inner)))))))
 
-(deftest a-live-holder-refuses-another
-  (let [proc (p/process ["sleep" "30"])
-        ps   (home-with-lock! (pr-str {:pid (.pid ^Process (:proc proc))}))]
-    (try
-      (let [r (release/with-upgrade-lock ps (constantly :ran))]
-        (is (:refused r))
-        (is (= (.pid ^Process (:proc proc)) (:held-by r))))
-      (finally (p/destroy proc)))))
+(defn- holder-form [home trace ms]
+  (pr-str `(do (require '[nido.core.release :as ~'r])
+               (prn (~'r/with-upgrade-lock (~'r/paths ~home)
+                     (fn [] (spit ~trace "in\n" :append true)
+                       (Thread/sleep ~ms)
+                       (spit ~trace "out\n" :append true)
+                       :ran))))))
 
-(deftest reclaimers-of-one-dead-holder-never-hold-it-at-once
-  (testing "processes reclaiming the same stale lock run their bodies one at a time"
-    (let [ps    (home-with-lock! (pr-str {:pid dead-pid}))
-          trace (str (fs/path (:home ps) "trace"))
-          form  (pr-str `(do (require '[nido.core.release :as ~'r])
-                             (~'r/with-upgrade-lock (~'r/paths ~(:home ps))
-                              (fn [] (spit ~trace "in\n" :append true)
-                                (Thread/sleep 300)
-                                (spit ~trace "out\n" :append true)))))
-          procs (doall (for [_ (range 6)]
-                         (p/process {:dir (str (fs/cwd)) :out :string :err :string}
-                                    "bb" "-cp" "src" "-e" form)))]
-      (run! deref procs)
-      (let [lines (str/split-lines (slurp trace))]
-        (is (seq lines))
-        (is (every? #(= ["in" "out"] %) (partition 2 lines))
-            (str "bodies overlapped: " lines))))))
-
-(deftest a-lock-that-cannot-be-taken-is-a-refusal-not-a-throw
+(deftest a-live-holder-in-another-process-refuses-another
   (let [ps    (home-with-lock! nil)
-        guard (fs/path (:core ps) "upgrade.lock.guard")
-        ran   (atom false)]
-    (spit (str guard) "")
-    (.setWritable (.toFile guard) false)
+        trace (str (fs/path (:home ps) "trace"))
+        proc  (p/process {:dir (str (fs/cwd)) :out :string :err :string}
+                         "bb" "-cp" "src" "-e" (holder-form (:home ps) trace 4000))]
+    (try
+      (loop [i 0] (when (and (< i 100) (not (fs/exists? trace))) (Thread/sleep 100) (recur (inc i))))
+      (let [r (release/with-upgrade-lock ps (constantly :ran))]
+        (is (:refused r) (pr-str r))
+        (is (:held-by r)))
+      (finally @proc))))
+
+(deftest processes-taking-the-lock-never-hold-it-at-once
+  (let [ps    (home-with-lock! nil)
+        trace (str (fs/path (:home ps) "trace"))
+        procs (doall (for [_ (range 6)]
+                       (p/process {:dir (str (fs/cwd)) :out :string :err :string}
+                                  "bb" "-cp" "src" "-e" (holder-form (:home ps) trace 300))))]
+    (run! deref procs)
+    (let [lines (str/split-lines (slurp trace))]
+      (is (seq lines))
+      (is (every? #(= ["in" "out"] %) (partition 2 lines))
+          (str "bodies overlapped: " lines)))))
+
+(deftest a-lock-that-cannot-be-opened-is-a-refusal-not-a-throw
+  (let [ps   (home-with-lock! "")
+        lock (fs/path (:core ps) "upgrade.lock")
+        ran  (atom false)]
+    (.setWritable (.toFile lock) false)
     (try
       (let [r (release/with-upgrade-lock ps #(reset! ran true))]
         (is (str/starts-with? (str (:refused r)) "the upgrade lock could not be taken") (pr-str r))
         (is (false? @ran)))
-      (finally (.setWritable (.toFile guard) true)))))
-
-(deftest a-lock-that-cannot-be-read-is-never-reclaimed
-  (let [proc (p/process ["sleep" "30"])
-        ps   (home-with-lock! (pr-str {:pid (.pid ^Process (:proc proc))}))
-        lock (fs/path (:core ps) "upgrade.lock")
-        ran  (atom false)]
-    (.setReadable (.toFile lock) false)
-    (try
-      (let [r (release/with-upgrade-lock ps #(reset! ran true))]
-        (is (:refused r) (pr-str r))
-        (is (false? @ran) "the body never runs beside a holder that may be live")
-        (is (fs/exists? lock) "the live holder's lock is left in place"))
-      (finally (.setReadable (.toFile lock) true) (p/destroy proc)))))
+      (finally (.setWritable (.toFile lock) true)))))

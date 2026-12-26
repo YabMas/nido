@@ -12,9 +12,10 @@
   "Where a drain's waiting claim stands for approving: `:held`, stated in the design nido holds;
    `:landed`, by the one commit on main that can have landed it; `:several`, more than one can;
    `:missing`, none can; `:unread`, main could not be read. :generics are the claim in its own words,
-   known only of a claim held or landed; :commits what main holds of it."
+   known only of a claim held or landed; :commits what main holds of it; :why what kept main from being read."
   [:map
    [:standing [:enum :held :landed :several :missing :unread]]
+   [:why {:optional true} :string]
    [:commits {:optional true} [:vector :string]]
    [:generics {:optional true} [:vector [:map [:says :string] [:held-by :string]]]]])
 

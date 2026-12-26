@@ -57,7 +57,10 @@
                          [:n [:int {:min 1}]]]
                  [:vector [:vector :symbol]]]})
   (Operation run
-    "The `run` entry point, dispatching as the module says. For nido's own suite: refuse a :shards
+    "The `run` entry point, dispatching as the module says. It first registers the
+     harness's process-group Enclosure driver (test support, `nido.test.enclosure-driver`) with
+     platform-enclosure's register-host-driver!, and names it in every child's environment: outside
+     nido's runtime no other driver encloses, and inside it the container driver still wins. For nido's own suite: refuse a :shards
      that is not a positive integer before planning or starting any child; a full run takes the
      slot first, a narrowed run takes none, and each defaults to half of the processors less two
      shards, a narrowed run at most 10; plan the selected bb test namespaces into shards with `shard-plan`,
@@ -72,7 +75,7 @@
      exited, print each one's output whole, record the timings, remove-machine! each machine
      directory with what register! kept beside it, remove each home, release-ports! each band,
      and exit with the worst child's code (`worst-exit`), a child that exited 0 before it ran all
-     it was given counting as failed. With :report <file>, a run of nido's own
+     it was given, or whose tests asked Docker, counting as failed. With :report <file>, a run of nido's own
      suite also writes there, before it exits, a SuiteReport: each child's exit and every test a
      child reported failing or erroring, by namespace and deftest."
     {:signature [:=> [:catn [:args [:* :any]]] :any]

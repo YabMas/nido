@@ -121,7 +121,7 @@
     ;; A person runs this verb and waits on the agent it opens: :person [order-is-class-then-arrival].
     (launch/exec! (admission/wrap-command :agent-run ["claude" "--resume" (str resume)
                                                       "--dangerously-skip-permissions"]
-                                          {:class :person})
+                                          {:class :person :endless? true})
                   nil enc)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -151,4 +151,4 @@
     ;; Session's chat Enclosure, since this process cannot be moved into it. The agent waits for
     ;; memory in the terminal it runs in, under an agent-run lease, in the class of a start a person
     ;; waits on [order-is-class-then-arrival].
-    (launch/exec! (admission/wrap-command :agent-run (mapv str cmd) {:class :person}) (some-> dir str) enc)))
+    (launch/exec! (admission/wrap-command :agent-run (mapv str cmd) {:class :person :endless? true}) (some-> dir str) enc)))

@@ -13,8 +13,7 @@
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.view.workstreams :as wsv]
-   [nido.platform.core :as core]
-   [nido.session.state :as session-state]))
+   [nido.platform.shared-tmp :as shared-tmp]))
 
 (def ^:private ^:dynamic *owner*
   "The workstream whose title `generate` is asked for, as the Owner of the Job it opens — bound by
@@ -49,7 +48,7 @@
    `refresh-project!` regenerates it for. nil when the call fails, times out or replies with something
    that is not a title — the row then keeps its fallback label, and the next sweep tries again."
   [basis]
-  (let [log (str (fs/create-temp-file {:prefix "nido-title-" :suffix ".log"}))]
+  (let [log (shared-tmp/create-file! "nido-title-" ".log")]
     (try
       (let [answer (agent/launch! {:first-message (prompt basis)
                                    :job-type :board-title :owner *owner*
@@ -86,56 +85,3 @@
                                       (gen basis))]
                       (ws/set-title! project (:id w) text basis))))))
         count)))))
-
-;; ---------------------------------------------------------------------------
-;; Terminal tab titles
-;; ---------------------------------------------------------------------------
-
-(defn ^{:malli/schema [:=> [:cat] :string]}
-  tab-titles-path
-  "~/.nido/tab-titles.tsv — one `<dir>\t<title>` line per session home and live
-   worktree. A shell hook reads it at every prompt and names the terminal tab by the
-   longest `<dir>` that prefixes its cwd, so a tab reads what the board reads."
-  []
-  (str (fs/path (core/nido-root) "tab-titles.tsv")))
-
-(defn ^{:malli/schema [:=> [:cat :project/id] [:vector [:tuple :string :string]]]}
-  tab-titles
-  "[dir title] pairs for every session of every open workstream in `project`: its
-   session home, and its worktree when the live registry holds one. The title is the
-   workstream's board label. Tabs and paths are what a shell matches on, so a title
-   carrying either is flattened to spaces."
-  [project]
-  (let [worktrees (into {} (for [[dir {:keys [project-name session-name]}] (session-state/read-registry)
-                                 :when session-name]
-                             [[project-name session-name] dir]))]
-    (ws/over-project project
-     (fn [_]
-      (into []
-          (for [w     (ws/project-records project {:open? true})
-                :let  [sessions (ws/sessions project (:id w))
-                       title    (str/replace (wsv/label w sessions) #"[\t\r\n]+" " ")]
-                s     sessions
-                :let  [sname (:name s)]
-                :when (seq sname)
-                dir   (cons (session-state/session-home-dir (name project) sname)
-                            (some-> (get worktrees [(name project) sname]) list))]
-            [(str dir) title]))))))
-
-(defn ^{:malli/schema [:=> [:cat [:sequential :project/id]] :boolean]}
-  write-tab-titles!
-  "Rewrite `tab-titles-path` from every project in `projects`. Atomic (temp file then
-   rename), so a prompt never reads half a file, and skipped when the content is
-   unchanged, so a hook keyed on the file's mtime does no work. Returns whether it
-   wrote."
-  [projects]
-  (let [path    (tab-titles-path)
-        content (apply str (for [p projects, [dir title] (tab-titles p)]
-                             (str dir "\t" title "\n")))]
-    (if (= content (when (fs/exists? path) (slurp path)))
-      false
-      (let [tmp (str path "." (java.util.UUID/randomUUID) ".tmp")]
-        (fs/create-dirs (fs/parent path))
-        (spit tmp content)
-        (fs/move tmp path {:replace-existing true})
-        true))))

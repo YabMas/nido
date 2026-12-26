@@ -7,7 +7,9 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.libraries.ui.wire :as wire]
    [nido.platform.core :as core]
+   [nido.ui.catalog.scenes :as scenes]
    [nido.ui.server :as server]
    [nido.ui.structure :as structure]))
 
@@ -71,3 +73,108 @@
             (is (empty? (ran (:body (server/handle-request
                                      {:request-method :get :uri uri :query-string query
                                       :headers (if cookie {"cookie" (str "nido-focus=" cookie)} {})})))))))))))
+
+(defn- script-elements
+  "Every script element of `html`, as [attributes text]."
+  [html]
+  (map rest (re-seq #"(?s)<script([^>]*)>(.*?)</script>" html)))
+
+(defn- hash-of [text]
+  (str "'sha256-" (.encodeToString (java.util.Base64/getEncoder)
+                                   (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                                            (.getBytes ^String text "UTF-8")))
+       "'"))
+
+(deftest no-page-runs-a-script-but-the-dashboards-own
+  ;; decision 22: a page's scripts can read the key its browser holds
+  (with-home
+    (fn []
+      (let [w (ws/create! :nido {:external-refs []})
+            uris (concat ["/_enter" "/nowhere" (str "/workstreams/nido/" (:id w))]
+                         (remove #(re-find #":|^/_catalog$" %) (map :path (:pages (server/page-routes))))
+                         (for [g (scenes/groups) q ["" "&embed=1"]] (str "/_catalog?block=" (:id g) q)))
+            key (apply str (repeat 64 "a"))
+            ask (server/wrap-page-policy (server/wrap-person-key server/handle-request))]
+        (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)
+                      nido.platform.runtime/ui-key (constantly key)]
+          (doseq [u uris
+                  :let [[uri q] (str/split u #"\?" 2)
+                        {:keys [headers body]} (ask {:request-method :get :uri uri
+                                                     :query-string (if (= "/_enter" uri) (str "key=" key) q)})
+                        policy (str (get headers "Content-Security-Policy"))
+                        page (str body)]]
+            (testing u
+              (is (str/starts-with? policy "script-src 'self' ") "it says which scripts it runs")
+              (is (not (re-find #"unsafe-inline|https?:|\*" policy)))
+              (is (seq (script-elements page)))
+              (doseq [[attrs text] (script-elements page)]
+                (if-let [src (second (re-find #"src=\"([^\"]*)\"" attrs))]
+                  (is (re-find #"^/[^/]" src) "a script of this origin")
+                  (is (str/includes? policy (hash-of text)) "an inline script the policy names")))
+              (is (not (re-find #"(?i)<[a-z][^>]*\son[a-z]+=" page)) "no handler written in an attribute"))))))))
+
+(defn- served
+  "The handler `server/start!` hands its HTTP server."
+  []
+  (let [handler (atom nil)]
+    (with-redefs [org.httpkit.server/run-server (fn [h _] (reset! handler h) (with-meta (fn [] nil) {:local-port 1}))
+                  nido.ui.session-route/front! (fn [_] (fn [] nil))
+                  nido.coordinator.work/hold! (fn [] nil)
+                  nido.coordinator.work/release! (fn [] nil)]
+      (with-out-str (server/start! {:port 0}) (server/stop!)))
+    @handler))
+
+(defn- routes-of
+  "The routes of `method` server.clj says it answers — each names itself in a comment above it, and
+   the fixed ones are its `case` keys — their parameters filled in."
+  [method]
+  (let [src   (slurp "src/nido/ui/server.clj")
+        named (map second (re-seq (re-pattern (str ";; " method " (/[^ ?\\[{…]*)")) src))
+        keys* (when (= "GET" method) (map second (re-seq #"(?m)^\s+\(?\"(/[^\" ]*)\"" src)))]
+    (distinct (map #(str/replace % #":[a-z-]+" (fn [p] (if (= ":project" p) "nido" "x"))) (concat named keys*)))))
+
+(deftest every-answer-says-what-a-browser-may-run-of-it
+  ;; round 12, I3: the key a browser holds is readable to any script of the dashboard's origin
+  (with-home
+    (fn []
+      (let [ask (served)
+            key (apply str (repeat 64 "a"))
+            says (fn [method uri]
+                   (let [resp   (ask {:request-method method :uri uri :headers {}})
+                         h      (:headers resp)
+                         type   (str (some h ["Content-Type" "content-type"]))
+                         policy (str (get h "Content-Security-Policy"))]
+                     (testing (str method " " uri)
+                       (is (map? resp))
+                       (is (= "nosniff" (get h "X-Content-Type-Options")))
+                       (cond
+                         (str/starts-with? type "text/event-stream") nil
+                         (str/starts-with? type "text/html")
+                         (is (re-find #"^(script-src 'self' 'unsafe-eval'( 'sha256-|$)|sandbox )" policy))
+                         :else (is (str/starts-with? policy "sandbox")))
+                       (is (not (re-find #"allow-same-origin" policy))))
+                     resp))]
+        (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)
+                      nido.platform.runtime/ui-key (constantly key)]
+          (let [gets (routes-of "GET") posts (routes-of "POST")]
+            (is (< 30 (count gets)) "the routes were read")
+            (is (< 15 (count posts)))
+            (doseq [uri (concat gets ["/nowhere" "/_enter" "/presentation/app/nido/x" "/_catalog/nowhere/x"])] (says :get uri))
+            (doseq [uri posts] (says :post uri))
+            (testing "one refused before it reaches the dashboard's own handler"
+              (is (= 421 (:status (ask {:request-method :get :uri "/" :headers {"host" "s.p.localhost"}}))))
+              (is (= "nosniff" (get-in (ask {:request-method :get :uri "/" :headers {"host" "s.p.localhost"}}) [:headers "X-Content-Type-Options"])))))))
+      (testing "a stream that stays open writes its own head"
+        (doseq [f (filter #(str/ends-with? (str %) ".clj") (file-seq (java.io.File. "src/nido/ui")))
+                head (re-seq #"(?s)http/send! ch \{:status.*?\}" (slurp f))]
+          (is (str/includes? head "nosniff") (str f)))))))
+
+(deftest datastar-is-the-releases-own-copy
+  (let [{:keys [sha256 version]} (read-string (slurp "resources/nido/libraries/ui/vendor/datastar.edn"))
+        {:keys [status headers body]} (server/handle-request {:request-method :get :uri wire/bundle-path})]
+    (is (= 200 status))
+    (is (str/starts-with? (get headers "Content-Type") "text/javascript"))
+    (is (= sha256 (apply str (map #(format "%02x" %) (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                                                              (.getBytes ^String body "UTF-8"))))))
+    (is (str/starts-with? body (str "// Datastar v" version "\n")))
+    (is (= "*" (get headers "Access-Control-Allow-Origin")) "a frame of no origin loads it too")))

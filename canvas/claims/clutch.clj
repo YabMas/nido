@@ -1,6 +1,6 @@
 (ns canvas.claims.clutch
   "The claims the clutch design (ws-20261129-00bc83) commits nido to: a clutch is a named nido
-   instance with a home of its own, listed in ~/.nido/clutches.edn; its units, ports, credentials
+   instance with a home of its own, listed in ~/.nido/clutches.edn; its ports, credentials
    and Slack sources are derived from it or owned by it; the mothership holds the nido project and
    the others reach it by phonehome; adopt and split carve the legacy home into clutches.
 
@@ -8,12 +8,10 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.boot.intake :as intake]
-            [canvas.coordinator.daemon.lifecycle :as lifecycle]
             [canvas.coordinator.lane.restore :as restore]
             [canvas.coordinator.source.phonehome :as src-phonehome]
             [canvas.coordinator.source.slack-events :as src-slack-events]
             [canvas.coordinator.source.start-failures :as src-start-failures]
-            [canvas.core.release :as release]
             [canvas.core.store :as store]
             [canvas.core.turn :as turn]
             [canvas.coordinator.record.session-events :as session-events]
@@ -24,12 +22,12 @@
             [canvas.platform.phonehome :as phonehome]
             [canvas.platform.process :as process]
             [canvas.platform.project :as project]
+            [canvas.platform.runtime :as runtime]
             [canvas.platform.secrets :as secrets]
             [canvas.session.briefing :as briefing]
             [canvas.session.chat :as chat]
             [canvas.session.commit-gate :as commit-gate]
             [canvas.tasks.nido-clutch :as t-clutch]
-            [canvas.tasks.nido-core :as t-core]
             [canvas.tasks.nido-land :as t-land]
             [canvas.ui.side-chat :as side-chat]))
 
@@ -42,7 +40,7 @@
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/clutches-file clutch/register! clutch/claim-source! clutch/remove-machine!] :kind "guarantee" :source "judged"})
 
 (Claim clutch-registry-paths-from-own-home
-  "Every path built from a home for a clutch is built from that clutch's own home; what nido places by another rule — a session's worktree, located from its project [worktrees-outside-home], and a unit file the supervisor writes into the service manager's own directory — stays where that rule places it."
+  "Every path built from a home for a clutch is built from that clutch's own home; what nido places by another rule — a session's worktree, located from its project [worktrees-outside-home] — stays where that rule places it."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/current clutch/home-of] :kind "guarantee" :source "judged"})
 
 (Claim clutch-registry-desk-in-temp
@@ -57,21 +55,13 @@
   "child-env is how a process hands another clutch's home on: a registered clutch's home goes with the machine directory that registers it, and only the legacy home, which no directory registers, goes alone. A machine directory a verb makes for a child holds that child's home as home-of derives it, registers it before the child runs, is the child's NIDO_MACHINE, and is removed with the home in it, by remove-machine!, once the child has exited."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/child-env clutch/register! clutch/remove-machine!] :kind "guarantee" :source "judged"})
 
-(Claim clutch-named-services
-  "daemon-supervisor names a clutch's supervised units from its name, through platform-clutch's service-name — systemd nido-<clutch>-<role>, launchd dev.nido.<clutch>.<role> — for the roles core, intake and dashboard, so every supervisor verb run for one clutch acts on that clutch's units alone."
-  {:evidence "round" :owner lifecycle/daemon-supervisor :reads [lifecycle/daemon-supervisor lifecycle/install! lifecycle/start! lifecycle/stop! lifecycle/restart!] :kind "guarantee" :source "judged"})
-
 (Claim disjoint-port-bands
   "On an adopted machine every port nido chooses for a server of a clutch lies in that clutch's band: the band's first port is the dashboard's by construction, which no pick and no reserve-band! answers, and platform-process picks every other from the rest of the band, within the range a project declares where the two share a port. A port the desk forwards on the person's machine is no server of a clutch there: it is the host's own port, forwarded under the number it has there, except the host's dashboard's, for which the person may name another local port."
   {:evidence "round" :owner process/platform-process :reads [process/find-available-port process/held-port! process/release-ports!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-held-until-released
-  "A port picked for a named owner is held for that owner in the clutch's port ledger from the pick, so no pick or reservation for another owner answers it, until release-ports! of the owner, or until keep-ports-for-chat! holds it for a chat that outlived the owner's runtime [chat-keeps-its-ports] — or, for an owner whose one server was stopped and is started again, until that start picks another port and nothing holds the old one open. A pick made for no owner is held for nobody."
-  {:evidence "round" :owner process/platform-process :reads [process/held-port! process/release-ports! process/keep-ports-for-chat!] :kind "guarantee" :source "judged"})
-
-(Claim chat-keeps-its-ports
-  "The ports of a runtime its chat outlived, by a move or by a restart that came up without them, are held in the clutch's port ledger for that chat, so no pick or reservation answers one while the chat runs: an agent that still names one finds it closed, never another session's app. A runtime the chat's session left while other sessions stay on it did not stop: its ports remain its own, held for it and not for the chat, and an agent that still names one reaches that runtime, until that runtime stops while another Session still holds the chat: from then on they are held for the chat. The ledger itself names the Enclosures the chat runs in, so they are let go of once those hold no process, whether or not a core ran when the chat ended. A stop whose down could not be read, which no restart makes [down-reaches-the-record-after-down-committed], learns no Enclosure to name: its ports are held all the same, as the runtime's own, until the next down its Session commits, not until the chat ends by itself: that down lets go of them, or, where the chat runs on past it, names the Enclosures they are then held for."
-  {:evidence "test" :owner process/platform-process :reads [process/keep-ports-for-chat! process/chat-ports process/find-available-port process/release-ports!] :kind "guarantee" :source "judged"})
+  "A port picked for a named owner is held for that owner in the clutch's port ledger from the pick, so no pick or reservation for another owner answers it, until release-ports! of the owner — or, for an owner whose one server was stopped and is started again, until that start picks another port and nothing holds the old one open. A pick made for no owner is held for nobody."
+  {:evidence "round" :owner process/platform-process :reads [process/held-port! process/release-ports!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-child-bands
   "A verb that makes a machine directory for a child it runs gives the child's clutch as its band a range that reserve-band! takes from the rest of the band of the clutch the verb runs for and holds in that clutch's port ledger until the child has exited, so no two clutches running at once, a child and its parent or two children included, can pick one port."
@@ -81,16 +71,12 @@
   "register! refuses a band that shares a port with another clutch's in the list it writes."
   {:evidence "round" :owner clutch/register! :reads [clutch/register!] :kind "guarantee" :source "judged"})
 
-(Claim services-run-a-release
-  "A clutch's core and intake host each run their own code from the release <home>/core/current points at, and its dashboard from the release <home>/core/dashboard points at — the same one, but for a Surface-only landing, which moves the dashboard alone [surface-landing-moves-the-dashboard-alone] — and no service is ever started from the checkout in place of a release: upgrade! points current and the dashboard's link at the new release and restarts the core, then installs the intake host's and the dashboard's definitions anew from the new release and starts them, so a service an earlier revision installed to run the checkout runs the release too; it keeps the new release once each serves — the core binds its socket, the intake host writes a heartbeat after its restart from a live process, and the dashboard answers on its port, the first sign of each within a bounded wait being enough — and otherwise links the previous release back and gives each of the three the definition it was installed under before the upgrade began, started on that release, removing one that had none then, so each runs again as it did before the upgrade — a service that was not installed then is not installed after [restore-puts-back-every-definition]."
-  {:evidence "round" :owner release/core-release :reads [release/upgrade! release/current-release release/serving?] :kind "guarantee" :source "judged"})
-
 (Claim services-run-a-release-loaded-root
   "A reading of the code a service runs is taken from where that code was loaded: loaded-root in the intake host and the dashboard, and in the core, a JVM that cannot load platform-core, its own files' location."
   {:evidence "round" :owner core/platform-core :reads [core/loaded-root core/platform-core] :kind "guarantee" :source "judged"})
 
 (Claim services-run-a-release-verbs-run-the-checkout
-  "The skills, hooks and verbs a clutch's services hand an agent or run for it are nido's live source, the checkout a release was copied from, never the release's copy: the intake host and the dashboard take nido-source-dir, and the core the checkout its service definition names. What must agree with the core that runs is the exception and comes from the release the clutch has installed: the conductor's tools, the executor's hook and ask tool, the nido verbs a core turn is told to run, and the front of an on-demand runtime, which shares the admission gate with it."
+  "The skills, hooks and verbs a clutch's services hand an agent or run for it are the source of the release the service runs, never a checkout on the code volume: nido-source-dir is loaded-root, in nido's runtime the release image's /opt/nido/src, for the intake host, the dashboard and a session's launcher alike, and the core takes the same tree as nido-dir, its run argument — so a verb, a hook or a skill changes only when a release does. What must agree with the core that runs — the conductor's tools, the executor's hook and ask tool, and the nido verbs a core turn is told to run — comes from that same tree."
   {:evidence "round" :owner core/platform-core :reads [core/nido-source-dir core/platform-core] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership
@@ -98,7 +84,7 @@
   {:evidence "round" :owner t-land/gate! :reads [t-land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-services
-  "What the upgrade the landings owe does to services, it does to the mothership's alone — the legacy home's on a machine not yet adopted — from the checkout that home's projects registry names as the nido project's :directory; acting for any other clutch, restart-daemon! upgrades nothing."
+  "What the upgrade the landings owe does to services, it does to the mothership's alone, by asking its core by the landed commit; what is built is a clean export of nido's main in the origin store on the control volume, never a checkout or the projects registry, which decides nothing about the landing. Acting for any other clutch, or outside nido's runtime, restart-daemon! upgrades nothing."
   {:evidence "round" :owner t-land/restart-daemon! :reads [t-land/restart-daemon!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-services-other-clutches-upgrade-themselves
@@ -114,7 +100,7 @@
   {:evidence "round" :owner src-slack-events/source-slack-events :reads [src-slack-events/start-instance! src-slack-events/source-slack-events] :kind "guarantee" :source "judged"})
 
 (Claim credentials-per-clutch
-  "On an adopted machine a credential belongs to one clutch: a 0600 file under its home's secrets/ where there is no Keychain, and on macOS a login-Keychain item whose service name carries the clutch's name, so read-secret never answers a clutch with another's. The legacy home's Keychain items, which carry no clutch's name, are the legacy home's own; once the machine is adopted only adopt-legacy-secrets!, acting for the mothership, touches them, storing each under the mothership's name and reading it back before it removes the legacy item."
+  "A credential belongs to one clutch: a 0600 file in its secrets directory — in nido's runtime its secrets volume, NIDO_SECRETS, mounted only by the clutch's core, intake, dashboard and cli; on a host its home's secrets/, 0700. read-secret never answers with another clutch's credential, reads no file in the runtime unless NIDO_SECRETS names one, and nothing in nido's runtime reads a host's Keychain."
   {:evidence "round" :owner secrets/platform-secrets :reads [secrets/platform-secrets] :kind "guarantee" :source "judged"})
 
 (Claim session-home-names-its-clutch
@@ -182,11 +168,11 @@
   {:evidence "round" :owner t-clutch/split :reads [t-clutch/split] :kind "guarantee" :source "judged"})
 
 (Claim adopt-makes-the-mothership
-  "nido:clutch:adopt turns the legacy ~/.nido into the mothership, handing each thing another module keeps to that module. It refuses while any session, turn or shared cluster runs. Acting for the legacy home, it stops and removes the services under today's names. It removes every checkout a repository records under the home, whatever made it, together with that record — a runtime's is made again at its session's next start — and each generated session home, whose hooks name the clutch they were made in and which session:up writes again. It moves every other file of the home into the mothership's home, <machine directory>/homes/mothership, a directory under projects/ whose project the legacy registry does not register going to its archive/projects/ instead. register! then writes clutches.edn naming the mothership with its band and, in the same write, as the owner of every Slack source the legacy home's triggers declare. In a child acting for the mothership, platform-secrets' adopt-legacy-secrets! moves each credential the legacy home stored in the Keychain to the item named for the mothership, and nido:core:install installs the services under derived names, unless the caller turned the install off."
+  "nido:clutch:adopt turns the legacy ~/.nido into the mothership, handing each thing another module keeps to that module. It refuses while any session or turn of the legacy home runs, or any of its services. It removes every checkout a repository records under the home, whatever made it, together with that record — and each generated session home, whose hooks name the clutch they were made in and which session:up writes again. It moves every other file of the home into the mothership's home, <machine directory>/homes/mothership, a directory under projects/ whose project the legacy registry does not register going to its archive/projects/ instead. register! then writes clutches.edn naming the mothership with its band and, in the same write, as the owner of every Slack source the legacy home's triggers declare. It moves no credential and starts no service, naming the bb nido:runtime:up that brings the mothership's containers up."
   {:evidence "round" :owner t-clutch/adopt :reads [t-clutch/adopt] :kind "guarantee" :source "judged"})
 
 (Claim across-clutches-by-owner
-  "No operation reads or writes what another clutch keeps, but for those made for the crossing, each reaching past its own clutch to one thing: platform-clutch's writers to the machine directory's list of clutches, which every clutch shares; platform-phonehome's send! to the message it leaves in its destination's home, and pending, in the mothership, to the messages waiting in the outboxes of the clutches on its remote machines; platform-secrets' adopt-legacy-secrets! to the legacy home's Keychain items; and a verb a person runs on a clutch the verb names — adopting, splitting, importing, moving or measuring it — to that clutch."
+  "No operation reads or writes what another clutch keeps, but for those made for the crossing, each reaching past its own clutch to one thing: platform-clutch's writers to the machine directory's list of clutches, which every clutch shares; platform-phonehome's send! to the message it leaves in its destination's home, and pending, in the mothership, to the messages waiting in the outboxes of the clutches on its remote machines; and a verb a person runs on a clutch the verb names — adopting, splitting, importing, moving or measuring it, or bringing its containers up, down or onto another release — to that clutch."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/platform-clutch clutch/register! clutch/claim-source!] :kind "guarantee" :source "judged"})
 
 (Claim across-clutches-by-owner-adopt-and-split
@@ -194,7 +180,7 @@
   {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/adopt t-clutch/split] :kind "guarantee" :source "judged"})
 
 (Claim operator-per-clutch
-  "The dashboard's operator belongs to the clutch, not to a project, so it runs in every clutch alike: its agent runs in <home>/operator/, which the side chat writes before each agent start — a briefing naming the clutch and the projects it registers, every command it gives carrying that clutch's NIDO_HOME, and a bb.edn linked to nido's checkout — with no session brought up. A chat with the operator keeps everything that is its own in its directory under <home>/side-chats/<id>/, its ACP conversation id and its dashboard history included, so whatever moves the directory moves both with it, and one kept where an earlier release put it is moved there the first time the chat reads it. The agent's own transcript is not the clutch's: it lies outside every home, keyed by the directory the operator ran in, so a chat moved to another home begins a fresh conversation at its next start and says so."
+  "The dashboard's operator belongs to the clutch, not to a project, so it runs in every clutch alike: its agent runs in <home>/operator/, which the side chat writes before each agent start — a briefing naming the clutch and the projects it registers, every command it gives carrying that clutch's NIDO_HOME, and a bb.edn linked to that of the release the dashboard runs — with no session brought up. A chat with the operator keeps everything that is its own in its directory under <home>/side-chats/<id>/, its ACP conversation id and its dashboard history included, so whatever moves the directory moves both with it, and one kept where an earlier release put it is moved there the first time the chat reads it. The agent's own transcript is not the clutch's: it lies outside every home, keyed by the directory the operator ran in, so a chat moved to another home begins a fresh conversation at its next start and says so."
   {:evidence "round" :owner side-chat/ui-side-chat :reads [side-chat/ui-side-chat side-chat/write-operator! side-chat/kept-for] :kind "guarantee" :source "judged"})
 
 (Claim records-name-their-home-relatively
@@ -232,3 +218,11 @@
 (Claim phonehome-verb-describes-and-tests-the-persons-path
   "The bb nido:phonehome task's :doc, phonehome-cmd's docstring and CLAUDE.md — its paragraph on failed starts recovering themselves and its Clutches paragraph on phonehome — describe the person-requested path — a :defect run in no core turn, with the person's words under :asked — beside a recovery's, so none presents the verb as a recovery's alone. bb nido:test runs tests of the verb's four behaviours: a person's report handed off once under its header, a missing or blank :asked or body refused with nothing sent, a turn that names no run refused with nothing sent, and a recovery run's turn going to phone-home! with :asked refused there; those tests pass, and bb nido:design:check and bb nido:land:check pass on the landing."
   {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/phonehome-cmd t-clutch/nido-clutch] :kind "guarantee" :source "judged"})
+
+(Claim clutch-named-services
+  "Every container nido starts for a clutch and leaves running carries the label nido.clutch=<clutch>, but for the clutch's two gates and its signer, which carry none and are found by their names alone, nido-<clutch>-gate, nido-<clutch>-ci-gate and nido-<clutch>-signer: a gate acts only on containers so labelled, so nothing that passes one can act on the gates or on the holder of the signing key. A verb that brings a clutch up, takes it down, upgrades it or replaces its gates acts on containers so labelled or so named alone, so it touches no other clutch's; one run for a single step and removed as it ends may carry neither. What runs inside a clutch reaches the container runtime only through one of that clutch's gates, which acts on no container of another."
+  {:evidence "round" :owner runtime/platform-runtime :reads [runtime/platform-runtime runtime/names runtime/role-argv runtime/gate-argv runtime/ci-gate-argv runtime/signer-argv runtime/up! runtime/down! runtime/upgrade! runtime/replace-gates!] :kind "guarantee" :source "judged"})
+
+(Claim one-supervisor-door
+  "Each of a clutch's long-lived containers — the core, the intake host, the dashboard, the cli, the two gates and the signer — is created with the runtime's restart policy unless-stopped, the one thing that starts nido's own services again after a crash or a reboot; a session's container and a Job's carry none."
+  {:evidence "test" :owner runtime/platform-runtime :reads [runtime/platform-runtime runtime/up!] :kind "guarantee" :source "judged"})

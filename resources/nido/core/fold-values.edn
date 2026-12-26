@@ -1,0 +1,51 @@
+;; What this release's core folds: each fact family with the values of the attribute it is told apart by.
+;; An upgrade reads it from the image it moves onto and from the running one
+;; (nido.platform.runtime/unfoldable). Held to nido.core.fold by nido.core.fold-test.
+{;; its store's format (nido.core.store/format-version, reads-format)
+ :nido.core.store/format {:writes 2, :reads 3},
+ :attempt [:exited :metered :recorded :stuck],
+ :call-resolution [:answered :returned],
+ :chat [:conductor :person],
+ :chat-conversation [],
+ :chat-enclosure [],
+ :claim-on-main [],
+ :conductor-input [:arrived :blocker-answered :handed-over :woken],
+ :grant [:given :spent],
+ :job [:opened :started],
+ :job-step
+ [:admitted
+  :asked
+  :ended
+  :exhausted
+  :expired
+  :resumed
+  :starved
+  :unadmitted],
+ :landing [:begun :order-set],
+ :landing-queue [],
+ :landing-upgrade [],
+ :ledger-entry [],
+ :loop-ended [],
+ :main-noted [],
+ :notice [],
+ :operator-ask [:answered :raised :stop-raised :withdrawn],
+ :operator-day [],
+ :recipe-bound [],
+ :record [],
+ :review-claim [:lapsed :released :taken],
+ :running-release [],
+ :session-down [],
+ :session-mark [:gave-up :lost :retried :retried-failed :runtime],
+ :session-member [:joined :left],
+ :session-name [],
+ :session-outcome [],
+ :stream-opened
+ [:journal :loop :operator :session :unit-of-work :workstream],
+ :triggers-loaded [],
+ :unit [],
+ :unit-end [:finished :merged :retracted],
+ :unit-hold [:held :released],
+ :unknown [:recorded :settled],
+ :watch [:fired :set :withdrawn],
+ :ws-identity [],
+ :ws-lifecycle [:closed :discarded :reopened]}

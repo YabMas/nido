@@ -72,7 +72,7 @@
 
 (Claim library-owns-the-wire
   "The Datastar bundle and the spelling of every SSE event belong to the UI library's wire: no namespace under nido.ui names the bundle or writes an 'event: datastar-' line."
-  {:evidence "round" :owner lib/libraries-ui-wire :reads [lib/script lib/patch-elements-event lib/patch-signals-event] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/libraries-ui-wire :reads [lib/script lib/bundle lib/patch-elements-event lib/patch-signals-event] :kind "guarantee" :source "judged"})
 
 (Claim library-owns-the-wire-catalog-chrome
   "The catalog's chrome belongs to the UI library's catalog page: it alone draws the frame a scene sits in, that scene's title, and the selectors that choose what is shown. A scene may set several renderings side by side inside its frame, each under the value that produced it, which is the scene's content."

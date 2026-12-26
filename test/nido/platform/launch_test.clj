@@ -1,6 +1,6 @@
 (ns nido.platform.launch-test
   "The job-launch floor (the factory design, ws-20261205-0d3cbd): the launcher and the Enclosure
-   port, run for real on the host's driver, and the systemd driver's argv read as a value."
+   port, run for real on the test harness's driver (`nido.test.enclosure-driver`)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.java.io :as io]
@@ -8,8 +8,10 @@
             [clojure.test :refer [deftest is testing use-fixtures]]
             [nido.platform.core :as core]
             [nido.platform.enclosure :as enclosure]
-            [nido.platform.enclosure.systemd :as systemd]
-            [nido.platform.launch :as launch]))
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.launch :as launch]
+            [nido.platform.vcs-guard :as vcs-guard]
+            [nido.test.enclosure-driver :as harness]))
 
 (def ^:private committed
   {:attempt (fn [_] {:recorded :committed :position 1 :committed-at (System/currentTimeMillis)})
@@ -39,6 +41,80 @@
   (is (:not-started (launch/call! ["nido-no-such-program"] {:timeout-ms 1000})))
   (testing "a call without a deadline does not start"
     (is (:not-started (launch/call! ["true"] {})))))
+
+(deftest a-git-call-whose-repository-s-configuration-could-not-be-read-does-not-run
+  (let [r (str *root* "/r") ran (str *root* "/ran")
+        planted ["git" "-c" (str "alias.planted=!touch " ran) "planted"]]
+    (is (= 0 (:exit (launch/call! ["git" "init" "-q" r] {:timeout-ms 20000}))))
+    (with-redefs [vcs-guard/active? (constantly true)]
+      (testing "answered, it runs"
+        (is (= 0 (:exit (launch/call! planted {:dir r :timeout-ms 20000}))))
+        (is (fs/exists? ran))
+        (fs/delete ran))
+      (testing "unanswered, it does not, and says why"
+        (with-redefs [launch/config-read (fn [& _] {:timed-out true})]
+          (let [a (launch/call! planted {:dir r :timeout-ms 20000})]
+            (is (:not-started a))
+            (is (str/includes? (str (:message a)) "configuration"))
+            (is (not (fs/exists? ran))))))
+      (testing "the reads get what is left of the call's deadline, and no more"
+        (let [given (atom [])]
+          (with-redefs [launch/config-read (fn [_ _ _ ms] (swap! given conj ms) (Thread/sleep (long ms)) {:timed-out true})]
+            (is (:not-started (launch/call! ["git" "status"] {:dir r :timeout-ms 300})))
+            (is (= 1 (count @given)))
+            (is (<= (first @given) 300))))))))
+
+(deftest a-git-call-that-could-enter-a-nested-repository-does-not-run-beside-the-credentials
+  (let [r (str *root* "/r")]
+    (is (= 0 (:exit (launch/call! ["git" "init" "-q" r] {:timeout-ms 20000}))))
+    (with-redefs [vcs-guard/active? (constantly true)]
+      (doseq [held? [true false]]
+        (with-redefs [vcs-guard/holds-secrets? (constantly held?)]
+          (let [a (launch/call! ["git" "add" "--all"] {:dir r :timeout-ms 20000})]
+            (is (= held? (boolean (:not-started a))))
+            (is (= held? (str/includes? (str (:message a)) "run it in the session instead")))))))))
+
+(deftest the-files-a-git-call-was-given-go-with-it-however-it-ended
+  (let [r     (str *root* "/r2")
+        made  #(set (filter (fn [n] (str/starts-with? n "nido-git-")) (.list (io/file (System/getProperty "java.io.tmpdir")))))
+        call! (fn [argv & [more]] (launch/call! argv (merge {:dir r :timeout-ms 20000} more)))
+        was   (made)]
+    (is (= 0 (:exit (launch/call! ["git" "init" "-q" "-b" "main" r] {:timeout-ms 20000}))))
+    (with-redefs [vcs-guard/active? (constantly true)]
+      (testing "its end, its deadline, a start that fails, a throw"
+        (is (= 0 (:exit (call! ["git" "status"]))))
+        (is (= {:timed-out true} (call! ["git" "-c" "alias.w=!sleep 30" "w"] {:timeout-ms 3000})))
+        (is (:not-started (call! ["git" "status"] {:env {"PATH" "/nowhere"}})))
+        (is (= "thrown" (try (call! ["git" "status"] {:on-start (fn [_] (throw (ex-info "thrown" {})))}) (catch Exception e (ex-message e)))))
+        (is (= was (made))))
+      (testing "but for what is not in the repository: the call failed, and says where it lies"
+        (let [a (call! ["git" "-c" "alias.w=!echo x > \"$GIT_COMMON_DIR/new-thing\"" "w"])
+              [_ d] (re-find #"kept in (\S+): new-thing" (str (:err a)))]
+          (is (= 1 (:exit a)))
+          (is (= "x\n" (slurp (str d "/new-thing"))))
+          (fs/delete-tree d))))))
+
+(deftest a-configuration-read-is-ended-whole-however-it-is-cut-short
+  (let [pid-in   (fn [f] (loop [n 0] (or (when (fs/exists? f) (parse-long (str/trim (slurp f))))
+                                         (when (< n 200) (Thread/sleep 50) (recur (inc n))))))
+        sleeper  (fn [f] ["sh" "-c" (str "sleep 60 & echo $! > " f ".t; mv " f ".t " f "; wait")])
+        gone?    (fn [pid] (loop [n 0] (cond (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive)) true
+                                             (< n 100) (do (Thread/sleep 50) (recur (inc n)))
+                                             :else false)))]
+    (testing "by its deadline"
+      (let [f (str *root* "/a")]
+        (is (= {:timed-out true} (#'launch/config-read (sleeper f) nil {} 1500)))
+        (is (gone? (pid-in f)))))
+    (testing "by an interrupt, which is thrown on"
+      (let [f (str *root* "/b") thrown (promise)
+            t (Thread. #(deliver thrown (try (#'launch/config-read (sleeper f) nil {} 60000) (catch InterruptedException _ ::interrupted))))]
+        (.start t)
+        (let [pid (pid-in f)]
+          (.interrupt t)
+          (is (= ::interrupted (deref thrown 10000 ::pending)))
+          (is (gone? pid)))))
+    (testing "one that cannot start says so"
+      (is (:not-started (#'launch/config-read ["nido-no-such-program"] nil {} 1000))))))
 
 (deftest a-bounded-call-ends-its-descendants-at-its-deadline
   (let [marker (str *root* "/child-pid")]
@@ -162,41 +238,46 @@
         (is (< (- (System/currentTimeMillis) t0) 20000) "a stalled lookup does not hold the end")
         (is (ended-soon? (parse-long (str/trim (slurp child)))) "and its group went, unread")))))
 
-;; [bounded-call-in-caller-enclosure]: the desk's call, in no Enclosure, is placed by the host's
-;; driver, so its end may be the first to ask for the host probe.
-(deftest a-stalled-host-probe-does-not-hold-an-unenclosed-call-s-end
-  (let [host     @#'enclosure/host
-        kept     @host
-        declared @#'launch/desk-without-clutch
+;; [bounded-call-in-caller-enclosure]: the desk's call is in no Enclosure, and none is elsewhere where no
+;; driver encloses, so all it started goes.
+(deftest a-desk-s-call-ends-with-all-it-started-where-no-driver-encloses
+  (let [declared @#'launch/desk-without-clutch
         was      @declared
-        child    (str *root* "/probed-child")
-        asked    (promise)
-        release  (promise)]
+        out      (str *root* "/desk-out-of-group")]
     (try
-      (with-redefs-fn {#'launch/inherited-enclosure (constantly nil)
-                       #'enclosure/decide-host      (fn [_] (deliver asked true) (deref release 60000 nil) :darwin)}
+      (with-redefs-fn {#'launch/inherited-enclosure  (constantly nil)
+                       #'enclosure/host-registered   (constantly nil)
+                       #'container/runtime?          (constantly false)}
         (fn []
-          (reset! host nil)
           (launch/desk-unenclosed!)
-          (let [t0 (System/currentTimeMillis)
-                r  (launch/call! ["sh" "-c" (str "sleep 60 >/dev/null 2>&1 & echo $! > " child "; wait")]
-                                 {:timeout-ms 1000})]
-            (is (= {:timed-out true} r))
-            (is (true? (deref asked 0 nil)) "its end asked for the probe")
-            (is (< (- (System/currentTimeMillis) t0) 20000) "and waited for it no longer than its own bound")
-            (is (ended-soon? (parse-long (str/trim (slurp child)))) "its group went, unread")
-            (deliver release true)
-            (let [until (+ (System/currentTimeMillis) 5000)]
-              (while (and (nil? @host) (< (System/currentTimeMillis) until)) (Thread/sleep 20)))
-            (is (= :darwin @host) "the probe ran on, and its choice is kept"))))
-      (finally (deliver release true)
-               (reset! host kept)
-               (reset! declared was)))))
+          (is (= {:elsewhere []} (enclosure/elsewhere nil {:pid 1 :marker nil} [1])))
+          (is (= {:timed-out true}
+                 (launch/call! ["sh" "-c" (str "perl -e 'setpgrp(0,0); exec @ARGV' sleep 30 >/dev/null 2>&1 & echo $! > " out "; wait")]
+                               {:timeout-ms 1000})))
+          (is (ended-soon? (parse-long (str/trim (slurp out)))) "one that left the call's group too")))
+      (finally (reset! declared was)))))
 
-(declare macos-table)
+(defn- macos-table
+  "A process table the macOS driver reads and signals through `:call`. `rows` is pid → [ppid pgid
+   tag], on pids no host process has; `on-signal`, given the table, the signal and its pids, answers
+   the table after it, or nil where kill could not be started."
+  [rows on-signal]
+  (let [table (atom rows), sent (atom [])]
+    {:table table
+     :sent  sent
+     :call  (fn [[cmd sig & pids] _]
+              (if (= "ps" cmd)
+                {:exit 0 :out (str/join "\n" (for [[pid [ppid pgid tag]] (sort @table)]
+                                               (str pid " " ppid " " pgid " 100 0.0 prog"
+                                                    (when tag (str " NIDO_ENCLOSURE=" tag)))))}
+                (let [pids (mapv parse-long pids)]
+                  (swap! sent conj [sig pids])
+                  (if-let [t (on-signal @table sig pids)]
+                    (do (reset! table t) {:exit 0 :out ""})
+                    {:not-started true :message "no process to spare"}))))}))
 
-(deftest the-macos-driver-names-the-processes-of-other-enclosures
-  (let [d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
+(deftest the-harness-driver-names-the-processes-of-other-enclosures
+  (let [d   @(requiring-resolve 'nido.test.enclosure-driver/driver)
         a   "nido-enc-job-aaaaaaaaaaaaaaaa" s "nido-enc-session-cccccccccccccccc"
         out (str "  10     1    10   1024   0.0 /bin/a NIDO_ENCLOSURE=" a "\n"
                  "  11    10    10   1024   0.0 /bin/helper\n"
@@ -211,12 +292,12 @@
         "the marker a call is given is what places it, wherever its caller runs")
     (is (:unavailable ((:elsewhere d) (constantly {:timed-out true}) a [30])) "never none where ps did not answer")))
 
-(deftest the-macos-driver-places-no-process-by-a-marker-that-names-no-enclosure
+(deftest the-harness-driver-places-no-process-by-a-marker-that-names-no-enclosure
   ;; [bounded-call-in-caller-enclosure]: such a marker proves no membership, so its process is the
   ;; call's to end — but where its group or its parent chain puts it in another Enclosure.
-  (let [d    @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
+  (let [d    @(requiring-resolve 'nido.test.enclosure-driver/driver)
         a    "nido-enc-job-aaaaaaaaaaaaaaaa" o "nido-enc-operator-bbbbbbbbbbbbbbbb"
-        s    "nido-jobs-job:j_0000000000000000.slice"
+        s    "nido-ctr-session-0000000000000000-box"
         boot "nido-boot-0123456789abcdef"
         {:keys [call]} (macos-table {9000010 [1 9000010 a]
                                      9000020 [1 9000020 boot], 9000021 [9000020 9000021 nil]
@@ -232,24 +313,81 @@
         "for a call in none")
     (is (= {:members [9000010]} ((:members d) call a)) "the boot is no member of its spawner's Enclosure")))
 
-(deftest the-systemd-driver-names-the-processes-of-other-enclosures
-  (let [d    systemd/driver
-        me   (.pid (java.lang.ProcessHandle/current))
-        a    "nido-jobs-job:j_0000000000000000.slice" s "nido-sessions-session:x_1111111111111111.slice"
-        path #(str "0::/user.slice/user-1.slice/user@1.service/nido.slice/" % "/run.scope\n")
-        read (fn [m] (fn [f] (get m (parse-long (second (re-find #"/proc/(\d+)/" f))))))]
-    (with-redefs [systemd/read-proc (read {1 (path (str "nido-jobs.slice/" a)) 2 (path (str "nido-sessions.slice/" s))
-                                           3 "0::/user.slice/other.scope\n"})]
-      (is (= {:elsewhere [2]} ((:elsewhere d) nil a [1 2 3])))
-      (is (= {:elsewhere [1 2]} ((:elsewhere d) nil {:pid 3 :marker nil} [1 2 3])) "in any, for a caller in none")
-      (is (= {:elsewhere [2]} ((:elsewhere d) nil {:pid 1 :marker s} [1 2 3]))
-          "a caller adopted since its marker was given: its call is where it runs, and what is in the
-           Enclosure the marker still names is that one's"))
-    (when (.exists (io/file (str "/proc/" me)))
-      (with-redefs [systemd/read-proc (constantly nil)]
-        (is (:unavailable ((:elsewhere d) nil a [me])) "a live process whose cgroup cannot be read")))
-    (with-redefs [systemd/read-proc (constantly nil)]
-      (is (= {:elsewhere []} ((:elsewhere d) nil a [999999999])) "one that has ended is in none"))))
+(defn- with-environs
+  "Call `f` with this container's processes read from a directory that gives each pid of `markers` the
+   marker it maps to, or :none, or :unreadable."
+  [markers f]
+  (let [proc (str (fs/create-temp-dir))]
+    (try
+      (fs/create-dirs (str proc "/self"))
+      (doseq [[pid m] markers :let [d (str proc "/" pid)]]
+        (fs/create-dirs d)
+        (when-not (= :unreadable m)
+          (spit (str d "/environ") (str "PATH=/bin\u0000" (when (string? m) (str "NIDO_ENCLOSURE=" m "\u0000")) "X=NIDO_ENCLOSURE=no\u0000"))))
+      (with-redefs-fn {#'container/proc-root proc} f)
+      (finally (fs/delete-tree proc)))))
+
+(deftest the-container-driver-names-the-processes-of-other-enclosures-by-their-marker
+  (let [elsewhere (:elsewhere container/driver)
+        self (container/self-id) job "nido-ctr-aaaaaaaaaaaaaaaa"
+        chat "nido-ctr-session-cccccccccccccccc-box" other "nido-ctr-session-dddddddddddddddd-box"]
+    (with-environs {1 self 2 chat 3 :none 4 "nido-boot-0123456789abcdef" 5 other 6 job}
+      (fn []
+        (is (= {:elsewhere [2 5 6]} (elsewhere nil self [1 2 3 4 5 6 99])) "one that has ended is in none")
+        (is (= {:elsewhere [1 5 6]} (elsewhere nil chat [1 2 3 4 5 6])) "a call made in the chat")
+        (is (= {:elsewhere [2 5 6]} (elsewhere nil {:pid 3 :marker nil} [1 2 3 4 5 6])))
+        (is (= {:elsewhere [1 5 6]} (elsewhere nil {:pid 1 :marker chat} [1 2 3 4 5 6]))
+            "the marker a call is given places it")))
+    (with-environs {1 self 2 :unreadable 5 other}
+      #(is (= {:elsewhere [5] :unread [2]} (elsewhere nil self [1 2 5])) "one that cannot be read is named, and hides no other"))
+    (testing "one that carries no marker is where what started it is"
+      (with-environs {1 self 5 other 6 :none 7 :none 8 :none 9 :unreadable 10 :none 11 :unreadable}
+        (fn []
+          (doseq [[pid ppid state] [[1 0 "S"] [5 1 "S"] [6 5 "S"] [7 6 "S"] [8 1 "S"] [9 1 "S"] [10 9 "S"] [11 5 "Z"]]]
+            (spit (str @#'container/proc-root "/" pid "/stat") (str pid " (a) b) " state " " ppid " 1 1 0\n")))
+          (is (= {:elsewhere [5 6 7 11] :unread [9 10]} (elsewhere nil self [1 5 6 7 8 9 10 11]))
+              "through a parent with none, never through one that cannot be read; a zombie is read"))))
+    (with-redefs-fn {#'container/proc-root "/nowhere"}
+      #(is (:unavailable (elsewhere nil self [1])) "nor where there is no /proc"))))
+
+(deftest a-bounded-call-s-deadline-spares-a-chat-in-the-same-container
+  ;; a Session's chat runs in one container with whatever else is called there: beneath the call, in a
+  ;; group of its own and in the call's, its processes are its Enclosure's to end
+  (let [pid-file #(str *root* "/chat-" %)
+        pid  #(parse-long (str/trim (slurp (pid-file %))))
+        self (container/self-id) chat "nido-ctr-session-cccccccccccccccc-box"
+        own-group "perl -e 'setpgrp(0,0); exec @ARGV' "
+        bg   (fn [pre n] (str pre "sleep 30 >/dev/null 2>&1 & echo $! > " (pid-file n) "; "))
+        r    (with-redefs [enclosure/elsewhere
+                           (fn [call _ pids]
+                             (with-environs (merge (zipmap pids (repeat self)) {(pid "far") chat (pid "near") chat})
+                               #((:elsewhere container/driver) call self pids)))]
+               (launch/call! ["sh" "-c" (str (bg own-group "far") (bg "" "near") (bg own-group "own-far") (bg "" "own-near") "wait")]
+                             {:timeout-ms 1000}))]
+    (try
+      (is (= {:timed-out true} r))
+      (is (every? ended-soon? [(pid "own-far") (pid "own-near")]) "the call's own go")
+      (is (every? alive? [(pid "far") (pid "near")]) "the chat's live")
+      (finally (doseq [n ["far" "near"]] (some-> (java.lang.ProcessHandle/of (pid n)) (.orElse nil) .destroyForcibly))))))
+
+(deftest a-process-that-outlives-its-starter-in-the-operator-enclosure-has-an-id-of-its-own
+  (let [self (container/self-id)
+        op   {:id self :driver :container :class :operator :owner {:kind :operator :id "c"} :caps {} :capabilities {}}
+        run  (fn [ends]
+               (let [f (str *root* "/marker-" (name ends))
+                     s (binding [launch/*recorder* committed]
+                         (launch/start-owned! op ["sh" "-c" (str "echo $NIDO_ENCLOSURE > " f ".t && mv " f ".t " f "; sleep 1")]
+                                              {:in :kept :out :kept :err :kept} ends))]
+                 (loop [n 0] (when (and (not (fs/exists? f)) (< n 200)) (Thread/sleep 50) (recur (inc n))))
+                 [(:enclosure s) (str/trim (slurp f))]))
+        [a a-carried] (run :enclosure) [b b-carried] (run :caller)]
+    (is (= a a-carried)) (is (= b b-carried self) "one that ends with its caller is in its caller's")
+    (is (not= self a))
+    (is (= :operator (enclosure/class-of a)) "still the operator's")
+    (with-environs {1 self 2 a}
+      #(is (= {:elsewhere [2]} ((:elsewhere container/driver) nil self [1 2])) "so a call's deadline above it leaves it"))
+    (let [job (assoc op :class :job :id "nido-ctr-aaaaaaaaaaaaaaaa")]
+      (is (= job (enclosure/past-itself job))))))
 
 (deftest nothing-starts-unless-the-recorder-commits
   (testing "no recorder bound"
@@ -375,7 +513,7 @@
           (is (await-dead? child) "its driver ended the orphan")
           (finally (some-> ^java.lang.ProcessHandle child .destroyForcibly)))))))
 
-(deftest the-macos-driver-ends-a-member-its-tagged-parent-no-longer-names
+(deftest the-harness-driver-ends-a-member-its-tagged-parent-no-longer-names
   ;; The tagged wrapper goes at the SIGTERM; the untagged member of its group ignores it.
   (let [id     "nido-enc-job-0123456789abcdef"
         alive  (atom #{41 42})
@@ -387,12 +525,12 @@
                    (do (swap! killed conj [sig (vec pids)])
                        (swap! alive #(if (= "-KILL" sig) (reduce disj % (map parse-long pids)) (disj % 41)))
                        {:exit 0 :out ""})))]
-    (is (= {:ended true} ((:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver)) call id)))
+    (is (= {:ended true} ((:end! harness/driver) call id)))
     (is (= [["-TERM" ["41" "42"]] ["-KILL" ["42"]]] @killed))
     (is (= #{} @alive))))
 
-(defn- macos-table
-  "A process table the macOS driver reads and signals through `:call`. `rows` is pid → [ppid pgid
+(defn- process-table
+  "A process table the harness's driver reads and signals through `:call`. `rows` is pid → [ppid pgid
    tag], on pids no host process has; `on-signal`, given the table, the signal and its pids, answers
    the table after it, or nil where kill could not be started."
   [rows on-signal]
@@ -410,15 +548,15 @@
                     (do (reset! table t) {:exit 0 :out ""})
                     {:not-started true :message "no process to spare"}))))}))
 
-(deftest the-macos-driver-signals-no-member-that-became-another-enclosure-s
+(deftest the-harness-driver-signals-no-member-that-became-another-enclosure-s
   ;; At the SIGTERM the tagged parent goes and 72 stays; 73 takes another Enclosure's tag
   ;; in a group of its own, and 74 a
   ;; process group of its own.
   (let [id    "nido-enc-job-2123456789abcdef"
         other "nido-enc-job-3123456789abcdef"
-        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        end!  (:end! harness/driver)
         {:keys [table sent call]}
-        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]
+        (process-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]
                       9000073 [9000071 9000071 nil], 9000074 [9000071 9000071 nil]}
                      (fn [t sig pids]
                        (if (= "-TERM" sig)
@@ -428,14 +566,14 @@
     (is (= [["-TERM" [9000071 9000072 9000073 9000074]] ["-KILL" [9000072]]] @sent))
     (is (= #{9000073 9000074} (set (keys @table))))))
 
-(deftest the-macos-driver-drops-a-member-seen-in-another-enclosure-though-ps-then-fails
+(deftest the-harness-driver-drops-a-member-seen-in-another-enclosure-though-ps-then-fails
   ;; One reading after the SIGTERM shows 9000073 in another Enclosure; ps then answers nothing more
   ;; until the SIGKILL, which goes to what that reading left.
   (let [id    "nido-enc-job-4123456789abcdef"
         other "nido-enc-job-5123456789abcdef"
-        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        end!  (:end! harness/driver)
         {:keys [table sent call]}
-        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000071 9000071 nil]}
+        (process-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000071 9000071 nil]}
                      (fn [t sig pids]
                        (if (= "-TERM" sig)
                          {9000072 [1 9000071 nil], 9000073 [1 9000073 other]}
@@ -450,14 +588,14 @@
     (is (= [["-TERM" [9000071 9000072 9000073]] ["-KILL" [9000072]]] @sent))
     (is (= #{9000073} (set (keys @table))))))
 
-(deftest the-macos-driver-signals-no-helper-of-the-enclosure-a-member-became
+(deftest the-harness-driver-signals-no-helper-of-the-enclosure-a-member-became
   ;; The tagged parent goes at the SIGTERM and 9000072 takes another Enclosure's tag: the untagged
   ;; helper in its process group is that one's too.
   (let [id    "nido-enc-job-6123456789abcdef"
         other "nido-enc-job-7123456789abcdef"
-        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        end!  (:end! harness/driver)
         {:keys [table sent call]}
-        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000071 9000071 nil]}
+        (process-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000071 9000071 nil]}
                      (fn [t sig pids]
                        (if (= "-TERM" sig)
                          {9000072 [1 9000071 other], 9000073 [1 9000071 nil]}
@@ -466,15 +604,15 @@
     (is (= [["-TERM" [9000071 9000072 9000073]]] @sent))
     (is (= #{9000072 9000073} (set (keys @table))))))
 
-(deftest the-macos-driver-signals-no-descendant-of-a-member-that-became-another-enclosure-s
+(deftest the-harness-driver-signals-no-descendant-of-a-member-that-became-another-enclosure-s
   ;; The tagged parent goes at the SIGTERM and 9000072 takes another Enclosure's tag in a group of
   ;; its own: its untagged child and grandchild, still in the group they were found in, are that
   ;; one's by the parent chain. 9000075, in that same group under nobody, is still this one's.
   (let [id    "nido-enc-job-8123456789abcdef"
         other "nido-enc-job-9123456789abcdef"
-        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        end!  (:end! harness/driver)
         {:keys [table sent call]}
-        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000072 9000071 nil]
+        (process-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000072 9000071 nil]
                       9000074 [9000073 9000071 nil], 9000075 [9000071 9000071 nil]}
                      (fn [t sig pids]
                        (if (= "-TERM" sig)
@@ -485,12 +623,12 @@
     (is (= [["-TERM" [9000071 9000072 9000073 9000074 9000075]] ["-KILL" [9000075]]] @sent))
     (is (= #{9000072 9000073 9000074} (set (keys @table))))))
 
-(deftest the-macos-driver-ends-what-a-member-nothing-names-started-since
+(deftest the-harness-driver-ends-what-a-member-nothing-names-started-since
   ;; The tagged parent goes at the SIGTERM; 9000072 stays and starts 9000073, in a group of its own.
   (let [id   "nido-enc-job-a123456789abcdef"
-        end! (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        end! (:end! harness/driver)
         {:keys [table sent call]}
-        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]}
+        (process-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]}
                      (fn [t sig pids]
                        (if (= "-TERM" sig)
                          {9000072 [1 9000071 nil], 9000073 [9000072 9000073 nil]}
@@ -499,14 +637,14 @@
     (is (= [["-TERM" [9000071 9000072]] ["-KILL" [9000072 9000073]]] @sent))
     (is (= {} @table))))
 
-(deftest the-macos-driver-asked-again-still-ends-a-member-nothing-names
+(deftest the-harness-driver-asked-again-still-ends-a-member-nothing-names
   ;; The tagged parent goes at the SIGTERM and kill cannot be started for the SIGKILL: the end is not
   ;; confirmed, and the next one still finds the untagged member, though its first reading fails.
   (let [id    "nido-enc-job-b123456789abcdef"
-        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        end!  (:end! harness/driver)
         kills (atom 0)
         {:keys [table sent call]}
-        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]}
+        (process-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]}
                      (fn [t sig pids]
                        (cond (= "-TERM" sig)          {9000072 [1 9000071 nil]}
                              (= 1 (swap! kills inc)) nil
@@ -519,12 +657,12 @@
            @sent))
     (is (= {} @table))))
 
-(deftest the-macos-driver-still-names-what-is-left-of-another-enclosure-being-ended
+(deftest the-harness-driver-still-names-what-is-left-of-another-enclosure-being-ended
   ;; The tagged parent goes at the SIGTERM; its untagged member 9000072 stays, with 9000073 beneath
   ;; it in a group of its own. 9000074 is in no Enclosure, 9000081 in the asking call's.
   (let [id   "nido-enc-job-c123456789abcdef"
         home "nido-enc-job-d123456789abcdef"
-        {:keys [end! elsewhere]} @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
+        {:keys [end! elsewhere]} @(requiring-resolve 'nido.test.enclosure-driver/driver)
         pids [9000072 9000073 9000074 9000081]
         during (atom nil)
         {:keys [table call]}
@@ -553,7 +691,7 @@
   ;; A driver whose membership is exact names the child at first and, once the grace is past, not:
   ;; it is another Enclosure's by then. Every other Enclosure keeps its own driver: another thread
   ;; of the suite may be reading or ending one meanwhile.
-  (let [id      "nido-jobs-first-read-only"
+  (let [id      "nido-ctr-session-first-read-only"
         members enclosure/members
         end!    enclosure/end!
         child   (.start (ProcessBuilder. ^java.util.List ["sh" "-c" "trap '' TERM; while :; do sleep 1; done"]))
@@ -564,7 +702,7 @@
       (Thread/sleep 300) ; the child's trap is set
       (spit (java.io.File. dir "pid") (str (.pid wrapper)))
       (spit (java.io.File. dir "spec.edn")
-            (pr-str {:enclosure {:id id :driver :systemd :capabilities {:membership :exact}}}))
+            (pr-str {:enclosure {:id id :driver :container :class :session :capabilities {:membership :exact}}}))
       (with-redefs [enclosure/members (fn [call i]
                                         (if (= id i)
                                           {:members (if (= 1 (swap! reads inc)) [(.pid child)] [])}
@@ -575,6 +713,30 @@
       (is (= 2 @reads))
       (is (not (.isAlive wrapper)))
       (is (.isAlive child))
+      (finally (.destroyForcibly child) (.destroyForcibly wrapper)))))
+
+(deftest an-attempt-in-this-process-s-own-container-ends-alone
+  ;; an :operator Enclosure is, in the runtime, the container this process runs in: the person's
+  ;; shells are members of it, and no part of the Attempt
+  (let [child   (.start (ProcessBuilder. ^java.util.List ["sleep" "60"]))
+        wrapper (.start (ProcessBuilder. ^java.util.List ["sh" "-c" "sleep 60 & wait"]))
+        ended   (atom [])
+        dir     (doto (java.io.File. (str *root*) "operator") .mkdirs)]
+    (try
+      (Thread/sleep 300)
+      (let [own (first (iterator-seq (.iterator (.descendants (.toHandle wrapper)))))]
+        (spit (java.io.File. dir "pid") (str (.pid wrapper)))
+        (spit (java.io.File. dir "spec.edn")
+              (pr-str {:enclosure {:id "nido-ctr-op" :driver :container :class :operator :capabilities {:membership :exact}}}))
+        (with-redefs [enclosure/members (fn [_ _] {:members [(.pid child)]})
+                      enclosure/end!    (fn [_ i] (swap! ended conj i) {:ended true})]
+          (binding [launch/*kill-grace-ms* 500]
+            (#'launch/end-attempt! ["operator" 1] dir)))
+        (is (not (.isAlive wrapper)))
+        (is (some? own))
+        (is (not (.isAlive ^java.lang.ProcessHandle own)) "what the Attempt started goes with it")
+        (is (.isAlive child) "a person's shell in the same container stays")
+        (is (empty? @ended)))
       (finally (.destroyForcibly child) (.destroyForcibly wrapper)))))
 
 (deftest an-interrupt-while-an-attempt-is-ended-does-not-cut-its-end-short
@@ -613,14 +775,14 @@
           (is (true? (deref confirmed 20000 :never)) "its driver is still asked until it confirms"))))))
 
 (deftest a-container-s-member-pids-are-never-signalled-on-the-host
-  ;; The runtime answers its VM's pids; here one that also names a live host process.
+  ;; The runtime answers the container's pids; here one that also names a live process of ours.
   (let [bystander (.start (ProcessBuilder. ^java.util.List ["sleep" "60"]))
         ended     (atom [])
         enc       (enclosure/make {:kind :job :id "ctr"} :job {:driver :container})
         ;; Every other Enclosure keeps its own driver.
         own       (fn [real f] (fn [call id] (if (= (:id enc) id) (f id) (real call id))))]
     (try
-      (with-redefs [enclosure/wrap    (fn [_ argv] {:argv argv :env {}})
+      (with-redefs [enclosure/wrap    (fn [_ _ _] {:argv ["true"] :env {} :detached true})
                     enclosure/members (own enclosure/members (fn [_] {:members [(.pid bystander)]}))
                     enclosure/sample  (own enclosure/sample (fn [_] {:usage {}}))
                     enclosure/end!    (own enclosure/end! (fn [id] (swap! ended conj id) {:ended true}))]
@@ -641,27 +803,13 @@
                                    (job-enclosure "j3"))]
       (is (= {:ended :clock :clock :heartbeat} (launch/await-outcome! s))))))
 
-(deftest a-service-attempt-is-unawaited-and-its-exit-is-read-from-its-record
-  (binding [launch/*recorder* committed]
-    (let [enc (enclosure/make {:kind :session :id "s1"} :session {})
-          s   (launch/start-service! {:id "svc" :attempt 1 :session "s1" :argv ["sleep" "30"]} enc)
-          dir (str (io/file *root* "launch" "jobs" "svc" "attempt-1"))]
-      (is (:started s))
-      (is (seq (:members (await-members (:id enc) #(seq (:members %))))))
-      (is (= {:running true} (launch/exit-of dir)))
-      (is (contains? (:live (enclosure/live launch/call!)) (:id enc)))
-      (is (= {:ended true} (enclosure/end! launch/call! (:id enc))))
-      (Thread/sleep 300)
-      (is (= {:exit 143} (launch/exit-of dir)) "SIGTERM forwarded to the program, its exit kept"))))
-
-(deftest a-service-whose-wrapper-has-kept-no-pid-yet-reads-running
-  ;; The wrapper keeps its pid once its driver and its interpreter are up; until then the start was
-  ;; answered and nothing of it is gone. Stood in for by a process that never keeps one.
+(deftest an-attempt-whose-wrapper-has-kept-no-pid-yet-reads-running
+  ;; The wrapper keeps its pid once its interpreter is up; until then the start was answered and
+  ;; nothing of it is gone. Stood in for by a process that never keeps one.
   (binding [launch/*recorder* committed]
     (let [spawned (atom nil)]
       (with-redefs-fn {#'launch/spawn! (fn [& _] (reset! spawned (.start (ProcessBuilder. ["sleep" "30"]))))}
-        #(launch/start-service! {:id "slow" :attempt 1 :session "s1" :argv ["true"]}
-                                (enclosure/make {:kind :session :id "s1"} :session {})))
+        #(launch/start-attempt! {:id "slow" :attempt 1 :argv ["true"]} (job-enclosure "slow")))
       (let [^Process p @spawned
             dir (io/file *root* "launch" "jobs" "slow" "attempt-1")]
         (try
@@ -690,116 +838,14 @@
       (is (:started s))
       (is (= "here\n" (slurp (:out s)))))))
 
-(deftest a-session-enclosure-is-never-a-container
-  (is (thrown? clojure.lang.ExceptionInfo
-               (enclosure/make {:kind :session :id "s"} :session {:driver :container}))))
-
-(deftest a-caller-names-no-driver-but-the-container-one
-  ;; Which of the others encloses is what the host's probe found: one named past it could promise
-  ;; caps this host does not enforce.
-  (doseq [d [:systemd :darwin :no-such-driver]]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"names no driver but the container one"
-                          (enclosure/make {:kind :job :id "j"} :job {:driver d}))))
-  (is (= :container (:driver (enclosure/make {:kind :job :id "j"} :job {:driver :container})))))
-
-(deftest the-systemd-driver-places-by-class-alone
-  (let [job  {:id "nido-jobs-job:x_0123456789abcdef.slice" :class :job :caps {:memory 100 :tasks 7}
-              :owner {:kind :job :id "x"} :driver :systemd :capabilities {}}
-        sess (assoc job :id "nido-sessions-session:x_0123456789abcdef.slice" :class :session :caps {}
-                    :owner {:kind :operator :id "c"})
-        argv (fn [e] (:argv ((:wrap systemd/driver) e ["prog"])))]
-    (is (some #{"--slice=nido-jobs-job:x_0123456789abcdef.slice"} (argv job)))
-    (is (some #{"MemoryMax=100"} (argv job)))
-    (is (some #{"TasksMax=7"} (argv job)))
-    (is (str/includes? (str/join " " (argv job)) "echo 900 > /proc/self/oom_score_adj"))
-    (is (not-any? #(str/starts-with? % "MemoryMax") (argv sess)) "a session is uncapped")
-    (is (str/includes? (str/join " " (argv sess)) "echo 200 > /proc/self/oom_score_adj")
-        "a project-wide cluster owned by the operator is placed by its :session class")
-    (is (= "prog" (peek (argv job))))
-    (is ((:owns? systemd/driver) (:id job)))
-    (is (not ((:owns? systemd/driver) "nido-jobs.slice")))))
-
-(deftest the-systemd-driver-holds-an-adopted-enclosure-to-its-caps
-  ;; [placement-is-platforms]: adopting a live process into an Enclosure places it under that
-  ;; Enclosure's caps — the driver's to do, never its caller's.
-  (let [me    (.pid (java.lang.ProcessHandle/current))
-        job   {:id "nido-jobs-verb:x_0123456789abcdef.slice" :class :job :caps {:memory 100 :tasks 7}
-               :owner {:kind :verb :id "x"} :driver :systemd :capabilities {}}
-        sess  (assoc job :id "nido-sessions-session:x_0123456789abcdef.slice" :class :session :caps {})
-        adopt (fn [enc answer]
-                (let [calls (atom [])]
-                  [(with-redefs-fn {#'systemd/nonce     (constantly "n")
-                                    #'systemd/read-proc (fn [path] (when (str/ends-with? (str path) "/cgroup")
-                                                                     "0::/user.slice/x/nido-adopted-n.scope\n"))}
-                     #((:adopt! systemd/driver) (fn [argv _] (swap! calls conj argv) (answer argv)) enc [me]))
-                   @calls]))
-        ok    (constantly {:exit 0 :out "" :err ""})
-        set-property? #(= "set-property" (nth % 2 nil))
-        oom-policy (fn [calls] (some #(second (rest (drop-while (complement #{"OOMPolicy"}) %)))
-                                     (filter #(some #{"OOMPolicy"} %) calls)))]
-    (let [[_ calls] (adopt job ok)
-          sp (first (filter set-property? calls))]
-      (is (= "nido-jobs-verb:x_0123456789abcdef.slice" (nth sp 4 nil)) "the Enclosure's slice is capped")
-      (is (every? (set sp) ["MemorySwapMax=0" "MemoryMax=100" "TasksMax=7"]))
-      (is (= "kill" (oom-policy calls)) "an out-of-memory kill in it ends the whole scope [jobs-share-a-capped-slice]"))
-    (let [[_ calls] (adopt sess ok)]
-      (is (= "continue" (oom-policy calls)))
-      (is (not-any? set-property? calls) "a class its driver leaves uncapped is set nothing"))
-    (let [[r _] (adopt job (fn [argv] (if (set-property? argv) {:exit 1 :out "" :err "refused"} {:exit 0 :out "" :err ""})))]
-      (is (empty? (:adopted r)))
-      (is (some #(str/includes? (:why %) "caps were refused") (:failed r))
-          "a process its caps could not be set on is answered failed, naming why"))))
-
-(deftest a-capped-job-enclosure-sizes-its-jvms-to-the-cap
-  (let [job  {:id "nido-jobs-job:x_0123456789abcdef.slice" :class :job :caps {:memory 100}
-              :owner {:kind :job :id "x"} :driver :systemd :capabilities {}}
-        sess (assoc job :id "nido-sessions-session:x_0123456789abcdef.slice" :class :session :caps {})
-        wrapped (fn [e] (str/join " " (:argv ((:wrap systemd/driver) e ["prog"]))))]
-    (is (str/includes? (wrapped job) "-XX:MaxRAMPercentage=75") "appended to the JAVA_TOOL_OPTIONS a job runs with")
-    (is (not (str/includes? (wrapped (assoc job :caps {})) "MaxRAMPercentage")) "an uncapped one sizes nothing")
-    (is (str/includes? (wrapped (assoc job :caps ((:default-caps systemd/driver) :job))) "-XX:MaxRAMPercentage=30")
-        "under the default cap, shared by all a Job starts, two JVMs fit")
-    (is (str/includes? (wrapped sess) "NIDO_PRE_JOB_JAVA_TOOL_OPTIONS")
-        "a session started beneath a job puts back what preceded the job's option")
-    (testing "the script runs: a job appends, a session beneath it restores"
-      (let [run (fn [e cmd env] (:out (launch/sh! {:timeout-ms 5000 :env env}
-                                                  (concat (drop-while #(not= "sh" %) (:argv ((:wrap systemd/driver) e ["sh" "-c" cmd])))))))
-            ;; the wrapped argv after systemd-run's own: sh -c <rank script> sh <argv…>
-            ;; As the outermost job: the one this suite may itself run in has kept its own already.
-            jobbed (run job "echo \"$JAVA_TOOL_OPTIONS|${NIDO_PRE_JOB_JAVA_TOOL_OPTIONS-unset}\""
-                        {"JAVA_TOOL_OPTIONS" "-Da=1" "NIDO_PRE_JOB_JAVA_TOOL_OPTIONS" nil})]
-        (is (= "-Da=1 -XX:MaxRAMPercentage=75|x-Da=1\n" jobbed))))))
-
-(deftest the-systemd-probe-encloses-only-where-its-scope-ran
-  (let [calls (atom [])
-        call  (fn [answer] (fn [argv _] (swap! calls conj argv) (answer argv)))]
-    (with-redefs-fn {#'systemd/available? (constantly true)}
-      (fn []
-        (is (= {:encloses true} ((:probe! systemd/driver) (call (constantly {:exit 0 :out "" :err ""})))))
-        (is (some #(and (= "set-property" (nth % 2 nil)) (some #{"MemoryMax=48G"} %)) @calls)
-            "the jobs' slice takes its ceiling first")
-        (is (some #(some #{"true"} %) @calls) "then a scope carrying every :job property runs `true`")
-        (is (:why ((:probe! systemd/driver) (call (fn [argv] (if (some #{"true"} argv) {:timed-out true} {:exit 0 :out "" :err ""})))))
-            "a probe scope that does not answer within 10s declines the driver")))))
-
-(deftest an-enclosure-made-before-the-launcher-is-loaded-is-never-kernel-enforced
-  (let [host  @#'enclosure/host
-        port  @#'enclosure/call-port
-        kept  @host
-        bound @port
-        asked (atom 0)
-        made  #(:driver (enclosure/make {:kind :job :id "j"} :job {}))]
-    (try
-      (with-redefs-fn {#'enclosure/systemd-host? (constantly true)
-                       #'enclosure/decide-host   (fn [_] (swap! asked inc) :systemd)}
-        (fn []
-          (reset! host nil)
-          (reset! port nil)
-          (is (= :darwin (made)) "a user manager is there, but nothing probed it")
-          (reset! port (constantly {:exit 0}))
-          (is (= [:systemd :systemd] [(made) (made)]) "the choice made before was not kept")
-          (is (= 1 @asked) "probed once")))
-      (finally (reset! host kept) (reset! port bound)))))
+(deftest outside-the-runtime-no-enclosure-is-made-without-a-harness-s-driver
+  (with-redefs-fn {#'enclosure/host-registered (constantly nil)
+                   #'nido.platform.enclosure.container/runtime? (constantly false)}
+    (fn []
+      (let [e (try (enclosure/make {:kind :job :id "x"} :job {}) nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (is (= :outside-runtime (:reason (ex-data e))))
+        (is (str/includes? (ex-message e) "bb nido:runtime:up"))))))
 
 (deftest a-bounded-call-s-deadline-covers-draining-its-output
   (let [t0 (System/currentTimeMillis)
@@ -1120,47 +1166,6 @@
   (dotimes [_ 20]
     (is (:timed-out (launch/call! ["sh" "-c" "sleep 30 & true"] {:timeout-ms 300})))))
 
-(deftest a-macos-job-runs-niced-never-in-the-background-policy
-  (let [was (System/getProperty "os.name")
-        d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)]
-    (try
-      (System/setProperty "os.name" "Mac OS X")
-      (is (= ["/usr/bin/nice" "-n" "10" "true"]
-             (:argv ((:wrap d) {:id "nido-enc-job-0000000000000000" :class :job} ["true"])))
-          "a :job process yields to the person's work, its performance cores still eligible")
-      (is (= ["true"] (:argv ((:wrap d) {:id "nido-enc-operator-0000000000000000" :class :operator} ["true"])))
-          "an :operator process runs at its launcher's priority")
-      (finally (System/setProperty "os.name" was)))))
-
-(deftest the-userland-driver-runs-no-macos-command-off-macos
-  (let [was (System/getProperty "os.name")
-        d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
-        seen (atom nil)]
-    (try
-      (System/setProperty "os.name" "Linux")
-      (is (= ["true"] (:argv ((:wrap d) {:id "nido-enc-job-0000000000000000" :class :job} ["true"])))
-          "a Linux host whose systemd driver declined starts its Job at its launcher's priority")
-      ((:members d) (fn [argv _] (reset! seen argv) {:exit 0 :out ""}) "nido-enc-job-0000000000000000")
-      (is (not-any? #{"-axwwE"} @seen) "and reads membership with procps' own flags")
-      (finally (System/setProperty "os.name" was)))))
-
-(deftest the-userland-driver-samples-an-enclosure-from-the-listing-that-finds-its-members
-  (let [d     @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
-        id    "nido-enc-job-0000000000000000"
-        calls (atom 0)
-        ;; the %cpu column as ps prints it under a locale whose decimal sign is a comma
-        out   (str "  10     1    10   2048   1,5 /bin/a NIDO_ENCLOSURE=" id "\n"
-                   "  11    10    10   1024   0.7 /bin/b\n"
-                   "  12     1    12   4096   9.0 /bin/c\n")
-        call  (fn [_ _] (swap! calls inc) {:exit 0 :out out :err ""})]
-    (is (= {:members [10 11]} ((:members d) call id)))
-    (reset! calls 0)
-    (is (= {:usage {:mem-bytes {:value (* 3 1024 1024) :partial true} :cpu-pct {:value 2 :partial true}}}
-           ((:sample d) call id)))
-    (is (= 1 @calls) "one listing, not one to find the members and one to measure them")
-    (is (= {:usage {}} ((:sample d) call "nido-enc-job-1111111111111111")) "no member, nothing used")
-    (is (:unavailable ((:sample d) (constantly {:timed-out true}) id)) "a listing that did not answer says so")))
-
 (deftest a-bounded-call-ends-what-it-left-in-its-group-whatever-it-was-seen-to-start
   (let [marker (str *root* "/left-pid")
         r      (launch/call! ["sh" "-c" (str "sleep 30 & echo $! > " marker)] {:timeout-ms 1500})]
@@ -1180,6 +1185,14 @@
       (Thread/sleep 300)
       (is (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
           "ended with the call's group, though the call exited before any snapshot saw it"))))
+
+(deftest what-could-not-make-an-owned-processs-container-is-kept-saying-why
+  (with-redefs [enclosure/wrap (fn [& _] {:argv ["sh" "-c" "echo the core refused it >&2; exit 1"] :env {} :detached true})]
+    (binding [launch/*recorder* committed]
+      (let [{:keys [pid start-log]} (launch/start-owned! (enclosure/make {:kind :operator :id "c"} :operator {}) ["true"]
+                                                         {:in :kept :out :kept :err :kept} :enclosure)]
+        (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .onExit (deref 5000 nil))
+        (is (= "the core refused it\n" (slurp start-log)))))))
 
 (deftest an-owned-process-inherits-no-job-identity
   (let [seen (atom nil)]
@@ -1280,7 +1293,7 @@
                       (try (read-string (:out r)) (catch Exception _ r))))]
     (is (= [nil :unenclosed] (inherited "nido-boot-0123456789abcdef")))
     (doseq [id ["nido-enc-job-0123456789abcdef" "nido-ctr-0123456789abcdef"
-                "nido-jobs-job:x_0123456789abcdef.slice"]]
+                "nido-ctr-session-0123456789abcdef-box"]]
       (is (= [id nil] (inherited id)) "an id any driver made is believed"))))
 
 (deftest the-desk-without-a-clutch-calls-in-no-enclosure
@@ -1311,7 +1324,7 @@
           (is (some #{(str "NIDO_ENCLOSURE=" (:id enc))} argv) "it carries its Enclosure's id")
           (is (some #{"NIDO_CORE_JOB"} argv) "and no Job identity of its starter's")
           (is (= ["claude" "--x"] (take-last 2 argv)) "the program runs last")
-          (is (some #{(first (:argv (enclosure/wrap enc ["claude" "--x"])))} argv)
+          (is (some #{(first (:argv (enclosure/wrap enc ["claude" "--x"] {})))} argv)
               "under its driver's wrap")
           (is (some #{"/wt"} argv) "run in its directory")))
       (testing "an Owner the core does not hold starts nothing"
@@ -1353,24 +1366,6 @@
                      (let [r (launch/call! ["true"] {:timeout-ms 5000})]
                        (is (:not-started r))
                        (is (str/includes? (str (:message r)) "not confirmed durable")))))))))
-
-(deftest a-darwin-enclosure-s-members-stop-at-another-enclosure
-  ;; [host-protections-kept] [nested-work-runs-on-its-allocation]: a Job opened from inside this
-  ;; Enclosure, and a Session's service started beneath it, are their own Enclosures' members alone,
-  ;; with everything under them; an untagged helper is this one's.
-  (let [members-of @(requiring-resolve 'nido.platform.enclosure.darwin/members-of)
-        a "nido-enc-job-aaaaaaaaaaaaaaaa" b "nido-enc-job-bbbbbbbbbbbbbbbb" s "nido-enc-session-cccccccccccccccc"
-        procs [{:pid 10 :ppid 1  :pgid 10 :tag a}     ; the Attempt
-               {:pid 11 :ppid 10 :pgid 10 :tag nil}   ; an untagged helper (an Apple binary)
-               {:pid 12 :ppid 11 :pgid 10 :tag a}
-               {:pid 20 :ppid 10 :pgid 20 :tag b}     ; a child Job
-               {:pid 21 :ppid 20 :pgid 20 :tag nil}   ; its Apple-binary member
-               {:pid 22 :ppid 21 :pgid 22 :tag b}
-               {:pid 30 :ppid 12 :pgid 30 :tag s}     ; a Session's service
-               {:pid 31 :ppid 30 :pgid 31 :tag nil}]] ; under it
-    (is (= [10 11 12] (members-of procs a)))
-    (is (= [20 21 22] (members-of procs b)))
-    (is (= [30 31] (members-of procs s)))))
 
 (defn- calls-from-a-removed-start-dir
   "What a child bb, started in a fresh directory that it then removes — and, with `recreate?`, makes
@@ -1469,3 +1464,35 @@
   (testing "a directory the caller gives is the one it runs in"
     (let [r (launch/call! ["pwd"] {:timeout-ms 5000 :dir *root*})]
       (is (= (str (fs/canonicalize *root*)) (canonical-out r)) (pr-str r)))))
+
+(deftest an-attempt-that-wrote-its-exit-is-awaited-by-any-process-wherever-it-ran
+  ;; r3-cutover I2b: a host's Attempt that ended while retire-host waited for it is carried with
+  ;; its run directory (its pid and lock files left behind); the runtime's core takes it back and
+  ;; records its real outcome rather than failing it as launcher-gone
+  (let [enc (job-enclosure "host-attempt")
+        dir (#'launch/attempt-dir "w/j" 1)]
+    (is (not (#'launch/apart? enc)) "a host's Enclosure, not a Job's container")
+    (.mkdirs dir)
+    (spit (io/file dir "spec.edn") (pr-str {:enclosure enc :timeouts {} :started-at 0}))
+    (is (false? (launch/apart-attempt? "w/j" 1)) "running on the host, no exit yet: not to be awaited here")
+    (spit (io/file dir "exit") "0")
+    (is (true? (launch/apart-attempt? "w/j" 1)) "its exit written: awaited by any process")
+    (is (= {:ended :exited :exit 0}
+           (launch/await-outcome! {:job "w/j" :attempt 1 :started-at (System/currentTimeMillis)}))
+        "its outcome read from its exit, at once — no pid or lock file is needed")))
+
+(deftest the-start-of-a-recorded-detached-attempt-is-authorized-by-its-record
+  ;; Seen live (fix round 4): every Job the core started failed with "this process's Enclosure's
+  ;; Owner is not confirmed durable … not-an-owned-process" — the detached start's bounded call was
+  ;; placed while the Attempt's own recorder was bound, which answers for the Attempt and refuses
+  ;; every Owner. The committed record authorizes that one call; nothing else is let through.
+  (let [enc {:id "operator-x" :owner {:kind :operator :id "x"}}
+        attempt-recorder {:attempt (fn [_] {:recorded :committed :position 1 :committed-at 0})
+                          :owner (fn [_] {:recorded :refused :reason :not-an-owned-process})}]
+    (binding [launch/*recorder* attempt-recorder]
+      (is (re-find #"not-an-owned-process" (str (#'launch/owner-durable enc)))
+          "any other call under an Attempt's recorder is refused, as before")
+      (with-bindings {#'launch/*starting-recorded* true}
+        (is (nil? (#'launch/owner-durable enc)) "the detached start the record authorizes"))
+      (is (re-find #"not-an-owned-process" (str (#'launch/owner-durable enc)))
+          "and it is not remembered as confirmed"))))

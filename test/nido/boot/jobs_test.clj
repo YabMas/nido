@@ -7,6 +7,7 @@
             [nido.core.release]
             [nido.design.check :as check]
             [nido.metrology.sample :as sample]
+            [nido.session.state]
             [nido.platform.admission :as admission]
             [babashka.fs :as fs]))
 
@@ -16,7 +17,7 @@
   ;; recorded since its latest down, and no other [session-row] [tokens-only-from-the-store].
   (let [since (atom nil)]
     (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}
-                                                    :down-at 1000 :chat-ends [{:at 1000}]
+                                                    :down-at 1000
                                                     :chat-conversations {"chat-1" 5000 "chat-before" 500}}})
                   sample/dir-conversations (fn [_ _ s & _] (reset! since s)
                                              {"chat-1"      {"m" {:input 5}}
@@ -24,14 +25,31 @@
                                               "job-conv"    {"m" {:input 70}}})
                   sample/dir-codex-conversations (constantly {})]
       (is (= {"chat-1" {"m" {:input 5}}}
-             (#'jobs/chat-conversations "session:nido/i" ["/w"])))
+             (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"])))
       (is (= 1000 @since) "its tokens are read from its latest down on"))))
+
+(deftest a-down-meters-the-chats-of-every-session-its-session-carried
+  ;; Two sessions of one workstream are on one Session: the one stopped first commits no down, so
+  ;; the last one's reads where each worked since the down before [session-row].
+  (let [asked (atom nil)
+        state (reduce d/evolve {:session-stream {:id "session:nido/ws-1"} :chat-conversations {"a-chat" 50}}
+                      [{:event :session-down :at 10}
+                       {:event :session-member-joined :name "a" :member {:worktree "/wt/a"} :at 20}
+                       {:event :session-member-joined :name "b" :member {:worktree "/wt/b"} :at 30}
+                       {:event :session-member-left :name "a" :at 40}])]
+    (with-redefs [client/state (constantly {:state state})
+                  nido.session.state/session-home-dir (fn [p s] (str "/home/" p "/" s))
+                  sample/dir-conversations (fn [_ dirs & _] (reset! asked dirs) {"a-chat" {"m" {:input 7}}})
+                  sample/dir-codex-conversations (constantly {})]
+      (is (= {"a-chat" {"m" {:input 7}}}
+             (#'jobs/chat-conversations "session:nido/ws-1" "nido" ["/wt/b" "/home/nido/b"])))
+      (is (= {"/wt/a" 1 "/wt/b" 1 "/home/nido/a" 1 "/home/nido/b" 1} (frequencies @asked))))))
 
 (deftest a-session-whose-chat-recorded-nothing-carries-no-tokens
   (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}}})
                 sample/dir-conversations (fn [& _] {"job-conv" {"m" {:input 70}}})
                 sample/dir-codex-conversations (constantly {})]
-    (is (= {} (#'jobs/chat-conversations "session:nido/i" ["/w"])))))
+    (is (= {} (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"])))))
 
 (deftest a-sessions-row-carries-its-terminal-codex-chats
   ;; A terminal Codex chat records no id: its interactive rollouts in the Session's directories,
@@ -41,7 +59,7 @@
                   sample/dir-conversations (fn [& _] {})
                   sample/dir-codex-conversations (fn [_ dirs since & _] (reset! asked [dirs since])
                                                    {"codex-1" {"gpt" {:input 3}}})]
-      (is (= {"codex-1" {"gpt" {:input 3}}} (#'jobs/chat-conversations "session:nido/i" ["/w"])))
+      (is (= {"codex-1" {"gpt" {:input 3}}} (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"])))
       (is (= [["/w"] 1000] @asked) "in its directories, from its latest down on"))))
 
 (deftest a-sessions-first-down-reads-codex-from-its-chat-s-first-opening
@@ -53,50 +71,10 @@
                   sample/dir-codex-conversations (fn [_ _ since & _] (swap! asked conj since) {})]
       (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}
                                                       :chat-enclosures [{:at 700} {:at 400}]}})]
-        (#'jobs/chat-conversations "session:nido/i" ["/w"]))
+        (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"]))
       (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}}})]
-        (#'jobs/chat-conversations "session:nido/i" ["/w"]))
+        (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"]))
       (is (= [400] @asked)))))
-
-(deftest a-chat-that-came-from-another-session-is-read-from-when-that-one-accounted-for-it
-  ;; Its directories are read from the later of that time and this Session's own latest down, and
-  ;; no part of them again in the window of the Session's own chat [session-row].
-  (let [reads (atom [])]
-    (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"} :down-at 1000
-                                                    :chat-ends [{:at 1000}]
-                                                    :chat-conversations {"own" 1500}
-                                                    :chat-enclosures [{:enclosure {:id "e"} :at 2000
-                                                                       :moved {:from {:session "r" :left-at 1995} :dirs ["/a"]
-                                                                               :windows [{:since 1990 :conversations #{"came"}}]}}]}})
-                  sample/dir-conversations (fn [_ dirs since & _]
-                                             (swap! reads conj [:claude dirs since])
-                                             (if (= ["/a"] dirs)
-                                               {"came" {"m" {:input 2}} "job" {"m" {:input 9}}}
-                                               {"own" {"m" {:input 1}} "job" {"m" {:input 9}}}))
-                  sample/dir-codex-conversations (fn [_ dirs since & _]
-                                                   (swap! reads conj [:codex dirs since]) {})]
-      (is (= {"own" {"m" {:input 1}} "came" {"m" {:input 2}}}
-             (#'jobs/chat-conversations "session:nido/i" ["/a" "/b"])))
-      (is (= #{[:claude ["/b"] 1000] [:codex ["/b"] 1000] [:claude ["/a"] 1990] [:codex ["/a"] 1990]}
-             (set @reads))))))
-
-(deftest a-chat-another-session-holds-is-found-however-many-moves-away
-  ;; from r to s to t, r and s kept up by others until each has its own plain down
-  (let [e      {:id "e" :owner {:kind :session :id "r"}}
-        left   (fn [to] {:enclosure e :at 20 :moved {:to to :dirs ["/a"] :windows [{:since 5}]}})
-        came   {:enclosure e :at 10 :moved {:from {:session "r" :left-at 9} :dirs ["/a"] :windows [{:since 5}]}}
-        r      {:session-stream {:id "r"} :chat-enclosures [{:enclosure e :at 1} (left "s")]}
-        s      {:session-stream {:id "s"} :chat-enclosures [came (left "t")]}
-        t      {:session-stream {:id "t"} :chat-enclosures [came]}
-        down   (fn [st] (assoc st :down-at 99 :chat-ends [{:at 99}]))
-        held   (fn [k st states] (with-redefs [client/state (fn [k] (get states k {:unavailable {}}))]
-                                   (#'jobs/held-elsewhere k st ["e"])))
-        states (fn [& sts] (into {} (map (fn [st] [(get-in st [:session-stream :id]) {:state st}])) sts))]
-    (is (= ["e"] (held "r" r (states (down s) t))) "through s, which is down")
-    (is (= ["e"] (held "t" t (states r (down s)))) "and back where it began")
-    (is (= [] (held "t" t (states (down r) (down s)))) "held nowhere once each had its down")
-    (is (= ["e"] (held "t" t (states (down r)))) "a Session not read may hold it")
-    (is (= [] (held "r" (update r :chat-enclosures pop) {})) "a chat that never moved asks nobody")))
 
 (deftest an-unmeasured-fukan-check-requests-the-8-gib-it-is-capped-at
   ;; [request-is-the-kinds-peak] end to end: the cap the check names is the one its opener opens its
@@ -129,12 +107,21 @@
                          #'admission/*inherited-lease* (constantly nil)
                          #'admission/*own-cgroup*      (constantly nil)
                          #'admission/*own-tag*         (constantly nil)
-                         #'admission/*cgroup-of*       (constantly nil)}
+                         #'admission/*cgroup-of*       (constantly nil)
+                         #'admission/*read-standing*   (constantly nil)}
           (fn []
             (reset! available (dec (+ (* 8 gib) headroom)))
-            (is (false? (admitted?)) "held a byte short of its cap plus the headroom")
+            (is (not (true? (admitted?))) "held a byte short of its cap plus the headroom")
             (reset! available (+ (* 8 gib) headroom))
             (is (true? (admitted?))
                 "admitted once that fits, where the :job class's 12 GiB would not")
             (doseq [id (remove before (keys @@#'admission/held))] (admission/release! {:id id})))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-background-job-is-of-the-type-and-cpu-its-caller-names
+  (let [seen (atom [])]
+    (with-redefs [nido.coordinator.agent/launch! (fn [opts] (swap! seen conj (select-keys opts [:job-type :cpu])) {:answer :succeeded})]
+      @(:answer ((jobs/background-runner :fukan-check) ["x"] {:job-type :explorer :cpu 100}))
+      @(:answer ((jobs/background-runner :landing) ["x"] {})))
+    (is (= [{:job-type :explorer :cpu 100} {:job-type :landing :cpu nil}] @seen)
+        "else its runner's, at that JobType's own figure")))

@@ -19,7 +19,7 @@
   {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim plan-page-resolvable
-  "The :plan-qa direction names the QA brief page by a path that resolves from any project's worktree — nido's own tree, ~/Code/nido/docs/reference/qa-brief.md — while it names nido's verbs through the config of the release the clutch has installed, ${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn."
+  "The :plan-qa direction names the QA brief page by a path that resolves in every container of nido's runtime, whatever project's worktree the unit runs in — the release's own source, /opt/nido/src/docs/reference/qa-brief.md — and names nido's verbs through the `nido` command of the release the container runs."
   {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim direction-wording-tested

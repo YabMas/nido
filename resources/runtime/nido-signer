@@ -1,0 +1,94 @@
+#!/bin/sh
+# The clutch's signer: the one program that reads its signing key. Runs in the clutch's signer
+# container (nido-<c>-signer, nido.platform.runtime/signer-argv) and in the short container that makes
+# the key (`nido-signer key`), the only two that ever mount the key's volume, neither with a network.
+#
+#   nido-signer serve      serve the key through an ssh-agent, on the socket volume every container
+#                          that commits mounts read-only: agent.sock, key.pub (the public half) and
+#                          allowed_signers (what a signature is verified against). Says
+#                          `nido signer: …` once it serves, or once it is up with no key, which it
+#                          waits for.
+#   nido-signer key <uid:gid> [new]
+#                          make the key where the volume holds none, both volumes <uid:gid>'s, and print
+#                          its public half alone. A key there is kept and printed, and what is
+#                          <uid:gid>'s already is left as it is. Where the volume holds
+#                          none and the socket volume still names one the clutch signed with, nothing
+#                          is made without `new`: a lost key is never replaced unsaid.
+set -u
+keys=/nido/signer-key
+out=/nido/signer
+key=$keys/id_ed25519
+name="nido-${NIDO_CLUTCH:-clutch}"
+
+# Hand what is not <uid:gid>'s already to it, naming each file: the live signer's agent makes and moves
+# files in $out meanwhile, and one gone before it is reached is not a failure.
+hand_over() {
+  for f in "$keys" "$out" "$key" "$out/agent.sock" "$out/key.pub" "$out/allowed_signers"; do
+    [ -e "$f" ] || continue
+    [ "$(stat -c %u:%g "$f" 2>/dev/null)" = "$1" ] || chown "$1" "$f" || [ ! -e "$f" ] || return 1
+  done
+}
+half() { nido-nss ssh-keygen -y -P '' -f "$key" 2>/dev/null | awk '{print $1, $2}'; }
+
+if [ "${1:-serve}" = key ]; then
+  own=${2:?the uid:gid the key is made for}
+  umask 077
+  if [ ! -e "$key" ]; then
+    if [ -s "$out/key.pub" ] && [ "${3:-}" != new ]; then
+      echo "the clutch signed with $(ssh-keygen -lf "$out/key.pub" | awk '{print $2}') and its key volume holds no key: it is lost, and nothing was made in its place" >&2
+      exit 7
+    fi
+    t=$(mktemp -d "$keys/.new.XXXXXX") || exit 1
+    ssh-keygen -q -t ed25519 -N '' -C "$name signing" -f "$t/k" </dev/null >&2 || { rm -rf "$t"; exit 1; }
+    # a link never replaces: of two made at once the first stands
+    ln "$t/k" "$key" 2>/dev/null && echo "made a new signing key" >&2
+    rm -rf "$t"
+  fi
+  hand_over "$own" && chmod 755 "$out" && chmod 700 "$keys" && chmod 600 "$key" || exit 1
+  p=$(half); [ -n "$p" ] || { echo "the key in the volume could not be read" >&2; exit 1; }
+  echo "$p $name-signing"
+  exit 0
+fi
+
+umask 022
+said=
+say() { [ "$said" = "$1" ] || { said=$1; echo "nido signer: $1"; }; }
+agent=
+trap '[ -n "$agent" ] && kill "$agent" 2>/dev/null; exit 0' TERM INT
+n=0
+pub=
+while :; do
+  [ -n "$pub" ] || pub=$(half)
+  if [ -z "$pub" ]; then
+    if [ -e "$key" ] || [ ! -x "$keys" ]; then
+      say "up, but cannot read the key in its volume (as $(id -u):$(id -g)): bb nido:runtime:up hands it to the clutch's user"
+    else
+      say "up, with no key yet: bb nido:runtime:signer:key makes one"
+    fi
+    sleep 1; continue
+  fi
+  # whoever holds the socket may also empty, lock or fill the agent: one that does not list the key
+  # and nothing else is replaced
+  held=$([ -n "$agent" ] && SSH_AUTH_SOCK="$out/agent.sock" timeout 5 ssh-add -L 2>/dev/null | awk '{print $1, $2}')
+  if [ "$held" != "$pub" ]; then
+    [ -n "$agent" ] && { kill "$agent" 2>/dev/null; wait "$agent" 2>/dev/null; }
+    n=$((n+1)); s="$out/.agent.$(hostname).$$.$n"
+    rm -f "$s"
+    # -P none: no caller has the agent load a provider library into this container
+    nido-nss ssh-agent -D -P none -a "$s" >/dev/null &
+    agent=$!
+    i=0; until [ -S "$s" ] || [ $i -ge 50 ]; do i=$((i+1)); sleep 0.1; done
+    if SSH_AUTH_SOCK="$s" nido-nss ssh-add -q "$key" 2>/dev/null; then
+      echo "$pub $name-signing" > "$out/.key.pub" && mv -f "$out/.key.pub" "$out/key.pub"
+      echo "$name namespaces=\"git\" $pub" > "$out/.allowed" && mv -f "$out/.allowed" "$out/allowed_signers"
+      # under its name only once it holds the key; an agent that ends removes the name it was
+      # started on, never this one
+      mv -f "$s" "$out/agent.sock"
+      say "serving $(ssh-keygen -lf "$out/key.pub" | awk '{print $2}')"
+    else
+      echo "nido signer: the agent did not take the key; starting it again" >&2
+      sleep 1
+    fi
+  fi
+  sleep 3 & wait $!
+done

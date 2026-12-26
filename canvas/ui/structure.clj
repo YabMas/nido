@@ -5,6 +5,7 @@
             [canvas.design.check :as check]
             [canvas.design.explorer :as explorer]
             [canvas.platform.project :as project]
+            [canvas.ui.explorer-frame :as frame]
             [canvas.platform.jj :as jj]
             [fukan.common.typing.malli]))
 
@@ -24,6 +25,7 @@
                  explorer/start! explorer/address explorer/stop!]})
   (Operation forward
     "Answer a request under a project's explorer with what the explorer answers, or a notice while
-     it starts or after it failed. Never starts one."
+     it starts or after it failed. One that has ended, or that this dashboard never started, is
+     started, as a visit does."
     {:signature [:=> [:catn [:project :string] [:path :string] [:query-string [:maybe :string]]] :map]
-     :delegates [explorer/address]}))
+     :delegates [frame/answer frame/notice]}))

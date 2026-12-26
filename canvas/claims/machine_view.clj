@@ -90,15 +90,15 @@
   {:evidence "round" :owner vm/view-machine :reads [vm/view-machine] :kind "guarantee" :source "judged"})
 
 (Claim show-names-units
-  "bb nido:machine:show prints, for every live session, each of its service scopes' unit name beside its current memory, so a person can read the same unit with systemctl --user status."
+  "bb nido:machine:show prints, for every live session, each of its service scopes' unit name beside its current memory, so a person can read the same container with docker stats."
   {:evidence "round" :owner cmd/show-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
 
 (Claim gather-parses
   "What the model is computed from is parsed before it gets it: gather parses the store's points, buckets and events, nido's records and the fleet's handed rows into MachineInput's shapes, and takes the core's AccountingRows and Enclosures from record-accounting, which parsed them [accounting-answers-only-what-parses]. One that does not parse is left out and listed, with its source and why, in the malformed list beside the facts it came with — what record-accounting listed among them — which the model carries; model reads nothing that did not pass that parse."
   {:evidence "round" :owner vm/view-machine :reads [vm/gather vm/MachineInput vm/WorkFacts] :kind "guarantee" :source "judged"})
 
-(Claim jvms-and-databases-by-label
-  "Each JVM is a member of its unit by pid and each database by name, and the model gives each its own row under its unit's owner: a JVM's heap used and capacity, GC seconds, threads and metaspace, and a database's size, from its own labelled series. A JVM's or a database's memory now and peak, CPU-seconds and I/O are unavailable on its row, with the reason that Metrology samples them per unit, and its unit's row carries them; a cluster's connections appear once, on the cluster unit's row, the grain they are sampled at. A metric a member's series does not hold is unavailable on its row, never dropped with the owner."
+(Claim jvms-by-label
+  "Each JVM is a member of its unit by pid, and the model gives each its own row under its unit's owner: its heap used and capacity, GC seconds, threads and metaspace, from its own labelled series. A JVM's memory now and peak, CPU-seconds and I/O are unavailable on its row, with the reason that Metrology samples them per unit, and its unit's row carries them. A metric a member's series does not hold is unavailable on its row, never dropped with the owner."
   {:evidence "round" :owner vm/view-machine :reads [vm/model vm/Labelled] :kind "guarantee" :source "judged"})
 
 

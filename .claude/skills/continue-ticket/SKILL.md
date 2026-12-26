@@ -1,6 +1,6 @@
 ---
 name: continue-ticket
-description: Continue a nido-managed ticket in this session. Reads the per-ticket ledger, reports which stage the ticket is at and what earlier stages found, sets the stage, and hands off to the wider harness to do the work. Use at the start of a nido-provisioned session (e.g. an `impl-<br>` session created by `bb nido:ticket:promote`). Usage: /continue-ticket [BR-####]
+description: Continue a nido-managed ticket in this session. Reads the per-ticket ledger, reports which stage the ticket is at and what earlier stages found, sets the stage, and hands off to the wider harness to do the work. Use at the start of a nido-provisioned session (e.g. an `impl-<br>` session created by `nido ticket:promote`). Usage: /continue-ticket [BR-####]
 ---
 
 # continue-ticket skill
@@ -15,12 +15,12 @@ This command's only job is **continuity**: read the ledger, tell you *which stag
 
 ## The ledger
 
-Each ticket has a durable record at `~/.nido/projects/brian/tickets/<BR-####>/`:
+Each ticket has a durable record at `$NIDO_HOME/projects/brian/tickets/<BR-####>/`:
 
 - `meta.edn` — what the ticket is: `:title`, `:url`, the Notion page.
 - its workstream's ledger — one immutable entry per thing a stage produced or a person decided (a triage, an acceptance, an intent, a design). Where the ticket stands is read off it; nothing stores it.
 
-Read it with `bb nido:ticket:show :project brian :br <BR-####>`. Append to it with `bb nido:ticket:append`.
+Read it with `nido ticket:show :project brian :br <BR-####>`. Append to it with `nido ticket:append`.
 
 ## Step 1 — Resolve the ticket (BR-####)
 
@@ -47,11 +47,11 @@ notion comment list "$PAGE" --all
 ```
 
 Reach Notion through the **`notion` CLI**, never `bb notion:*` and never
-`WebFetch`. `bb notion:*` reads `NOTION_TOKEN`, which a coordinator-spawned Run
-under launchd does not inherit — `NOTION_TOKEN or NOTION_API_TOKEN env var
-required` means *this shell carries no token*, **not** that you have no Notion
-access. The CLI carries its own credential. See
-`~/Code/nido/docs/reference/notion-access.md`.
+`WebFetch`. Both read `NOTION_TOKEN`, which the core hands every session
+container and Job it starts — `NOTION_TOKEN or NOTION_API_TOKEN env var
+required` or `not authenticated` means *this container carries no token*,
+**not** that you have no Notion access: say so rather than working around it. See
+`/opt/nido/src/docs/reference/notion-access.md`.
 
 On a pickup, nido has usually already transcribed the ticket onto the ledger as
 a `:ticket` entry at provision time (`nido.coordinator.lane.brief`) — read that, and
@@ -69,8 +69,8 @@ findings round lands in the *workstream* ledger, not the ticket ledger, so
 `ticket:show` alone will miss it:
 
 ```bash
-bb nido:ticket:show :project brian :br <BR-####>
-bb nido:workstream:show :project brian :ref <BR-####>   # active ledger + latest entry; prints the ws-id
+nido ticket:show :project brian :br <BR-####>
+nido workstream:show :project brian :ref <BR-####>   # active ledger + latest entry; prints the ws-id
 ```
 
 Match the **latest** entry against this table — the stage to do is the one that
@@ -78,16 +78,16 @@ comes *after* the latest recorded entry:
 
 | latest entry | your stage | what to do |
 |---|---|---|
-| *nothing, or only `:ticket`* | **implementation, from the ticket itself** | This workstream was handed to nido directly (`bb nido:pickup`), which bypasses triage on purpose. There is **no `:design-frame` and there never will be** — an empty ledger here is the expected state, not ambiguity, and not a reason to stop. The ticket body you read in Step 1.5 **is** the brief. Author an `:intent` from it (`/design` §5), then design and proceed exactly as the `:triage` row does, minus the triage findings. Where the ticket is genuinely ambiguous, halt on *that* — quoting the line — not on the ledger being empty. |
-| `:triage` (status `:planning`) | **implementation** | Read the latest `:triage` entry file (`~/.nido/projects/brian/tickets/<BR-####>/entries/NNNN-triage.md`) — the enriched brief, its `:design-frame`, the solution direction(s), and the `file:line` leads it found. The frame says whether this stage is a fix or a decision (Step 3). Start on those findings. |
+| *nothing, or only `:ticket`* | **implementation, from the ticket itself** | This workstream was handed to nido directly (`nido pickup`), which bypasses triage on purpose. There is **no `:design-frame` and there never will be** — an empty ledger here is the expected state, not ambiguity, and not a reason to stop. The ticket body you read in Step 1.5 **is** the brief. Author an `:intent` from it (`/design` §5), then design and proceed exactly as the `:triage` row does, minus the triage findings. Where the ticket is genuinely ambiguous, halt on *that* — quoting the line — not on the ledger being empty. |
+| `:triage` (status `:planning`) | **implementation** | Read the latest `:triage` entry file (`$NIDO_HOME/projects/brian/tickets/<BR-####>/entries/NNNN-triage.md`) — the enriched brief, its `:design-frame`, the solution direction(s), and the `file:line` leads it found. The frame says whether this stage is a fix or a decision (Step 3). Start on those findings. |
 | `:triage-accepted` | **implementation, on the fixes the person chose** | A person accepted the triage at the gate. Read the `:triage` entry it names by `:triage-seq` as the row above says, then read the acceptance's `:answers`: one per question of that report, in its order. An answer with a `:direction` is the fix the person chose for that defect — build it; do not re-open the alternatives. An answer with none leaves that question open for you to decide in the design record. An acceptance from before questions carries one `:direction` instead, read as the answer to the report's one question; one with neither accepted the routing alone. |
 | `:proposed-ticket` (Slack-sourced) | **implementation, with no triage behind it** | This workstream came in through `/triage-slack`: its page was filed at `Needs verification` but held, so `/triage-bug` never ran, and accepting the proposal started this leg. Its technical analysis is in the page's *Engineering notes & history* toggle. So there is **no `:design-frame`, and there never will be**. Read the proposal's `:fix` / `:proposed-change` as a *proposal*, not a decision: it was scoped in twenty minutes by an agent that had not read the design. Infer the area yourself (`/design` §4) before committing to a shape, and take `:watch-out` seriously — a boundary-moving flag there is the design question, raised and unanswered. |
 | `:design` with `:phases`, on a workstream reopened after a merge | **the next phase** | This workstream is mid-plan: an earlier phase already shipped and its gate opened. Read the design record's `:phases` and find the first one not yet landed — the ledger's `:merged` entries say how many have. **Do not re-derive the plan**; it is the same design record, and the phase you are on is the claim you are making. Check its `:habitable` against the code before you start: if the state you are in does not match what the record says is live, the plan is wrong or the previous phase did not finish, and that is a `:blocker`, not something to work around. See `/phase` §7. |
 | `:blocker` (unanswered) | **check the halt against the ticket, then either resume or wait** | A previous session stopped here. Before treating that as a live gate, test its `:needs` against the ticket you read in Step 1.5. A halt that asks what the ticket already states — or that asks for Notion access, which `notion` has — is **stale, not open**: say so plainly, append an `:intent` citing the ticket line that settles it, and carry on. Only a halt whose `:needs` the ticket genuinely does not answer is a real gate, and then you wait rather than picking a branch yourself. |
 | `:blocker-answered` | **the branch the human chose** | A previous session halted on a choice and died before the answer arrived; nido recorded the human's pick on the ledger rather than losing it. The entry names the letter, the branch and the `:blocker-seq` it answers — read that blocker for the full framing, then **proceed on the chosen branch**. It is a decision, already made: do not re-open it or re-derive the alternatives. If the branch turns out not to hold once you are in the code, that is a NEW `:blocker` naming what broke — see below. |
-| `:design-cleared` (or `:design-approved` on an older ledger) | **implement the design it names** | The design converged and cleared (or, on an older ledger, a person granted it). The entry names the design by `:seq` — read THAT record, not the latest one, and build what it commits to. It is a decision already made: do not re-derive the shape or re-open the alternatives it rejected. Before you start, check it still stands (`bb nido:land:check` answers the same question the landing gate will ask); if the design was retracted while the resume was in flight, you are on the row below instead. |
-| `:retraction` | **re-establish the premise, then come back** | Somebody found the record this work stands on to be untrue, and said so with a counterexample. Read the retraction: `:retracts` names the entry, `:because` and `:evidence` say what refutes it. **Do not continue the implementation on it** — that is the whole reason the entry exists. Envision the design again (`/design` §2), superseding it, and re-run `bb nido:review:design` until it clears. If the retraction turns out to be wrong about the code, that is a `:blocker` naming what it got wrong — you do not silently proceed past one. |
-| `:findings` with open items | **address findings round N** | This workstream shipped, was reviewed on staging, and reopened. `bb nido:workstream:show` prints the round's items and the ws-id. Work the open items (severity `:blocker` first). Mark each resolved **the moment its fix lands**: `bb nido:findings:resolve :project brian :ws <ws-id> :items [<id>] :by <commit-or-PR>`. Then open a **follow-up PR** — see `/prepare-draft-pr` (its "Follow-up PR on a reopened workstream" section) — and ship with `nido ship` / `/drive-home`. |
+| `:design-cleared` (or `:design-approved` on an older ledger) | **implement the design it names** | The design converged and cleared (or, on an older ledger, a person granted it). The entry names the design by `:seq` — read THAT record, not the latest one, and build what it commits to. It is a decision already made: do not re-derive the shape or re-open the alternatives it rejected. Before you start, check it still stands (`nido land:check` answers the same question the landing gate will ask); if the design was retracted while the resume was in flight, you are on the row below instead. |
+| `:retraction` | **re-establish the premise, then come back** | Somebody found the record this work stands on to be untrue, and said so with a counterexample. Read the retraction: `:retracts` names the entry, `:because` and `:evidence` say what refutes it. **Do not continue the implementation on it** — that is the whole reason the entry exists. Envision the design again (`/design` §2), superseding it, and re-run `nido review:design` until it clears. If the retraction turns out to be wrong about the code, that is a `:blocker` naming what it got wrong — you do not silently proceed past one. |
+| `:findings` with open items | **address findings round N** | This workstream shipped, was reviewed on staging, and reopened. `nido workstream:show` prints the round's items and the ws-id. Work the open items (severity `:blocker` first). Mark each resolved **the moment its fix lands**: `nido findings:resolve :project brian :ws <ws-id> :items [<id>] :by <commit-or-PR>`. Then open a **follow-up PR** — see `/prepare-draft-pr` (its "Follow-up PR on a reopened workstream" section) — and ship with `nido ship` / `/drive-home`. |
 
 If the ledger state is genuinely ambiguous — an unexpected status, or a latest
 entry that matches no row — say so and check with the user rather than
@@ -104,13 +104,13 @@ provisioning Run is no longer a parked review item, and its in-flight slot is fr
 The ledger events this session owes before any code. **`/design` owns them and
 what goes in them — read it and follow it there.** Two appends, in order:
 `:intent`, then `:design`, each written to a temp file and appended with
-`bb nido:ticket:append :project brian :br <BR-####> :kind <kind> :session <session>
+`nido ticket:append :project brian :br <BR-####> :kind <kind> :session <session>
 :run-id <run-id> :file /tmp/<kind>.edn`. Before the design, see what the design
-already says about the change's scope (`bb nido:design:affirm :scope '[…]'`), and
+already says about the change's scope (`nido design:affirm :scope '[…]'`), and
 establish what it does not cover. Then converge it:
 
 ```bash
-bb nido:review:design      # converges the design on the fabric, and clears it
+nido review:design      # converges the design on the fabric, and clears it
 ```
 
 It routes each open item to the judge, to you, or to the person, and asks only
@@ -156,7 +156,7 @@ Session reminders:
   answer you were resumed with, or a `:blocker-answered` entry — names a Notion write (comment
   on the ticket, close it, mark it done or a duplicate), carry it out yourself with the
   `notion` CLI (`notion comment add <page-id> …`, `notion page set <page-id> "Status=Done"`;
-  see `~/Code/nido/docs/reference/notion-access.md`). Never hand it back as "you'd update
+  see `/opt/nido/src/docs/reference/notion-access.md`). Never hand it back as "you'd update
   Notion": the person already decided, on the gate, and the gate is where they expect it to
   end. Write only what the branch names. So the pick authorises something concrete, a
   blocker option that ends in a Notion write says in its `:summary` what it will write — the
@@ -186,7 +186,7 @@ Session reminders:
              {:label   "<the other branch>"
               :summary "<what taking it means>"}]}
   EDN
-  bb nido:ticket:append :project brian :br <BR-####> :kind blocker \
+  nido ticket:append :project brian :br <BR-####> :kind blocker \
     :session <session> :run-id <run-id> :file /tmp/blocker.edn
   ```
 
@@ -196,7 +196,7 @@ Session reminders:
   back at it.
 
   **When the person answers in chat, record it before you act on it:**
-  `bb nido:workstream:blocker:answer :answer "<their words>"` (it answers the
+  `nido workstream:blocker:answer :answer "<their words>"` (it answers the
   newest open blocker; pass `:blocker-seq <n>` for another). A blocker is
   cleared only by an answer that names it — work appended after it does not
   clear it, so an unrecorded answer leaves the workstream showing as waiting
@@ -210,7 +210,7 @@ Session reminders:
   reporting no token means *this shell* has none, and `notion` is right there.
 
 - If this is a **findings round**, mark each item resolved the moment its fix
-  lands (`bb nido:findings:resolve :project brian :ws <ws-id> :items [<id>] :by <ref>`) —
+  lands (`nido findings:resolve :project brian :ws <ws-id> :items [<id>] :by <ref>`) —
   the board's open-findings badge and the round's completeness both read that
   tracker. Leftover open items only warn at merge; they don't block, but an
   unresolved item silently means "still outstanding." In a turn nido runs, the

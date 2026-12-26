@@ -8,13 +8,16 @@
    which reaches no core. This process, which watches the registry, records it: each pass it reads
    the registry and records on each Session what differs from what it last saw the core hold — a
    member joined, changed or left. An entry registered before this host boot is not a member: a
-   reboot stopped it, with no word to the registry. A boot placeholder is not one either, until its
+   reboot stopped it, with no word to the registry; in nido's runtime a session whose container the
+   runtime stopped (a daemon restart) is held for its revive the same way. A boot placeholder is not one either, until its
    services listen. Whether a member's ports answer now is never recorded: that is an observation,
    not nido's decision."
   (:require
    [clojure.string :as str]
    [nido.coordinator.agent :as agent]
    [nido.core.client :as client]
+   [nido.platform.enclosure.container :as container]
+   [nido.platform.launch :as launch]
    [nido.session.casualties :as casualties]
    [nido.session.state :as sstate]))
 
@@ -89,7 +92,12 @@
     (assoc-in h [session name] member)
     (let [h (update h session dissoc name)] (if (empty? (get h session)) (dissoc h session) h))))
 
-(defonce ^{:private true :doc "The instances this process has handed the casualty record."}
+(def ^:private held-as
+  "What names a registry entry's session in the casualty record: the sessions of one workstream
+   share an instance, and each is held by itself."
+  (juxt :instance-id :session-name))
+
+(defonce ^{:private true :doc "The sessions (`held-as`) this process has handed the casualty record."}
   offered
   (atom #{}))
 
@@ -98,11 +106,46 @@
    handed by this process: the sessions that died with the host are kept there before a revive is
    offered — the reconciler retires them as members, and nothing else keeps the account of them."
   [registry]
-  (let [fresh (remove #(@offered (:instance-id %)) (vals registry))]
+  (let [fresh (remove #(@offered (held-as %)) (vals registry))]
     (when (seq fresh)
       (let [r (casualties/record! fresh)]
         (when-not (= :failed (:outcome r))
-          (swap! offered into (keep :instance-id) fresh))))))
+          (swap! offered into (map held-as) fresh))))))
+
+(defn- container-states
+  "{name {:running bool :finished-at iso}} of the clutch's session containers `names`, read from
+   the runtime this process reaches; {} where it reaches none or does not answer."
+  [names]
+  (if (empty? names)
+    {}
+    (let [r (launch/call! (into ["docker" "inspect" "--type" "container" "-f"
+                                 "{{.Name}}\t{{.State.Running}}\t{{.State.FinishedAt}}"]
+                                names)
+                          {:timeout-ms 30000})]
+      ;; one name gone makes inspect exit 1 with the others still printed
+      (into {}
+            (keep (fn [l] (let [[n run fin] (str/split l #"\t")]
+                            (when (and n fin) [(str/replace n #"^/" "") {:running (= "true" run) :finished-at fin}]))))
+            (str/split-lines (str (:out r)))))))
+
+(defonce ^{:private true :doc "The [boot session] pairs this process has handed the stopped record."}
+  offered-stopped
+  (atom #{}))
+
+(defn- hold-stopped!
+  "In nido's runtime, hand the casualty record every session the runtime stopped with no word to
+   nido (`casualties/stopped`): a Docker daemon restart stops every session container and leaves
+   the host boot as it was, so no reboot's record would name them (r4-sessions I8)."
+  [registry]
+  (when (container/runtime?)
+    (let [es    (filter :container (vals registry))
+          pairs (remove (fn [[b e]] (@offered-stopped [(:id b) (held-as e)]))
+                        (casualties/stopped es (container-states (mapv (comp str :container) es))
+                                            (System/currentTimeMillis)))]
+      (when (seq pairs)
+        (let [r (casualties/record-stopped! pairs)]
+          (when-not (= :failed (:outcome r))
+            (swap! offered-stopped into (map (fn [[b e]] [(:id b) (held-as e)])) pairs)))))))
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
   observe!
@@ -116,6 +159,8 @@
   ;; the boot's casualties are kept whether or not the core answers yet
   (try (hold-casualties! (sstate/read-registry))
        (catch Exception e (binding [*out* *err*] (println "nido session-members: casualties not held —" (ex-message e)))))
+  (try (hold-stopped! (sstate/read-registry))
+       (catch Exception e (binding [*out* *err*] (println "nido session-members: stopped sessions not held —" (ex-message e)))))
   (if-let [h (try (or @last-held (reset! last-held (held)))
                   ;; the core is away (a release swapping): looked at again on the next pass
                   (catch Exception e (when-not (= :unreachable (:core (ex-data e))) (throw e))))]

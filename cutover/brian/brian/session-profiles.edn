@@ -1,0 +1,9 @@
+{:profiles
+ {:full
+  {:services :all
+   :worktree {:strategy :git-worktree}}
+
+  :lite
+  {:services []
+   :worktree {:strategy :symlink
+              :target   "/nido/code/brian"}}}}

@@ -5,13 +5,12 @@
    A clutch is one nido instance running a group of related projects, with a home of its own,
    derived from its name: <machine directory>/homes/<name>, inside the machine directory so it
    shares its filesystem — where ~/.nido is a volume of its own, adopt and split move a home's
-   files by renaming them, and the clusters a home clones stay on that volume. The machine
-   directory is ~/.nido unless NIDO_MACHINE names another, as a test run's does; it lists the
-   machine's clutches in clutches.edn and holds their homes under homes/, beside what is the host's
-   rather than any one clutch's. Everything that names an
-   instance to the machine — its home, its supervised units, its port band, its credential names,
-   the Slack sources it owns — is derived here from the clutch, so no other module knows there is
-   more than one. This module is the only reader of NIDO_HOME and NIDO_MACHINE.
+   files by renaming them. The machine directory is ~/.nido unless NIDO_MACHINE names another, as a
+   test run's does; it lists the machine's clutches in clutches.edn and holds their homes under
+   homes/, beside what is the host's rather than any one clutch's. Everything that names an instance
+   to the machine — its home, its port band, its credential names, the Slack sources it owns — is
+   derived here from the clutch, so no other module knows there is more than one. This module is the
+   only reader of NIDO_HOME and NIDO_MACHINE.
 
    On the floor, and plain Clojure, because the core's JVM reads its home through it as well as
    bb does."
@@ -76,6 +75,12 @@
     {:signature [:function
                  [:=> [:catn [:clutch :map]] :any]
                  [:=> [:catn [:clutch :map] [:machine :string]] :any]]})
+  (Operation ensure-registered!
+    "The clutch registered under a name in a machine directory's list, whatever band it was
+     registered with, else the one register! registers now — what bringing a clutch up in nido's
+     runtime makes sure of before any of its containers resolves its home."
+    {:signature [:=> [:catn [:clutch :map] [:machine :string]] :map]
+     :delegates [register!]})
   (Operation register!
     "Add a clutch to a machine directory's clutches.edn — the current one unless given another,
      as a verb gives the machine directory it made for its child, with a band reserve-band!
@@ -99,12 +104,6 @@
   (Operation shell-env
     "An environment child-env answers, as a shell prefix of single-quoted assignments."
     {:signature [:=> [:catn [:env [:map-of :string :string]]] :string]})
-  (Operation service-name
-    "The supervised unit and label of one of the current clutch's roles (:core :intake
-     :dashboard): nido-<clutch>-<role> and dev.nido.<clutch>.<role>, or today's names for the
-     legacy clutch."
-    {:signature [:=> [:catn [:role :keyword]] [:map [:unit :string] [:label :string]]]
-     :delegates [current]})
   (Operation rehoming
     "How a value written under another home is read under the current clutch's, and the homes it is
      rebased from, both of one reading of the machine's list. A function rebasing a value written before records named their home's files home-relatively — a
@@ -177,8 +176,13 @@
     "A function answering a string with every path under a key of a relocation ({old directory →
      new directory}) named under that key's directory instead, wherever in the string it is
      written — how a clutch carried to another machine comes to name that machine's checkouts and
-     home. A key matches only as whole path components, the longest first."
+     home. A key matches only as whole path components, the longest first: a name goes on through
+     every character a file name written as a path may hold, and ends at prose punctuation. A file URL's path is one, and there alone a key is matched as a URL writes it; never one of a URL that names a host."
     {:signature [:=> [:catn [:moves [:map-of :string :string]]] fn?]})
+  (Operation written-forms
+    "Every way relocator finds the directories of a relocation written, a URL's among them: what a
+     search of a store looks for to find all it would change. Pure."
+    {:signature [:=> [:catn [:moves [:map-of :string :string]]] [:vector :string]]})
   (Operation claim-source!
     "Make a Slack source — a channel, or a Slack app's Socket Mode intake — the current clutch's
      in clutches.edn, refusing one another clutch owns. An intake host claims an enabled trigger's

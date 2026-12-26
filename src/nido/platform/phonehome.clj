@@ -22,7 +22,8 @@
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.platform.clutch :as clutch]
-   [nido.platform.launch :as launch]))
+   [nido.platform.launch :as launch]
+   [nido.platform.secrets :as secrets]))
 
 (def ^:private kinds
   "The kinds of message the mothership takes up — each has a built-in trigger of the nido project."
@@ -121,20 +122,62 @@
   "The deadline of one ssh command against a remote's outbox."
   300000)
 
+(defn- secret-path
+  "The file the clutch keeps credential `service` in, where this process reaches it — in nido's
+   runtime the intake does, a Job or a session never does — else nil."
+  [service]
+  (when-let [p (secrets/secret-path service)] (when (fs/exists? p) (str p))))
+
+(defn ^{:malli/schema [:=> [:cat :string :string] [:vector :string]]}
+  ssh-argv
+  "The argv that runs `command` on ssh host `host`, never prompting. In nido's runtime a container's
+   HOME is a tmpfs of its own and holds no ssh setup, so what the host's ~/.ssh gave comes from the
+   clutch's credentials: its ssh config (nido-ssh-config — where a host alias such as `devbox` is
+   resolved) is the only config read, its key (nido-ssh-key) the only identity, and the host keys
+   it learns are kept beside them (nido-ssh-known-hosts). Each where the clutch keeps one."
+  [host command]
+  (let [config (secret-path "nido-ssh-config")
+        key    (secret-path "nido-ssh-key")
+        kh     (when key (secrets/secret-path "nido-ssh-known-hosts"))]
+    (-> ["ssh"]
+        (into (when config ["-F" config]))
+        (into ["-o" "BatchMode=yes" "-o" "ConnectTimeout=15"])
+        (into (when key ["-i" key "-o" "IdentitiesOnly=yes" "-o" "StrictHostKeyChecking=accept-new"]))
+        (into (when kh ["-o" (str "UserKnownHostsFile=" kh)]))
+        (into [host command]))))
+
 (defn- ssh!
   "Run the command line `command` on ssh host `host` — in that user's login shell, whichever it is —
    answering {:exit :out :err}. Never prompts: a host that would ask for a password or an unknown
    key answers a non-zero exit instead."
   [host command]
-  (launch/sh! {:timeout-ms ssh-ms :in ""}
-              "ssh" "-o" "BatchMode=yes" "-o" "ConnectTimeout=15" host command))
+  (apply launch/sh! {:timeout-ms ssh-ms :in ""} (ssh-argv host command)))
+
+(defn ^{:malli/schema [:=> [:cat :map :string] :string]}
+  remote-command
+  "The command line that runs POSIX shell `script` on remote `remote` ({:host :machine [:volume]}).
+   The script is handed to sh rather than to the login shell ssh runs it in: under zsh's default
+   nomatch, a glob matching no outbox file is an error, where sh leaves it as written for the
+   script to skip. Where the remote's machine directory is a volume of its nido runtime (:volume),
+   the script runs in a short container with that volume at :machine, on the image the core that
+   keeps its home there runs — the one image that machine is known to hold; with no such core it
+   fails, naming the volume, and pulls nothing."
+  [{:keys [machine volume]} script]
+  (if volume
+    (str "sh -c "
+         (sh-quote
+          (str "c=$(docker ps -aq --filter label=nido.role=core --filter " (sh-quote (str "volume=" volume)) " | head -n 1); "
+               "[ -n \"$c\" ] || { echo " (sh-quote (str "no nido core here keeps its home on volume " volume)) " >&2; exit 1; }; "
+               "i=$(docker inspect -f '{{.Image}}' \"$c\") || exit 1; "
+               "exec docker run --rm -i --pull never --label nido.role=phonehome-fetch -u 0 --entrypoint sh"
+               " --mount " (sh-quote (str "type=volume,src=" volume ",dst=" (str/replace machine #"/+$" "")))
+               " \"$i\" -c " (sh-quote script))))
+    (str "sh -c " (sh-quote script))))
 
 (defn- remote-sh!
-  "Run POSIX shell `script` on ssh host `host`, answering {:exit :out :err}. The script is handed to
-   sh rather than to the login shell ssh runs it in: under zsh's default nomatch, a glob matching no
-   outbox file is an error, where sh leaves it as written for the script to skip."
-  [host script]
-  (ssh! host (str "sh -c " (sh-quote script))))
+  "Run POSIX shell `script` on remote `remote`, answering {:exit :out :err}."
+  [remote script]
+  (ssh! (:host remote) (remote-command remote script)))
 
 (defn- warn! [& parts]
   (binding [*out* *err*] (println (apply str "[phonehome] " parts))))
@@ -146,9 +189,9 @@
    published or skipped and move aside to the outbox's rejected/ what is no message. A machine that
    cannot be reached is warned of and left for the next pass; nothing is deleted there that is not
    held here first."
-  [home {:keys [host machine]}]
+  [home {:keys [host machine] :as remote}]
   (let [m      (sh-quote (str/replace machine #"/+$" ""))
-        listed (remote-sh! host (str "for f in " m "/homes/*/phonehome/outbox/*.edn; do "
+        listed (remote-sh! remote (str "for f in " m "/homes/*/phonehome/outbox/*.edn; do "
                                      "[ -f \"$f\" ] || continue; printf '%s\\t' \"$f\"; tr -d '\\n' < \"$f\"; echo; done"))]
     (if-not (zero? (:exit listed))
       (warn! "could not read the outboxes on " host ": " (str/trim (str (:err listed))))
@@ -170,7 +213,7 @@
                                      (let [rej (str (fs/parent (fs/parent path)) "/rejected")]
                                        (str "mkdir -p " (sh-quote rej) " && mv -f -- " (sh-quote path) " "
                                             (sh-quote (str rej "/" (fs/file-name path) "." (random-uuid))))))))
-                r (remote-sh! host script)]
+                r (remote-sh! remote script)]
             (when-not (zero? (:exit r))
               (warn! "fetched from " host " but could not clear its outboxes (fetched again and skipped next pass): "
                      (str/trim (str (:err r)))))))))))

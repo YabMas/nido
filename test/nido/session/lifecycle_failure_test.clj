@@ -2,84 +2,64 @@
   "A lifecycle start that throws is kept, and what the caller catches is still
    the failure it would have caught — plus the id of the record."
   (:require
-   [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
-   [nido.session.engine :as engine]
-   [nido.session.failure :as failure]
+   [nido.session.failure]
    [nido.session.lifecycle :as lifecycle]
-   [nido.session.profiles :as profiles]
-   [nido.session.state :as state]))
+   [nido.test.lifecycle :as tl]))
 
 (defn- caught [f]
   (try (f) nil (catch Exception e e)))
 
 (defn- with-session
-  "Call `f` with a worktree that exists and every collaborator a start reaches
-   stubbed, `start` standing in for the engine and each kept attempt appended to
-   the returned atom."
-  [start f]
-  (let [tmp  (fs/create-temp-dir)
-        wt   (str (fs/create-dirs (fs/path tmp "feat")))
-        kept (atom [])]
-    (try
-      (with-redefs [lifecycle/resolve-project                 (constantly ["brian" {:directory (str tmp)}])
-                    lifecycle/worktree-path                   (constantly wt)
-                    nido.session.lifecycle/jj-worktree-poisoned? (constantly false)
-                    nido.session.lifecycle/effective-pg-mode  (constantly :isolated)
-                    engine/resolve-instance-id                (constantly "brian--feat")
-                    engine/stop-session!                      (constantly nil)
-                    engine/restart-session!                     (fn [wt opts stop! _]
-                                                                  (stop!)
-                                                                  (engine/start-session! wt opts))
-                    engine/start-session!                     start
-                    profiles/resolve-profile                  (constantly {:worktree {:strategy :jj}})
-                    state/write-pg-mode-override!             (constantly nil)
-                    state/clear-pg-mode-override!             (constantly nil)
-                    state/pg-data-dir                         (constantly (str (fs/path tmp "no-pgdata")))
-                    failure/record!                           (fn [attempt t]
-                                                                (swap! kept conj [attempt t])
-                                                                {:id (str "F" (count @kept))})]
-        (f kept))
-      (finally (fs/delete-tree tmp)))))
+  "Call `(f kept)` with `up` standing in for the container's bring-up and the kept failures in
+   `kept`."
+  [up f]
+  (tl/with-session {:up up} (fn [_ {:keys [kept]}] (f kept))))
 
 (def ^:private timed-out
-  (fn [& _] (throw (ex-info "Timed out waiting for .nrepl-port" {:pid 7 :outcome :timeout}))))
+  (fn [& _] (throw (ex-info "the app did not answer healthy" {:service "app" :outcome :timeout}))))
 
 (deftest every-starting-verb-keeps-its-failure
   (doseq [[verb call] {:up      #(lifecycle/up! "feat" %)
                        :restart #(lifecycle/restart! "feat" %)
-                       :reset   #(lifecycle/reset! "feat" %)
-                       :isolate #(lifecycle/isolate! "feat" %)
-                       :share   #(lifecycle/share! "feat" %)}]
+                       :reset   #(lifecycle/reset! "feat" %)}]
     (testing (name verb)
       (with-session timed-out
         (fn [kept]
-          (with-redefs [lifecycle/down! (constantly nil)]
-            (let [e (caught #(call {:project "brian" :origin {:kind :run :run-id "R1"}}))]
-              (is (= 1 (count @kept)) "exactly one record for one failed start")
-              (is (= "Timed out waiting for .nrepl-port" (ex-message e))
-                  "the caller still reads the message it always read")
-              (is (= {:pid 7 :outcome :timeout :session-failure/id "F1"} (ex-data e))
-                  "the original ex-data survives, with the record's id added")
-              (let [[attempt] (first @kept)]
-                (is (= verb (:verb attempt)))
-                (is (= {:kind :run :run-id "R1"} (:origin attempt))
-                    "the caller's origin is what a restore will read")
-                (is (= "brian--feat" (:instance-id attempt)))))))))))
+          (let [e (caught #(call {:project "brian" :origin {:kind :run :run-id "R1"}}))]
+            (is (= 1 (count @kept)) "exactly one record for one failed start")
+            (is (= "the app did not answer healthy" (ex-message e))
+                "the caller still reads the message it always read")
+            (is (= {:service "app" :outcome :timeout :session-failure/id "F1"} (ex-data e))
+                "the original ex-data survives, with the record's id added")
+            (let [attempt (first @kept)]
+              (is (= :up (:verb attempt)) "kept by the start each verb composes")
+              (is (= {:kind :run :run-id "R1"} (:origin attempt))
+                  "the caller's origin is what a restore will read")
+              (is (= "brian--feat" (:instance-id attempt))))))))))
+
+(deftest a-failure-is-kept-with-the-logs-its-services-write
+  ;; A session's services log under its own state directory; the runtime a workstream's sessions
+  ;; share has another id.
+  (with-session timed-out
+    (fn [kept]
+      (caught #(lifecycle/up! "feat" {:project "brian" :runtime-key "ws-7"}))
+      (is (= "brian--ws-7" (:instance-id (first @kept))))
+      (is (= ["brian--feat" "brian--ws-7"] (:log-ids (first @kept)))))))
 
 (deftest a-start-with-no-origin-is-a-persons
   (with-session timed-out
     (fn [kept]
       (caught #(lifecycle/up! "feat" {:project "brian"}))
-      (is (= {:kind :person} (:origin (ffirst @kept)))))))
+      (is (= {:kind :person} (:origin (first @kept)))))))
 
 (deftest a-refusal-before-the-start-keeps-nothing
   (with-session timed-out
     (fn [kept]
-      (with-redefs [nido.session.lifecycle/effective-pg-mode (constantly :shared)]
+      (with-redefs [lifecycle/worktree-path (constantly "/nowhere/feat")]
         (is (some? (caught #(lifecycle/reset! "feat" {:project "brian"}))))
         (is (empty? @kept)
-            "a reset refused on the shared cluster is the caller told no, not a session that failed to come up")))))
+            "a reset of a session with no worktree is the caller told no, not a session that failed to come up")))))
 
 (deftest a-failure-an-inner-start-kept-is-not-kept-twice
   (with-session (fn [& _] (throw (ex-info "inner" {:session-failure/id "F0"})))
@@ -91,15 +71,15 @@
 (deftest an-unkept-failure-is-rethrown-as-it-was
   (with-session (fn [& _] (throw (java.io.IOException. "disk full")))
     (fn [_]
-      (with-redefs [failure/record! (constantly nil)]
+      (with-redefs [nido.session.failure/record! (constantly nil)]
         (let [e (caught #(lifecycle/up! "feat" {:project "brian"}))]
           (is (instance? java.io.IOException e)
               "when the record could not be written the caller gets its own exception, not a wrapper"))))))
 
 (deftest a-start-that-returns-keeps-nothing
-  (with-session (constantly :started)
+  (with-session (constantly {:container "c"})
     (fn [kept]
-      (is (= :started (lifecycle/up! "feat" {:project "brian"})))
+      (is (= "c" (:container (lifecycle/up! "feat" {:project "brian"}))))
       (is (empty? @kept)))))
 
 (deftest an-unnameable-session-is-refused-not-kept

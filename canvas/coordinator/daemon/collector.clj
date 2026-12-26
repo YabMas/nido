@@ -13,8 +13,9 @@
 
    HIDES the cadence of each pass, that passes run on a thread of their own beside the intake
    loop, and that a pass that throws or overruns costs only its own sample. Whether this clutch
-   runs the :agents pass it asks the store's agents-clutch?, and so whether it takes the host's
-   admission census every minute, which that clutch alone takes.
+   runs the :agents pass it asks the store's agents-clutch?. In nido's runtime every clutch's
+   collector takes the admission census of its own container every minute; elsewhere the clutch the
+   :agents pass runs in takes the one of the whole host.
    Beside the passes it accounts the operator chat's finished days, hourly."
   (Operation collect!
     "Run one pass: sample it and append the pass — its kind, time, coverage and points — or, for a

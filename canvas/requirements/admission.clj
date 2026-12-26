@@ -31,11 +31,11 @@
             [canvas.design.check :as check]
             [canvas.design.explorer :as explorer]
             [canvas.platform.admission :as admission]
+            [canvas.session.preview :as preview]
             [canvas.platform.launch :as launch]
             [canvas.platform.process :as process]
             [canvas.session.lifecycle :as lifecycle]
-            [canvas.session.misc :as misc]
-            [canvas.session.postgres :as postgres]))
+            [canvas.session.misc :as misc]))
 
 ;; ── the world: what the requirements and assumptions are about ───────────────
 
@@ -66,16 +66,18 @@
    :fit "Every start the admission log records was admitted while memory pressure was at or below its threshold and the gate's estimate of free memory covered its request plus headroom, or, where a reading could not be taken, is logged as admitted unmeasured with the reading it lacked; and the throughput reading counts no admitted allocation killed by the kernel for memory over a week."})
 
 (Requirement room-never-destroys-work
-  "Making room for a heavy start never destroys running work."
+  "Making room for a heavy start never destroys running work: the one running thing that may be ended
+   for it is an explorer, a view of a page, which holds no work and starts again when the page is
+   opened."
   {:owner HeavyStart :reads [HeavyStart] :source "judged" :stakeholder Person :priority "must"
    :characteristic "reliability"
-   :fit "No running process is stopped, signalled or throttled to admit another start; the only work admission ends is an allocation's helpers past that allocation's own declared cap."})
+   :fit "No running process but an explorer is stopped, signalled or throttled to admit another start, and nothing else may be ended for room; an explorer is ended only by the process that owns it, where its room lets a waiting start in, and starts again when its page is opened; no work is ended for the memory it uses but by the kernel, at its own container's declared cap."})
 
 (Requirement no-start-around-the-gate
   "No heavy start gets around the gate."
   {:owner HeavyStart :reads [HeavyStart] :source "judged" :stakeholder Person :priority "must"
    :characteristic "reliability"
-   :fit "Over a week the census counts no unadmitted process of a named kind but session-preview's dashboard, which decision preview-exempt exempts, and every operation that reaches the process-starting primitive is declared a launcher or a tool call."})
+   :fit "Over a week the census counts no unadmitted process of a named kind, and every operation that reaches the process-starting primitive is declared a launcher or a tool call."})
 
 (Requirement waiting-is-ordered
   "Waiting starts are admitted in a known order."
@@ -94,7 +96,7 @@
    nothing twice."
   {:owner HeavyStart :reads [HeavyStart] :source "judged" :stakeholder Person :priority "must"
    :characteristic "reliability"
-   :fit "After the core, the intake host or a waiting process is stopped, killed or restarted, every start whose process began is admitted exactly as long as its cgroup (on macOS, its wrapper) has a process, none is admitted twice, and an admission whose process never began is withdrawn with the process that took it and asked again."})
+   :fit "After the core, the intake host or a waiting process is stopped, killed or restarted, every start whose process began is admitted exactly as long as its container (a Job's Enclosure, or its wrapper process) has a process, none is admitted twice, and an admission whose process never began is withdrawn with the process that took it and asked again."})
 
 (Requirement the-gate-is-visible
   "The person can see what the gate does and why."
@@ -120,7 +122,7 @@
    :watch "Metrology's host series against the admitted starts, and the throughput reading's allocations killed by the kernel while the gate's estimate said they fit."})
 
 (Assumption pressure-rises-first
-  "Memory pressure — PSI memory some avg10 on Linux, the memorystatus level on macOS — rises
+  "Memory pressure — PSI memory some avg10, in the runtime's kernel where it keeps it — rises
    before memory runs out."
   {:owner Host :reads [Host] :source "judged" :criticality "high"
    :watch "A kernel OOM kill the throughput reading counts while the pressure reading stood at or below its threshold."})
@@ -139,13 +141,12 @@
    :premises [ha/bypass-is-closed-undeclared-launch-refused]})
 
 (Justification discharge-launchers-take-leases
-  "The design check, the design explorer, the cost bench, the session-lifecycle verbs and
-   services-postgresql each start their heavy processes under a lease of its kind and not before
-   admission, so every one of those launches runs under a lease."
+  "The design check, the design explorer, the cost bench and the session-lifecycle verbs each
+   start their heavy processes under a lease of its kind and not before admission, so every one of
+   those launches runs under a lease."
   {:owner admission/platform-admission :form "discharge" :target admission/launchers-take-leases
    :premises [a/fukan-and-bringup-take-leases a/fukan-and-bringup-take-leases-explorer
-              a/fukan-and-bringup-take-leases-bench a/fukan-and-bringup-take-leases-lifecycle
-              a/fukan-and-bringup-take-leases-postgres]})
+              a/fukan-and-bringup-take-leases-bench a/fukan-and-bringup-take-leases-lifecycle]})
 
 (Justification discharge-core-dispatches-only-admitted-jobs
   "The core's dispatcher asks the gate for each Job it dispatches as one more start, and asks
@@ -176,10 +177,12 @@
 
 (Justification discharge-nothing-else-makes-room
   "What nido starts is ended only for a reason of its own or at a declared memory limit, a bounded
-   call at its own deadline and sparing what is in another Enclosure, and nothing in nido stops
-   running work to make room, so nothing beside the gate does."
+   call at its own deadline and sparing what is in another Enclosure. The one thing ended to make room
+   is an explorer, which is the design drawing the Rely excepts, by the dashboard that started it, and
+   it is drawn again when its page is used; so nothing beside that stops running work to make room."
   {:owner admission/platform-admission :form "discharge" :target admission/nothing-else-makes-room
-   :premises [ha/never-kills-to-make-room-stops-for-own-reasons factory/bounded-call-in-caller-enclosure]})
+   :premises [ha/never-kills-to-make-room-stops-for-own-reasons factory/bounded-call-in-caller-enclosure
+              explorer/an-explorer-ends-when-unused-or-its-room-is-wanted]})
 
 (Justification discharge-deadlines-count-from-admission
   "The core counts a turn's deadline from after its admission and reads a waiting turn as waiting
@@ -211,9 +214,10 @@
 
 (Justification fulfil-room-never-destroys-work
   "Admission never stops, signals or throttles running work and only pauses new starts under
-   pressure, and nothing else in nido stops running work to make room, so making room destroys
-   nothing — given that what it reads is a fair picture of room and pressure rises before memory
-   runs out."
+   pressure, and nothing else in nido stops running work to make room: an explorer, which the
+   dashboard that started it ends when a waiting start would have its room, holds no work — it is a
+   view of a page, drawn again when the page is opened. So making room destroys nothing — given that
+   what it reads is a fair picture of room and pressure rises before memory runs out."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim room-never-destroys-work})
    :premises [admission/never-kills-to-make-room admission/pressure-pauses-never-kills
@@ -222,7 +226,7 @@
 
 (Justification fulfil-no-start-around-the-gate
   "Every launcher reaches the one host-wide gate, at the process's entry or from inside an
-   allocation — the fukan, session and Postgres launchers each under a lease of its kind, the core
+   allocation — the fukan and session launchers each under a lease of its kind, the core
    for every Job it dispatches — every launch path is declared, and what runs around the gate is
    counted, so no heavy start gets around it."
   {:owner admission/platform-admission :form "fulfilment"
@@ -294,11 +298,13 @@
    :criteria [starts-only-when-it-fits restarts-lose-no-decision]
    :introduces [admission/one-decision-lock]})
 
-(Decision preview-exempt
-  "session-preview's dashboard takes no lease."
+(Decision preview-admitted
+  "session-preview's dashboard takes a lease of its own kind, a person waiting on it."
   {:question "Does session-preview's dashboard take a lease?"
-   :chosen "no"
-   :declined [(Declined {:option "yes, a session-start lease like any session's services"
-                         :why "Not recorded when it was chosen; the claim only states the exemption. Owed: the reason, or the exemption reversed."})]
+   :chosen "yes, of the :preview kind, in the person class, at its measured peak"
+   :declined [(Declined {:option "no, exempt from the gate"
+                         :why "It runs in a container of its own that outlives the dashboard that started it, so several can stand at once, uncounted."})
+              (Declined {:option "a session-start lease like any session's services"
+                         :why "Its peak is a twentieth of a session start's, so it would wait for room it never takes."})]
    :criteria [no-start-around-the-gate]
-   :introduces [a/admission-is-host-wide-preview-exempt]})
+   :introduces [preview/a-preview-is-admitted]})

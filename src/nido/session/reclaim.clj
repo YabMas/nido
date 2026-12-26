@@ -1,19 +1,49 @@
 (ns nido.session.reclaim
-  "Delete per-instance state dirs under ~/.nido/state/ that have no
-   matching registry entry. Useful after a session was destroyed
-   uncleanly (kill -9, host crash, manual rm) and left its PGDATA
-   behind. Safe to run anytime — never touches the registry itself or
-   template state, and never deletes a dir whose recorded process still
-   runs (see live-pids)."
+  "Delete per-instance state dirs under the home's state/ that have no
+   matching registry entry and no worktree still on disk. Useful after a
+   session was destroyed uncleanly (a killed container, a crash, a manual
+   rm) and left its state dir behind. Safe to run anytime — never touches
+   the registry itself. A dir it deletes is released first: the session's container, where its
+   state names one, is removed, and every copy of a project service its state records is released
+   by the release recorded with it — or, where that service does not answer, owed to its next
+   bring-up (`nido.session.declared/release!`) — so no reclaim leaks a database."
   (:require
    [babashka.fs :as fs]
+   [clojure.edn]
    [clojure.string :as str]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
-   [nido.platform.io :as io]
    [nido.platform.launch :as launch]
-   [nido.platform.process :as proc]
+   [nido.session.container :as csession]
+   [nido.session.declared :as declared]
    [nido.session.state :as state]))
+
+(defn- release-orphan!
+  "Release what orphan state dir `path` still holds before it goes: its session's container, and
+   each copy of a project service it records (`declared/release!` over no declaration, so only
+   what the dir recorded). Never throws: a dir whose release failed is kept for the next sweep."
+  [path]
+  (try
+    (let [{:keys [project-name name]} (try (clojure.edn/read-string (slurp (str (fs/path path "session.edn"))))
+                                           (catch Exception _ nil))
+          clutch (or (not-empty (System/getenv "NIDO_CLUTCH")) "legacy")]
+      (if-not (and project-name name)
+        true
+        (let [n (csession/container-name clutch project-name name)
+              r (launch/call! ["docker" "rm" "-f" n] {:timeout-ms 60000})]
+          ;; a container the runtime did not remove keeps the dir that names it: a process that
+          ;; reaches no runtime (the cli) would otherwise forget a running container (r4-sessions I6)
+          (if-not (or (= 0 (:exit r)) (re-find #"(?i)no such container" (str (:err r) (:out r))))
+            (do (core/log-step (str "warning: " path " kept — its container " n " was not removed"
+                                    (when-let [e (not-empty (str/trim (str (:err r) (:message r))))] (str ": " e))
+                                    " (run the reclaim where the runtime is reached: intake sweeps hourly)"))
+                false)
+            (do (declared/release! launch/call! {:clutch clutch :project project-name :log core/log-step}
+                                   {} name (str path))
+                true)))))
+    (catch Exception e
+      (core/log-step (str "warning: " path " kept — releasing what it holds failed: " (ex-message e)))
+      false)))
 
 (defn- tracked-instance-ids []
   (->> (state/read-registry)
@@ -23,9 +53,8 @@
 
 (defn- down-not-gone?
   "Whether a worktree the instance records still exists — its session is down, not gone. A
-   graceful down and a host boot both clear the registry entry and leave the dir, and a :clone or
-   :isolated session was promised its PGDATA back; only a dir whose worktrees are all gone, or
-   that names none, is garbage."
+   graceful down and a host boot both clear the registry entry and leave the dir; only a dir whose
+   worktrees are all gone, or that names none, is garbage."
   [id]
   (boolean (some fs/directory? (state/read-instance-worktrees id))))
 
@@ -42,39 +71,13 @@
            (remove (fn [[id _]] (or (contains? tracked id) (down-not-gone? id))))
            (sort-by first)))))
 
-(defn- recorded-pids
-  "Every pid an instance dir names: the pid file each :process service writes
-   at spawn, and the service states of a session.edn whose registry entry is
-   gone. Unreadable files name nothing."
-  [dir]
-  (let [from-files (for [f (fs/glob dir "*.pid")]
-                     (try (some-> (slurp (str f)) str/trim parse-long)
-                          (catch Exception _ nil)))
-        from-state (try (some->> (io/read-edn (str (fs/path dir "session.edn")))
-                                 :service-states vals (keep :pid))
-                        (catch Exception _ nil))]
-    (into #{} (filter pos-int?) (concat from-files from-state))))
-
-(defn- live-pids
-  "The recorded pids of `dir` that are still running.
-
-   Registry absence says no session claims the dir; it does not say nothing is
-   running out of it. A boot whose `bb` was killed half-way never registers, yet
-   its JVM is already detached — and the pid this dir holds is the only record of
-   it. Deleting the dir then leaves a process no nido surface can see: brian's
-   invesigate/perf-claim JVM ran for four days that way. A recycled pid keeps a
-   dir that could have gone, which costs disk; the opposite mistake costs a
-   gigabyte-plus JVM nobody can find."
-  [dir]
-  (into #{} (filter proc/process-alive?) (recorded-pids dir)))
-
 (defn- dir-age-ms
   "Wall-clock ms since the state dir was last structurally modified. A
-   session's instance dir is touched when its pg-data/ + logs/ + session.edn
-   are created at boot, so a mid-boot session reads as 'young' — which is
-   exactly the window we must NOT reclaim (the registry entry is written LAST,
-   after PGDATA clone + app boot, so a booting session has a dir but no
-   registry entry yet and would otherwise look like an orphan)."
+   session's instance dir is touched when its logs/ + session.edn are created
+   at boot, so a mid-boot session reads as 'young' — which is exactly the
+   window we must NOT reclaim (the registry entry is written LAST, after the
+   services are provisioned and the app boots, so a booting session has a dir
+   but no registry entry yet and would otherwise look like an orphan)."
   [path now-ms]
   (- now-ms (.toMillis (fs/last-modified-time path))))
 
@@ -82,58 +85,45 @@
   reclaim-orphans!
   "Programmatic, age-guarded reclaim for the coordinator's periodic sweep.
    Deletes only orphan state dirs whose instance dir is older than
-   :min-age-ms (the grace window that protects sessions still booting), and
-   never one whose recorded process is still running. :now-ms overridable for
-   tests.
+   :min-age-ms (the grace window that protects sessions still booting).
+   :now-ms overridable for tests.
 
-   Returns {:deleted [[id path] …] :live [[id path pids] …]} — :live being the
-   old orphans kept for a running process, which the caller should report: each
-   is a process nothing else records.
+   Returns {:deleted [[id path] …]}.
 
    Distinct from reclaim! (the interactive CLI flow): no printing, no
    confirm gate, and it never deletes a young orphan."
   [{:keys [min-age-ms now-ms] :or {min-age-ms 0}}]
   (let [now-ms (or now-ms (System/currentTimeMillis))
-        old    (filter (fn [[_ path]] (>= (dir-age-ms path now-ms) min-age-ms))
-                       (orphan-instance-dirs))
-        live   (vec (keep (fn [[id path]]
-                            (when-let [pids (not-empty (live-pids path))]
-                              [id path pids]))
-                          old))
-        kept   (set (map first live))
-        doomed (vec (remove (fn [[id _]] (kept id)) old))]
-    (doseq [[_ path] doomed]
-      (when (fs/exists? path) (fs/delete-tree path)))
-    {:deleted doomed :live live}))
+        doomed (vec (filter (fn [[_ path]] (>= (dir-age-ms path now-ms) min-age-ms))
+                            (orphan-instance-dirs)))]
+    (let [deleted (vec (filter (fn [[_ path]] (and (fs/exists? path) (release-orphan! path)
+                                                    (do (fs/delete-tree path) true)))
+                               doomed))]
+      {:deleted deleted})))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   reclaim!
   "List orphaned per-instance state dirs. With :force? true, delete
-   them — except any whose recorded process is still running, which is
-   listed with its pids and kept. An instance is orphaned iff its id is
-   not present in any registry entry."
+   them. An instance is orphaned iff its id is not present in any registry
+   entry and no worktree it records still exists."
   [& {:keys [force?] :or {force? false}}]
-  (let [orphans (orphan-instance-dirs)
-        live    (into {} (keep (fn [[id path]]
-                                 (when-let [pids (not-empty (live-pids path))]
-                                   [id pids])))
-                      orphans)]
+  (let [orphans (orphan-instance-dirs)]
     (if (empty? orphans)
       (core/log-step "No orphaned state dirs found.")
       (do
         (println "Orphaned instance state dirs:")
         (doseq [[id path] orphans]
-          (println (str "  " id "  — " path
-                        (when-let [pids (live id)]
-                          (str "  (kept: pid " (str/join ", " (sort pids))
-                               " still running)")))))
+          (println (str "  " id "  — " path)))
         (if force?
-          (let [doomed (remove (fn [[id _]] (live id)) orphans)]
-            (doseq [[id path] doomed]
-              (when (fs/exists? path)
-                (core/log-step (str "Deleting " id " (" path ")"))
-                (fs/delete-tree path)))
-            (core/log-step (str "Reclaimed " (count doomed) " dir(s)."))
+          (let [done (vec (for [[id path] orphans
+                                :when (and (fs/exists? path) (release-orphan! path))]
+                            (do (core/log-step (str "Deleting " id " (" path ")"))
+                                (fs/delete-tree path)
+                                id)))]
+            (core/log-step (str "Reclaimed " (count done) " dir(s)"
+                                (when (< (count done) (count orphans))
+                                  (str "; " (- (count orphans) (count done)) " kept"))
+                                "."))
             :reclaimed)
           (do
             (println)

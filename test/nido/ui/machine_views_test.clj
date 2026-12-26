@@ -18,7 +18,7 @@
 (deftest every-section-of-the-model-is-on-the-page
   (let [page (views/machine-fragment (model))]
     (doseq [h ["The host now" "Over the window" "Top consumers by owner" "By workstream" "By lane"
-               "By stage" "JVMs" "Databases" "The cost of each landed change" "Idle and resident"
+               "By stage" "JVMs" "The cost of each landed change" "Idle and resident"
                "Memory admission" "Spent on failed or redone work" "Saturation"
                "Waits per trigger" "Unattributed"]]
       (is (str/includes? page h) h))
@@ -37,8 +37,6 @@
       (is (str/includes? page "unavailable: nido declares no host-wide cap")))
     (testing "the gate's status, naming the reading it could not take"
       (is (str/includes? page "unmeasured — cannot read pressure")))
-    (testing "a database cluster's connections, once, on its unit's row"
-      (is (str/includes? page "12</span> of ")))
     (testing "the gate's leases and waiters"
       (is (str/includes? page "session-start"))
       (is (str/includes? page "Waiting, in the order they will start")))

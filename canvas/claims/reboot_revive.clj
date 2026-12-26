@@ -19,13 +19,17 @@
   "A casualty record is kept outside the per-instance state root, so no reclaim deletes it."
   {:evidence "round" :owner session-casualties :reads [session-casualties canvas.session.casualties/record!] :kind "guarantee" :source "judged"})
 
+(Claim a-casualty-is-one-sessions
+  "A casualty is one session's, held, settled and counted as back up by its project and session name — by its instance only for an entry that names no session — so of the sessions of one workstream, which share an instance, each one lost with the host or stopped by the runtime is held, and one that came back, was revived or was dismissed settles no other. What a record from before settled by instance stays settled."
+  {:evidence "test" :owner session-casualties :reads [session-casualties canvas.session.casualties/record! canvas.session.casualties/record-stopped! canvas.session.casualties/unsettled canvas.session.casualties/settle!] :kind "guarantee" :source "judged"})
+
 (Claim reclaim-spares-a-down-session
   "Neither the daemon's reclaim sweep nor the CLI reclaim deletes an instance state dir whose worktree record names a directory that exists, whatever cleared its registry entry; a dir whose worktree is gone, or that records none, is reclaimed under their existing guards."
   {:evidence "round" :owner session-reclaim :reads [session-reclaim canvas.session.misc/reclaim-orphans! canvas.session.misc/reclaim!] :kind "guarantee" :source "judged"})
 
 (Claim reclaim-spares-a-down-session-worktree-record
-  "Writing an instance's session record also writes its worktree record, which deleting the session record leaves in place."
-  {:evidence "round" :owner session-state :reads [session-state canvas.session.state/write-session! canvas.session.state/delete-session! canvas.session.state/read-instance-worktrees] :kind "guarantee" :source "judged"})
+  "Writing an instance's session record also writes its worktree record, a file of its own to which each writing adds and from which none takes away, so an instance state dir still names its sessions' worktrees once its session record is gone."
+  {:evidence "round" :owner session-state :reads [session-state canvas.session.state/write-session! canvas.session.state/read-instance-worktrees] :kind "guarantee" :source "judged"})
 
 (Claim revive-plan-ranked-and-budgeted
   "The revive plan is a pure function of what it is handed. Unsettled casualties are ranked by last agent activity, newest first, those never seen after them by registration time; each is admitted to :revive while the machine's committed memory plus the estimated cost of every session admitted so far stays within the fleet budget fraction of physical RAM, and the rest are :resumable. :only restricts the casualties considered; :all admits every one regardless of budget; a casualty whose worktree is gone is :gone; one whose worktree holds unresolved conflicts is :conversation-only and costs nothing. When physical RAM or committed memory is unknown, nothing is admitted without :all, and each row left out says that the budget could not be read."
@@ -40,7 +44,7 @@
   {:evidence "round" :owner nido-session :reads [nido-session canvas.tasks.nido-session/revive] :kind "guarantee" :source "judged"})
 
 (Claim conversation-reopened-where-it-ran
-  "For every :revive and :conversation-only row, revive takes the conversation whose last recorded event is newest among those whose recorded cwd is the session's home or lies within its worktree, and runs nido's `bb nido:work :resume <id>` against the session's clutch — which records the conversation on the Session and starts it in the Session's chat Enclosure — from that recorded cwd as a typed command in a Warp tab; outside Warp it opens nothing and prints the command with its directory. A row with no such conversation, or whose conversation is already running, opens no tab and says so."
+  "For every :revive and :conversation-only row, revive takes the conversation whose last recorded event is newest among those whose recorded cwd is the session's home or lies within its worktree, and runs nido's `bb nido:work :resume <id>` against the session's clutch — which records the conversation on the Session and starts it in the Session's chat Enclosure — from that recorded cwd: in nido's runtime in a tab it asks the person's desk to open in that session's container, printing the command as well; elsewhere as a typed command in a Warp tab, or, outside Warp, opening nothing and printing the command with its directory. A row with no such conversation, or whose conversation is already running, opens no tab and says so."
   {:evidence "round" :owner nido-session :reads [nido-session canvas.tasks.nido-session/revive] :kind "guarantee" :source "judged"})
 
 (Claim revive-owed-per-workstream

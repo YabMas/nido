@@ -24,7 +24,7 @@
                  [:ms [:map-of :keyword :int]]]]
    [:interrupted [:map {:closed true}
                   [:outcome [:= :interrupted]]
-                  [:cause [:enum :core-unreachable :timed-out :cancelled :unreadable :not-started :died]]
+                  [:cause [:enum :core-unreachable :timed-out :cancelled :unreadable :not-started :never-fits :died]]
                   [:words :string]
                   [:ms [:map-of :keyword :int]]]]])
 
@@ -42,8 +42,11 @@
 
 (Kind UpgradeOwed
   "An upgrade the services owe, for all the unpaid landings or for the older of them: the newest
-   commit it pays for, when the oldest landed, and whether the dashboard alone is owed."
-  [:map {:closed true} [:commit :string] [:since :int] [:dashboard-only :boolean]])
+   commit it pays for, when the oldest landed, whether the dashboard alone is owed and, once a try
+   started no upgrade, how many in a row did not, when the next one is due and why the last one did
+   not start."
+  [:map {:closed true} [:commit :string] [:since :int] [:dashboard-only :boolean]
+   [:tries {:optional true} :int] [:retry-at {:optional true} :int] [:words {:optional true} [:maybe :string]]])
 
 (Module core-landing
   "The landing queue's rules: how a queued change moves from step to step, in what order changes
@@ -85,6 +88,13 @@
   (Operation join-upgrade
     "The upgrade owed once one more landing has reached main."
     {:signature [:=> [:catn [:owed [:maybe UpgradeOwed]] [:landed :map]] UpgradeOwed]})
+  (Operation after-another
+    "When an owed upgrade that found another one under way is looked at again, uncounted."
+    {:signature [:=> [:catn [:now :int]] :int]})
+  (Operation put-off
+    "What one more try that started no upgrade makes of the one owed: its count, and when the next
+     try is due or that there is none."
+    {:signature [:=> [:catn [:owed [:maybe UpgradeOwed]] [:now :int]] :map]})
   (Operation upgrade-due
     "The upgrade due now, onto the commit it names, or nil."
     {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int] [:ready? fn?]] [:maybe UpgradeOwed]]
@@ -100,15 +110,19 @@
   (Operation stands-for
     "The commits of the unpaid landings an upgrade onto a commit pays."
     {:signature [:=> [:catn [:states [:map-of :string :map]] [:commit :string]] [:set :string]]})
+  (Operation upgrade-missing
+    "What the services are without: every unpaid landing joined, those an upgrade failed for included."
+    {:signature [:=> [:catn [:states [:map-of :string :map]]] [:maybe UpgradeOwed]]
+     :delegates [join-upgrade]})
   (Operation upgrade-owed
     "The one upgrade owed over the committed states: every unpaid landing joined, or none while an
      upgrade onto all of them failed."
     {:signature [:=> [:catn [:states [:map-of :string :map]]] [:maybe UpgradeOwed]]
      :delegates [join-upgrade]})
   (Operation next-due
-    "The next moment a landing backoff ends, which no commit announces, or nil."
+    "The next moment a landing backoff or the owed upgrade's wait ends, which no commit announces, or nil."
     {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:maybe :int]]
-     :delegates [queue]})
+     :delegates [queue upgrade-owed]})
   (Operation outcome?
     "Whether a value is a LandingOutcome, read without a schema library."
     {:signature [:=> [:catn [:o :any]] :boolean]}))

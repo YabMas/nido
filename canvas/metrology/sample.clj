@@ -12,13 +12,13 @@
    its unit of measure, is the metric catalog's, never the point's. A value summed from a source
    that misses part of what it counts (a unit's I/O from its live members' /proc/<pid>/io) carries
    :partial true. Where the unit holds several of what the metric measures, the point carries a
-   :label naming which — a JVM's pid, a database's name — so each is a series of its own: a series
+   :label naming which — a JVM's pid, a model — so each is a series of its own: a series
    is a unit, a metric and a label."
   [:map [:unit :string] [:metric :keyword] [:t :int] [:v number?] [:partial {:optional true} :boolean]
    [:label {:optional true} :string]])
 
 (Module metrology-sample
-  "Read the host, nido's units, their JVMs, Postgres clusters, named directories and the agent
+  "Read the host, nido's units, their JVMs, named directories and the agent
    conversations on the machine as Points.
 
    HIDES where each figure comes from and how its text is parsed: the providers' conversation
@@ -27,10 +27,9 @@
    and how long a gap between messages still counts as busy;
    /proc's stat, loadavg,
    meminfo, vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids,
-   io, pressure, memory.events and cgroup.controllers files; df's columns; jstat's columns; psql's rows; du's
-   lines; on a host with no /proc (macOS), sysctl's and vm_stat's figures, launchctl's service
-   list and ps's columns — how long each tool call may run before it is killed — and which units
-   exist, discovered from the cgroup tree at each pass. Every reader is a
+   io, pressure, memory.events and cgroup.controllers files; df's columns; jstat's columns; du's
+   lines — how long each tool call may run before it is killed — and which units
+   exist: the clutch's containers the runtime lists at each pass, found in its cgroup tree. Every reader is a
    pure function of the roots and captured outputs it is handed, so a fixture tests it; the live
    read is a separate step.
 
@@ -46,50 +45,32 @@
     {:signature [:=> [:catn [:proc-root :string] [:cgroup-root :string] [:df-out :string] [:t :int]]
                  [:vector Point]]})
   (Operation unit-census
-    "Every nido unit's cgroup under a cgroup root, as {unit-name dir} — nido.slice's job and session
-     slices themselves, each scope under them and nido's own service units — or a throw where the
-     walk does not complete."
-    {:signature [:=> [:catn [:cgroup-root :string]] [:map-of :string :string]]})
+    "Every unit's cgroup under the runtime's cgroup root, as {unit-name dir}: each of the clutch's
+     containers it is handed ({full-id name}), found by its id and named by its name — a Job's
+     container by its Enclosure id — and each class slice the runtime places Enclosures under,
+     named by itself — or a throw where the walk does not complete."
+    {:signature [:=> [:catn [:cgroup-root :string] [:containers [:map-of :string :string]]]
+                 [:map-of :string :string]]})
+  (Operation containers
+    "The clutch's containers, as {full-id name}, from a captured runtime listing of id and name."
+    {:signature [:=> [:catn [:ps-out :string]] [:map-of :string :string]]})
   (Operation unit-points
     "The points of every unit in a census unit-census took, read from each unit's cgroup directory,
      and a /proc root for the members' /proc/<pid>/io, each named by its unit name. It walks no
      tree, so a pass's points are of the units its coverage names."
     {:signature [:=> [:catn [:units [:map-of :string :string]] [:proc-root :string] [:t :int]] [:vector Point]]})
-  (Operation enclosure-points
-    "The points of every Enclosure the Enclosure port sampled, each under the Enclosure's id as its
-     unit name and partial wherever its driver could not see a figure whole — how a :fast pass
-     measures the units nido placed where there is no cgroup tree to walk."
-    {:signature [:=> [:catn [:samples [:map-of :string :map]] [:t :int]] [:vector Point]]})
-  (Operation darwin-host-points
-    "The host's points on a host with no /proc (macOS): load, swap used, total memory and the memory
-     handed out without paging, from captured sysctl and vm_stat outputs, and the cores busy as the
-     admission gate measured them, when given. A figure an output lacks yields no point."
-    {:signature [:=> [:catn [:loadavg-out :string] [:swap-out :string] [:memsize-out :string]
-                      [:vmstat-out :string] [:t :int] [:cpu-busy [:? [:maybe :double]]]]
-                 [:vector Point]]})
-  (Operation launchd-services
-    "nido's running launchd services, from a captured launchctl list, as {label pid}."
-    {:signature [:=> [:catn [:launchctl-out :string]] [:map-of :string :int]]})
-  (Operation service-points
-    "Each launchd service's resident memory and CPU percent from a captured ps output, under its
-     label — its own process, never its tree, so every point is partial."
-    {:signature [:=> [:catn [:services [:map-of :string :int]] [:ps-out :string] [:t :int]] [:vector Point]]})
   (Operation readings-points
-    "The points of the readings' engine inside the core, under the core's service, from the text of
+    "The points of the readings' engine inside the core, under the core's container, from the text of
      the file the core says in what that engine is doing; none once that was written more than a
      minute before."
     {:signature [:=> [:catn [:unit :string] [:text [:maybe :string]] [:t :int]] [:vector Point]]})
   (Operation jvm-points
-    "Every JVM's points from its jstat output, under the unit its pid's cgroup names and labelled
+    "Every JVM's points from its jstat output, under the container the pass runs in and labelled
      with its pid — never summed over a unit's JVMs — and the live-JVM count: the processes under a
      /proc root whose comm is java."
     {:signature [:=> [:catn [:proc-root :string]
                       [:jvms [:vector [:map [:unit :string] [:pid :int] [:jstat-out :string]]]] [:t :int]]
                  [:vector Point]]})
-  (Operation pg-points
-    "One Postgres cluster's points from its catalog query output, under its scope's unit: each
-     database's size labelled with its name, its connections and its connection limit."
-    {:signature [:=> [:catn [:unit :string] [:psql-out :string] [:t :int]] [:vector Point]]})
   (Operation dir-conversations
     "The tokens each Claude Code conversation run in any of the named directories spent from a
      time on, and before another where one is given, read from their transcripts: by conversation
@@ -141,18 +122,19 @@
                           [:map {:closed true} [:provider [:enum :claude :codex]] [:conversation :string]
                            [:parent :string] [:agent-type :string] [:agent-id :string]]]]]})
   (Operation sample!
-    "Read the live host for one kind of pass — :fast (host, units), :jvm, :pg, :dirs or :agents — as a pass:
-     its kind, its time, the points it read, and what it covered — for a :fast pass every nido unit
-     its complete walk of the cgroup tree found, for another the JVMs, clusters or directories it
-     read — or, for a pass it could not read, that pass failed: its kind, time and why. A :pg pass
-     logs in to each cluster as the :db-user it is handed for that cluster's home. Every tool call
+    "Read the live host for one kind of pass — :fast (host, units), :jvm, :dirs or :agents — as a pass:
+     its kind, its time, the points it read, and what it covered — for a :fast pass every unit its
+     complete walk of the runtime's cgroup tree found of the clutch's containers and class slices,
+     for another the JVMs or directories it
+     read — or, for a pass it could not read, that pass failed: its kind, time and why. Every tool call
      runs under a time limit, and one that overruns is killed and costs only its own points."
-    {:signature [:=> [:catn [:pass [:enum :fast :jvm :pg :dirs :agents]]
-                      [:opts [:map [:db-user-by-home {:optional true} [:map-of :string :string]]
+    {:signature [:=> [:catn [:pass [:enum :fast :jvm :dirs :agents]]
+                      [:opts [:map [:containers {:optional true} [:map-of :string :string]]
+                                  [:clutch {:optional true} [:maybe :string]]
                                   [:tool-limits-ms {:optional true} [:map-of :string :int]]]]]
                  [:or
-                  [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:covered [:set :string]]
+                  [:map [:kind [:enum :fast :jvm :dirs :agents]] [:at :int] [:covered [:set :string]]
                    [:points [:vector Point]]]
-                  [:map [:failed [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:why :string]]]]
-     :delegates [host-points darwin-host-points launchd-services service-points unit-census unit-points
-                 enclosure-points readings-points jvm-points pg-points dir-points agent-points]}))
+                  [:map [:failed [:enum :fast :jvm :dirs :agents]] [:at :int] [:why :string]]]]
+     :delegates [host-points containers unit-census unit-points readings-points jvm-points dir-points
+                 agent-points]}))

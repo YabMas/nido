@@ -151,6 +151,21 @@
 (defn- prompt-on-stdin? [prompt]
   (> (alength (.getBytes (str prompt) "UTF-8")) max-prompt-arg-bytes))
 
+(def ^:private session-briefing-file
+  "The file a session's bring-up writes its briefing to at its worktree's root — its services'
+   hosts and ports, its exports, its rules — which Codex reads there as its override layer
+   (`nido.session.agent-guidance`)."
+  "AGENTS.override.md")
+
+(defn- session-briefing
+  "The session briefing in working directory `cwd`, a path, when the turn works in a session's
+   worktree; else nil. A Claude turn has it appended to its system prompt, as a person's `nido work`
+   has, since Claude reads no AGENTS file."
+  [cwd]
+  (when cwd
+    (let [f (io/file cwd session-briefing-file)]
+      (when (.isFile f) (str f)))))
+
 (defn- launch
   "What to start for Attempt `attempt`. See `nido.core.turn` for what it carries: here, the Job's
    directory (`:job-dir`), where the conversation's id is kept, the Attempt's own (`:dir`), where
@@ -175,7 +190,8 @@
         ;; A prompt with images, or one too long for an argument, is read from a file of the run's own.
         stdin? (boolean (or images (and text (prompt-on-stdin? text))))
         settings (str (io/file run-dir "settings.json"))
-        mcp      (str (io/file run-dir "mcp.json"))]
+        mcp      (str (io/file run-dir "mcp.json"))
+        briefing (session-briefing (:cwd spec))]
     {:executor-state {:conversation sid}
      :argv (cond-> [bb-bin "--classpath" src "-m" "nido.executor.claude" "supervise"
                     claude-bin "-p" "--verbose" "--output-format=stream-json"
@@ -183,6 +199,7 @@
                     "--dangerously-skip-permissions"
                     "--mcp-config" mcp
                     "--settings" settings]
+             briefing      (into ["--append-system-prompt-file" briefing])
              ;; Variadic too: the option after it ends its list.
              (seq add-dirs) (into (cons "--add-dir" add-dirs))
              (:model spec) (into ["--model" (:model spec)])
@@ -302,6 +319,8 @@
 
 (declare tokens)
 
+(declare report-of)
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} executor
   "The Claude Code executor, for `nido.core.turn`. Options: :claude-bin, :bb-bin, :src (the source
    root the hook and ask tool run from; default, the one this namespace loaded from), :add-dirs
@@ -314,7 +333,8 @@
   {:launch   (partial launch opts)
    :outcome  outcome
    :settled? settled?
-   :tokens   tokens})
+   :tokens   tokens
+   :report   #(report-of %)})
 
 ;; ── the hook ─────────────────────────────────────────────────────────────────
 
@@ -656,33 +676,25 @@
     (when (= "rejected" status)
       {:type rateLimitType :resets-at-ms (some-> resetsAt long (* 1000))})))
 
-(defn ^{:malli/schema [:function [:=> [:cat :string] :map] [:=> [:cat :string :int] :map]]} read-call
-  "The stream a call left at `log-path`, read as the call's provider-neutral report — what the log
-   alone says; `nido.coordinator.agent/launch!` adds what the process said (its exit, its budget):
-     :status         :answered when the stream ended on a successful result, :unavailable when the
-                     account refused it, :failed otherwise
-     :answer         the structured answer when a schema was asked for, else the final text
-     :result-text    the agent's final words, also on an error
-     :result-error?  whether it ended on an error it stated
-     :num-turns      how many turns it took; nil when no result arrived (killed, or died mid-turn)
-     :cause          :malformed-tool-use when it kept writing tool calls it could not parse
-     :session-id     the resume handle
-     :tool-calls     every tool call it made (`tool-call`), in order
-     :tool-failed?   whether a call of its was refused or errored
-     :refused-reads  the paths a file tool was denied, in the order first denied — each a read
-                     nido did not grant
-     :usage          its token usage
-     :tokens         what its messages spent, by model and kind, each message once by its id
-     :usage-limit    {:type :resets-at-ms} when the account's usage limit refused it
-     :unavailable    {:signal :usage-limit :message} likewise
-     :last-line      the last non-blank line of the log
+(defn- api-error
+  "The API error the CLI itself says ended the call — {:status 401 :type \"authentication_error\"} —
+   from the fields it sets on its own events, never from text: the `result` event's
+   `api_error_status`/`api_error_type`, else the last assistant event it marked
+   `is_api_error_message`. A tool's output (an HTTP 401 a turn fetched) travels inside a message's
+   content and sets none of them. nil when the CLI reported no API error."
+  [result events]
+  (let [of (fn [e] (when (or (:api_error_status e) (:api_error_type e))
+                     (cond-> {}
+                       (int? (:api_error_status e)) (assoc :status (:api_error_status e))
+                       (string? (:api_error_type e)) (assoc :type (:api_error_type e))
+                       (string? (:error e)) (assoc :error (:error e)))))]
+    (or (some-> result of)
+        (some-> (last (filter #(and (= "assistant" (:type %)) (true? (:is_api_error_message %))) events)) of))))
 
-   With `from`, only what the log holds from that byte on is read: the output of the one call
-   that started writing there, in a log earlier calls appended to."
-  ([log-path] (read-call log-path 0))
-  ([log-path from]
-  (let [log     (log-text log-path from)
-        events  (call-events log)
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] :map]} report-of
+  "The provider-neutral report `read-call` reads, of the stream-json text `log` a call wrote."
+  [log]
+  (let [events  (call-events log)
         sid     (some #(when (and (= "system" (:type %)) (= "init" (:subtype %))) (:session_id %)) events)
         result  (last (filter #(= "result" (:type %)) events))
         limit   (usage-limit (last (filter #(= "rate_limit_event" (:type %)) events)))
@@ -697,6 +709,7 @@
         text    (:result result)
         lines   (some->> log str/split-lines (map str/trim) (remove str/blank?))
         error?  (boolean (:is_error result))
+        api-err (api-error result events)
         answered? (and result (not error?) (or (nil? (:subtype result)) (= "success" (:subtype result))))]
     (cond-> {:status        (cond limit :unavailable answered? :answered :else :failed)
              :result-error? error?
@@ -717,13 +730,41 @@
       sid                            (assoc :session-id sid)
       (usage-of (:usage result))     (assoc :usage (usage-of (:usage result)))
       (seq (message-tokens events))  (assoc :tokens (message-tokens events))
+      api-err                        (assoc :api-error api-err)
       limit                          (assoc :usage-limit limit
                                             :unavailable (cond-> {:signal :usage-limit}
                                                            (not (str/blank? (str text))) (assoc :message (str/trim (str text)))))
       ;; A failed call's own words are what its log would end on, were they not buried in a
       ;; JSON event.
       (or (and error? (not (str/blank? (str text)))) (seq lines))
-      (assoc :last-line (if (and error? (not (str/blank? (str text)))) (str/trim (str text)) (last lines)))))))
+      (assoc :last-line (if (and error? (not (str/blank? (str text)))) (str/trim (str text)) (last lines))))))
+
+(defn ^{:malli/schema [:function [:=> [:cat :string] :map] [:=> [:cat :string :int] :map]]} read-call
+  "The stream a call left at `log-path`, read as the call's provider-neutral report — what the log
+   alone says; `nido.coordinator.agent/launch!` adds what the process said (its exit, its budget):
+     :status         :answered when the stream ended on a successful result, :unavailable when the
+                     account refused it, :failed otherwise
+     :answer         the structured answer when a schema was asked for, else the final text
+     :result-text    the agent's final words, also on an error
+     :result-error?  whether it ended on an error it stated
+     :num-turns      how many turns it took; nil when no result arrived (killed, or died mid-turn)
+     :cause          :malformed-tool-use when it kept writing tool calls it could not parse
+     :session-id     the resume handle
+     :tool-calls     every tool call it made (`tool-call`), in order
+     :tool-failed?   whether a call of its was refused or errored
+     :refused-reads  the paths a file tool was denied, in the order first denied — each a read
+                     nido did not grant
+     :usage          its token usage
+     :tokens         what its messages spent, by model and kind, each message once by its id
+     :api-error      {:status :type :error} the API error the CLI itself reported ending the call
+     :usage-limit    {:type :resets-at-ms} when the account's usage limit refused it
+     :unavailable    {:signal :usage-limit :message} likewise
+     :last-line      the last non-blank line of the log
+
+   With `from`, only what the log holds from that byte on is read: the output of the one call
+   that started writing there, in a log earlier calls appended to."
+  ([log-path] (read-call log-path 0))
+  ([log-path from] (report-of (log-text log-path from))))
 
 (defn ^:export -main
   "`hook <run-dir>`: answer one PreToolUse event on stdin. `guard <cwd> [<writable-dir>…]`: refuse

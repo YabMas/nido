@@ -85,7 +85,8 @@
       (if-let [r (and run-id (some #(when (= run-id (:id %)) %) (runs-view/read-all-runs)))]
         (do
           (pp/pprint r)
-          (let [log (cstate/run-agent-log run-id)]
+          ;; an old run's log may be history a cutover left on the host (`launch/history-file`)
+          (let [log (str ((requiring-resolve 'nido.platform.launch/history-file) (cstate/run-agent-log run-id)))]
             (when (fs/exists? log)
               (println "\n--- last 50 lines of agent.log ---")
               (->> (slurp log) str/split-lines (take-last 50)

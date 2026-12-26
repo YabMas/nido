@@ -11,10 +11,10 @@
             [fukan.common.typing.malli]))
 
 (Kind NotionToken
-  "The Notion integration token, read from the user's macOS Keychain.
+  "The Notion integration token, the clutch's credential `nido-notion` (nido.platform.secrets — in
+   nido's runtime its secrets volume, carried in from the host's Keychain once by value).
 
-   Never nido's to store. It lives in the Keychain scoped per user, is read on demand, and is
-   passed explicitly to every call that needs it rather than held in a var — which is what keeps
+   It is read on demand and passed explicitly to every call that needs it rather than held in a var — which is what keeps
    it out of a process image and out of a stack trace."
   :string)
 

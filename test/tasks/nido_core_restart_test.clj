@@ -27,7 +27,10 @@
                                     rcwd/owner                  (constantly nil)]
                         (envision/as-review-job "nido:review:loop" [] work)))
            "nido:land:check"
-           (fn [work] (with-redefs [land/check work] (land/cmd)))
+           (fn [work] (with-redefs [land/check work
+                                    ;; in a landing's own suite the mark is inherited: this is no landing
+                                    tasks.nido-land/landing-env (constantly nil)]
+                        (land/cmd)))
            "nido:land"
            (fn [work] (with-redefs [tasks.nido-land/in-landing-job? (constantly true)
                                     land/land work]

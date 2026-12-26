@@ -56,6 +56,8 @@
       (let [d (:digest (first @(:staged h)))
             r (host/handle! h {:request-method :get :uri (str "/" (str/join "/" (:prefix h)) "/image/" d)})]
         (is (= "image/png" (get-in r [:headers "Content-Type"])))
+        (is (= ["sandbox; default-src 'none'" "nosniff"]
+               ((juxt #(get % "Content-Security-Policy") #(get % "X-Content-Type-Options")) (:headers r))) "opened by itself it runs nothing")
         (is (str/includes? (get-in r [:headers "Cache-Control"]) "immutable"))))
     (testing "a send takes the staged images with the words, and clears them"
       (with-redefs [chat/send! (fn [_ text refs images] (reset! sent [text refs images]) true)]

@@ -6,7 +6,6 @@
             [nido.core.client :as core-client]
             [nido.executor.command :as command]
             [nido.platform.clutch :as clutch]
-            [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]
             [tasks.nido-rebase :as sut]))
 
@@ -14,13 +13,9 @@
 
 (defn- step
   "What the step asked of bring-onto! and reported, with `outcome` its answer."
-  [outcome & {:keys [states enclosures live members] :or {live #{} members {}}}]
+  [outcome]
   (let [asked (atom nil)
         out (with-redefs [core-client/state      (fn [k] (is (= "nido/ws-1" k)) {:state {:units {"u1" unit}}})
-                          core-client/states     (fn [_] (or states {:states {}}))
-                          core-client/enclosures (fn [_ _] (or enclosures {:enclosures []}))
-                          enclosure/live         (fn [_] (if live {:live live} {:unavailable true :why "ps"}))
-                          enclosure/members      (fn [_ id] (if-let [ms (members id)] {:members ms} {:unavailable true :why "ps"}))
                           launch/call!           (fn [& _] (throw (ex-info "nothing is run" {})))
                           lrebase/bring-onto!    (fn [p u c] (reset! asked [p u c]) outcome)]
               (with-out-str (sut/step-cmd ":project" "nido" ":ws-id" "ws-1" ":unit" "u1" ":onto" "c1")))]
@@ -41,34 +36,15 @@
       (is (= [:failed "c1"] [(:outcome r) (:onto r)]))
       (is (str/includes? (:words r) "not running")))))
 
-(deftest what-nido-runs-itself-is-told-from-a-person-and-from-work-under-way
-  (let [own (fn [& kvs] (get-in (apply step {:outcome :occupied :onto "c1" :words "x"} kvs) [:asked 1 :own-pids]))
-        me  (.pid (java.lang.ProcessHandle/current))
-        id  (fn [class n] (str "nido-enc-" (name class) "-" (format "%016x" n)))
-        svc (id :session 1) chat (id :session 2) mine (id :job 3) other (id :job 4) done (id :job 5) op (id :operator 6)
-        world [:live #{svc chat mine other done op}
-               :members {svc [1] chat [2] mine [3] other [4] done [5] op [6]}
-               :states {:states {"session:nido/i" {:chat-enclosures [{:enclosure {:id chat} :at 1}]}}}
-               :enclosures {:enclosures [{:enclosure svc :job "svc" :owners [{:kind :session :id "session:nido/i"}]}
-                                         {:enclosure mine :job "me" :owners [{:kind :workstream :id "nido/ws-1"}]}
-                                         {:enclosure other :job "review" :owners [{:kind :workstream :id "nido/ws-1"}]}]}]]
-    (testing "a Session's services and what an ended Job left are nobody; a chat, the operator's and a running Job's are not"
-      (is (= #{me 1 5} (disj (apply own world) 3)))
-      (is (not-any? (apply own world) [2 4 6])))
-    (testing "what cannot be read is no answer"
-      (is (nil? (own :live nil)))
-      (is (nil? (own :states {:unavailable {:socket "x" :message "m"}})))
-      (is (nil? (own :enclosures {:unavailable {:socket "x" :message "m"}})))
-      (is (nil? (own :live #{svc} :members {}))))))
-
-(deftest a-job-is-the-steps-own-only-in-its-own-stream
-  ;; a Job's id is its stream's alone: the same id running in another stream is work under way
-  (let [running [{:enclosure "e-mine" :ws "nido/ws-1" :job "j1" :owners [{:kind :workstream :id "nido/ws-1"}]}
-                 {:enclosure "e-other" :ws "nido/ws-2" :job "j1" :owners [{:kind :workstream :id "nido/ws-2"}]}]
-        own     (set (#'sut/own-enclosures #{"e-mine" "e-other"}
-                                           {:ws "nido/ws-1" :job "j1" :chats #{} :running running}))]
-    (is (contains? own "e-mine"))
-    (is (not (contains? own "e-other")))))
+(deftest who-is-there-is-the-cores-to-say
+  ;; [the-step-asks-the-core-who-is-there]
+  (let [q      {:worktree "/w/s1" :home "/h/s1" :nrepl-ports [7888]}
+        ask    (get-in (step {:outcome :occupied :onto "c1" :words "x"}) [:asked 1 :occupancy])
+        answer (fn [a] (with-redefs [core-client/runtime! (fn [verb arg] (is (= [:occupancy q] [verb arg])) a)] (ask q)))]
+    (is (= {:seen :vacant} (answer {:seen :vacant})))
+    (is (= {:seen :occupied :why "a shell"} (answer {:seen :occupied :why "a shell"})))
+    (doseq [a [{:unavailable {:socket "x" :message "m"}} {:refused "no container's token"} nil]]
+      (is (= :unknown (:seen (answer a))) (pr-str a)))))
 
 (deftest the-figures-are-printed-with-what-they-count
   (let [lines (#'sut/figure-lines {:project "nido" :from 0 :to 86400000 :since 3600000

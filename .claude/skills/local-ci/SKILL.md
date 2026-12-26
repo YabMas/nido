@@ -14,7 +14,7 @@ would require deciding rather than doing. This drives brian's
 existing `:ci` project-command and brian's lane/dev agents (present in-session). It does
 not reimplement CI or parse output in code.
 
-The full run goes through **`bb nido:test`** (the shell's `nido test`), the verb
+The full run goes through **`nido test`** (the shell's `nido test`), the verb
 every full test suite on a machine starts through: it waits its turn for the
 machine's one **test slot**, then runs brian's declared `:test-command` — its
 `:ci` project-command, the whole Docker CI run (checks, unit, integration, e2e)
@@ -43,7 +43,7 @@ invoked.
 
 ## Light: `/local-ci light`
 
-The `Checks` job alone — `bb nido:run … ci-light`, which runs brian's
+The `Checks` job alone — `nido run … ci-light`, which runs brian's
 `ci/checks.sh`: the same `bb check` the remote "CI Checks" job runs (format,
 clj-kondo, deps, i18n, e2e lint, migration ordering), in the same brian-ci
 image. No unit, integration or e2e job. One container instead of eight, and no
@@ -69,7 +69,7 @@ only when the argument says `light`.
 
 - Asked to "run local CI", "run `bb ci`", or "fix CI findings" for the session.
 - You are running **from a nido session home** (cwd
-  `~/.nido/sessions/<project>/<session>/` — where `bb nido:run` works and this
+  `$NIDO_HOME/sessions/<project>/<session>/` — where `nido run` works and this
   skill is injected). If you're in the worktree or elsewhere, see Resolve below.
 
 ## Flow
@@ -81,9 +81,9 @@ path on `/sessions/`: the **first** segment after it is `<project>`, and the
 **rest** (which may contain slashes, e.g. `fix/add-delay`) is `<session>`.
 Sanity-check that cwd contains a `worktree` symlink and a `bb.edn`.
 
-If cwd is not a session home (no `/sessions/` segment, or `bb nido:run` isn't
+If cwd is not a session home (no `/sessions/` segment, or `nido run` isn't
 found), stop and tell the user to run it from the session home —
-`bb nido:session:enter :project <p> <session>` lands there.
+`nido shell :project <p> <session>`, then `cd` to the session home its briefing names.
 
 ### 2. Hygiene pre-flight
 
@@ -98,7 +98,7 @@ bb <LIB>/hygiene-scan.bb
 ```
 
 `<LIB>` is this skill's own lib dir — `$PWD/.claude/skills/local-ci/lib` from the
-session home, else `$HOME/Code/nido/.claude/skills/local-ci/lib`. Resolve it
+session home, else `/opt/nido/src/.claude/skills/local-ci/lib`. Resolve it
 once, then use the **literal absolute path**: shell variables do not survive
 between Bash calls (each call is a fresh shell; cwd persists, the environment
 does not). The script must run with **cwd = the worktree** — that is where jj
@@ -116,7 +116,7 @@ printed with nobody named is read as a soft warning and acted on by no one.
 - **migration narration** in comments (`no longer`, `previously`, `formerly`,
   `replaces the`) — the soft vocabulary brian's comment-lint deliberately
   refuses to blocker-gate ("handled by review lanes, NOT this commit blocker").
-  Judged against `~/Code/nido/docs/reference/comments.md` § 4. The word list is
+  Judged against `/opt/nido/src/docs/reference/comments.md` § 4. The word list is
   a prior, not a verdict: English collides with several of them, and the
   narration that uses none of them is invisible to the scan and visible to the
   lane.
@@ -166,7 +166,7 @@ doesn't matter.
 ### 4. Run CI
 
 The full run goes through the test slot. Light mode does not: `ci-light` runs no
-tests, so it takes no slot (`bb nido:run :project <project> <session> ci-light`).
+tests, so it takes no slot (`nido run :project <project> <session> ci-light`).
 
 Image caching is ENABLED and jj-safe: brian keys the CI image cache on the
 working-tree CONTENTS (sha256 of the bytes that get COPY'd — brian PR #3380),
@@ -176,12 +176,16 @@ run; unchanged re-runs (flake re-runs, e2e right after unit) reuse the image.
 Do not pass `--no-cache` or warn about forced rebuilds. Run, capturing output:
 
 ```
-bb nido:test                                        # = `nido test`; light mode: bb nido:run :project <project> <session> ci-light
+nido test                                        # light mode: nido run :project <project> <session> ci-light
 ```
 
-From the session home `bb nido:test` resolves the session and runs its project's
-declared `:test-command` — brian's is `{:project-command :ci}` — exactly as
-`bb nido:run … ci` would, holding the slot, and exits with its code.
+From the session home `nido test` resolves the session and runs its project's
+declared `:test-command` — brian's registry entry declares `{:project-command :ci}`
+— exactly as `nido run … ci` would, holding the slot, and exits with its code.
+brian's `:ci` and `:ci-light` are declared `:ci-gate true` in its `session.edn`, so
+either runs as a CI Job: a container of its own in the session's image (brian's
+toolchain), working in the session's worktree, with the clutch's CI gate as its
+Docker. That is the same from the session and from a unit's turn.
 
 **While it waits** it prints `nido test slot: waiting behind …` — the holder's
 workstream, worktree, command and since, and its place in line — when it starts
@@ -195,8 +199,13 @@ configuration, not a CI failure. Run the same CI through the slot anyway, and
 report the missing declaration in §6:
 
 ```
-bb nido:test -- bb nido:run :project <project> <session> ci
+cd worktree
+nido test -- nido run :project <project> <session> ci
 ```
+
+From the worktree, not the session home: `nido test --` runs its command in a Job
+working where you ran it, and the core opens a CI Job only for an asker working
+in that session's worktree.
 
 Light mode's `ci-light` runs only the `:check` job; the job list below then has
 one member.
@@ -456,14 +465,14 @@ row names `lane-comments` and stops there.
 - Parsing the session name as only the last path segment — slash-namespaced
   sessions (`fix/add-delay`) span multiple segments; take everything after
   `/sessions/<project>/`.
-- Running `bb ci` directly in the worktree instead of `bb nido:test` — skips
+- Running `bb ci` directly in the worktree instead of `nido test` — skips
   the centralized `:ci` config (the clean-worktree gate and the private-dep
   token wiring live there) and the machine's test slot.
-- Running the full CI as `bb nido:run … ci` — it runs outside the test slot,
-  beside whatever other suite has the machine. The full run is `bb nido:test`.
-- Killing a `bb nido:test` that is waiting for the slot. The wait is the queue
+- Running the full CI as `nido run … ci` — it runs outside the test slot,
+  beside whatever other suite has the machine. The full run is `nido test`.
+- Killing a `nido test` that is waiting for the slot. The wait is the queue
   working; a killed waiter only loses its place in line.
-- Running `bb nido:session:up` first — unnecessary; brian's CI is self-contained.
+- Running `nido session:up` first — unnecessary; brian's CI is self-contained.
 - **Halting because the Routing table names an agent.** The table
   says who fixes, not whether to. Dispatch it; halt only if the attempt fails or
   the fix would require deciding (see "#### The halt line").

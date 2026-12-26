@@ -24,6 +24,17 @@
   (update-vals (:members (client/value! (client/state (client/session-key project instance)) :state))
                #(dissoc % :at)))
 
+(deftest every-session-of-one-runtime-is-handed-the-casualty-record
+  (let [handed (atom [])
+        reg    {"/wt/a" (entry "a" "p--ws-1") "/wt/b" (entry "b" "p--ws-1")}]
+    (reset! @#'members/offered #{})
+    (with-redefs [nido.session.casualties/record! (fn [es] (swap! handed into (map :session-name es)) {:outcome :held})]
+      (#'members/hold-casualties! (select-keys reg ["/wt/a"]))
+      (#'members/hold-casualties! reg)
+      (#'members/hold-casualties! reg))
+    (is (= ["a" "b"] @handed) "each once, though both name one instance")
+    (reset! @#'members/offered #{})))
+
 (deftest the-registry-s-membership-is-recorded-on-each-runtime
   (with-tmp
     (fn []
@@ -31,7 +42,9 @@
                             "/wt/b" (entry "b" "p--a" :runtime-key "ws-1")
                             "/wt/c" (entry "c" "p--c" :boot-pid 99)
                             "/wt/old" (entry "old" "p--o" :nrepl-port 7009 :created-at "2000-01-01T00:00:00Z")})]
-        (with-redefs [sstate/read-registry (fn [] @registry)]
+        (with-redefs [sstate/read-registry (fn [] @registry)
+                      ;; this boot's start as the runtime's kernel gives it (/proc), whatever host runs it
+                      sstate/boot-began    (delay (.minusSeconds (java.time.Instant/now) 3600))]
           (is (= #{["a" :joined] ["b" :joined]} (set (map (juxt :name :op) (members/observe!)))))
           (is (= {"a" {:worktree "/wt/a" :lite? false :nrepl-port 7001 :url "http://localhost:3101"
                        :registered-at (get-in @registry ["/wt/a" :created-at])}

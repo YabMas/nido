@@ -9,6 +9,7 @@
             [nido.ui.components.drain :as drain-ui]
             [nido.ui.components.row :as row]
             [nido.ui.components.state :as state]
+            [nido.libraries.ui.action :as action]
             [nido.libraries.ui.block :as block]
             [nido.ui.registry :as registry]
             [nido.ui.stylesheet :as stylesheet]
@@ -361,16 +362,17 @@
   ;; also produces the 5s poll URL (see workstreams-page-poll-carries-scope
   ;; below). Pin its contract directly since the poll URL is easy to silently
   ;; regress without a caller-side test noticing.
-  (is (= "" (#'views/screen-query {:scope "all"}))
+  (is (= "/" (action/url [] (#'views/screen-query {:scope "all"})))
       "scope=all is omitted")
-  (is (= "?scope=brian" (#'views/screen-query {:scope "brian"}))
+  (is (= "/?scope=brian" (action/url [] (#'views/screen-query {:scope "brian"})))
       "a real scope is present")
-  (is (= "?sel=brian:w1" (#'views/screen-query {:scope "all"} {:sel "brian:w1"}))
+  (is (= "/?sel=brian:w1" (action/url [] (#'views/screen-query {:scope "all"} {:sel "brian:w1"})))
       ":sel composes with the rest")
-  (is (= "?scope=brian&sel=brian:w1"
-         (#'views/screen-query {:scope "brian"} {:sel "brian:w1"}))
+  (is (= "/?scope=brian&sel=brian:w1"
+         (action/url [] (#'views/screen-query {:scope "brian"} {:sel "brian:w1"})))
       "scope and selection compose")
-  (is (= "?scope=a%27%29b&sel=brian:%27%29%24x%40%28" (#'views/screen-query {:scope "a')b"} {:sel "brian:')$x@("}))
+  (is (= "/?scope=a%27%29b&sel=brian:%27%29%24x%40%28"
+         (action/url [] (#'views/screen-query {:scope "a')b"} {:sel "brian:')$x@("})))
       "a value closes no string and calls nothing in the expression the query is spelled into"))
 
 (deftest workstreams-page-renders-no-tab-row
@@ -491,6 +493,12 @@
     (is (str/includes? html "boom: port never opened"))
     (is (str/includes? html "/workstreams/brian/ws-1/sessions/me/dev/start"))))   ; retry POSTs to start
 
+(deftest workstream-pane-environment-says-what-its-start-warned-of
+  (doseq [state [:running :down :starting]]
+    (let [html (views/workstream-pane (assoc sample-ws :environment {:name "me"})
+                                      {"me" {:state state :warning "files may be missing there"}})]
+      (is (str/includes? html "files may be missing there") (name state)))))
+
 (deftest workstream-pane-shows-a-failed-gate-action-above-the-buttons
   ;; A gate resolve fails asynchronously, and this 3s-polled pane is what replaces
   ;; the optimistic confirm fragment — so it must carry the reason, or the click
@@ -521,13 +529,10 @@
               {:project "p" :ws-id "w" :origin :scratch :stage :in-progress :label "L"
                :environment {:name "s1" :weight :heavy}
                :sessions [{:name "s1" :autonomy-level :interactive :parked? false :status :up}]}
-              {"s1" {:state :running :url "http://localhost:3101"}}
-              {"s1" {:pg-port 5501 :nrepl-port 7001 :app-port 3101
-                     :repl-rss (* 512 1024 1024) :pg-rss (* 100 1024 1024) :heap-max "2g"}})]
-    (is (str/includes? html "5501"))
-    (is (str/includes? html "7001"))
-    (is (str/includes? html "3101"))
-    (is (str/includes? html "max 2g"))
+              {"s1" {:state :running :url "http://s1.p.localhost"}}
+              {"s1" {:live? true :container "nido-t-p-s1"}})]
+    (is (str/includes? html "http://s1.p.localhost"))
+    (is (str/includes? html "nido-t-p-s1") "the container it runs in")
     (is (str/includes? html "restart"))))
 
 (deftest pane-renders-single-environment-block
@@ -536,7 +541,7 @@
              :sessions [{:name "impl-br-1" :autonomy-level :interactive}]}
         html (views/workstream-pane ws
                                     {"impl-br-1" {:state :running :url "http://localhost:3100"}}
-                                    {"impl-br-1" {:app-port 3100 :pg-port 5500 :nrepl-port 6100}})]
+                                    {"impl-br-1" {:container "nido-t-brian-impl-br-1"}})]
     (is (str/includes? html "Environment") "an Environment section, not Sessions")
     (is (not (str/includes? html "<table")) "no session table")
     (is (str/includes? html "http://localhost:3100") "the environment URL is shown")))
@@ -2203,7 +2208,7 @@
                                            [{:id :wake :label "Wake it again" :kind :mutation :style :primary
                                              :ask-id "conductor stopped 7"}]
                                            nil)))]
-    (is (str/includes? html "/workstreams/brian/ws-1/gate/wake?ask=conductor+stopped+7"))))
+    (is (str/includes? html "/workstreams/brian/ws-1/gate/wake?ask=conductor%20stopped%207"))))
 
 (deftest a-free-text-answer-posts-the-source-its-card-was-built-from
   (let [bar #(str (h/html (#'views/ask-bar "brian" "ws-1" [%] nil)))]

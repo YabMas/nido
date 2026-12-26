@@ -119,8 +119,14 @@
 (Module libraries-ui-wire
   "The Datastar wire.
 
-   HIDES which Datastar bundle — which pinned version, from where — and how a server-sent event
-   is spelled. The runtime a block's data- attributes are written against, named once."
+   HIDES which Datastar bundle — which pinned version, kept with the library with its hash — and how a
+   server-sent event is spelled. The runtime a block's data- attributes are written against, named once."
+  (Operation bundle "The response that serves Datastar from the page's own origin."
+    {:signature [:=> [:catn] :map]})
+  (Operation script-policy
+    "The policy of a page that runs its own origin's scripts and the inline ones given, by their
+     hashes, and nothing else. Pure."
+    {:signature [:=> [:catn [:scripts [:sequential :any]]] :string]})
   (Operation script "The script element a page loads Datastar with."
     {:signature [:=> [:catn] :any]})
   (Operation patch-elements-event
@@ -136,8 +142,10 @@
    HIDES the catalog's chrome — how a scene is framed, labelled and selected, the rules it is
    drawn with and the query-string names it reads its selection from — and that it writes every
    link and request as a relative path, so it runs unchanged under any prefix an app mounts it at."
+  (Operation picker-script "The element picker's script element."
+    {:signature [:=> [:catn] :any]})
   (Operation catalog-page
     "The catalog: a sidebar of the registry's groups, every scene of the selected one rendered in
      the app's stylesheet with Datastar live."
     {:signature [:=> [:catn [:registry :map] [:stylesheet :string] [:query-string [:maybe :string]]] :string]
-     :delegates [script render]}))
+     :delegates [script render picker-script]}))

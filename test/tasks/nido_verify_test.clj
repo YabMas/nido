@@ -116,6 +116,23 @@
   (with-redefs [nido.boot.jobs/command-runner (fn [_] (fn [_ _] {:exit -1 :err "its Job ended cancelled"}))]
     (is (nil? (#'tasks.nido-verify/run-job! :test-suite "/tmp" {} ["bb"])))))
 
+(deftest a-verification-that-is-ended-ends-the-job-it-runs-and-starts-no-other
+  (let [hook (atom nil) ended (atom 0) running (promise)
+        on-shutdown! (fn [f] (reset! hook f) (fn [] nil))]
+    (with-redefs [tasks.nido-verify/on-shutdown! on-shutdown!
+                  nido.boot.jobs/command-runner
+                  (fn [_] (fn [_ _]
+                            (deliver running true)
+                            (try (Thread/sleep 60000) {:exit 0 :out ""}
+                                 ;; as the job-client does: the interrupt ends the Job, and is answered
+                                 (catch InterruptedException _ (swap! ended inc) {:exit -1 :err "its Job ended cancelled"}))))]
+      (let [run (future (try (#'tasks.nido-verify/run-job! :test-suite "/tmp" {} ["bb"])
+                             (catch Exception e (ex-message e))))]
+        @running
+        (@hook)
+        (is (= 1 @ended) "the hook returns once the Job has ended")
+        (is (re-find #"was ended" (str (deref run 5000 :stuck))) "and its caller goes no further")))))
+
 (deftest the-green-base-is-read-over-every-ancestor
   (let [revsets (atom [])]
     (with-redefs [tasks.nido-verify/jj-out (fn [_ & args] (swap! revsets conj (nth args 3)) "b\nc\n")

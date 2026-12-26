@@ -1,5 +1,6 @@
 (ns nido.ui.server-test
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [babashka.fs :as fs]
             [clojure.string :as str]
             [hiccup2.core]
             [nido.session.chat]
@@ -535,7 +536,6 @@
                   nido.session.engine/read-profile-for-session (fn [_ _] {:services []})
                   nido.session.lifecycle/up! (fn [s opts] (swap! calls conj [:up s (:profile opts)]))
                   nido.platform.process/tcp-open? (fn [_] true)
-                  nido.ui.dev/app-port-for-instance (fn [_] 4096)
                   nido.coordinator.work/workstream
                   (fn [_ _ & _] {:project "brian" :ws-id "ws-1" :origin :notion
                                  :stage :triage :label "BR-7 · t" :ledger nil :report nil :sessions []})]
@@ -937,15 +937,26 @@
     (is (= 7 (payload "entry=7" :option-a {})) "a ledger card names the record it answers")
     (is (= {:seq 7 :text "left"} (payload "entry=7" :reply {:text "left"})))))
 
-(deftest a-qa-screenshot-is-served-through-the-work-plane-in-its-kept-media-type
+(deftest a-qa-screenshot-is-served-through-the-work-plane-as-the-image-its-bytes-are
   (with-redefs [nido.coordinator.work/qa-screenshot
-                (fn [d] (when (= d (apply str (repeat 64 "c")))
-                          {:digest d :mime "image/webp"
-                           :data (.encodeToString (java.util.Base64/getEncoder) (.getBytes "bytes"))}))]
-    (let [resp (server/handle-request {:request-method :get :uri (str "/qa/screenshot/" (apply str (repeat 64 "c")))})]
+                (fn [d] (when-let [[mime text] (get {(apply str (repeat 64 "c")) ["image/webp" "RIFF0000WEBPVP8 bytes"]
+                                                     (apply str (repeat 64 "d")) ["text/html" "GIF89a<script>1</script>"]
+                                                     (apply str (repeat 64 "e")) ["image/svg+xml" "<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>"]
+                                                     (apply str (repeat 64 "f")) ["image/png" "<html><script>1</script></html>"]}
+                                                    d)]
+                          {:digest d :mime mime
+                           :data (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String text))}))]
+    (let [ask  (fn [c] (server/handle-request {:request-method :get :uri (str "/qa/screenshot/" (apply str (repeat 64 c)))}))
+          resp (ask "c")]
       (is (= 200 (:status resp)))
       (is (= "image/webp" (get-in resp [:headers "Content-Type"])))
-      (is (= "bytes" (slurp (:body resp)))))
+      (is (= "RIFF0000WEBPVP8 bytes" (slurp (:body resp))))
+      (is (= "image/gif" (get-in (ask "d") [:headers "Content-Type"])) "by its bytes, whatever it was kept as")
+      (is (= 404 (:status (ask "e"))) "an SVG, which a browser opening it runs")
+      (is (= 404 (:status (ask "f"))) "a page kept as an image")
+      (doseq [c ["c" "d" "e" "f"]
+              :let [h (:headers (ask c))]]
+        (is (= ["sandbox; default-src 'none'" "nosniff"] ((juxt #(get % "Content-Security-Policy") #(get % "X-Content-Type-Options")) h)))))
     (is (= 404 (:status (server/handle-request {:request-method :get :uri "/qa/screenshot/nope"}))))))
 
 (deftest the-server-dispatches-through-the-vars
@@ -959,3 +970,118 @@
         (is (= 299 (:status (@handler {:request-method :get :uri "/"})))
             "a request after the redefinition is answered by the new definition"))
       (server/stop!))))
+
+(defn- post [uri & {:keys [headers body]}]
+  {:request-method :post :uri uri :headers (or headers {})
+   :body (java.io.ByteArrayInputStream. (.getBytes (str (or body ""))))})
+
+(deftest what-a-sessions-code-wrote-is-framed-with-no-origin
+  ;; a page of the dashboard's origin could read the key kept in its storage
+  (with-redefs [nido.ui.presentation/forward (fn [_ _] {:status 200 :headers {"content-type" "text/html"} :body "app"})
+                nido.ui.catalog.chat/handle! (constantly nil)
+                nido.ui.side-chat/handle! (constantly nil)]
+    (let [r (server/handle-request {:request-method :get :uri "/presentation/app/brian/x" :headers {}})]
+      (is (= "app" (:body r)))
+      (is (str/starts-with? (str (get-in r [:headers "Content-Security-Policy"])) "sandbox "))
+      (is (not (str/includes? (str (get-in r [:headers "Content-Security-Policy"])) "allow-same-origin")))))
+  (with-redefs [nido.session.chat/started? (constantly true)
+                nido.session.preview/forward! (fn [& _] {:status 200 :headers {"Content-Type" "text/html"} :body "scenes"})]
+    (let [r (nido.ui.catalog.chat/handle! {:request-method :get :uri "/_catalog" :query-string "embed=1"})]
+      (is (= "scenes" (:body r)))
+      (is (str/starts-with? (str (get-in r [:headers "Content-Security-Policy"])) "sandbox ")))))
+
+(deftest every-page-sends-the-key-from-its-own-storage
+  (let [html (str (hiccup2.core/html (nido.ui.views/shell {:title "x"} [:p "x"])))]
+    (is (< -1 (.indexOf html "x-nido-key") (.indexOf html "datastar.js")) "before the script that takes window.fetch")))
+
+(deftest a-page-says-of-a-click-refused-for-want-of-the-key-that-nothing-happened
+  ;; round 12, important 1 of the cutover: Datastar tells a page of a refusal by an event alone
+  (let [notice (fn [runtime? preview?]
+                 (with-redefs [nido.platform.enclosure.container/runtime? (constantly runtime?)
+                               nido.session.preview/previewing? (constantly preview?)]
+                   (->> (server/handle-request {:request-method :get :uri "/operations" :headers {}})
+                        :body str (re-find #"<div class=\"act-refused-at\"(?s:.*?)</button>"))))]
+    (let [n (str (notice true false))]
+      (is (str/includes? n " hidden=") "unseen until one is refused")
+      (is (re-find #"data-on:datastar-fetch=\"[^\"]*403" n))
+      (is (str/includes? n "-cli nido ui:open"))
+      (is (str/includes? n "!evt.detail.el.matches(&apos;span[hidden]&apos;)") "a post the page makes by itself raises none"))
+    (let [n (str (notice true true))]
+      (is (str/includes? n "only reads") "a preview's own words")
+      (is (not (str/includes? n "ui:open"))))
+    (is (nil? (notice false false)) "outside the runtime no key is asked, and nothing is said of one")
+    (testing "the 404's chrome acts too, and says it"
+      (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)]
+        (let [r (server/handle-request {:request-method :get :uri "/nowhere" :headers {}})]
+          (is (= 404 (:status r)))
+          (is (str/includes? (str (:body r)) "<div class=\"act-refused-at\"")))))))
+
+(defn- posts-made-by-itself
+  "Where source `text` has a page post by itself: the lines up to each such attribute, a string or a keyword, whose
+   post is written out or made by views' `post`."
+  [text]
+  (let [lines (vec (str/split-lines text))]
+    (for [i (range (count lines))
+          :when (re-find #"[\":]data-(effect|init|on-interval[^\"\s]*|on:[^\"\s]*__window)[\"\s]" (str (nth lines i) " "))
+          :let [here (str/join "\n" (subvec lines i (min (count lines) (+ i 3))))]
+          :when (re-find #"@post\(|\((?:views/)?post " here)]
+      (str/join "\n" (subvec lines (max 0 (- i 2)) (inc i))))))
+
+(deftest every-post-a-page-makes-by-itself-is-made-by-a-hidden-span
+  ;; what the notice of a refused click tells apart by (`views/refused-act`)
+  (doseq [t ["[:div {\"data-init\" \"@post('/a')\"}]" "[:div {:data-init \"@post('/a')\"}]"
+             "[:div {:data-on-interval__duration.5s (post \"/a\")}]"]]
+    (is (= 1 (count (posts-made-by-itself t))) t))
+  (is (empty? (posts-made-by-itself "[:div {:data-init \"@get('/a')\"}]")))
+  (let [made (for [f (fs/glob "src/nido/ui" "**.clj") before (posts-made-by-itself (slurp (str f)))]
+               [(str (fs/file-name f)) before])]
+    (is (<= 3 (count made)) (pr-str made))
+    (doseq [[f before] made]
+      (is (str/includes? before "[:span {:hidden true") (str f ": " before)))))
+
+(deftest in-the-runtime-only-a-holder-of-the-key-acts-through-the-dashboard
+  (let [k (apply str (repeat 64 "a"))
+        seen (atom 0)
+        h (server/wrap-person-key (fn [_] (swap! seen inc) {:status 200 :body "acted"}))]
+    (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)
+                  nido.platform.runtime/ui-key (constantly k)]
+      (is (= 200 (:status (h {:request-method :get :uri "/"}))) "reading needs no key")
+      (is (= 403 (:status (h (post "/api/answer")))) "acting does")
+      (is (str/includes? (:body (h (post "/api/answer")))
+                         (str "docker exec nido-" (System/getenv "NIDO_CLUTCH") "-cli nido ui:open"))
+          "the command names the clutch: a plain nido on the reader's machine may drive another")
+      (testing "a preview says it only reads: no key can be given to it"
+        (with-redefs [nido.session.preview/previewing? (constantly true)]
+          (let [b (:body (h (post "/api/answer")))]
+            (is (str/includes? b "only reads"))
+            (is (not (str/includes? b "ui:open"))))))
+      (is (= 403 (:status (h (post "/api/answer" :headers {"x-nido-key" (apply str (repeat 64 "b"))})))))
+      (is (= 200 (:status (h (post "/api/answer" :headers {"x-nido-key" k})))) "the core's own asks carry it")
+      (testing "a cookie authorizes nothing: a browser sends it to every port of its host name"
+        (let [cookie (str (#'server/key-cookie) "=" k)
+              r (h (post "/api/answer" :headers {"cookie" (str "a=b; " cookie)}))]
+          (is (= 403 (:status r)))
+          (is (re-find #"^nido_key_[^=]+=; .*Max-Age=0" (str (get-in r [:headers "Set-Cookie"]))) "and one an earlier release set is cleared")
+          (is (= 200 (:status (h (post "/api/answer" :headers {"cookie" cookie "x-nido-key" k})))))
+          (is (re-find #"Max-Age=0" (str (get-in (h {:request-method :get :uri "/" :headers {"cookie" cookie}}) [:headers "Set-Cookie"]))))
+          (is (nil? (get-in (h {:request-method :get :uri "/" :headers {"cookie" "a=b"}}) [:headers "Set-Cookie"])))))
+      (testing "/_enter hands the key to the page's own storage, in no cookie and not in the page"
+        (let [r (h {:request-method :get :uri "/_enter" :query-string (str "key=" k)})]
+          (is (= 200 (:status r)))
+          (is (nil? (get-in r [:headers "Set-Cookie"])))
+          (is (= "no-store" (get-in r [:headers "Cache-Control"])))
+          (is (str/includes? (:body r) "localStorage"))
+          (is (not (str/includes? (:body r) k))))
+        (is (= 403 (:status (h {:request-method :get :uri "/_enter" :query-string "key=00"})))))
+      (testing "a page a session's code wrote acts on nothing of the dashboard's, so its own requests need no key"
+        (doseq [uri ["/presentation/app/brian/scene" "/_catalog/nowhere" "/_catalog/nowhere/x"]]
+          (is (= 200 (:status (h (post uri)))) uri)
+          (is (= [204 "null"] ((juxt :status #(get-in % [:headers "Access-Control-Allow-Origin"])) (h {:request-method :options :uri uri}))) uri))
+        (doseq [uri ["/_catalog/chat/send" "/presentation" "/presentation/appx" "/_catalog/nowhereelse" "/x/presentation/app/brian"]]
+          (is (= 403 (:status (h (post uri)))) uri)
+          (is (= 403 (:status (h {:request-method :options :uri uri}))) uri))))
+    (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)
+                  nido.platform.runtime/ui-key (constantly nil)]
+      (is (= 403 (:status (h (post "/api/answer" :headers {"x-nido-key" ""})))) "a key that cannot be read refuses every act"))
+    (with-redefs [nido.platform.enclosure.container/runtime? (constantly false)]
+      (is (= 200 (:status (h (post "/api/answer")))) "outside the runtime nothing is asked"))))

@@ -1,0 +1,11 @@
+;; nido session config for lexicon — in nido's runtime. The session's nREPL is babashka's, started
+;; in the worktree so lexicon's own bb.edn (its :paths, the oldest-supported Malli) is on the
+;; classpath, on all interfaces at 1667 so a unit's turn in a Job container reaches it by name.
+;; (The host's nrepl.clj bound 127.0.0.1 on a port nido picked; a session container has a port
+;; space of its own, so the port is fixed and the script is no longer needed.)
+{:services
+ [{:name    :repl
+   :scope   :session
+   :port    1667
+   :command "bb nrepl-server 0.0.0.0:1667"
+   :ready-timeout-ms 120000}]}

@@ -578,7 +578,7 @@
    nil])
 
 (defn- session-facts
-  "The lifecycle session map (`:name :worktree :pg-port :app-port :nrepl-port …`)
+  "The lifecycle session map (`:name :worktree :container`)
    for `sname` in `project`, or nil. The detail rows carry the work-session shape
    (no ports), so the info panel sources its machine facts fresh from here."
   [project sname]
@@ -684,17 +684,17 @@
     state verb sn
     (captured-cmd
      (fn [] (run-session-action! verb p sn))
-     (fn [{:keys [ok? error output]}]
+     (fn [{:keys [ok? value error output]}]
        (if ok?
-         {:type ::action-done :verb verb :subject sn}
+         {:type ::action-done :verb verb :subject sn :warning (when (map? value) (:warning value))}
          {:type ::action-failed :verb verb :subject sn :error error :output output})))))
 
 (defn- enter-session
   "Land the user in session `sn` (target `:home` | `:worktree`). In Warp, open
    a new tab in the *current* window in-app so nido stays up to orchestrate from
-   — errors surface as a status line. Every other terminal falls back to the
-   `cd-target-file` handoff: queue an `:enter` action and quit so the `nido`
-   shell wrapper `cd`s the parent shell there."
+   — errors surface as a status line. Every other terminal queues an `:enter`
+   action and quits, and the TUI's task names the `nido shell` command that opens
+   a shell in the session's container."
   [state p sn target]
   (if (lifecycle/warp?)
     (try
@@ -726,15 +726,20 @@
 
 (defn- finish-action
   "Clear :busy on a terminal action message. On success: a status line + refresh
-   so the subject's new state shows immediately (output discarded). On failure:
+   so the subject's new state shows immediately (output discarded), and what the action warned of
+   in a panel. On failure:
    a status line + a scrollable :action-error panel over the captured output."
   [state msg]
   (let [{:keys [verb subject]} (:busy state)
         base (dissoc state :busy)]
     (if (= ::action-done (msg/msg-type msg))
-      [(-> base
-           (assoc :status (str (get-in action-defs [verb :past]) " " subject))
-           (refresh-list (current-rows base)))
+      [(cond-> (-> base
+                   (assoc :status (str (get-in action-defs [verb :past]) " " subject))
+                   (refresh-list (current-rows base)))
+         (:warning msg)
+         (assoc :modal :action-error
+                :modal-target {:title "warning" :subject subject
+                               :viewport (text-viewport base (str "⚠ " (:warning msg)))}))
        nil]
       [(-> base
            (assoc :status (str "Failed to " (get-in action-defs [verb :failed]) " " subject))
@@ -1442,7 +1447,7 @@
                   :confirm-destroy "nido — confirm destroy"
                   :create-session  (str "nido — " (-> state :modal-target :project)
                                         " · new session")
-                  :action-error        (str "nido — action failed · " (-> state :modal-target :subject))
+                  :action-error        (str "nido — " (-> state :modal-target (:title "action failed")) " · " (-> state :modal-target :subject))
                   :fire-pick-project
                   "nido — fire trigger · pick project"
                   :fire-pick-trigger
@@ -1514,23 +1519,20 @@
 
 (defn- session-info-body
   "The inline session-info block for the selected detail row. `data` is the
-   lifecycle session map (`:worktree :app-port :pg-port :nrepl-port …`). `app-port`
-   nil means the session is down, so ports fall back to `—` and the dev URL is
-   omitted. The session name + status already show on the list row above, so this
-   block leads straight with the machine facts and links."
+   lifecycle session map (`:worktree :container`). `container` nil means the
+   session is down, so it falls back to `—` and the app URL is omitted. The
+   session name + status already show on the list row above, so this block leads
+   straight with the machine facts and links."
   [project session data]
-  (let [{:keys [worktree app-port pg-port nrepl-port]} data
+  (let [{:keys [worktree container]} data
         dash      "—"
-        dev-url   (if app-port (str "http://localhost:" app-port) dash)
         home      (state/session-home-dir project session)
         entries   (session-link-entries project session)
         link-rows (render-link-rows entries)]
     (str/join "\n"
               (concat
-               [(info-row "dev URL"      dev-url)
-                (info-row "app port"     (or app-port dash))
-                (info-row "pg port"      (or pg-port dash))
-                (info-row "nrepl port"   (or nrepl-port dash))
+               [(info-row "app"          (if container (lifecycle/app-url project session) dash))
+                (info-row "container"    (or container dash))
                 (info-row "session home" home)
                 (info-row "worktree"     (or worktree dash))]
                (when link-rows
@@ -1538,7 +1540,7 @@
 
 (defn- ^{:malli/schema [:=> [:cat :any :any] :any]} environment-block
   "The workstream's environment panel body: a live status line (from the probed
-   dev-state) plus the resolved session's machine facts (dev URL, ports, home,
+   dev-state) plus the resolved session's machine facts (app URL, container, home,
    worktree, links). The empty-state string when the workstream has no runnable
    version yet. Reads dev-state + lifecycle facts; the view calls it each render."
   [project ws-id]
@@ -1549,7 +1551,8 @@
                   (:starting :stopping :restarting) "◐"
                   "○")
           head  (info-row "status" (str glyph "  " (clojure.core/name (or (:state st) :down))))]
-      (str head "\n" (session-info-body project sname (session-facts project sname))))
+      (str head "\n" (when-let [w (:warning st)] (str (info-row "warning" w) "\n"))
+           (session-info-body project sname (session-facts project sname))))
     (style/render subtle-style "no runnable version yet")))
 
 (defn- text-viewport

@@ -1,7 +1,7 @@
 (ns tasks.nido-admission
   "Bb task entry points for the memory admission gate.
 
-     bb nido:admission:run :kind :fukan [:class :person|:unit|:background] [:nested-in <lease-id>] [:end-grace-ms n] -- <argv…>
+     bb nido:admission:run :kind :fukan [:class :person|:unit|:background] [:nested-in <lease-id>] [:end-grace-ms n] [:endless true] -- <argv…>
      bb nido:admission:status
 
    `wrap-command` runs `run` as `bb --classpath <nido>/src:<nido>/resources -m tasks.nido-admission
@@ -33,10 +33,13 @@
   (binding [*out* *err*] (apply println xs) (flush)))
 
 (defn- hold-terminal-signals!
-  "Leave SIGINT and SIGQUIT to the command. It shares the wrapper's process group, so a Ctrl-C or
-   Ctrl-\\ at a terminal reaches it directly, and it decides what they mean — to an interactive
-   agent, Ctrl-C interrupts a generation. The wrapper only waits it out. A no-op handler rather
-   than SIG_IGN, because an ignored signal stays ignored across the command's exec."
+  "Leave SIGINT and SIGQUIT to the command. It runs in a process group of its own, which a
+   terminal stdin makes the terminal's foreground group (platform-launch's bounded call reading
+   this process's stdin), so a Ctrl-C or Ctrl-\\ at the terminal reaches it, not the wrapper, and it
+   decides what they mean — to an interactive agent, Ctrl-C interrupts a generation. Where a
+   signal reaches the wrapper all the same (sent to it by pid, or while it holds the foreground
+   before and after the command), it only waits the command out. A no-op handler rather than
+   SIG_IGN, because an ignored signal stays ignored across the command's exec."
   []
   (doseq [s ["INT" "QUIT"]]
     (sun.misc.Signal/handle (sun.misc.Signal. s) (reify sun.misc.SignalHandler (handle [_ _] nil)))))
@@ -154,22 +157,15 @@
     ;; one — the command is a helper of it: it runs on that allocation, never admitted again
     ;; [nested-work-runs-on-its-allocation].
     (when-let [id (admission/allocation)]
-      ;; `enter!` answers `:inside` here, and places this helper's bounded calls in that
-      ;; allocation — a helper handed no Enclosure tag (found inside by its cgroup or ancestry)
-      ;; would otherwise run its calls in the operator Enclosure its root bound, outside the
-      ;; allocation and its cap.
+      ;; `enter!` answers `:inside` here: the helper runs on that allocation.
       (admission/enter! kind {:owner {:kind :verb :id "nido:admission:run"}})
       (System/exit (run-holding! {:id id} argv false (end-grace-ms opts) (or (opt-class opts) (admission/own-class)))))
     (when wait-file (fs/create-dirs (fs/parent wait-file)) (spit wait-file (str (System/currentTimeMillis))))
     (let [lease (try
-                  ;; This wrapper's start is an allocation, under a memory cap: placed in a Job's
-                  ;; allocation cgroup of its own, that cgroup (the Job's capped Enclosure), held
-                  ;; while it has a process; else an allocation made of this wrapper, capped (or
-                  ;; watched to its cap), held while it lives — so the helpers that find themselves
-                  ;; inside it and skip admission run under its cap [nested-work-runs-on-its-allocation].
+                  ;; This wrapper's start is an allocation of its own — the wrapper, held while it
+                  ;; lives — so the helpers that find themselves inside it and skip admission run
+                  ;; on it [nested-work-runs-on-its-allocation].
                   (admission/admit! kind (cond-> {:container (try (binding [*err* (java.io.PrintWriter. (java.io.Writer/nullWriter))]
-                                                                   ;; the launcher's one line naming its driver is
-                                                                   ;; not the wrapped command's stderr
                                                                    (admission/wrapper-container!
                                                                     {:kind :verb :id "nido:admission:run"}))
                                                                  (catch clojure.lang.ExceptionInfo e
@@ -179,6 +175,7 @@
                                                                    (System/exit 75)))
                                                   :on-wait #(err! (str "nido admission: waiting to start "
                                                                        (name kind) " — " %))}
+                                           (= "true" (str (:endless opts))) (assoc :endless? true)
                                            (opt-class opts)  (assoc :class (opt-class opts))
                                            (:nested-in opts) (assoc :nested-in (str (:nested-in opts)))))
                   (finally (when wait-file (fs/delete-if-exists wait-file))))]
@@ -199,12 +196,10 @@
 (defn ^{:malli/schema [:=> [:cat :string [:maybe [:sequential :any]] fn?] :any]}
   replacing
   "Run `f`, the body of the admitted nido verb `task` called with `args`, which replaces its process
-   with another program (`launch/exec!`). Where no kernel enforces an allocation's cap, a watchdog
-   thread of the process that became the allocation holds it, and a replaced process has no such
-   thread. So a process that became an allocation as it started is never replaced: it stays, its
-   watchdog with it, and runs the verb again beneath itself, where `f` replaces that process — a
-   helper the watchdog holds to the cap [nested-work-runs-on-its-allocation] — and exits with its
-   exit code."
+   with another program (`launch/exec!`). A process that became an allocation as it started is
+   that allocation's container, so it is never replaced: it stays, holding the lease while it
+   lives, and runs the verb again beneath itself, where `f` replaces that process — a helper inside
+   the allocation [nested-work-runs-on-its-allocation] — and exits with its exit code."
   [task args f]
   (let [id (admission/allocation)]
     (if-let [argv (beneath-argv task args id (System/getenv lease-env))]
@@ -217,24 +212,29 @@
   status
   "Print the gate now: its readings, the live leases and the waiters in admission order."
   [& _args]
-  (let [{:keys [measured? unmeasured pressure available-bytes leases waiters unparsed]} (admission/status)]
+  (let [{:keys [measured? unmeasured pressure available-bytes leases waiters unparsed untested]} (admission/status)]
     (when (seq unparsed)
       (println (str "UNPARSED descriptions (no start is read from them): " (str/join ", " unparsed))))
+    (when (seq untested)
+      (println (str "UNTESTABLE locks (read as held; delete the description of one whose process is gone): "
+                    (str/join ", " untested))))
     (println (str "gate: " (if measured? "measured" (str "UNMEASURED — could not read "
                                                          (str/join ", " (map name (sort unmeasured)))))
                   " · available " (or (gib available-bytes) "?")
                   " · pressure " (if pressure (format "%.2f" pressure) "?")))
     (println (str "leases: " (count leases)))
-    (doseq [{:keys [id kind cost-bytes holder container nested-in]} leases]
+    (doseq [{:keys [id kind cost-bytes holder container nested-in uncosted]} leases]
       (println (str "  " id "  " (name kind) "  "
-                    (gib cost-bytes)
+                    (gib cost-bytes) (when uncosted " (its cap: no cost of the kind is measured)")
                     "  pid " holder
                     (when container (str "  in " (pr-str container)))
                     (when nested-in (str "  in " nested-in)))))
     (println (str "waiters: " (count waiters)))
-    (doseq [{:keys [kind class holder nested-in]} waiters]
+    (doseq [{:keys [kind class holder nested-in why sessions]} waiters]
       (println (str "  " (name kind) "  " (some-> class name) "  pid " holder
-                    (when nested-in (str "  nested in " nested-in)))))))
+                    (when nested-in (str "  nested in " nested-in))
+                    (when why (str "  — " why))
+                    (when (seq sessions) (str " — up now: " (str/join ", " sessions))))))))
 
 (declare demo)
 

@@ -49,14 +49,16 @@
      through its hidden bound input — the one way plain script sets Datastar page state — and the
      hidden sync button posts the picks so the server renders their chips. `nidoChat.marks`
      follows the picks signal into the frame as numbered marks, and again after every frame load.
-   - Reload: the server reloads the frame by setting `catcFrame` to the origin it should load
-     from; `nidoReloadFrame` loads it where it last said it was, keeping its block."
+   - Messages: only the frame's own window is heard, whatever other window holds a handle on the page.
+   - Reload: the server reloads the frame by changing `catcFrame`; `nidoReloadFrame` loads it at the
+     path the page framed it at, keeping the query it last said it was at and so its block. What the
+     frame says never chooses the path: its code is not the dashboard's."
   "(function(){
   var root = document.querySelector('.catc');
   var frame = document.getElementById('catc-frame');
   var btn = document.getElementById('catc-pick');
   var input = document.getElementById('catc-picks');
-  var at = null, picking = false, marks = [];
+  var at = '', picking = false, marks = [];
   function post(m){ frame.contentWindow && frame.contentWindow.postMessage(m, '*'); }
   var side = root.querySelector('.chat-side'), opened = !!side && side.classList.contains('open');
   function isOpen(){ return opened; }
@@ -64,6 +66,7 @@
     root.classList.toggle('picking', v); post({type: 'nido-pick', on: v}); }
   function sendMarks(){ post({type: 'nido-marks', marks: isOpen() ? marks : []}); }
   function picks(){ try { var v = JSON.parse(input.value || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+  function query(href){ try { return new URL(href, location.href).search; } catch (e) { return ''; } }
   function toggleOpen(){ document.querySelector('.chat-toggle').click(); }
   btn.addEventListener('click', function(){ setPicking(!picking); });
   window.addEventListener('keydown', function(e){
@@ -71,8 +74,9 @@
     if (e.key === 'Escape' && picking) setPicking(false);
   });
   window.addEventListener('message', function(e){
+    if (e.source !== frame.contentWindow) return;
     var d = e.data || {};
-    if (d.type === 'nido-location') { at = d.href; sendMarks(); if (picking) post({type: 'nido-pick', on: true}); }
+    if (d.type === 'nido-location') { at = query(d.href); sendMarks(); if (picking) post({type: 'nido-pick', on: true}); }
     if (d.type === 'nido-pick-off') setPicking(false);
     if (d.type === 'nido-key') toggleOpen();
     if (d.type === 'nido-picked') {
@@ -99,13 +103,21 @@
       sendMarks();
     }
   };
-  window.nidoReloadFrame = function(base){
-    base = (base || '').split('#')[0];
-    var u = new URL(base + (at || '/_catalog?embed=1'), location.href);
+  window.nidoReloadFrame = function(){
+    var u = new URL(frame.getAttribute('src'), location.href);
+    if (at) u.search = at;
+    u.searchParams.set('embed', '1');
     u.searchParams.set('t', Date.now());
     frame.src = u.toString();
   };
 })();")
+
+(defn ^{:malli/schema [:=> [:cat] :any]}
+  host-script
+  "The script element of the page that frames the catalog, for a page policy to allow
+   (`wire/script-policy`)."
+  []
+  [:script (h/raw host-js)])
 
 (defn ^{:malli/schema [:=> [:cat :Conversation :string :map :boolean :any] :any]}
   chat-page
@@ -127,7 +139,7 @@
         ;; the panel, inside this element, so an expression here would run before they exist and
         ;; stop Datastar on the whole page. Its columns follow the panel's own open class instead.
         [:div.catc {"data-signals" "{catcFrame: ''}"
-                    "data-effect" "$catcFrame && window.nidoReloadFrame($catcFrame)"}
+                    "data-effect" "$catcFrame && window.nidoReloadFrame()"}
          [:iframe#catc-frame.catc-frame {:src frame-src :title "Components"}]
          (block/render chat/panel (:id view)
                     {:transcript transcript
@@ -148,4 +160,4 @@
                     {} (:router view))
          [:span {:hidden true "data-effect" (str "window.nidoChat && window.nidoChat.open($" open ")")}]
          [:span {:hidden true "data-effect" (str "window.nidoChat && window.nidoChat.marks($" picks ")")}]]
-        [:script (h/raw host-js)])))
+        (host-script))))

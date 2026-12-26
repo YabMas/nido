@@ -25,7 +25,7 @@
      events are derived here, from :fast passes alone — what a :fast pass covered compared with
      the newest :fast pass the store holds."
     {:signature [:=> [:catn [:root :string]
-                      [:pass [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int]
+                      [:pass [:map [:kind [:enum :fast :jvm :dirs :agents]] [:at :int]
                               [:covered [:set :string]] [:points [:vector Point]]]]]
                  :any]})
   (Operation holding-open
@@ -80,6 +80,11 @@
   (Operation units
     "The units the store holds points of in a window."
     {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :string]]})
+  (Operation newest-values
+    "Each unit's newest raw value of an unlabelled metric within a window before now, as
+     {unit v}; a unit with no point in the window is not in it."
+    {:signature [:=> [:catn [:root :string] [:metric :keyword] [:now :int] [:window-ms :int]]
+                 [:map-of :string number?]]})
   (Operation latest
     "The newest value the store retains of each series — by unit, metric and label — from
      whichever tier still holds it, saying which: every unit any tier retains, whatever pass kind

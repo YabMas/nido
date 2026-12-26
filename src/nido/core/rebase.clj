@@ -11,8 +11,11 @@
       :failures how many in a row failed
       :retry-at epoch ms before which the core does not try again, absent when nothing is waited for
       :paths [..], what a try onto it that could not be put back conflicts in
-      :handed-over {:paths [..]}, {:words str} or both, once the rebase is an agent's}
-   What it holds of another main than the one owed now says nothing: a newer main starts over.
+      :handed-over {:paths [..]}, {:words str} or both, once the rebase is an agent's
+      :held     {:since epoch ms :words str}, from the first try that did not bring the unit on, until
+                the rebase is made or handed over: since when, and what the newest try said}
+   What it holds of another main than the one owed now says nothing: a newer main starts over — but
+   for :held, since a unit may be kept off main after main.
    `nido.core.domain` folds what these rules answer and `nido.core.buffer` opens the Job they say is
    due."
   (:require [clojure.string :as str]
@@ -22,8 +25,8 @@
   "How one rebase the core ran ended, one of four, each naming the main it was tried onto. :rebased
    says the working copy holds that main with no conflict left, and the commit the arc stood on
    before. :conflicted names the conflicted paths; the arc is back on the commits it had. :occupied
-   says somebody is in the session, or that it could not be told; nothing was moved. :failed says
-   why the rebase could not be made; the arc is on the commits it had, or the reason says it is
+   says somebody is in the session; nothing was moved. :failed says why the rebase could not be
+   made, that it could not be told whether somebody is there included; the arc is on the commits it had, or the reason says it is
    not, and :paths names what the rebase conflicts in where that is why."
   [:multi {:dispatch :outcome}
    [:rebased [:map {:closed true} [:outcome [:= :rebased]] [:onto :string] [:from {:optional true} :string]]]
@@ -59,25 +62,39 @@
   "`unit` after a try of its rebase ended with `outcome` at `at`: :rebased makes the commit its base;
    :conflicted hands the rebase over with its paths; :failed waits longer with each in a row, and
    at the policy's cap hands it over with its words and the paths its tries named; :occupied waits the recheck time and counts
-   as no failure."
+   as no failure, and breaks no row of them. :held is kept as the ns says."
   [unit {:keys [outcome onto paths words]} at]
   (let [{:keys [failures] known :paths :or {failures 0}} (tries unit onto)
         ;; a conflict a try could not put back is still named when a later one hands the rebase
         ;; over for another reason, or for none [handed-over-names-the-conflict]
         paths (or (not-empty (vec paths)) known)
-        tried (cond-> {:onto onto :failures failures} paths (assoc :paths paths))]
+        tried (cond-> {:onto onto :failures failures} paths (assoc :paths paths))
+        words (if (str/blank? words) "no reason was given" words)
+        held  {:since (get-in unit [:rebase :held :since] at) :words words}]
     (case outcome
       :rebased    (-> unit (assoc :base onto) (dissoc :rebase))
       :conflicted (assoc unit :rebase (assoc tried :handed-over {:paths (vec paths)}))
-      :occupied   (assoc unit :rebase (assoc tried :retry-at (+ at (policy/of [:rebase :occupied-recheck-ms]))))
+      :occupied   (assoc unit :rebase (assoc tried :retry-at (+ at (policy/of [:rebase :occupied-recheck-ms]))
+                                                      :held held))
       :failed     (let [n (inc failures)]
                     (assoc unit :rebase
                            (cond-> (assoc tried :failures n)
                              (>= n (policy/of [:rebase :max-failures]))
-                             (assoc :handed-over (cond-> {:words (if (str/blank? words) "no reason was given" words)}
+                             (assoc :handed-over (cond-> {:words words}
                                                    paths (assoc :paths paths)))
                              (< n (policy/of [:rebase :max-failures]))
-                             (assoc :retry-at (+ at (policy/backoff-ms (policy/of [:rebase :backoff]) n)))))))))
+                             (assoc :retry-at (+ at (policy/backoff-ms (policy/of [:rebase :backoff]) n))
+                                    :held held)))))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :map] :int] [:maybe [:map [:since :int] [:words :string]]]]} held-back
+  "Since when the core has tried in vain to bring `unit` onto `main` or one before it, and what the
+   newest try said, {:since :words}, once that is as long as the policy's [:rebase :held-told-ms] at
+   `now` and while the core still owes it; else nil. A newer main starts the row of failures over, so
+   without it one that never reaches the cap would be told to nobody."
+  [unit main now]
+  (when-let [{:keys [since] :as held} (get-in unit [:rebase :held])]
+    (when (and (= :core (owed-by unit main)) (>= (- now since) (policy/of [:rebase :held-told-ms])))
+      held)))
 
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:maybe :int]]} next-due
   "The next moment after `now` a wait among the open units of `states` ({ws state}) ends and its

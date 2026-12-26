@@ -12,7 +12,9 @@
 (Module nido-desk
   "Bb task entry points for the desk: parse the args, call the desk, report."
   (Operation run-cmd
-    "`bb nido:desk :host <ssh-host>`: hold the desk's connection and perform what it asks."
+    "`bb nido:desk [:host <ssh-host>] [:container nido-<c>-cli :dashboard-port <p>]`: hold the
+     desk's connection — to a host, to this machine's runtime, or to another machine's runtime — and
+     perform what it asks."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [desk/run!]})
   (Operation stream-cmd
@@ -23,4 +25,14 @@
   (Operation person-cmd
     "`bb nido:desk:person :here|:elsewhere`: declare where the person sits relative to this host."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [desk/set-person!]}))
+     :delegates [desk/set-person!]})
+  (Operation real-bb
+    "Of the bbs on PATH, the first that is babashka itself rather than a version manager's shim:
+     what a LaunchAgent, which has none of the shell's activation, runs."
+    {:signature [:=> [:catn [:candidates [:sequential :string]]] [:maybe :string]]})
+  (Operation install-cmd
+    "`bb nido:desk:install :clutch <c> [:host <h> :dashboard-port <p>]`: on the person's Mac, write
+     the LaunchAgent that keeps the clutch's desk in nido's runtime running, and print the commands
+     that load it and the checks that it took. Loads nothing itself; refused in nido's runtime."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [real-bb desk/write-launch-agent!]}))

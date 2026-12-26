@@ -17,7 +17,7 @@
     (with-redefs [control/fire-held!    (fn [p t i] (swap! called conj [:fire p t i]) {:state :firing})
                   control/discard-held! (fn [p t i] (swap! called conj [:discard p t i]) {:state :discarded})
                   control/held-fires    (fn [] [])
-                  fleet/snapshot        (fn [] [])]
+                  fleet/snapshot        (fn [& _] [])]
       (let [resp (post "/ops/held/brian/watch/o%2Fr%237%40E1/fire")]
         (is (= 200 (:status resp)))
         (is (str/includes? (:body resp) "ops-panel")))
@@ -27,5 +27,5 @@
 (deftest a-refused-decision-is-said-on-the-panel
   (with-redefs [control/fire-held! (fn [_ _ _] {:refused "the breaker of brian/watch is open — clear or resume it first"})
                 control/held-fires (fn [] [])
-                fleet/snapshot     (fn [] [])]
+                fleet/snapshot     (fn [& _] [])]
     (is (str/includes? (:body (post "/ops/held/brian/watch/E1/fire")) "clear or resume it first"))))

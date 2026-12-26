@@ -14,7 +14,6 @@
             [canvas.core.domain :as domain]
             [canvas.core.rebase :as rebase]
             [canvas.session.chat :as chat]
-            [canvas.session.fleet :as fleet]
             [canvas.tasks.nido-rebase :as tasks]))
 
 ;; ── who owes the rebase, and when the core tries it ─────────────────────────
@@ -126,39 +125,19 @@
   {:evidence "round" :owner domain/core-rebases-due :reads [domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
 (Claim occupied-session-is-not-moved
-  "bring-onto! changes nothing in a session occupancy does not answer :vacant for, and answers :occupied."
+  "bring-onto! changes nothing in a session occupancy does not answer :vacant for: it answers :occupied where occupancy says somebody is there, and :failed, saying so, where it could not tell."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
-(Claim vacant-only-when-no-other-process-is-there
-  "occupancy answers :vacant only when no process but those it is told are the session's own sits in the session's worktree or home and nothing holds a connection to its nREPL port."
-  {:evidence "round" :owner fleet/occupancy :reads [fleet/occupancy] :kind "guarantee" :source "judged"})
-
-(Claim who-works-in-a-session-has-a-process-there
-  "Whoever is working in a session, save in an editor that runs nothing there, has a process sitting in its worktree or home, or a connection to its nREPL port."
-  {:evidence "round" :owner fleet/occupancy :reads [fleet/occupancy] :kind "assumption" :source "judged"})
-
-(Claim nidos-own-processes-are-nobody
-  "The rebase step gives bring-onto! as the session's own every process nido started, save those of a chat of one of the clutch's sessions, of the clutch's operator and of another of the clutch's Jobs still running that is no service of a Session."
-  {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
-
-;; Another clutch's chats and Jobs are nido's own here because every project belongs to one
-;; clutch: they work in other projects' repositories, never on this unit's arc. An operator's
-;; process is what a person started from nido, and its Enclosure does not say which clutch's: it
-;; counts as somebody whichever clutch started it, which only makes the rebase wait.
-(Claim other-clutchs-processes-are-nobody
-  "The rebase step gives bring-onto! as the session's own every process another clutch's nido started, its chats and Jobs included, save its operator's."
-  {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
-
-(Claim no-other-clutch-works-in-a-unit-s-session
-  "Nobody works in a unit's session through a chat or a Job of a clutch other than the one that holds the unit."
-  {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "assumption" :source "judged"})
+(Claim the-step-asks-the-core-who-is-there
+  "The rebase step gives bring-onto! the core's answer to who is in a session, and an answer that is not :vacant whenever the core gave none."
+  {:evidence "test" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
 
 (Claim carried-names-every-workspace-the-rebase-moves
   "carried names every other workspace of the repository whose working-copy commit a rebase-onto! of the session onto that commit would rewrite."
   {:evidence "round" :owner chat/session-change :reads [chat/carried chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim carried-workspace-occupied-is-not-moved
-  "bring-onto! answers :occupied, changing nothing, when the rebase would rewrite a commit on which the working copy of another workspace stands that occupancy does not answer :vacant for."
+  "bring-onto! changes nothing when the rebase would rewrite a commit on which the working copy of another workspace stands that occupancy does not answer :vacant for: it answers :occupied where occupancy says somebody is there, and :failed, saying so, where it could not tell."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim hold-leaves-a-running-core-rebase
@@ -304,12 +283,16 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim occupied-is-no-failure
-  "settled counts an :occupied outcome toward no cap."
+  "settled counts an :occupied outcome toward no cap, and one between two :failed outcomes onto a main leaves the row of them as it was."
   {:evidence "round" :owner rebase/settled :reads [rebase/settled] :kind "guarantee" :source "judged"})
 
 (Claim occupied-is-tried-again-later
   "settled makes a rebase that found its session occupied wait the policy's recheck time before it is due again."
   {:evidence "round" :owner rebase/settled :reads [rebase/settled] :kind "guarantee" :source "judged"})
+
+(Claim held-back-is-told
+  "held-back answers since when a try first did not bring the unit on, whatever its reason and whatever main came since, and what the newest try said, once that is as long as the policy says and for as long as the core owes the rebase; nothing once it is made or handed over."
+  {:evidence "test" :owner rebase/core-rebase :reads [rebase/settled rebase/held-back] :kind "guarantee" :source "judged"})
 
 (Claim newer-main-starts-over
   "due? is true at once for a rebase the core owes onto a main it has not yet tried."

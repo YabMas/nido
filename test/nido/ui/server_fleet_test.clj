@@ -25,7 +25,7 @@
 (deftest down-stops-exactly-the-named-session
   (let [called (atom [])]
     (with-redefs [dev/stop-session! (fn [p s] (swap! called conj [p s]) "brian--x")
-                  fleet/snapshot    (fn [] [])]
+                  fleet/snapshot    (fn [& _] [])]
       (let [resp (post "/ops/fleet/brian/impl-br-5559/down")]
         (is (= 200 (:status resp)))
         (is (= [["brian" "impl-br-5559"]] @called)
@@ -38,7 +38,7 @@
   ;; path and address a session called "feat".
   (let [called (atom [])]
     (with-redefs [dev/stop-session! (fn [p s] (swap! called conj [p s]) "brian--learning-goals")
-                  fleet/snapshot    (fn [] [])]
+                  fleet/snapshot    (fn [& _] [])]
       (post "/ops/fleet/brian/feat%2Flearning-goals/down")
       (is (= [["brian" "feat/learning-goals"]] @called)))))
 
@@ -46,7 +46,7 @@
   (let [row {:instance-id "brian--idle" :project "brian" :session "idle"
              :bytes 1000 :candidate? true :signals-ok? true :idle-ms (* 50 3600000)}]
     (testing "stopping"
-      (with-redefs [fleet/snapshot          (fn [] [row])
+      (with-redefs [fleet/snapshot          (fn [& _] [row])
                     fleet/candidates        (fn [_] [row])
                     dev/current-app-state   (fn [_] {:state :stopping})]
         (let [body (panel)]
@@ -55,7 +55,7 @@
               "no second click while the first is in flight"))))
 
     (testing "failed keeps the button and says why"
-      (with-redefs [fleet/snapshot        (fn [] [row])
+      (with-redefs [fleet/snapshot        (fn [& _] [row])
                     fleet/candidates      (fn [_] [row])
                     dev/current-app-state (fn [_] {:state :failed :error-msg "pg_ctl refused"})]
         (let [body (panel)]
@@ -80,7 +80,7 @@
         answer   (promise)
         reads    (atom 0)
         ended    (promise)]
-    (with-redefs [fleet/snapshot   (fn [] (let [rows @up]
+    (with-redefs [fleet/snapshot   (fn [_] (let [rows @up]
                                             ;; the second reading sees the session up, and answers late
                                             (when (= 2 (swap! reads inc))
                                               (deliver begun true)
@@ -123,7 +123,7 @@
         (is (str/includes? (ops) down-button) "a session up again is offered again")))))
 
 (deftest a-wound-down-workstreams-session-is-not-offered-from-an-older-reading
-  (with-redefs [fleet/snapshot   (fn [] [(assoc idle-row :instance-id "brian--wound" :session "wound")])
+  (with-redefs [fleet/snapshot   (fn [_] [(assoc idle-row :instance-id "brian--wound" :session "wound")])
                 fleet/candidates (fn [rows] rows)
                 nido.coordinator.work/bring-down! (fn [_ _] {:downed ["wound"]})
                 nido.coordinator.work/refresh-selected! (fn [_ _] nil)
@@ -138,7 +138,7 @@
 (deftest a-stopped-session-is-not-offered-from-an-older-reading-whatever-its-state-since
   (let [row (assoc idle-row :instance-id "brian--marked" :session "marked")
         button "/ops/fleet/brian/marked/down"]
-    (with-redefs [fleet/snapshot   (fn [] [row])
+    (with-redefs [fleet/snapshot   (fn [_] [row])
                   fleet/candidates (fn [rows] rows)]
       (try
         (is (str/includes? (panel) button))
@@ -160,7 +160,7 @@
         (finally (dev/clear-app-state! "brian--marked"))))))
 
 (deftest a-wind-down-marks-a-session-an-earlier-stop-had-failed-on
-  (with-redefs [fleet/snapshot   (fn [] [(assoc idle-row :instance-id "brian--retried" :session "retried")])
+  (with-redefs [fleet/snapshot   (fn [_] [(assoc idle-row :instance-id "brian--retried" :session "retried")])
                 fleet/candidates (fn [rows] rows)
                 nido.coordinator.work/bring-down! (fn [_ _] {:downed ["retried"]})
                 nido.coordinator.work/refresh-selected! (fn [_ _] nil)

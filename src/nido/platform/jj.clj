@@ -6,7 +6,8 @@
    still shell to jj themselves. New jj calls belong here."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
-            [nido.platform.launch :as launch]))
+            [nido.platform.launch :as launch]
+            [nido.platform.shared-tmp :as shared-tmp]))
 
 (def ^:private jj-ms
   "The deadline of one jj command: the mutation's (rebase, workspace add, op revert), since `jj!`
@@ -103,10 +104,24 @@
     (str "(" base " | present(" base "@origin))")
     (str base)))
 
+(defn- forget-lost!
+  "Take out what the repository behind `dir` still records of workspace `ws-name` once its directory
+   is gone — lost, or left where the repository was carried from — so it can be made again: the name
+   jj lists, and the git worktrees whose directories are gone, which git refuses to make again at the
+   same path. True once done; nil, changing nothing, where the workspace stands in another directory."
+  [dir ws-name]
+  (let [{:keys [exit out]} (jj! dir "--ignore-working-copy" "workspace" "root" "--name" ws-name)]
+    (when-not (and (zero? (long exit)) (repo? out))
+      (jj! dir "--ignore-working-copy" "workspace" "forget" ws-name)
+      (when-let [store (git-store dir)]
+        (launch/sh! {:dir dir :timeout-ms jj-ms} "git" "--git-dir" store "worktree" "prune"))
+      true)))
+
 (defn ^{:malli/schema [:=> [:cat :Path :Path :string] [:maybe :string]]}
   on-main!
   "A workspace of the repository behind checkout `dir`, at `path` and named `ws-name`, made if it is
-   missing, with origin fetched (`fetch-origin!`) and its working copy moved onto main as origin
+   missing — also where the repository still lists it in a directory that is gone (`forget-lost!`) —
+   with origin fetched (`fetch-origin!`) and its working copy moved onto main as origin
    holds it (`base-revset`) whenever it sits anywhere else — `path`, or nil when jj could not make
    or move it. For a reader that must see main rather than whatever a person's checkout holds: a
    project's own checkout is theirs, and nothing keeps it current. Nobody edits in it; a reader
@@ -120,9 +135,9 @@
                     (into-array java.nio.file.OpenOption
                                 [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))]
       (let [_lk  (.lock ch)
-            main (base-revset "main")]
-        (when (or (repo? path)
-                  (zero? (long (:exit (jj! (str dir) "workspace" "add" "--name" ws-name "-r" main path)))))
+            main (base-revset "main")
+            add! #(zero? (long (:exit (jj! (str dir) "workspace" "add" "--name" ws-name "-r" main path))))]
+        (when (or (repo? path) (add!) (and (forget-lost! (str dir) ws-name) (add!)))
           (fetch-origin! path {:ignore-working-copy? true})
           (jj! path "workspace" "update-stale")
           (let [at   (fn [rev] (let [{:keys [exit out]} (jj! path "--ignore-working-copy" "log" "--no-graph"
@@ -132,66 +147,6 @@
             (when (and head (not= head (at "@-")))
               (jj! path "new" head))
             (when (= head (at "@-")) path)))))))
-
-(defn ^{:malli/schema [:=> [:cat :Path :string [:? :string]]
-                        [:or [:map {:closed true} [:op [:maybe :string]]]
-                             [:map {:closed true} [:op-unknown :string]]
-                             [:map {:closed true} [:failed :string] [:not-undone {:optional true} :boolean]]]]}
-  rebase-onto-main!
-  "Rebase the working copy's arc of checkout `dir` onto origin's main, as the checkout last fetched
-   it — or onto the revision `onto` names, when given (a release tag's commit) — and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
-   when it recorded none — once the checkout holds commit `must-hold` cleanly, with no commit of
-   origin's main beyond that destination under it (a merge's other parent the rebase left in place), so a caller can
-   revert that rebase later, or {:op-unknown <why>} when it holds it but the operation log could not
-   be read to find that operation, so nothing can revert it; otherwise undo that rebase — reverting its own operation, never
-   restoring the repository, which would also revert what another workspace of the shared store
-   recorded meanwhile — and answer {:failed <why>}; or {:failed <why> :not-undone true} when that
-   undo did not land — its revert failed, or the rebase landed and its operation could not be
-   found — so the checkout may still hold the rebase."
-  [dir must-hold & [onto]]
-  (let [mark   (str "nido.landing-rebase=" (random-uuid))
-        dest   (or onto "main@origin")
-        ;; onto a revision that may lie behind origin's main (an older release), only the arc's
-        ;; own commits move — `-b @` would also take main's commits after it, which are immutable
-        {:keys [exit err]} (if onto
-                             (jj! dir "rebase" "-s" (str "roots((main@origin | " onto ")..@)") "-d" onto "--config" mark)
-                             (jj! dir "rebase" "-b" "@" "-d" dest "--config" mark))
-        oplog  (jj! dir "op" "log" "--ignore-working-copy" "--no-graph" "-T"
-                    (str "if(attributes.contains(\"" mark "\") && description.starts_with(\"rebase\"), id ++ \"\\n\")"))
-        op     (when (zero? (:exit oplog)) (not-empty (:out oplog)))
-        conflicted (:out (jj! dir "log" "--no-graph" "-r" (str "(" dest "..@) & conflicts()") "-T" "change_id.short()"))
-        holds? (let [{:keys [exit out]} (jj! dir "log" "--no-graph" "-r" (str "present(" must-hold ") & ::@")
-                                             "-T" "commit_id")]
-                 (and (zero? exit) (not (str/blank? out))))
-        ;; onto the target and nothing else: every commit under the working copy that is not the
-        ;; checkout's own (on origin's main) must be under the target — its being an ancestor is not
-        ;; enough, since a merge's other parent on main past it rides along untouched by the rebase
-        beyond (let [{:keys [exit out err]} (jj! dir "log" "--no-graph" "-r"
-                                                 (str "heads((::@ ~ ::" dest ") & ::main@origin)")
-                                                 "-T" "commit_id.short(12) ++ \" \"")]
-                 (if (zero? exit) (str/trim out) (str "unreadable: " err)))
-        beyond (when-not (str/blank? beyond) beyond)
-        nothing-recorded? (and (zero? (:exit oplog)) (nil? op))]
-    (if (and (zero? exit) (str/blank? conflicted) holds? (nil? beyond))
-      (if (zero? (:exit oplog))
-        {:op op}
-        {:op-unknown (str "its operation could not be found: " (:err oplog))})
-      (let [undo (cond op                (let [r (jj! dir "op" "revert" op)]
-                                             (when-not (zero? (:exit r))
-                                               (str "reverting its operation " op " failed: " (:err r))))
-                       nothing-recorded? nil
-                       (zero? exit)      "its operation could not be found to revert"
-                       :else             nil)
-            why  (str "rebasing " dir " onto " (if onto onto "origin's main") " "
-                      (cond (not (zero? exit)) (str "failed: " err)
-                            (not (str/blank? conflicted)) "conflicts"
-                            (not holds?) (str "left it without " must-hold)
-                            :else (str "left commits of origin's main past it under the working copy ("
-                                       beyond ") — a merge's other parent, most likely; rebase that"
-                                       " merge off main, or drop it, and update again")))]
-        (cond undo                          {:failed (str why " — NOT undone: " undo) :not-undone true}
-              (and nothing-recorded? (zero? exit)) {:failed (str why " — the rebase changed nothing, so nothing to undo")}
-              :else                         {:failed (str why " — undone")})))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
   current-change-id
@@ -272,7 +227,7 @@
             wanted (->> (str/split (str out) #"\u0000")
                         (remove empty?)
                         (filter (fn [f] (or (named f) (and (keep? f) (under? f))))))
-            dir    (fs/create-temp-dir {:prefix prefix})
+            dir    (shared-tmp/create-dir! prefix)
             ;; a materialized dir's root, a root holding a named file, and every root a written
             ;; file sits in or is, are the revision's; a classpath cache or a VCS store is the
             ;; worktree's own — none is to be read, or written, through a link

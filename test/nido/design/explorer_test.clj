@@ -9,7 +9,7 @@
    [nido.platform.launch :as launch]
    [nido.platform.project :as project]))
 
-;; The explorer runs as a :fukan-check Job (`explorer/*runner*`): a stand-in job port runs it as a
+;; The explorer runs as a :explorer Job (`explorer/*runner*`): a stand-in job port runs it as a
 ;; bounded call to stdout's file, and ends it — its "Enclosure" here the call's process — whole.
 (defn- stand-in-runner [argv {:keys [dir out-file err-file]}]
   (let [enc (promise)]
@@ -27,7 +27,8 @@
   (fn [t]
     (reset! job-types [])
     (binding [explorer/*runner* (fn [argv opts] (swap! job-types conj opts) (stand-in-runner argv opts))]
-      (with-redefs [enclosure/end! (fn [_ ^java.lang.ProcessHandle h]
+      (with-redefs [enclosure/reached-at (constantly "job-of-the-explorer")
+                    enclosure/end! (fn [_ ^java.lang.ProcessHandle h]
                                      (doseq [^java.lang.ProcessHandle d (iterator-seq (.iterator (.descendants h)))]
                                        (.destroyForcibly d))
                                      (.destroyForcibly h)
@@ -60,7 +61,8 @@
           (try
             (let [a (settled h)]
               (is (= :serving (:status a)))
-              (is (pos-int? (:port a)) "it serves on the port it was given"))
+              (is (pos-int? (:port a)) "it serves on the port it was given")
+              (is (= "job-of-the-explorer" (:host a)) "at the host its Enclosure is reached by"))
             (finally (explorer/stop! h)))))
       (finally (fs/delete-tree d)))))
 
@@ -110,6 +112,8 @@
               [opts] @job-types]
           (is (= 1 (count @job-types)) "started through the job port, as a Job")
           (is (= (* 8 1024 1024 1024) (get-in opts [:caps :memory])) "capped as every fukan verb is")
+          (is (= :explorer (:job-type opts)) "admitted against what an explorer uses, not a check")
+          (is (= 100 (:cpu opts)) "one core, what a drawing takes")
           (is (string? (:budget opts)) "under a budget, as every Job is")
           (is (= "explore" (:error a)) "the verb runs verbatim")))
       (finally (fs/delete-tree d)))))
@@ -143,4 +147,68 @@
               (while (and (held?) (< (System/currentTimeMillis) deadline)) (Thread/sleep 50)))
             (is (not (held?)) "released once the process ended")
             (finally (explorer/stop! h)))))
+      (finally (fs/delete-tree d)))))
+
+(defn- ended
+  "The handle's address once it says it ended, or whatever it still says after 20s."
+  [h]
+  (let [deadline (+ (System/currentTimeMillis) 20000)]
+    (loop []
+      (let [a (explorer/address h)]
+        (if (and (not= :ended (:status a)) (< (System/currentTimeMillis) deadline))
+          (do (Thread/sleep 50) (recur))
+          a)))))
+
+(defn- serving!
+  "Call `f` with an explorer that serves, stopped afterwards."
+  [f]
+  (let [d (canvas-dir)]
+    (try
+      (with-redefs [project/get-project
+                    (constantly {:design {:cmd ["sh" "-c" "echo \"fukan explorer: http://localhost:$5/\"; sleep 60" "--"]}})]
+        (let [h (explorer/start! "p" d)]
+          (try (is (= :serving (:status (settled h))))
+               (f h)
+               (finally (explorer/stop! h)))))
+      (finally (fs/delete-tree d)))))
+
+(deftest an-explorer-nobody-uses-ends-and-says-so
+  (binding [explorer/*idle-ms* 4000 explorer/*watch-ms* 50]
+    (serving!
+     (fn [h]
+       (dotimes [_ 12] (explorer/used! h) (Thread/sleep 500))
+       (is (= :serving (:status (explorer/address h))) "used, it stays past the idle time")
+       (is (= {:status :ended :why :idle} (ended h)))))))
+
+(deftest an-explorer-ends-when-a-waiting-start-wants-its-room
+  (let [wanted (atom false)]
+    (with-redefs [nido.platform.admission/room-wanted? (fn [_] @wanted)]
+      (binding [explorer/*watch-ms* 50]
+        (serving!
+         (fn [h]
+           (Thread/sleep 300)
+           (is (= :serving (:status (explorer/address h))) "asked for by nobody, it stays")
+           (reset! wanted true)
+           (is (= {:status :ended :why :room} (ended h)))))))))
+
+(deftest an-explorer-that-died-after-serving-ended-and-did-not-fail
+  (serving!
+   (fn [h]
+     (enclosure/end! launch/call! @(get-in h [:job :enclosure]))
+     (is (= {:status :ended :why :gone} (ended h))))))
+
+(deftest an-explorer-waiting-for-admission-that-nobody-waits-for-is-given-up
+  (let [d (canvas-dir) cancelled (promise)]
+    (try
+      (with-redefs [project/get-project (constantly {:design {:cmd ["true"]}})]
+        (binding [explorer/*idle-ms* 200 explorer/*watch-ms* 50
+                  explorer/*runner* (fn [_ _]
+                                      (let [enc (promise)]
+                                        {:enclosure enc
+                                         :answer (future (try (Thread/sleep 60000)
+                                                              (catch InterruptedException _ (deliver cancelled true))
+                                                              (finally (deliver enc nil))))}))]
+          (let [h (explorer/start! "p" d)]
+            (is (= {:status :ended :why :idle} (ended h)))
+            (is (true? (deref cancelled 5000 false)) "its Job's launch is cancelled"))))
       (finally (fs/delete-tree d)))))

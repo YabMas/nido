@@ -6,14 +6,13 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.boot.attention :refer [boot-attention]]
-            [canvas.coordinator.daemon.lifecycle :refer [daemon-launchctl daemon-supervisor]]
             [canvas.platform.desk :refer [Effect platform-desk]]
             [canvas.platform.process :refer [platform-process]]
             [canvas.platform.secrets :refer [platform-secrets]]
             [canvas.session.lifecycle :refer [session-lifecycle]]
-            [canvas.session.postgres :refer [services-postgresql]]
-            [canvas.session.support :refer [session-commands session-template]]
+            [canvas.session.support :refer [session-commands]]
             [canvas.tasks.nido-clutch :as clutch-tasks]
+            [canvas.tasks.nido-retire :as retire-tasks]
             [canvas.ui.surface :refer [ui-server ui-tui]]))
 
 (Claim desk-reads-no-record
@@ -25,23 +24,19 @@
   {:evidence "round" :owner platform-desk :reads [canvas.platform.desk/request! canvas.platform.desk/perform! Effect] :kind "guarantee" :source "judged"})
 
 (Claim desk-performs-where-the-person-is
-  "When nido's host is the person's machine, an effect is performed in place. Otherwise the desk on the person's machine performs it, and a terminal effect opens a tab that runs the requested command in the requested directory on nido's host: in the tab's own shell only where the machine that shell runs on is nido's host, by the name the host gave over the desk's connection, as when Warp opens a tab from an ssh session, and through `ssh -t <nido's host>` everywhere else, whatever directories the machine holds, and whenever the host's name is not known or is the person's machine's too."
+  "In nido's runtime the person is always elsewhere: an effect is recorded in the clutch's home and performed by the desk on the person's machine, which reads it from the clutch's cli container — over docker exec on that machine's runtime, over ssh for another machine's — and a terminal effect opens a local tab running a shell in the session's container at the requested directory (the host's `nido shell`, or over `ssh -t <host>` the same docker exec there), or in the cli container for an effect that names no session. Outside the runtime, where nido's host is the person's machine an effect is performed in place; otherwise the desk on the person's machine performs it, and a terminal effect opens a tab that runs the requested command in the requested directory on nido's host: in the tab's own shell only where the machine that shell runs on is nido's host, by the name the host gave over the desk's connection, as when Warp opens a tab from an ssh session, and through `ssh -t <nido's host>` everywhere else, whatever directories the machine holds, and whenever the host's name is not known or is the person's machine's too."
   {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim desk-parses-every-request
-  "The desk performs an effect only after it parses as an Effect — a closed map of the terminal, url or notify kind, a url effect's URL being http or https — and drops, logging, any request that does not. A terminal effect's command runs on nido's host; a desk never runs a requested command in a local shell of a machine that is not nido's host [desk-performs-where-the-person-is]."
+  "The desk performs an effect only after it parses as an Effect — a closed map of the terminal, url or notify kind, a url effect's URL being http or https — and drops, logging, any request that does not. A terminal effect's command runs where nido runs: in a container of its runtime, through docker exec (over ssh where that runtime is another machine's), or outside the runtime on nido's host; a desk never runs a requested command in a local shell of a machine nido does not run on [desk-performs-where-the-person-is]."
   {:evidence "round" :owner platform-desk :reads [platform-desk Effect] :kind "guarantee" :source "judged"})
 
 (Claim no-stale-tabs
   "A desk performs terminal and URL effects requested after it connected, never older ones; notifications missed while no desk was connected are not replayed one by one."
   {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
-(Claim one-supervisor-door
-  "With the services installed through daemon-supervisor — under launchd on macOS, systemd --user on Linux — each of a clutch's three supervised services, the core, the intake host and the dashboard, is started again after a crash and after a reboot."
-  {:evidence "round" :owner daemon-supervisor :reads [daemon-supervisor canvas.coordinator.daemon.lifecycle/install!] :kind "guarantee" :source "judged"})
-
 (Claim dashboard-behind-the-desk
-  "The dashboard ui-server starts listens on the loopback interface of nido's host only."
+  "The dashboard ui-server starts is reachable on the loopback interface of nido's host only: it listens there itself, or in nido's runtime, where it listens on its own container's network, is published on the host's 127.0.0.1 alone."
   {:evidence "round" :owner canvas.ui.surface/start! :reads [canvas.ui.surface/start!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-behind-the-desk-forwarded
@@ -49,25 +44,25 @@
   {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim host-boot-everywhere
-  "host-boot answers an identity that is stable within one boot and new after each reboot, and its start instant, on macOS and Linux; load-average answers on both."
+  "host-boot answers an identity that is stable within one boot of the runtime's kernel and new after each reboot, and its start instant, read from /proc; load-average answers from /proc too."
   {:evidence "round" :owner platform-process :reads [platform-process] :kind "guarantee" :source "judged"})
 
 (Claim java-home-everywhere
   "Resolving a JDK home for a project command answers a home or nil on macOS and Linux; a probe that only macOS has is never what makes a project command fail."
   {:evidence "round" :owner session-commands :reads [session-commands] :kind "guarantee" :source "judged"})
 
-(Claim clone-is-cheap-where-the-filesystem-allows
-  "clone-pgdata! clones a stopped cluster's directory with the filesystem's copy-on-write (clonefile on APFS, reflink elsewhere); where that copy fails, for want of copy-on-write or for any other reason, it takes a full copy and says so, with the reason, in the session's log. So a clone fails only when a full copy does."
-  {:evidence "round" :owner canvas.session.postgres/clone-pgdata! :reads [canvas.session.postgres/clone-pgdata!] :kind "guarantee" :source "judged"})
-
-(Claim pg-found-on-linux
-  "Postgres binaries are found on PATH, under a Homebrew keg, or under a Debian-layout /usr/lib/postgresql/<major>/bin, the highest major first."
-  {:evidence "round" :owner services-postgresql :reads [services-postgresql] :kind "guarantee" :source "judged"})
-
 (Claim secrets-one-door
-  "Notion and Slack credentials are read and stored only through platform-secrets; nothing else runs `security`, and on a host without a Keychain they live in an owner-only file under nido-home."
+  "Notion and Slack credentials are read and stored only through platform-secrets; nothing in nido runs `security`, and they live in an owner-only file in the clutch's secrets directory — its secrets volume in nido's runtime."
   {:evidence "round" :owner platform-secrets :reads [platform-secrets] :kind "guarantee" :source "judged"})
 
 (Claim one-writer-across-cutover
-  "A clutch carried to another machine never has its services running on both against the records it had at the move. Export copies its home only while none of its services runs, and ends ok only once they are uninstalled there, so no boot or login starts one again; it fails, saying which, when one ran by the end of the copy or could not be uninstalled, and a copy it failed on is one no import takes. On the other machine its services are installed only by an import of that copy, into a home that did not exist there. Installing them again at the source is the person's act."
-  {:evidence "round" :owner clutch-tasks/nido-clutch :reads [clutch-tasks/export-cmd clutch-tasks/import-cmd] :kind "guarantee" :source "judged"})
+  "A clutch carried to another machine never has its services running on both against the records it had at the move. The person ends them at the source first — nido:runtime:retire-host for a host's own services, nido:runtime:down for a clutch's containers. Export is made only while none of its services runs, and fails, saying which, when one ran at any time while it was made; an export that failed is one no import takes. It leaves the home where it lies, and the import copies it from there. One import of a clutch writes at a time. Import goes only where a clutch of its name has no home and no code but what that same import put there, refuses an export whose old home a service ran on since, asked before it copies anything and again after, and starts no service itself. Starting them again at the source is the person's act."
+  {:evidence "round" :owner clutch-tasks/nido-clutch :reads [clutch-tasks/export-cmd clutch-tasks/import-cmd clutch-tasks/runtime-import-cmd clutch-tasks/claim-import! clutch-tasks/volumes-hold clutch-tasks/held-refusal clutch-tasks/sources-argv clutch-tasks/home-in-argv] :kind "guarantee" :source "judged"})
+
+(Claim a-moved-clutch-finds-what-was-carried
+  "What a clutch's move carries is found where the clutch then looks for it. Each directory the import copies lies where every path recorded under it is relocated to and where nido looks for it, the person's own home directory being the one the export was told; where that cannot be, where two directories would lie in one place, or where nothing copied accounts for a project's worktrees, the import refuses, naming them, before it copies anything. A path is relocated only where it is written whole, a file URL's among them, never where a longer name begins with it; a link outside every working copy and the files by which a repository or a workspace names another directory follow, however deep they lie. Nothing a repository tracks is changed by the move: a link inside a working copy follows only where it is a session's worktree, by where a session of the clutch lay or as an entry of a project's worktrees directory, and git and jj say they do not track it; any other that leads to where a moved directory was is left and named. What of the person's agent files cannot be read stops the import, named. A credential arrives byte for byte, an ssh file never without its last newline."
+  {:evidence "round" :owner clutch-tasks/nido-clutch :reads [clutch-tasks/export-cmd clutch-tasks/user-home-refusal clutch-tasks/agent-dirs-in-argv clutch-tasks/whole-credential clutch-tasks/code-plan clutch-tasks/import-cmd clutch-tasks/runtime-import-cmd] :kind "guarantee" :source "judged"})
+
+(Claim a-retire-ends-only-what-is-the-clutch-s
+  "Retiring a clutch's host ends a process only where it is shown to be one the clutch recorded: by its pid, its start no later than the entry that names it, and a command line or directory that names the clutch. One that is not so shown is never signalled; where it may still be the clutch's it is named, and the retire is not recorded until it is gone or the person says it is not the clutch's. Nor is it recorded while a login would start one of the clutch's services again."
+  {:evidence "round" :owner retire-tasks/nido-retire :reads [retire-tasks/standing-of retire-tasks/host-processes retire-tasks/end-processes! retire-tasks/retire-host-cmd] :kind "guarantee" :source "judged"})

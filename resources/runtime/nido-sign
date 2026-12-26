@@ -1,0 +1,40 @@
+#!/bin/sh
+# The program git and jj sign with in nido's runtime (gpg.ssh.program, signing.backends.ssh.program):
+# ssh-keygen, asked to sign through the clutch's signer alone — its agent socket, whatever
+# SSH_AUTH_SOCK the caller has. A signature that could not be made fails, naming the signer and the way
+# out, and with it the commit.
+#
+#   nido-sign <ssh-keygen's arguments>
+#   nido-sign --check      whether the signer signs now: one line, exit 0 where it does
+d=/nido/signer
+# as the public half names it (nido-<c>-signing): a Job's container is told no clutch's name
+signer="nido-${NIDO_CLUTCH:-$(awk '{n = $3; sub(/^nido-/, "", n); sub(/-signing$/, "", n); print n; exit}' "$d/key.pub" 2>/dev/null)}-signer"
+export SSH_AUTH_SOCK="$d/agent.sock"
+
+why() { # says why no signature can be made, or fails where one can
+  if [ ! -d "$d" ]; then
+    echo "this container is given no signer (a CI Job, a declared service): commit from a session"
+    return
+  fi
+  held=$(timeout 10 ssh-add -L 2>/dev/null); a=$?
+  if [ ! -s "$d/key.pub" ]; then
+    echo "the clutch's signer $signer has no key: from the runtime's host, bb nido:runtime:signer:key"
+  elif [ $a = 0 ] || [ $a = 1 ]; then # it answers; 1: it lists none
+    want=$(awk '{print $1, $2}' "$d/key.pub")
+    case "$held" in "$want"*) return 1;; esac
+    echo "the clutch's signer $signer does not hold the clutch's key now; it puts it back within seconds: try again"
+  else
+    echo "the clutch's signer $signer does not answer: from the runtime's host, docker start $signer (or bb nido:runtime:up)"
+  fi
+}
+
+if [ "${1:-}" = --check ]; then
+  if w=$(why); then echo "$w"; exit 1; fi
+  echo "$signer signs with $(ssh-keygen -lf "$d/key.pub" | awk '{print $2}')"
+  exit 0
+fi
+/usr/local/bin/ssh-keygen "$@"; rc=$?
+if [ $rc != 0 ] && [ "$1 ${2:-}" = "-Y sign" ]; then
+  echo "nido: nothing was committed, since it could not be signed: $(why || echo "ssh-keygen refused (above)")" >&2
+fi
+exit $rc

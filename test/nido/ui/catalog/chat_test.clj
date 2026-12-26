@@ -1,7 +1,7 @@
 (ns nido.ui.catalog.chat-test
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [cheshire.core]
             [nido.coordinator.control :as control]
             [nido.session.change :as change]
@@ -12,6 +12,11 @@
             [nido.ui.chat-host :as host]
             [nido.ui.components.chat :as panel]
             [org.httpkit.server :as http]))
+
+(use-fixtures :each
+  ;; the design session these tests stand in for has no worktree here; whether one is there is
+  ;; nido.session.preview-test's
+  (fn [t] (with-redefs [preview/unless-destroyed (fn [_ _ f] (f))] (t))))
 
 (def ^:private design-key ["nido" "catalog-design"])
 (defn- desk [] @#'catalog-chat/desk)
@@ -57,7 +62,7 @@
     (is (not (str/includes? (catalog-chat/page "embed=1" #(throw (ex-info "the frame renders no chrome" {}))) "id=\"catc-frame\"")))
     (let [page (catalog-chat/page nil chrome)]
       (is (str/includes? page "id=\"catc-frame\""))
-      (is (str/includes? page "/_catalog?embed=1") "with no design session the frame is this dashboard's")
+      (is (re-find #"src=\"/_framed/[0-9a-f]{40}/_catalog\?embed=1\"" page) "with no design session the frame is this dashboard's")
       (is (str/includes? page "class=\"topbar\"") "the page around the frame sits in the dashboard's chrome")
       (is (str/includes? page "class=\"content bleed\"") "and fills its content area"))))
 
@@ -165,6 +170,16 @@
         (testing "the catalog page itself is the dashboard's"
           (is (nil? (catalog-chat/handle! {:request-method :get :uri "/_catalog" :query-string "chat=1"}))))))
     (is (= ["/_catalog" "/_catalog/nowhere/chat/send"] @forwarded))))
+
+(deftest a-page-that-opens-asks-for-the-preview-with-a-post
+  (is (str/includes? (catalog-chat/page nil (constantly {})) "@post(&apos;/_catalog/chat/preview&apos;)"))
+  (let [ask (fn [started? ensure!]
+              (with-redefs [chat/started? (constantly started?) preview/ensure! ensure!]
+                (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/preview"})))]
+    (is (= 204 (:status (ask false (fn [& _] (throw (ex-info "started" {})))))) "none before there is a conversation")
+    (is (= 204 (:status (ask true (constantly false)))) "one that answers is left")
+    (is (str/includes? (str (:body (ask true (constantly true)))) "catcFrame") "started, the page's frame is reloaded")
+    (is (= 502 (:status (ask true (fn [& _] (throw (ex-info "load error" {})))))))))
 
 (defn- settle-publish []
   (let [deadline (+ (System/currentTimeMillis) 5000)]

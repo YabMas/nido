@@ -2,8 +2,8 @@
 (ns tasks.nido-commit-gate
   "bb-task entrypoint: nido's commit gate, run as a Claude Code `PreToolUse`
    hook on Bash. Exit 2 with the reason on stderr blocks the command; 0 lets it
-   run. Three judges: the project's own convention
-   (`nido.session.commit-gate/verdict`), which fails open; a command the project has nido run as a
+   run, saying where the project has a hook that could not judge it. Three judges: the project's own convention
+   (`nido.session.commit-gate/judgement`), which fails open; a command the project has nido run as a
    job (`nido.session.commit-gate/job-refusal`), which does too; and `refusal`: a
    person's act is not run in a turn the core runs unless the person granted it. Writing down the
    goal of the turn's own workstream is an agent's to do, and needs no grant.
@@ -124,9 +124,9 @@
     nil))
 
 (def ^:private task-named
-  "A nido task as a text names it: `nido:<verb>`, or `nido` with the verb as the next word, whatever
-   stands between them that is no word. A word is letters, digits, `_` and `-`."
-  #"(?<![\w:-])nido(?::|[^\w-]+)([a-z][a-z:-]*[a-z])(?![\w:-])")
+  "A nido task as a text names it: `nido:<verb>`, or `nido` with the verb as the next word — with or
+   without its `nido:` — whatever stands between them that is no word. A word is letters, digits, `_` and `-`."
+  #"(?<![\w:-])nido(?::|[^\w-]+(?:nido:)?)([a-z][a-z:-]*[a-z])(?![\w:-])")
 
 (defn- acts-named
   "The person's acts a text the gate does not read names in plain words (`:text` of one of
@@ -211,10 +211,10 @@
 (def ^:private plain-landing-form
   "The one line a landing is read in, a grammar over the words it may hold, one blank between two:
    a `cd` to a directory written in full, NIDO_HOME and NIDO_MACHINE as nido's briefings set them,
-   `bb`, `--config` with a path (or the one variable nido's own words write it by), the verb and its
-   options, and last what keeps its output — a file, `tail`, `tee`, an `echo` of its exit code. No
-   character stands in it but those these words are made of: a line holding any other, a newline
-   too, is no landing the gate can read."
+   the `nido` command, by name or where every image holds it, or `bb` and `--config` with a path (or
+   the one variable nido's own words write it by), the verb and its options, and last what keeps its
+   output — a file, `tail`, `tee`, an `echo` of its exit code. No character stands in it but those
+   these words are made of: a line holding any other, a newline too, is no landing the gate can read."
   (let [text   "[\\w./:=-][\\w./:=#-]*" ; a `#` that opens a word opens a comment
         spaced "[\\w./:=#~ -]*"
         path   (str "(?:~?/[\\w./-]*|\"/[\\w./ -]*\"|'/[\\w./ -]*')")
@@ -223,8 +223,8 @@
         code   "(?:\\w+=\\$\\?|\"[\\w:= ]*\\$\\?\")"]
     (re-pattern (str "(?:cd (" path ") && )?"
                      "((?:NIDO_(?:HOME|MACHINE)=" path " )*)"
-                     "bb (?:--config (?:" path "|\"\\$\\{NIDO_HOME:-\\$HOME/\\.nido\\}/core/current/bb\\.edn\") )?"
-                     "nido:workstream:pr:land((?: " word ")*)"
+                     "(?:(?:/usr/local/bin/)?nido (?:nido:)?|bb (?:--config (?:" path "|\"\\$\\{NIDO_HOME:-\\$HOME/\\.nido\\}/core/current/bb\\.edn\") )?nido:)"
+                     "workstream:pr:land((?: " word ")*)"
                      "(?: >>? ?" file ")?(?: 2>&1)?"
                      "(?: \\| tee " file ")?(?: \\| tail -\\d+)?"
                      "(?:; ?echo " code "(?: >> ?" file ")?)?"
@@ -360,8 +360,8 @@
              ;; what the person's grant covers, where it stands unspent
              theirs (fn [state otherwise]
                       (if (contains? (:grants state) :merge)
-                        (str "no grant covers it: theirs lands this workstream through `bb --config "
-                             "<nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy.")
+                        (str "no grant covers it: theirs lands this workstream through `nido "
+                             "workstream:pr:land`, run in the unit's working copy.")
                         otherwise))]
          (if ws-id
            (let [end   (+ (System/currentTimeMillis) core-wait-ms)
@@ -389,7 +389,7 @@
 
                  (goal-entry? a)
                  (str "Blocked: a turn nido runs writes the goal of its own workstream only, and the gate cannot tell "
-                      "that this command does. Write it out: `bb --config <nido>/bb.edn nido:workstream:entry:add "
+                      "that this command does. Write it out: `nido workstream:entry:add "
                       ":project " (name p) " :ws-id " ws-id " :kind intent :file <edn>`.")
 
                  (unread? a)
@@ -402,8 +402,8 @@
 
                  (and (contains? (:grants @state) :merge) (landing-act? a))
                  (str "Blocked: " act " is the person's to do, even under their grant. The grant they "
-                      "gave lands this workstream by its project's declared procedure through `bb "
-                      "--config <nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy.")
+                      "gave lands this workstream by its project's declared procedure through `nido "
+                      "workstream:pr:land`, run in the unit's working copy.")
 
                  (and (contains? (:grants @state) :merge) (= "nido:workstream:pr:land" (:task a))
                       (get env "NIDO_CORE_UNIT"))
@@ -416,15 +416,15 @@
                       ". Do not ask them again. Write it so, on one line, with nothing before it but the `cd`, in "
                       "no other program, branch, function or variable, every argument written out: `cd "
                       (get-in @state [:units (get env "NIDO_CORE_UNIT") :session :cwd])
-                      " && bb --config <nido>/bb.edn nido:workstream:pr:land`. After its options only this may "
+                      " && nido workstream:pr:land`. After its options only this may "
                       "follow, any of it left out: ` > <file> 2>&1 | tail -40; echo \"EXIT=$?\"`.")
 
                  (or (landing-act? a) (= "nido:workstream:pr:land" (:task a)))
                  (str "Blocked: " act " is the person's to do, and this is a turn nido runs. Do not ask them "
                       "for it, and do not land another way. nido offers them its Land button once this "
                       "workstream's review has passed and its QA is settled; a drain's slice is granted by its "
-                      "drain. Only then does nido start a turn to land in, with `bb --config <nido>/bb.edn "
-                      "nido:workstream:pr:land`. Say that the work is ready to land, or what is still "
+                      "drain. Only then does nido start a turn to land in, with `nido "
+                      "workstream:pr:land`. Say that the work is ready to land, or what is still "
                       "missing, and end the turn.")
 
                  (= "nido:drain:claim" (:task a))
@@ -462,8 +462,15 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   gate-cmd [& _args]
-  (if-let [reason (when-let [in (hook-input)]
-                    (or (refusal in) (gate/job-refusal in project-of) (gate/verdict in)))]
-    (do (binding [*out* *err*] (println reason))
-        (System/exit 2))
-    (System/exit 0)))
+  (let [in (hook-input)
+        ;; the person's acts first: the project's hook may take longer than the host waits
+        refused (when in (or (refusal in) (gate/job-refusal in project-of)))
+        {:keys [blocked unheld]} (when (and in (nil? refused)) (gate/judgement in))]
+    (if-let [reason (or refused blocked)]
+      (do (binding [*out* *err*] (println reason))
+          (System/exit 2))
+      ;; let through, and said both to the person and to the agent
+      (do (when unheld
+            (println (json/generate-string {:systemMessage unheld
+                                            :hookSpecificOutput {:hookEventName "PreToolUse" :additionalContext unheld}})))
+          (System/exit 0)))))

@@ -10,9 +10,8 @@
 (Module session-agent-guidance
   "The agent files nido manages inside the worktree itself.
 
-   Separate from the session home because some agents only read what is beside the code. Removal
-   is explicit for the same reason: nido wrote them, so nido takes them away rather than leaving
-   a stale briefing in a worktree it no longer manages."
+   Separate from the session home because some agents only read what is beside the code. They go
+   with the worktree: a session's destroy removes both."
   (Operation write! "Render the guidance files into the worktree root."
     {:signature [:=> [:catn [:ctx :map]] :any]})
   (Operation write-codex-override! "Write Codex's worktree-local override from the briefing."

@@ -2,8 +2,10 @@
   (:require
    [babashka.fs :as fs]
    [babashka.process]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.clutch :as clutch]
+   [nido.platform.launch :as launch]
    [nido.platform.phonehome :as phonehome]))
 
 (defn- with-homes
@@ -169,3 +171,39 @@
                 (is (= [] (as-mother phonehome/pending))))
               (is (= "" (str err)) "an outbox glob matching nothing is no failure to read")))))
       (finally (fs/delete-tree far) (fs/delete-tree near)))))
+
+(deftest a-remote-in-nido-s-runtime-is-read-through-its-machine-volume
+  (testing "a plain remote's script runs under sh on the host"
+    (is (= "sh -c 'ls /m'" (phonehome/remote-command {:host "d" :machine "/m"} "ls /m"))))
+  (testing "a runtime remote's machine directory is a volume: the script runs in a container holding it"
+    (let [c (phonehome/remote-command {:host "d" :machine "/nido/machine" :volume "nido-machine"} "ls /nido/machine")]
+      ;; run under a stand-in docker that says the core's image and otherwise prints what it was run with
+      (let [dir  (str (fs/create-temp-dir))
+            shim (str (fs/path dir "docker"))
+            run  #(launch/sh! {:timeout-ms 10000 :env {"PATH" (str dir ":" (System/getenv "PATH")) "CORE" %}} "sh" "-c" c)]
+        (try
+          (spit shim "#!/bin/sh\ncase $1 in ps) printf '%s' \"$CORE\" ;; inspect) echo sha256:abc ;; *) printf '%s\\n' \"$@\" ;; esac\n")
+          (fs/set-posix-file-permissions shim "rwxr-xr-x")
+          (let [argv (str/split-lines (:out (run "c1")))]
+            (is (= ["sha256:abc" "-c" "ls /nido/machine"] (take-last 3 argv)) "on the image that core runs, never a tag")
+            (is (some #{"type=volume,src=nido-machine,dst=/nido/machine"} argv)))
+          (let [r (run "")]
+            (is (= 1 (:exit r)))
+            (is (str/includes? (:err r) "no nido core here keeps its home on volume nido-machine")))
+          (finally (fs/delete-tree dir))))))
+  (testing "where the clutch keeps an ssh key it is the identity, never the container's own HOME"
+    (with-redefs-fn {#'phonehome/secret-path (fn [s] (when (= s "nido-ssh-key") "/nido/secrets/nido-ssh-key"))}
+      (fn []
+        (let [argv (phonehome/ssh-argv "devbox" "true")]
+          (is (= ["-i" "/nido/secrets/nido-ssh-key"] (take 2 (drop (.indexOf ^java.util.List argv "-i") argv))))
+          (is (= ["devbox" "true"] (take-last 2 argv)))
+          (is (not-any? #{"-F"} argv) "no ssh config kept: ssh's own default applies"))))
+    (testing "where the clutch keeps an ssh config it is the only config read, so a host alias resolves"
+      (with-redefs-fn {#'phonehome/secret-path (fn [s] (get {"nido-ssh-config" "/nido/secrets/nido-ssh-config"
+                                                            "nido-ssh-key"    "/nido/secrets/nido-ssh-key"} s))}
+        (fn []
+          (let [argv (phonehome/ssh-argv "devbox" "true")]
+            (is (= ["ssh" "-F" "/nido/secrets/nido-ssh-config"] (take 3 argv))
+                "the config named; options given on the command line still win over it")
+            (is (some #{"BatchMode=yes"} argv) "never prompting, whatever the config says")
+            (is (= ["devbox" "true"] (take-last 2 argv)))))))))

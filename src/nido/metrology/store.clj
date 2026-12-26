@@ -369,16 +369,16 @@
       (swap! last-fast assoc root c)
       c)))
 
-(defn ^{:malli/schema [:=> [:cat :string [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:covered [:set :string]] [:points [:vector :Point]]]] :any]}
+(defn ^{:malli/schema [:=> [:cat :string [:map [:kind [:enum :fast :jvm :dirs :agents]] [:at :int] [:covered [:set :string]] [:points [:vector :Point]]]] :any]}
   append!
-  "Append one pass — {:kind :at :covered :points}: its kind (:fast, :jvm, :pg, :dirs or :agents), its time,
+  "Append one pass — {:kind :at :covered :points}: its kind (:fast, :jvm, :dirs or :agents), its time,
    what it covered and the points it read. For a :fast pass the unit lifecycle is derived here,
    against the newest :fast pass the store holds: each unit it covers that one did not is recorded
    appeared, each that one covered and it does not vanished, at this pass's :at — every unit, for
    the first :fast pass the store ever holds. Other passes record no lifecycle. Throws, appending
    nothing, on a pass without its kind, time or coverage."
   [root {:keys [kind at covered points] :as pass}]
-  (when-not (and (#{:fast :jvm :pg :dirs :agents} kind) (int? at) (set? covered))
+  (when-not (and (#{:fast :jvm :dirs :agents} kind) (int? at) (set? covered))
     (throw (ex-info "A pass carries its kind, time and coverage" {:pass (dissoc pass :points)})))
   (locking write-lock
     (doseq [[seg ps] (group-by #(floor-to (:t %) (get-in tiers [:raw :segment])) points)]
@@ -446,6 +446,17 @@
      :series (->> xs
                   (group-by (juxt :unit :metric :label))
                   (into {} (map (fn [[k ys]] [k (vec (sort-by :t (map #(dissoc % :unit :metric :label) ys)))]))))}))
+
+(defn ^{:malli/schema [:=> [:cat :string :keyword :int :int] [:map-of :string number?]]}
+  newest-values
+  "Each unit's newest raw value of unlabelled `metric` in the `window-ms` before `now`, as
+   {unit v} — what a unit holds now, for a reader that wants no older figure: a unit with no point
+   in the window is not in it."
+  [root metric now window-ms]
+  (->> (raw-points root (- now window-ms) (inc now))
+       (filter #(and (= metric (:metric %)) (nil? (:label %)) (whole-row? %)))
+       (sort-by :t)
+       (reduce (fn [m {:keys [unit v]}] (assoc m unit v)) {})))
 
 (defn ^{:malli/schema [:=> [:cat :string :int :int] [:vector :string]]}
   units

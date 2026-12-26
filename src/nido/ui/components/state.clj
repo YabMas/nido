@@ -606,3 +606,17 @@
    (when-not (str/blank? words)
      [:div.gate-prev {:title words}
       (str (if (#{:needs-work :asks-person} step) "Why: " "Last try: ") (first (str/split-lines (str/trim words))))])))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  rebase-held-back-line
+  "The line of a workstream nido has long not brought onto a moved main: since when, and why, as the
+   newest try said it, whole in its title."
+  [{:keys [since words]}]
+  (let [zone  (java.time.ZoneId/systemDefault)
+        at    (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli since) zone)
+        today (java.time.LocalDate/now zone)]
+    [:div.gate-prev {:title words}
+     (str "Not brought onto main since "
+          (.format at (java.time.format.DateTimeFormatter/ofPattern
+                       (if (= today (.toLocalDate at)) "HH:mm" "yyyy-MM-dd HH:mm")))
+          ": " (first (str/split-lines (str/trim (str words)))))]))

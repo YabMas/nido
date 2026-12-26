@@ -26,7 +26,7 @@ which of two kinds of defect message it is:
 Read the body whole, and tell which kind it is (above). Find the cause in nido's source at the
 **release the body names** and
 check that it is still there on `main` — a defect `main` already fixes is closed with a note naming
-the commit, since the origin clutch picks the fix up at its next `bb nido:core:upgrade`.
+the commit, since the origin clutch picks the fix up at its next `nido core:upgrade`.
 
 ## 2. Fix it
 
@@ -36,6 +36,7 @@ it. Replacing one they wrote or approved, or adding a second, is theirs to decid
 
 Work in this workstream's worktree. A fix carries the test that fails without it. Follow
 CLAUDE.md's *Landing work — no pull requests*: one layer per commit with its brief, `bb nido:test`
+(the worktree's own code: in nido's own worktree `bb nido:*` runs it, where `nido <verb>` runs the release)
 green, then the implementation review until it passes and the QA it owes.
 
 ## 3. Stop at ready to land
@@ -52,15 +53,15 @@ green and reviewed again, then put the change back in the landing queue from thi
 worktree:
 
 ```bash
-bb nido:workstream:pr:land
+nido workstream:pr:land
 ```
 
-nido lands without a pull request, so the verb takes no `:pr`. Never run `bb nido:land` yourself —
+nido lands without a pull request, so the verb takes no `:pr`. Never run `nido land` yourself —
 the commit gate refuses it in every turn, granted or not.
 
 Only the mothership lands nido, and this workstream runs in it. The landing leaves an upgrade owed,
 and the core puts the mothership's own services onto it by itself; the origin clutch takes the
-release when its own `nido:core:upgrade`
+release when its own `nido core:upgrade`
 is run — say so, naming the origin clutch, in the closing note. Do not run another clutch's
 upgrade.
 

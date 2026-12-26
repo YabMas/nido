@@ -16,28 +16,43 @@
    jj-colocated.
 
    The worktree is an implementation detail — what the user manages here is
-   the *session*. Lifecycle:
+   the *session*: one container of nido's runtime (`nido.session.container`).
+   Lifecycle:
 
-     up       — create worktree (if missing) + start session (PG + JVM + app);
-                idempotent (no-op for an already-running session)
-     down     — stop session, leave worktree + state on disk
-     reset    — nuclear: down → drop PGDATA → re-clone template → up
-     destroy  — down + remove the worktree
+     up       — create worktree (if missing) + bring the session's container and its
+                project's services up; idempotent
+     down     — stop the container, leave worktree + state on disk
+     reset    — stop, release the session's copies of its project's services, up
+     destroy  — remove the container, release its copies, remove the worktree
      status   — print state for one named session
-     list-all — list all sessions for a project"
+     list-all — list all sessions for a project
+
+   In nido's runtime every verb that makes runtime commands — up, down, restart, reset, destroy,
+   a project service's — runs in a verb container of its own (`nido.platform.runtime/
+   start-session-verb!`): detached from whoever asked, so neither a core upgrade nor a closed
+   terminal ends a bring-up half done, and reaching the runtime through nido's gate. Whoever calls
+   a verb — the core, intake, the dashboard, the TUI, a chat, a recovery's Job, a person's cli —
+   starts one: directly where it reaches the runtime, through the core (the job port's
+   `:session-verb`) where it does not. It runs the verb here, in that container (NIDO_VERB names
+   it), and the caller waits on its exit, printing its output, or — `:wait false` — returns as it
+   starts."
   (:refer-clojure :exclude [reset!])
   (:require
    [babashka.fs :as fs]
+   [clojure.edn :as edn]
    [clojure.string :as str]
-   [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.jj :as pjj]
    [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
    [nido.platform.process :as proc]
+   [nido.platform.runtime :as runtime]
+   [nido.session.container :as csession]
+   [nido.session.declared :as declared]
    [nido.session.agent-guidance :as agent-guidance]
    [nido.session.engine :as engine]
    [nido.session.failure :as failure]
@@ -45,9 +60,8 @@
    [nido.session.links :as links]
    [nido.session.profiles :as profiles]
    [nido.session.run-link :as run-link]
-   [nido.session.services.postgresql :as pg]
-   [nido.session.state :as state]
-   [nido.session.test-pg :as test-pg]))
+   [nido.session.service-job :as service-job]
+   [nido.session.state :as state]))
 
 ;; ---------------------------------------------------------------------------
 ;; Project & worktree path resolution
@@ -270,18 +284,18 @@
 (defn- remove-git-worktree!
   "Remove a git worktree. Forced (dev worktrees often have local edits). One git will not remove —
    its `.git` is missing or names nothing, or someone locked it (`git worktree lock`), which one
-   --force does not override — stays on disk, which is said with its path.
-   Optionally also delete the named branch."
+   --force does not override — stays on disk, its branch with it; answers what git said then, else
+   nil. Optionally also delete the named branch."
   [project-dir wt-path branch delete-branch?]
-  (when (fs/exists? wt-path)
-    (core/log-step (str "git worktree remove --force " wt-path))
-    (let [{:keys [err]} (git! project-dir ["worktree" "remove" "--force" wt-path] :continue? true)]
-      (when (fs/exists? wt-path)
-        (core/log-step (str "warning: " wt-path " was not removed, its files are still there — git said: "
-                            (str/trim (str err)))))))
-  (when delete-branch?
-    (core/log-step (str "git branch -D " branch))
-    (git! project-dir ["branch" "-D" branch] :continue? true)))
+  (let [err (when (fs/exists? wt-path)
+              (core/log-step (str "git worktree remove --force " wt-path))
+              (:err (git! project-dir ["worktree" "remove" "--force" wt-path] :continue? true)))]
+    (if (fs/exists? wt-path)
+      (str "git said: " (str/trim (str err)))
+      (when delete-branch?
+        (core/log-step (str "git branch -D " branch))
+        (git! project-dir ["branch" "-D" branch] :continue? true)
+        nil))))
 
 ;; ---------------------------------------------------------------------------
 ;; jj workspace primitives
@@ -488,16 +502,31 @@
       (jj! project-dir ["bookmark" "create" branch "-r" jj-base])))
   (jj-workspace-add! project-dir wt-path branch))
 
+(defn- delete-but-ignores!
+  "Delete everything in `dir` but its `.jj/` and the `.gitignore` files under it, with the
+   directories holding one."
+  [dir]
+  (doseq [f (fs/list-dir dir) :let [n (str (fs/file-name f))] :when (not= ".jj" n)]
+    (if (fs/directory? f {:nofollow-links true})
+      (do (delete-but-ignores! f)
+          (when (empty? (fs/list-dir f)) (fs/delete f)))
+      (when-not (= ".gitignore" n) (fs/delete f)))))
+
 (defn- remove-jj-workspace!
-  "Forget the jj workspace named `workspace-name`, then delete the
-   workspace directory (which is what holds its `.jj/`). Optionally
-   delete the bookmark too. `jj workspace forget` only drops jj's
-   metadata pointer — the on-disk dir must be removed separately."
+  "Delete the files of the jj workspace at `wt-path`, forget it, `workspace-name`, then delete the
+   directory. Optionally delete the bookmark too. `jj workspace forget` only drops jj's
+   metadata pointer — the on-disk dir must be removed separately. In that order, so a removal that
+   fails partway leaves a workspace jj still answers for, and the next one can tell what is in it:
+   the `.gitignore` files go after all else, or what they left out would read as new work, and
+   `.jj/` last."
   [project-dir wt-path workspace-name branch delete-branch?]
   (when (fs/exists? wt-path)
+    (core/log-step (str "rm -rf " wt-path))
+    (delete-but-ignores! wt-path)
+    (doseq [f (fs/list-dir wt-path) :when (not= ".jj" (str (fs/file-name f)))]
+      (fs/delete-tree f))
     (core/log-step (str "jj workspace forget " workspace-name))
     (jj! project-dir ["workspace" "forget" workspace-name] :continue? true)
-    (core/log-step (str "rm -rf " wt-path))
     (fs/delete-tree wt-path))
   (when delete-branch?
     (core/log-step (str "jj bookmark delete " branch))
@@ -523,21 +552,27 @@
 (defn- set-aside!
   "Put the uncommitted work of session `name`'s jj workspace at `wt-path` in a commit of its own,
    on top of the one its files were checked out from, its description naming the session, the
-   `workstream` it was for when known, and the day: {:kept commit-id} once every file there is in
-   it, {} when there was none, {:problem why} when jj could not take it whole. The commit is opened
+   `workstream` it was for when known, and the day: {:kept commit-id :at commit-id} once every file
+   there is in it, {:at commit-id}, the commit the workspace is on, when there was none, {:problem
+   why} when jj could not take it whole. `proved` is the commit an earlier destroy, stopped while it
+   removed these files, recorded their work to be in (`kept-work`), else nil: while the workspace is
+   still on it, files that are only gone since are that destroy's doing and no work. The commit is opened
    before jj looks at the files, so a snapshot rewrites no commit that stood already: no bookmark
    moves, and nothing built on the workspace's commit is rebased. A sparse workspace is widened to
    the whole tree first, since a snapshot sees no file outside its patterns; widening leaves a file
    already on disk as it is."
-  [name wt-path workstream]
+  [name wt-path workstream proved]
   (let [run     (fn [& args] (jj! wt-path (concat snapshot-config args) :continue? true :ignore-wc? false))
         meta!   (fn [& args] (jj! wt-path args :continue? true))
+        id      (fn [r] (let [r (meta! "log" "--no-graph" "-r" r "-T" "commit_id")] (when (zero? (:exit r)) (not-empty (:out r)))))
+        before  (id "@")
+        again?  (and proved (= proved before))
         message (str (kept-title name) " kept when it was destroyed\n\n"
                      "Session: " name "\n"
                      (when workstream (str "Workstream: " workstream "\n"))
-                     "Destroyed: " (java.time.LocalDate/now))
-        id      (fn [r] (let [r (meta! "log" "--no-graph" "-r" r "-T" "commit_id")] (when (zero? (:exit r)) (not-empty (:out r)))))
-        before  (id "@")
+                     "Destroyed: " (java.time.LocalDate/now)
+                     (when again? (str "\n\nWritten after a destroy that stopped part-way had kept the rest in "
+                                       proved ". The files this shows as deleted are ones that destroy removed.")))
         open!   (fn [on] (let [r (meta! "new" "-m" message on)] (when-not (zero? (:exit r)) r)))
         failed  (when before (open! before))
         opened  (when-not failed (id "@"))
@@ -557,7 +592,11 @@
         _       (when (and (seq had) (not failed)) (meta! "abandon" opened))
         r       (cond failed failed (seq had) (snap!) :else r)
         kept    (id "@")
-        clean?  (= "true" (:out (meta! "log" "--no-graph" "-r" "@" "-T" "empty")))]
+        clean?  (or (= "true" (:out (meta! "log" "--no-graph" "-r" "@" "-T" "empty")))
+                    (and again?
+                         (let [d (meta! "diff" "--summary" "--from" proved "--to" "@")]
+                           (and (zero? (:exit d))
+                                (every? #(str/starts-with? % "D ") (remove str/blank? (str/split-lines (str (:out d)))))))))]
     (cond
       (nil? before)          {:problem (str "jj could not say which commit it is on: " (:err (meta! "log" "-r" "@")))}
       (not (zero? (:exit r))) {:problem (str "jj could not snapshot it: " (:err r))}
@@ -567,8 +606,8 @@
       clean? (do (meta! "edit" before)
                  (meta! "abandon" kept)
                  (when hidden? (meta! "abandon" had))
-                 {})
-      :else {:kept kept})))
+                 {:at before})
+      :else {:kept kept :at kept})))
 
 (defn- git-status-unflagged
   "`git status` of the worktree at `wt-path`, answered as `git!` does, with nothing hidden by a
@@ -635,20 +674,72 @@
                               (str/join ", " (map str/trim (take 5 files)))
                               (when (seq (drop 5 files)) ", …")))))
 
+(defn- kept-file
+  "Where a destroy of session `ctx` records which commit its worktree's work is in: beside the
+   session's state, which stays while the worktree does and goes with it."
+  [{:keys [project-name name]}]
+  (fs/path (state/instance-state-dir (state/session-key project-name name)) "work-kept.edn"))
+
+(defn- inode
+  "What tells the directory at `p` from another made later under its name, or nil."
+  [p]
+  (try (fs/get-attribute p "unix:ino" {:nofollow-links true}) (catch Exception _ nil)))
+
+(defn- kept-work
+  "The commit a destroy of session `ctx` proved the work of this very worktree to be in, before it
+   began to remove it, or nil: a record of another directory, an earlier session's of the same name
+   say, is none. It says nothing of what was written there since."
+  [{:keys [wt-path] :as ctx}]
+  (let [{:keys [path ino commit]} (try (edn/read-string (slurp (str (kept-file ctx)))) (catch Exception _ nil))]
+    (when (and ino (= path (str wt-path)) (= ino (inode wt-path))) commit)))
+
+(defn- record-kept!
+  "Record that the work of session `ctx`'s worktree is in `commit`."
+  [{:keys [wt-path] :as ctx} commit]
+  (let [f (kept-file ctx)]
+    (fs/create-dirs (fs/parent f))
+    (spit (str f) (pr-str {:path (str wt-path) :ino (inode wt-path) :commit commit :at (core/now-iso)}))))
+
+(defn- missing-files
+  "What to say of session `ctx`'s worktree where an earlier destroy stopped as it removed it: that
+   files may be missing there, and what puts them back. Nil where none did."
+  [{:keys [wt-path] :as ctx}]
+  (when-let [commit (kept-work ctx)]
+    (str "a destroy of this session stopped while it removed " wt-path
+         ": files may be missing there. All it held is in jj commit " commit
+         "; `jj restore --from " commit "` there puts every file back as it was in it.")))
+
+(defn- forget-kept!
+  "Drop the record of an earlier destroy: session `ctx`'s worktree is worked in again, or about to be."
+  [ctx]
+  (some->> (missing-files ctx) (str "warning: ") core/log-step)
+  (fs/delete-if-exists (kept-file ctx)))
+
+(defn- emptied?
+  "Whether nothing is left in the directory `wt-path` but, at most, its `.jj/`."
+  [wt-path]
+  (every? #(= ".jj" (str (fs/file-name %))) (fs/list-dir wt-path)))
+
 (defn- keep-uncommitted-work!
   "Before the worktree of session `name` is removed: what a jj workspace holds uncommitted is set
    aside in the repository as a commit (`set-aside!`), which is logged with how to get it back; a git worktree has no such
    place, so one with uncommitted work is refused, as is any directory git cannot read. Throws {:reason :uncommitted-work :path …} for
    that, and for a workspace jj could not take whole, unless `force?`. The refusal's message names
-   both ways on; its :why-kept says the same without the one that loses the work."
-  [name {:keys [project-dir wt-path workstream]} force?]
+   both ways on; its :why-kept says the same without the one that loses the work. The commit a jj
+   workspace's work is in is recorded (`record-kept!`) before anything of it goes, so a destroy that
+   stops part-way is finished by the next one, not forced: that one looks again at what is still
+   there, and needs jj's answer no more once nothing is."
+  [name {:keys [project-dir wt-path workstream] :as ctx} force?]
   ;; nido's own guidance files are no work of the session's; a stop that died leaves them there
   (when (fs/exists? wt-path) (agent-guidance/remove! wt-path))
-  (let [{:keys [kept problem]}
+  (let [proved (kept-work ctx)
+        {:keys [kept at problem]}
         (cond
-          (not (fs/exists? wt-path)) nil
-          (jj-workspace? wt-path)    (set-aside! name wt-path workstream)
-          :else                      {:problem (git-work-problem wt-path)})]
+          (not (fs/exists? wt-path))           nil
+          (and proved (emptied? wt-path))      nil
+          (jj-workspace? wt-path)              (set-aside! name wt-path workstream proved)
+          :else                                {:problem (git-work-problem wt-path)})]
+    (when at (record-kept! ctx at))
     (when kept
       (core/log-step (str "The uncommitted work of " wt-path " is kept in jj commit " kept
                           ". To get it back, run `jj new " kept "` in a workspace of " project-dir
@@ -656,7 +747,8 @@
                           (kept-title name) "\")'` there.")))
     (when problem
       (if force?
-        (core/log-step (str "warning: removing " wt-path " although " problem))
+        (do (fs/delete-if-exists (kept-file ctx))
+            (core/log-step (str "warning: removing " wt-path " although " problem)))
         (let [why-kept (str "Refusing to destroy session " name ": " wt-path " would take work with it — "
                             problem ". Commit or discard it")]
           (throw (ex-info (str why-kept ", or destroy with :force true.")
@@ -793,8 +885,8 @@
    :session-failure/id, with its message and ex-data otherwise as they were.
 
    Only the start is wrapped, never the verb's refusals before it: an unknown
-   project, a missing worktree or a reset refused on the shared cluster is the
-   caller being told no, not a session that failed to come up.
+   project or a worktree that is not the session's own is the caller being told
+   no, not a session that failed to come up.
 
    The caller's :origin option — on whose behalf the start ran — is kept as it
    stands, a person's start when there is none. An exception that already
@@ -810,6 +902,9 @@
                                      :session           name
                                      :project           project-name
                                      :instance-id       instance-id
+                                     ;; a session's services log under its own state directory,
+                                     ;; whatever runtime it is on (`session-state-id`)
+                                     :log-ids           [(state/session-key project-name name) instance-id]
                                      :opts              (select-keys opts kept-opts)
                                      :worktree-existed? worktree-existed?
                                      :origin            (or (:origin opts) {:kind :person})}
@@ -821,65 +916,188 @@
                    e)))))))
 
 ;; ---------------------------------------------------------------------------
+;; Where a verb runs: in a verb container of nido's runtime
+;; ---------------------------------------------------------------------------
+
+(def ^:dynamic *admit*
+  "What a start waits on before it brings a container up: a delay a verb container binds to its
+   host admission as a session start (`tasks.nido-session/exec`), forced once — by the first
+   bring-up under the session's lock, after the session is addressable (its placeholder written)
+   and has had what another start's admission may hold back (`before-admission!`).
+   So a start queued in admission already holds the session: a destroy or a down asked meanwhile
+   waits behind it rather than being undone by it once it is admitted. nil: nothing to wait on."
+  nil)
+
+(defn- admit!
+  "Wait for this verb's admission (`*admit*`), once."
+  []
+  (some-> *admit* force))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
+  verb-id
+  "The id of the verb container this process runs in (NIDO_VERB), or nil outside one."
+  []
+  (not-empty (System/getenv "NIDO_VERB")))
+
+(defn- verb-here?
+  "Whether a session verb runs in this process: outside nido's runtime, or in a verb container."
+  []
+  (or (not (container/runtime?)) (some? (verb-id))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  plain-data
+  "`x` as plain data a verb's request and answer carry across containers: paths and files as
+   strings, every other value no reader could read back dropped. Pure."
+  [x]
+  (letfn [(p [v]
+            (cond
+              (or (nil? v) (string? v) (keyword? v) (number? v) (boolean? v) (symbol? v)
+                  (uuid? v) (inst? v)) v
+              (or (instance? java.nio.file.Path v) (instance? java.io.File v)) (str v)
+              (map? v) (into {} (keep (fn [[k x]] (let [x (p x)] (when-not (= ::drop x) [k x])))) v)
+              (set? v) (into #{} (remove #{::drop}) (map p v))
+              (sequential? v) (into [] (remove #{::drop}) (map p v))
+              :else ::drop))]
+    (let [r (p x)] (when-not (= ::drop r) r))))
+
+(def ^{:malli/schema :string} result-mark
+  "The prefix of the line a verb container prints its verb's answer on."
+  "nido-verb-result: ")
+
+(def ^{:malli/schema :string} error-mark
+  "The prefix of the line a verb container prints its verb's failure on."
+  "nido-verb-error: ")
+
+(defn ^{:malli/schema [:=> [:cat :string :string :map] :any]}
+  verb-outcome
+  "What verb `verb` of session `name` answered, from its verb container's end `r` ({:exit :out
+   :why}): the answer it printed (`result-mark`), or a throw carrying the failure it printed
+   (`error-mark`) — its message and data, a refusal's :reason kept — or, where it printed none,
+   its exit and last lines."
+  [verb name {:keys [exit out why]}]
+  (let [lines (str/split-lines (str out))
+        marked (fn [mark] (some #(when (str/starts-with? % mark) (subs % (count mark))) (reverse lines)))
+        rd #(try (edn/read-string %) (catch Exception _ nil))]
+    (cond
+      (and (= 0 exit) (marked result-mark)) (rd (marked result-mark))
+      (= 0 exit) nil
+      (marked error-mark) (let [{:keys [message data]} (rd (marked error-mark))]
+                            (throw (ex-info (str message) (merge {:verb verb :session name} data))))
+      :else (throw (ex-info (str "The session verb " verb " of " name
+                                 (if exit (str " exited " exit) " was not seen to end")
+                                 (when why (str ": " why))
+                                 (let [t (remove #(str/blank? %) (take-last 4 lines))]
+                                   (when (seq t) (str " — " (str/join " / " t)))))
+                            {:verb verb :session name :exit exit})))))
+
+(defn- start-verb!
+  "Start session verb request `req` in a verb container: through this process's runtime where it
+   reaches one (the core, intake), else through the core."
+  [req]
+  (if (container/delegated?)
+    (service-job/session-verb! req)
+    (runtime/start-session-verb! launch/call! req)))
+
+(defn- verb-state [id]
+  (if (container/delegated?)
+    (service-job/session-verb-state id)
+    (runtime/session-verb-state launch/call! id)))
+
+(def ^:private taken-wait-ms
+  "How long a background `up` waits for its verb container to take the session."
+  120000)
+
+(defn- await-taken!
+  "Wait, at most `taken-wait-ms`, until background `up` verb `a` ({:started id}) of session `name`
+   has taken the session — its registry entry a placeholder naming that verb, or a running session's —
+   or has ended. A verb asked next of the session (a destroy, a down) then waits behind its lock
+   rather than overtaking a bring-up whose container has not yet started."
+  [a name opts]
+  (let [wt (str (:wt-path (with-context name opts)))
+        id (str (:started a))
+        t0 (System/currentTimeMillis)]
+    (loop []
+      (let [e (get (state/read-registry) wt)]
+        (when-not (or (= id (str (:boot-verb e)))
+                      ;; A running session's entry; never a stale one, whose container stopped
+                      ;; without a down and which the verb has yet to replace (r5-sessions I1).
+                      (state/session-live? e)
+                      (some? (:exit (try (verb-state id) (catch Exception _ nil))))
+                      (> (- (System/currentTimeMillis) t0) taken-wait-ms))
+          (Thread/sleep 250)
+          (recur))))))
+
+(defn- telling-missing
+  "`f`'s answer — a start of session `name` — with :warning, `missing-files` as it read before `f`
+   dropped the record, for whoever asked for the start: `f` may run it in another process, or leave it
+   to one. A start that fails says it in its message, since the next one has no record to say it from."
+  [name opts f]
+  (if-let [w (try (missing-files (with-context name opts)) (catch Exception _ nil))]
+    (try (let [r (f)] (assoc (if (map? r) r {}) :warning w))
+         (catch clojure.lang.ExceptionInfo e
+           (throw (if (str/includes? (str (ex-message e)) w)
+                    e
+                    (ex-info (str (ex-message e) "\n\nAlso, " w) (ex-data e) e)))))
+    (f)))
+
+(defn- remote!
+  "Run verb `verb` of session `name` with `opts` in a verb container (`start-verb!`) and answer
+   what it answered, its output printed as it runs; `:wait false` answers {:session :verb :log} as
+   soon as it has taken the session (`await-taken!`)."
+  [verb name opts]
+  (let [a (start-verb! {:verb verb :session (str name) :opts (or (plain-data opts) {})})]
+    (when-not (:started a)
+      (throw (ex-info (str "The session verb " verb " of " name " could not be started: "
+                           (or (:refused a) (:why a) (:message a) (some-> (:error a) clojure.core/name) (pr-str a)))
+                      {:verb verb :session name :answer a})))
+    (if (and (= "up" verb) (false? (:wait opts)))
+      (let [log (str (:dir a) "/out")]
+        (await-taken! a name opts)
+        (core/log-step (str "Bringing " name " up in the background (verb " (:started a) ", log: " log ")"))
+        {:session name :verb (:started a) :log log})
+      (verb-outcome verb name
+                    (runtime/await-verb! a verb-state
+                                         {:on-line #(when-not (or (str/starts-with? % result-mark)
+                                                                  (str/starts-with? % error-mark))
+                                                      (println %) (flush))})))))
+
+;; ---------------------------------------------------------------------------
 ;; One lifecycle verb per session at a time
 ;; ---------------------------------------------------------------------------
 
 (def ^:private session-wait-ms
   "How long a verb waits for another verb on the same session before refusing.
-   Long enough to outlast a cold `up` (clone + JVM boot + app start), so a
-   second caller waits rather than being refused."
+   Long enough to outlast a cold `up` (an image build, a copy of each service, the
+   app's start), so a second caller waits rather than being refused."
   (* 15 60 1000))
 
 (defonce ^:private local-locks (atom {}))
 
-(defn- local-lock ^java.util.concurrent.locks.ReentrantLock [instance-id]
-  (get (swap! local-locks update instance-id
-              #(or % (java.util.concurrent.locks.ReentrantLock.)))
-       instance-id))
+(defn- local-lock ^java.util.concurrent.locks.ReentrantLock [k]
+  (get (swap! local-locks update k #(or % (java.util.concurrent.locks.ReentrantLock.))) k))
 
-(defn- lock-name
-  "The machine-wide lock name of lifecycle lock `id` — a runtime's instance id, or a session's
-   `member-` key — spelled `state/file-safe`, so the lock file it names is distinct for every
-   distinct id whatever characters the lock's own file naming would fold."
-  [id]
-  (str "session-" (state/file-safe id)))
+(defn- with-verb-lock
+  "Run `f` holding lock `lock-name`, for verb `verb` on `key`, waiting while another verb holds it.
+   Throws when the wait runs out. The throw is a refusal, so it is never kept as a start failure.
 
-(declare with-session-lock*)
+   Two overlapping verbs on one session act on one container and one copy of each of its
+   project's services, so the first one's stop or release would land under the second's up.
 
-(defn- with-session-lock
-  "Run `f` holding the session's lifecycle lock, waiting while another verb
-   holds it. Throws when the wait runs out. The throw is a refusal, so it is
-   never kept as a start failure.
-
-   Every verb that starts or stops services takes this lock. A start rolls back
-   every service it started when it fails: it stops the session's Postgres on
-   its PGDATA and deletes the nido-written config file. Two overlapping verbs
-   share that PGDATA and that file, so the first one's rollback tears them down
-   under the second. The second then boots an app with no DB and no local.edn.
-   An `up` that waits instead finds the session running and is a no-op.
-
-   The lock has two layers. A thread-reentrant in-process lock covers the TUI
-   and the daemon, which run verbs on several threads of one process. A file
-   lock covers separate bb processes. `nido.platform.lock` treats every thread
-   of the owning pid as the holder, so it cannot serialize threads on its own.
-   It is taken only at the outermost hold, because the file lock's release is
-   not counted: a nested verb (restart! -> down!) would drop it early."
-  [instance-id verb f]
-  ;; No start under these locks waits for memory: its lease is taken before them, or its verb
-  ;; entered admission as it started (`admission/under-lock`).
-  (admission/under-lock #(with-session-lock* instance-id verb f)))
-
-(defn- with-session-lock*
-  "`with-session-lock`'s two lock layers."
-  [instance-id verb f]
-  (let [l (local-lock instance-id)]
+   The lock has two layers. A thread-reentrant in-process lock covers the TUI and the dashboard,
+   which run verbs on several threads of one process. A file lock covers separate bb processes —
+   the core runs each verb as one. `nido.platform.lock` treats every thread of the owning pid as
+   the holder, so it cannot serialize threads on its own. It is taken only at the outermost hold,
+   because the file lock's release is not counted: a nested verb (reset! -> up!) would drop it
+   early."
+  [lock-name key verb f]
+  (let [l (local-lock lock-name)]
     (when-not (.tryLock l session-wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)
-      (throw (ex-info (str "Another " instance-id " lifecycle verb in this process is still running")
-                      {:instance-id instance-id :verb verb :waited-ms session-wait-ms})))
+      (throw (ex-info (str "Another " key " lifecycle verb in this process is still running")
+                      {:session key :verb verb :waited-ms session-wait-ms})))
     (try
       (if (> (.getHoldCount l) 1)
         (f)
-        (lock/with-lock* (lock-name instance-id) (str (name verb) " " instance-id)
+        (lock/with-lock* lock-name (str (name verb) " " key)
           {:wait-ms session-wait-ms
            :on-wait (fn [{:keys [label pid]}]
                       (core/log-step (str "Waiting for `" label "` (pid " pid
@@ -887,89 +1105,22 @@
           f))
       (finally (.unlock l)))))
 
-(defn ^{:malli/schema [:=> [:cat :session/instance-id :keyword [:=> [:cat] :any]] :any]}
-  with-runtime-lock
-  "Run `f` holding runtime `instance-id`'s lifecycle lock — the one every verb that starts or
-   stops its services takes — waiting while another holds it. For what changes a runtime's
-   services outside a verb: an on-demand front starting or stopping its JVM, so no up, down, sync
-   or join of the runtime interleaves with it."
-  [instance-id verb f]
-  (with-session-lock instance-id verb f))
-
-(declare runtime-up?)
-
-(defn- test-cluster?
-  "Whether dropping a test database of `project-name` may start its test cluster: the project
-   declares one and its cluster is initialized — `test-pg/drop-session-db!` brings it up to drop
-   whatever it reads now, and a cluster read running may stop before the drop runs. The cluster's
-   data dir is the one `nido.session.test-pg` keeps under the home."
-  [project-name]
-  (let [data-dir (str (fs/path (core/nido-home) "test-pg" project-name "pg-data"))]
-    ;; A definition that cannot be read drops nothing (`drop-test-databases!` logs it), so it
-    ;; asks for no lease either.
-    (try
-      (boolean
-       (and (some #(= :test-pg (:type %)) (:services (engine/read-session-edn project-name)))
-            (fs/exists? (fs/path data-dir "PG_VERSION"))))
-      (catch Exception _ false))))
-
-(defn- lease-first?
-  "Whether lifecycle verb `verb` on the session `ctx` names takes its :session-start lease before
-   its locks: every verb that may start something. Not `down` nor `destroy`, whose stop frees
-   memory and must not wait for it first — unless the session's departure restarts its runtime
-   for the sessions still on it (`engine/departure-restarts?`), the start a stop makes. A
-   `destroy` drops its test databases once these locks are left, on a lease of its own taken
-   before their locks (`drop-test-databases-leased!`). And not an `up` with `:wait false` that hands everything it would
-   start to a boot of its own and returns — but one whose runtime is already up joins it in place,
-   and the join may restart it under the union of its members' profiles, and one whose profile
-   provisions no services is started in place; and one `open!` found joining a runtime that came
-   up after this read it down (`::join-on-lease`) takes it."
-  [verb opts {:keys [wt-path project-name instance-id]}]
-  (cond (::join-on-lease opts) true
-        (= :down verb)    (boolean (and wt-path (engine/departure-restarts? wt-path)))
-        (= :destroy verb) (boolean (and wt-path (engine/departure-restarts? wt-path)))
-        (and (= :up verb) (false? (:wait opts)))
-        (boolean (or (and instance-id (runtime-up? instance-id))
-                     ;; A session whose profile provisions no services is started in place, not
-                     ;; handed to a boot (`open!`).
-                     (and project-name
-                          (not (profiles/services-provisioned? (effective-profile project-name opts))))))
-        :else             true))
-
-(defn- with-lifecycle-locks
-  "Run `(f ctx)` holding every lifecycle lock a verb on the session `name` needs, taken in one
-   order by every verb: the session's own lock first, then — `ctx` read under it, so the runtime
-   the session is on is not chosen by a verb that has not waited — the locks of the runtime it is
-   on and the one it comes up on, sorted by id. One session's verbs therefore run one at a time
-   whatever runtime keys their callers pass, and two verbs moving sessions between the same two
-   runtimes in opposite directions take those locks in the same order.
-
-   A verb that may start something takes its :session-start lease before the first of those
-   locks (`lease-first?`) — at once inside the allocation of a verb that entered admission as it
-   started — so no start under them waits for memory (`admission/under-lock`)."
+(defn- with-session
+  "Run `(f ctx)` holding session `name`'s lifecycle lock, `ctx` read under it — so a verb that
+   waited reads what the one before it left."
   [name opts verb f]
-  (let [pre    (with-context name opts)
-        locked (fn []
-                 (let [{:keys [project-name]} (with-context name opts)]
-                   (with-session-lock
-                    (str "member-" (state/session-key project-name name)) verb
-                    (fn []
-                      (let [{:keys [instance-id on wt-path] :as ctx} (with-context name opts)
-                                            rts (set (remove nil? [on instance-id]))]
-                        ((reduce (fn [inner rt] #(with-session-lock rt verb inner))
-                                 (fn []
-                                   ;; Before the verb's first stop: a start refused after it would
-                                   ;; leave the session down and detached.
-                                   (when-not (#{:down :destroy} verb)
-                                     (engine/refuse-start-in-backing-worktree! name wt-path instance-id))
-                                   (f ctx))
-                                 (reverse (sort rts)))))))))]
-    (if (lease-first? verb opts pre)
-      (admission/with-lease
-       :session-start
-       {:on-wait #(core/log-step (str "Waiting for memory before " (clojure.core/name verb) " of " name ": " %))}
-       locked)
-      (locked))))
+  (let [{:keys [project-name]} (with-context name opts)]
+    (let [key (state/session-key project-name name)]
+      (with-verb-lock (str "session-" (state/file-safe key)) key verb
+        #(f (with-context name opts))))))
+
+(defn- with-runtime-stop
+  "Run `f` holding the lock every stop of a session on runtime `instance-id` holds, for `verb`, from
+   asking who else is up on that runtime until its own container is stopped and its registry entry
+   gone. So of two sessions stopped at once the second finds the first gone, and one of them commits
+   the down. Taken inside the session's own lock, never the other way round."
+  [{:keys [instance-id]} verb f]
+  (with-verb-lock (str "runtime-" (state/file-safe instance-id)) (str "runtime " instance-id) verb f))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :map]}
   session-coords
@@ -979,19 +1130,15 @@
   (let [{:keys [wt-path instance-id on]} (with-context name opts)]
     {:wt-path wt-path :instance-id (or on instance-id)}))
 
-(defn ^{:malli/schema [:=> [:cat :string :map] [:maybe [:map [:instance-id :string] [:key [:maybe :string]]
-                                                           [:owes-checkout? :boolean]]]]}
+(defn ^{:malli/schema [:=> [:cat :string :map] [:maybe [:map [:instance-id :string] [:key [:maybe :string]]]]]}
   runtime-of
-  "The runtime the named session is up on, as {:instance-id :key :owes-checkout?}, or nil when it
-   is down. `:key` is nil for a runtime started before runtimes recorded the key they were started
-   under; `:owes-checkout?` holds for one that runs out of a member's worktree though it should run
-   out of a checkout of its own (`engine/owes-checkout?`)."
+  "The runtime the named session is up on, as {:instance-id :key}, or nil when it is down. `:key`
+   is nil for a runtime started before runtimes recorded the key they were started under."
   [name opts]
   (let [{:keys [wt-path on]} (with-context name opts)]
     (when on
-      {:instance-id    on
-       :key            (engine/runtime-key-of wt-path)
-       :owes-checkout? (engine/owes-checkout? (state/read-session on))})))
+      {:instance-id on
+       :key         (engine/runtime-key-of wt-path)})))
 
 (defn- weight-from-worktree
   "Fallback reading of provisioned weight for a session whose profile snapshot
@@ -1027,645 +1174,642 @@
           (weight-from-worktree wt-path)))
     (catch Exception _ nil)))
 
-
 ;; ---------------------------------------------------------------------------
-;; Booting in the background
+;; A session is a container of nido's runtime
 ;;
-;; A session a person starts is usable — its worktree, its home, `nido work` —
-;; long before a cold runtime has finished booting its app, so `up!` can return
-;; at that point and leave the services to a detached bb running the ordinary
-;; blocking `up!`. Until that boot finishes, the session's registry entry is a
-;; PLACEHOLDER: it names the runtime the session comes up on and the boot's pid,
-;; and no port, so `session-from-cwd` resolves the session while no liveness
-;; reading takes it for up. The boot's own registration replaces it whole.
+;; A session's worktree is made on the code volume, and its services are its project's
+;; declaration, brought up by `nido.session.container`. The verbs run in a process that reaches
+;; the runtime — the core, or intake; a person's verb in the cli asks the core to run it
+;; (`tasks.nido-session`).
 ;; ---------------------------------------------------------------------------
+
+(defn- runtime-clutch [] (or (not-empty (System/getenv "NIDO_CLUTCH")) "legacy"))
+
+(defn- session-state-id
+  "The id of session `name`'s own state directory: the session's key, whatever runtime it is on —
+   two sessions of one workstream are two containers, each with its own copy of every service."
+  [project-name name]
+  (state/session-key project-name name))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] :map]}
+  runtime-ctx
+  "What `nido.session.container` brings the named session up from, in this clutch: its clutch, its
+   project, its worktree, its own state directory, its project's config directory, the release
+   image, the clutch's user and volumes."
+  [name opts]
+  (let [{:keys [project-name wt-path]} (with-context name opts)
+        clutch (runtime-clutch)]
+    {:clutch        clutch
+     :project       project-name
+     :session       name
+     :worktree      (str wt-path)
+     :state-dir     (str (state/instance-state-dir (session-state-id project-name name)))
+     :config-dir    (str (fs/path (core/nido-home) "projects" project-name))
+     :release-image (System/getenv "NIDO_CONTAINER_IMAGE")
+     :user          (container/own-user)
+     :volumes       (container/volumes (System/getenv "NIDO_RUNTIME_VOLUMES") clutch)
+     :log           core/log-step}))
+
+(defn ^{:malli/schema [:=> [:cat :string :string] :string]}
+  app-url
+  "Where a person's browser reaches session `session` of project `project`'s app: the dashboard
+   serves it under `<s>.<p>.localhost` on the port the clutch's dashboard is published on."
+  [project session]
+  (str "http://" (csession/host-of project session) ".localhost"
+       (some->> (not-empty (System/getenv "NIDO_PORT")) (str ":"))))
+
+(defn- project-ctx
+  "What a project's services are brought up from in this clutch, without a session."
+  [opts]
+  (let [[project-name {:keys [directory]}] (resolve-project opts)
+        clutch (runtime-clutch)]
+    {:clutch clutch :project project-name :project-dir (str directory)
+     :config-dir (str (fs/path (core/nido-home) "projects" project-name))
+     :release-image (System/getenv "NIDO_CONTAINER_IMAGE")
+     :user (container/own-user)
+     :volumes (container/volumes (System/getenv "NIDO_RUNTIME_VOLUMES") clutch)
+     :log core/log-step}))
+
+(defn ^{:malli/schema [:=> [:cat :keyword [:maybe :string] :map] :any]}
+  service!
+  "Act on project service `svc` of the project `opts` names: :advance replaces its container with
+   one on the image its declaration names now, keeping its data; :refresh brings the project's
+   services up and renews its data by its declaration's `:refresh` steps, which read `:dump` (a
+   path in the runtime the person names, a staging dump) as {{refresh.dump}}; :up brings every
+   project service up."
+  [verb svc opts]
+  (if-not (verb-here?)
+    (remote! "service" (or svc "-") (assoc opts :service-verb (keyword verb)))
+    (let [{:keys [project] :as ctx} (project-ctx opts)
+          decl (engine/load-session-edn project)]
+      (case verb
+        :advance (declared/advance! launch/call! ctx decl svc)
+        :refresh (do (declared/services-up! launch/call! ctx decl)
+                     (csession/refresh! launch/call! (assoc ctx :vars {"refresh.dump" (str (or (:dump opts) ""))})
+                                        decl svc))
+        :up      (declared/services-up! launch/call! ctx decl)))))
 
 (defn- registry-entry [wt-path]
   (get (state/read-registry) (str wt-path)))
 
+(defn- register!
+  "Record session `name` in the registry under its worktree — with its container and the route
+   the dashboard serves its app on, once `up` answered them; with the pid of its background
+   bring-up, a placeholder, while that runs — and in its state directory's record, which says whose
+   the directory is while the session is down, so no reclaim takes the copies it records."
+  [{:keys [project-name wt-path instance-id runtime-key name]} extra]
+  (state/upsert-registry! (str wt-path)
+                          (merge {:project-dir  (str wt-path)
+                                  :project-name project-name
+                                  :instance-id  instance-id
+                                  :runtime-key  runtime-key
+                                  :session-name name
+                                  :created-at   (core/now-iso)}
+                                 extra))
+  (state/write-session! (session-state-id project-name name)
+                        {:project-dir (str wt-path) :name name :project-name project-name}))
+
+(defn- write-home!
+  "Write session `name`'s home: its briefing, MCP config and hooks; its app's URL where it has one."
+  [{:keys [project-name wt-path instance-id name]} route opts]
+  (try (launcher/write-artifacts! {:session {:name name :project-dir (str wt-path)
+                                             :project-name project-name :instance-id instance-id}
+                                   :app {:url (when route (app-url project-name name))}}
+                                  (:run-dir opts))
+       (catch Exception e (core/log-step (str "warning: session home: " (ex-message e))))))
+
+(defn- make-worktree!
+  "Make session `ctx`'s worktree where it is missing — a symlink, a jj workspace or a git worktree,
+   as its profile and its project's VCS say — or make a poisoned jj workspace again. Answers
+   whether it existed."
+  [{:keys [project-name project-dir wt-path branch base name] :as ctx} profile]
+  (let [exists?   (fs/exists? wt-path)
+        poisoned? (and exists? (jj-worktree-poisoned? wt-path))]
+    ;; A refusal, so before anything is made: recreating removes the worktree.
+    (when poisoned? (refuse-not-owned! :recreate ctx))
+    (cond
+      poisoned?
+      (do (core/log-step (str "Worktree at " wt-path " is poisoned (empty working copy, @ on the root commit) — recreating."))
+          (remove-jj-workspace! project-dir wt-path branch branch false)
+          (create-jj-workspace! project-dir wt-path branch base))
+      exists? (core/log-step (str "Worktree already exists at " wt-path " — starting session."))
+      (= :symlink (-> profile :worktree :strategy)) (create-symlink-worktree! wt-path (-> profile :worktree :target))
+      (jj-source-repo? project-dir) (create-jj-workspace! project-dir wt-path branch base)
+      :else (create-git-worktree! project-dir wt-path branch base))
+    ;; The one write over a recorded profile: this start made the working copy it describes.
+    ;; Before the session home, which reads it back to choose the briefing.
+    (when-not exists?
+      (engine/write-profile-for-session! project-name name profile))
+    exists?))
+
+(defn- of-preview
+  "The preview's `f`, resolved as it is called: the preview reads where a session's code is from here."
+  [f]
+  (requiring-resolve (symbol "nido.session.preview" (clojure.core/name f))))
+
+(defn- before-admission!
+  "What bringing session `ctx` up needs that may itself wait for the machine's admission, had while
+   the start holds none [no-hold-and-wait]: its project's services brought up where the
+   declaration has one built from source, whose build is a Job — they outlive this start and are no
+   part of what it is admitted for — and its briefing's design rendered, a fukan Job, which needs
+   the worktree alone. Answers the rendered design, for `launcher/*design-section*`."
+  [{:keys [project-name wt-path name]} profile opts]
+  (when (profiles/services-provisioned? profile)
+    (let [decl (engine/load-session-edn project-name)]
+      (when (some :build (declared/of-scope decl :project))
+        (declared/services-up! launch/call!
+                               (select-keys (runtime-ctx name opts) [:clutch :project :cli :log])
+                               decl))))
+  (launcher/design-section project-name (str wt-path)))
+
+(defn- bring-up!
+  "Bring session `ctx`'s container and its project's services up (`csession/up!`) — unless its
+   profile provisions no services — then register it and write its home. Blocking. Where its entry
+   cannot be written, the container this made or started is stopped again: nothing would say it
+   runs. Once it is written the session is up, and stays so whatever its home's writing throws."
+  [{:keys [project-name wt-path name] :as ctx} profile opts]
+  ;; The state directory says whose it is before anything is provisioned into it: a first
+  ;; bring-up that runs past the reclaim's grace (a session image build, a long setup) is then a
+  ;; session down-not-gone, never an orphan whose copies a sweep releases under it (r2-sessions 12).
+  (state/write-session! (session-state-id project-name name)
+                        {:project-dir (str wt-path) :name name :project-name project-name})
+  (let [decl (engine/load-session-edn project-name)
+        r    (when (profiles/services-provisioned? profile)
+               (csession/up! launch/call! (runtime-ctx name opts) decl))]
+    (try (register! ctx (when r {:container (:container r) :route (:route r)}))
+         (catch Throwable e
+           (when (:started? r) (csession/stop-failed! launch/call! (runtime-ctx name opts)))
+           (throw e)))
+    (write-home! ctx (:route r) opts)
+    (core/log-step (str "Session " project-name "/" name " is up"
+                        (when r (str " in " (:container r)))
+                        (when (:route r) (str " — its app at " (app-url project-name name)))))
+    (assoc (dissoc r :started?) :session name :worktree (str wt-path))))
+
+;; ---------------------------------------------------------------------------
+;; Bringing a session up in the background
+;;
+;; A session a person starts is usable — its worktree, its home — long before its container has
+;; built its image, made its copies and started its app, so `up!` can return at that point and
+;; leave the bring-up to a detached bb, in the process's own container, running the ordinary
+;; blocking `up!`. Until that finishes, the session's registry entry is a PLACEHOLDER naming the
+;; bring-up's pid, so `session-from-cwd` resolves the session and no reading takes it for up. The
+;; bring-up's own registration replaces it whole; one that fails is kept as a start failure.
+;; ---------------------------------------------------------------------------
+
 (defn- live-boot-pid
-  "The pid of the background boot this worktree's placeholder names, while that
-   process is still running; nil once it has ended or when there is none."
+  "The background bring-up this worktree's placeholder names — its verb container's id, or outside
+   nido's runtime its pid — while it still runs (`state/boot-live?`); nil once it has ended or when
+   there is none."
   [wt-path]
   (let [entry (registry-entry wt-path)]
-    (when (and (= :booting (state/entry-phase entry)) (proc/process-alive? (:boot-pid entry)))
-      (:boot-pid entry))))
+    (when (and (= :booting (state/entry-phase entry)) (state/boot-live? entry))
+      (or (:boot-verb entry) (:boot-pid entry)))))
 
 (defn- clear-placeholder!
-  "Drop the worktree's registry entry when it is a boot placeholder. A full
-   entry is never touched: it is the record of services that are running."
+  "Drop the worktree's registry entry when it is a placeholder. A full entry is never touched."
   [wt-path]
   (when (= :booting (state/entry-phase (registry-entry wt-path)))
     (state/remove-from-registry! (str wt-path))))
 
 (def ^:private boot-opts
-  "The options a background boot is started with: those that shape what the
-   start provisions and which runtime it comes up on. Keyed the way the
-   session:up task reads them back."
-  [:runtime-key :session-profile :base :branch :path :jvm-heap-max :jvm-aliases :jvm-extra-opts])
+  "The options a background bring-up is started with: those that shape what the start provisions
+   and which runtime it comes up on. Keyed the way the session:up task reads them back."
+  [:runtime-key :session-profile :base :branch :path])
 
 (defn- boot-log
-  "Where the background boot of session `name` writes its output — the session
-   start's log when no terminal is watching it. Under the runtime it boots, and
-   named for the session: sessions sharing a runtime each have a boot of their own."
-  [instance-id project-name name]
-  (state/log-file instance-id (str "boot-" (state/session-key project-name name))))
-
-(def ^:private boot-shell
-  "The shell line a background boot runs as: it drops the allocation the process that spawns it
-   runs inside (`NIDO_ADMISSION_LEASE`) and replaces the Enclosure marker the launcher gives it
-   (`NIDO_ENCLOSURE`) with a tag of its own, `$1`, so it is an ordinary verb, entering admission
-   for itself [the-boot-is-an-ordinary-up], and sends its output to the log `$0` names.
-
-   A tag of its own, never none: where the host has no cgroups, a process that carries no tag and
-   descends from an entered allocation is that allocation's helper, so an untagged boot would run
-   inside its spawner's allocation while the spawner lives and lose it when it exits. Carrying a
-   tag no allocation names, it is inside none of its spawner's, alive or gone; once it enters, the
-   processes it starts carry that tag and are its own helpers."
-  "unset NIDO_ADMISSION_LEASE; NIDO_ENCLOSURE=\"$1\"; export NIDO_ENCLOSURE; shift; exec \"$@\" > \"$0\" 2>&1")
-
-(defn- boot-tag
-  "A tag no allocation names, for the background boot to carry as its Enclosure marker."
-  []
-  (str "nido-boot-" (subs (str/replace (str (random-uuid)) "-" "") 0 16)))
+  "Where the background bring-up of session `name` writes its output: in its own state directory."
+  [project-name name]
+  (str (fs/path (state/instance-state-dir (session-state-id project-name name)) "logs" "up.log")))
 
 (defn- spawn-boot!
-  "Run the blocking `up!` for `name` in a bb this process does not hold, and return that
-   process's pid: an owned process in its clutch's operator Enclosure, started through
-   platform-launch's start-owned!, its output to a log file rather than a pipe, so it outlives a
-   CLI that returns and a TUI that is quit."
-  [name {:keys [project-name instance-id]} opts]
-  (let [log  (boot-log instance-id project-name name)
+  "Run the blocking `up!` for `name` in a bb this process does not hold — `nido:session:up :wait
+   true`, an owned process in this container, its clutch's operator Enclosure, started through
+   platform-launch's start-owned!, its output to `boot-log` — and return that process's pid. No
+   connection is held to it, so it outlives the verb that returns and the cli that asked."
+  [name {:keys [project-name]} opts]
+  (let [log  (boot-log project-name name)
         args (concat ["--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
-                      "nido:session:up" ":project" project-name name
-                      ":wait" "true" ":yes" "true"]
-                     (mapcat (fn [k] (when-some [v (get opts k)] [(str k) (pr-str v)]))
-                             boot-opts))]
-    (fs/create-dirs (state/log-dir instance-id))
-    ;; The boot runs from nido's checkout, which may lie outside the home: it is handed the clutch
-    ;; this process acts for, or it would resolve none from its cwd. It inherits no allocation of
-    ;; its starter's and a marker of its own (`boot-tag`): it enters admission as its own verb does
-    ;; from a shell, so neither what admits it nor where its helpers run depends on this process.
+                      "nido:session:up" ":project" project-name name ":wait" "true"]
+                     (mapcat (fn [k] (when-some [v (get opts k)] [(str k) (pr-str v)])) boot-opts))]
+    (fs/create-dirs (fs/parent log))
     (let [sp (try (launch/start-owned! (launch/operator-enclosure)
                                        (launch/argv-in (str (core/nido-source-dir))
                                                        (clutch/child-env)
-                                                       (into ["sh" "-c" boot-shell (str log) (boot-tag) "bb"]
+                                                       (into ["sh" "-c" "exec \"$@\" > \"$0\" 2>&1" (str log) "bb"]
                                                              args))
                                        {:in :kept :out :kept :err :kept} :enclosure)
                   (catch Exception e {:started false :because (or (ex-message e) (str e))}))]
       (when-not (:started sp)
-        (throw (ex-info (str "Failed to start the background boot of " name)
+        (throw (ex-info (str "Failed to start the background bring-up of " name)
                         {:session name :error (:because sp)})))
       (:pid sp))))
 
-(defn- runtime-up?
-  "Whether runtime `instance-id` is recorded and up, read by `state/session-live?` over the ports
-   it recorded — a lite runtime, which records none, is up while its record stands."
-  [instance-id]
-  (when-let [runtime (state/read-session instance-id)]
-    (state/session-live? {:instance-id instance-id
-                          :app-port    (get-in runtime [:context :app :port])
-                          :nrepl-port  (get-in runtime [:context :repl :port])})))
+(defn- open-here!
+  "The `:wait false` half of `up!` in a verb container, under the session's lock: the session made
+   addressable — its worktree, its home and a placeholder in the registry naming this verb
+   container — before the bring-up this container then runs to its end."
+  [ctx opts verb]
+  (binding [launcher/*render-design?* false]
+    (write-home! ctx nil opts))
+  (register! ctx {:boot-verb verb}))
 
 (defn- open!
-  "The `:wait false` half of `up!`: make the session addressable and hand a cold
-   runtime to a background boot. Runs under the lifecycle locks, so the boot —
-   which takes the same locks — starts only after the placeholder is written.
-   Returns the BootHandoff of the boot that carries the session's services, or
-   what an in-place start returns when no boot does."
-  [name {:keys [project-name wt-path instance-id runtime-key] :as ctx} profile opts]
-  (let [start! #(engine/start-session! wt-path (assoc opts :session-name name :profile profile
-                                                      :runtime-key runtime-key))]
-    (cond
-      (live-boot-pid wt-path)
-      (let [log (boot-log instance-id project-name name)]
-        (core/log-step (str "Session " name " is already starting in the background (log: " log ")."))
-        {:session name :boot-pid (live-boot-pid wt-path) :log log})
-
-      ;; Nothing to wait for: a lite session, or a runtime already up, which the session joins in
-      ;; place on the lease taken before the locks (`lease-first?`).
-      (or (not (profiles/services-provisioned? profile))
-          (and (runtime-up? instance-id) (admission/covered? :session-start)))
-      (start!)
-
-      ;; A runtime that came up after `lease-first?` read it down is joined in place all the same,
-      ;; never handed to a boot: but a join that restarts it under the union of its members'
-      ;; profiles would be refused under these locks, so `up!` leaves them, takes the lease, and
-      ;; runs again — finding the runtime up, it joins it here.
-      (runtime-up? instance-id)
-      ::join-on-lease
-
-      :else
-      (do
-        ;; Without the design: its fukan reading may wait for memory, and this half returns at
-        ;; once. The boot writes the briefing again, design and all, once its services are up.
-        (binding [launcher/*render-design?* false]
-         (launcher/write-artifacts! {:session {:name         name
-                                               :project-dir  (str wt-path)
-                                               :project-name project-name
-                                               :instance-id  instance-id}}
-                                    (engine/load-session-edn project-name)
-                                    (:run-dir opts)))
-        (let [pid (spawn-boot! name ctx (assoc opts :runtime-key runtime-key))
-              log (boot-log instance-id project-name name)]
-          (state/upsert-registry! (str wt-path) {:project-dir  (str wt-path)
-                                                 :project-name project-name
-                                                 :instance-id  instance-id
-                                                 :runtime-key  runtime-key
-                                                 :session-name name
-                                                 :boot-pid     pid
-                                                 :created-at   (core/now-iso)})
-          (core/log-step (str "Starting services in the background (pid " pid ", log: " log ")"))
-          {:session name :boot-pid pid :log log})))))
+  "The `:wait false` half of `up!` outside nido's runtime, under the session's lock: the session made addressable — its
+   worktree, its home and a placeholder in the registry — and its bring-up handed to a background
+   `up!`, which takes the same lock, so it starts only once the placeholder is written. Answers
+   {:session :boot-pid :log}."
+  [{:keys [project-name wt-path name] :as ctx} opts]
+  (if-let [pid (live-boot-pid wt-path)]
+    (let [log (boot-log project-name name)]
+      (core/log-step (str "Session " name " is already starting in the background (log: " log ")."))
+      {:session name :boot-pid pid :log log})
+    (do
+      ;; Without the design: its fukan reading may take a while, and this half returns at once.
+      ;; The bring-up writes the briefing again, design and all, once the container is up.
+      (binding [launcher/*render-design?* false]
+        (write-home! ctx nil opts))
+      (let [pid (spawn-boot! name ctx (assoc opts :runtime-key (:runtime-key ctx)))
+            log (boot-log project-name name)]
+        (register! ctx {:boot-pid pid})
+        (core/log-step (str "Bringing " project-name "/" name " up in the background (pid " pid ", log: " log ")"))
+        {:session name :boot-pid pid :log log}))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   up!
-  "Bring the named session up: create its worktree if missing, then start
-   PG + JVM + app. Idempotent — running on an existing live session is a
-   no-op (engine/start-session! detects and short-circuits).
+  "Bring the named session up: make its worktree where missing, then its container from its
+   project's session image and its copy of each of its project's services (`csession/up!`), and
+   register and brief it. Idempotent — a running session is left running and briefed again.
 
-   By default returns once the services are up, or throws. `:wait false`
-   returns as soon as the worktree, the session home and a registry placeholder
-   exist, and boots a cold runtime in a detached `nido:session:up :wait true`
-   whose output is `boot-log`, returning that boot's BootHandoff
-   {:session :boot-pid :log}; a start that fails there is kept like any other
-   (nido.session.failure), not thrown here. A runtime already up is joined in
-   place either way.
+   By default returns once the session's services answer healthy, or throws. `:wait false`
+   returns as soon as the worktree, the session home and a registry placeholder exist, and brings
+   the container up in a detached `nido:session:up :wait true` whose output is its state
+   directory's `logs/up.log`, answering {:session :boot-pid :log}; a start that fails there is kept
+   like any other (nido.session.failure), not thrown here. A session whose profile provisions no
+   services is made in place either way.
 
-   Worktree creation routes by source-repo VCS: jj-colocated → `jj
-   workspace add`; plain git → `git worktree add`. A poisoned jj worktree is recreated, which
-   removes it, so that is refused {:reason :not-owned} like destroy! for one not the session's own."
+   Worktree creation routes by source-repo VCS: jj-colocated → `jj workspace add`; plain git →
+   `git worktree add`. A poisoned jj worktree is recreated, which removes it, so that is refused
+   {:reason :not-owned} like destroy! for one not the session's own.
+
+   Where a destroy stopped as it removed the worktree, the answer holds :warning, which says so and
+   what puts the files back: every caller shows it to whoever asked."
   [name opts]
-  (let [{:keys [project-name project-dir branch base]} (with-context name opts)
-        _       (refuse-unnameable! name branch)
-        profile (effective-profile project-name opts)
-        ;; Whether the worktree existed, as the first pass found it: a pass the scope runs again
-        ;; finds the worktree the first one made, and is still the start that made it.
-        found   (atom nil)
-        attempt
-        (fn [opts]
-    (with-lifecycle-locks
+  (telling-missing name opts (fn []
+  (if-not (verb-here?)
+    (remote! "up" name opts)
+  (let [{:keys [branch project-name]} (with-context name opts)
+        profile (effective-profile project-name opts)]
+    (refuse-unnameable! name branch)
+    (with-session
      name opts :up
-     (fn [{:keys [wt-path runtime-key] :as ctx}]
-       ;; Read under the lock: a verb we waited for may have just created it.
-       (let [exists?   (fs/exists? wt-path)
-             poisoned? (and exists? (jj-worktree-poisoned? wt-path))
-             existed?  (:existed? (or @found (clojure.core/reset! found {:existed? exists?})))]
-         ;; A refusal, so before the start that keeps a failure: recreating removes the worktree.
-         (when poisoned?
-           (refuse-not-owned! :recreate ctx)
-           (engine/refuse-backing-worktree! :recreate name wt-path nil))
+     (fn [{:keys [wt-path] :as ctx}]
+       (let [existed? (fs/exists? wt-path)]
          (keeping-failure
           :up name opts ctx existed?
           (fn []
-            (cond
-              poisoned?
-              (do
-                (core/log-step (str "Worktree at " wt-path " is poisoned (empty working copy, @ on the root commit) — recreating."))
-                (remove-jj-workspace! project-dir wt-path branch branch false) ; forget + rm dir; KEEP the bookmark (it's correctly placed)
-                (create-jj-workspace! project-dir wt-path branch base))
+            (forget-kept! ctx)
+            (make-worktree! ctx profile)
+            ;; A session running now is briefed again in place: its bring-up finds everything
+            ;; running. One whose entry still names a container that stopped without a down — a
+            ;; reboot, a dockerd restart — is not running: it is brought up as any other, placeholder
+            ;; and admission included (r5-sessions I1). `session-live?` reads its heartbeat.
+            (let [live? (state/session-live? (registry-entry wt-path))
+                  bg?   (and (false? (:wait opts)) (profiles/services-provisioned? profile) (not live?))]
+              (cond
+                (and bg? (not (verb-id))) (open! ctx opts)
+                (and bg? (live-boot-pid wt-path) (not= (verb-id) (live-boot-pid wt-path)))
+                (do (core/log-step (str "Session " name " is already coming up (" (live-boot-pid wt-path) ")."))
+                    {:session name :boot-verb (live-boot-pid wt-path)})
+                :else
+                (let [;; the entry a placeholder replaces: one naming a container that stopped without a
+                      ;; down (a reboot, a dockerd restart), kept so a failed bring-up puts it back
+                      stale (let [e (registry-entry wt-path)]
+                              (when (and bg? (:container e) (not= :booting (state/entry-phase e))) e))]
+                  (when bg? (open-here! ctx opts (verb-id)))
+                  (try
+                    ;; A running session is only briefed again: nothing to admit (r4-sessions N4).
+                    ;; Admission is inside the try: one that throws leaves the session down as a
+                    ;; failed bring-up does (r7-sessions N1). What waits for another start's admission
+                    ;; is had first, so nothing is waited for while this start holds a lease.
+                    (binding [launcher/*design-section* (when-not live? (before-admission! ctx profile opts))]
+                      (when-not live? (admit!))
+                      (let [r (bring-up! ctx profile opts)]
+                        ;; what its last down ended may start again
+                        ((of-preview 'allow!) project-name name)
+                        r))
+                    (catch Throwable e
+                      ;; A bring-up that failed — by an Exception or an Error — leaves the session
+                      ;; down, so the entry that said it was coming up goes with it — and the stale entry it replaced comes back,
+                      ;; so the stopped container it names is still held as a casualty of its stop
+                      ;; and offered to a revive (r6-sessions N2) — but only while that container is
+                      ;; still there: one the bring-up removed (a changed image) is no stop to revive,
+                      ;; and an entry naming it would linger (r7-sessions N1). Only an answer that
+                      ;; the container is gone drops it: a runtime that did not answer (the failure
+                      ;; may be that very outage) keeps the entry (r8-sessions N1).
+                      (if (and stale (not (try (csession/gone? launch/call! nil (str (:container stale)))
+                                               (catch Exception _ false))))
+                        (when (= :booting (state/entry-phase (registry-entry wt-path)))
+                          (state/upsert-registry! (str wt-path) stale))
+                        (clear-placeholder! wt-path))
+                      (throw e))))))))))))))))
 
-              exists?
-              (core/log-step (str "Worktree already exists at " wt-path " — starting session."))
+(defn- chat-dirs
+  "The directories a person's agent chat of session `ctx` runs in — its worktree and its session
+   home — which its Session's AccountingRow meters at a down beside those of every other session
+   the Session carried [session-row]."
+  [{:keys [project-name wt-path name]}]
+  [(str wt-path) (str (state/session-home-dir project-name name))])
 
-              (= :symlink (-> profile :worktree :strategy))
-              (create-symlink-worktree! wt-path (-> profile :worktree :target))
+(defn- others-up
+  "The names of the other sessions up on the runtime session `ctx` is on. The runtime says whether
+   an entry's container runs, since one whose stop was cut off, or that a reboot stopped, still has
+   its entry; where it does not answer, its heartbeat does. One still coming up is not up."
+  [{:keys [instance-id wt-path]}]
+  (vec (for [[dir e] (state/read-registry)
+             :when (and (= instance-id (:instance-id e)) (not= (str dir) (str wt-path))
+                        (not= :booting (state/entry-phase e)))
+             :let [runs? (when (:container e) (csession/runs? launch/call! nil (str (:container e))))]
+             :when (if (some? runs?) runs? (state/session-live? e))]
+         (:session-name e))))
 
-              (jj-source-repo? project-dir)
-              (create-jj-workspace! project-dir wt-path branch base)
+(defn- commit-down!
+  "Commit the down of the Session `ctx`'s session is on for `verb`, so its chat is metered and its
+   chat's Enclosure ends — unless another session is up on that runtime (`others-up`), whose chat
+   that down would end: none is owed then, and the last one stopped commits it
+   [down-committed-by-the-last-session]. Called under `with-runtime-stop`. One owed that the core
+   did not take is said and a :down or a :restart goes on — a
+   session's container is the person's to stop whatever the core holds. A :reset or a :destroy
+   throws {:reason :down-not-committed}, before it stops or removes anything: it takes away what
+   the core still holds the Session to have, and :force? is no answer to that."
+  [{:keys [project-name instance-id name] :as ctx} verb]
+  (if-let [others (seq (others-up ctx))]
+    (core/log-step (str "no down of " instance-id " is committed: " (str/join ", " others) " still up on it"))
+    (let [a (try (service-job/commit-down! project-name instance-id (chat-dirs ctx))
+                 (catch Exception e {:answer :unreached :cause (or (ex-message e) (str e))}))]
+      (when-not (or (#{:committed :no-port :no-session} (:answer a))
+                    ;; the core holds no such Session: there is no down to commit
+                    (and (= :core-refused (:answer a)) (= :not-a-session (:reason a))))
+        (let [why (or (some-> (:reason a) clojure.core/name) (:cause a) (pr-str a))]
+          (if (#{:reset :destroy} verb)
+            (throw (ex-info (str "Refusing to " (clojure.core/name verb) " session " name
+                                 ": the core did not commit its down (" why "). Nothing was stopped or removed. "
+                                 "See that the core runs (`bb nido:core:status`), then run the " (clojure.core/name verb)
+                                 " again; `bb nido:session:down` stops the session meanwhile.")
+                            {:reason :down-not-committed :session name :down a}))
+            (core/log-step (str "warning: the down of " instance-id " was not committed: " why))))))))
 
-              :else
-              (create-git-worktree! project-dir wt-path branch base))
-            ;; The one write over a recorded profile: this start made the working copy it describes.
-            ;; Before the session home, which reads it back to choose the briefing.
-            (when-not existed?
-              (engine/write-profile-for-session! project-name name profile))
-            (if (false? (:wait opts))
-              (open! name ctx profile opts)
-              (try
-                (engine/start-session! wt-path (assoc opts :session-name name :profile profile
-                                                      :runtime-key runtime-key))
-                (catch Throwable e
-                  ;; A boot that failed — by an Exception or an Error — leaves the session down,
-                  ;; so the entry that said it was coming up goes with it.
-                  (clear-placeholder! wt-path)
-                  (throw e))))))))))]
-    ;; A `:wait false` start that found its runtime up without a lease runs once more on one, and
-    ;; joins it in place (`open!`) [one-boot-per-session].
-    (let [r (attempt opts)]
-      (if (= ::join-on-lease r)
-        (attempt (assoc opts ::join-on-lease true))
-        r))))
+(defn- end-chats-and-preview!
+  "End what the dashboard runs in session `ctx` before its container goes by `verb`, :down or
+   :destroy: no preview of its code starts from now on, then its chats end — the end of one's turn
+   would have started a preview —, then the preview, whoever started it. Answers why each that could
+   not be confirmed ended was not, having tried them all."
+  [{:keys [project-name name]} opts verb]
+  (let [tried (fn [f] (try (f) (catch Exception e (or (ex-message e) (str e)))))]
+    (into [] (remove nil?)
+          [(tried #((of-preview 'hold!) project-name name verb))
+           (tried #(:why (csession/end-chats! launch/call! (runtime-ctx name opts))))
+           (tried #((of-preview 'stop!) project-name name))])))
 
-(defn- stop-kept!
-  "Take the session in `wt-path` off its runtime for `verb` (down, or a destroy), whose locks hold
-   `ctx`. A departure that restarts the runtime for the sessions still on it is a start, kept like
-   any when it throws — under the member it restarts for, the one a restore brings back up
-   [failed-start-kept]."
-  [verb wt-path opts ctx]
-  (if-let [other (when (engine/departure-restarts? wt-path)
-                   (some-> (engine/resolve-instance-id wt-path) state/read-session state/members
-                           (dissoc (str wt-path)) first val))]
-    (keeping-failure verb other
-                     ;; the member it restarts for is restored as itself: none of the departing
-                     ;; session's own options (its worktree, branch, profile) is kept for it, and the
-                     ;; profile the member was brought up with is, so a restore does not start every
-                     ;; service for it [failed-start-kept]
-                     (let [kept (select-keys opts [:project :origin])]
-                       (if-let [p (engine/read-profile-for-session (:project-name ctx) other)]
-                         (assoc kept :profile p)
-                         kept))
-                     ctx true #(engine/stop-session! wt-path))
-    (engine/stop-session! wt-path)))
+(defn- say-left!
+  "Throw where ending session `name`'s chats or preview left something (`left`), the rest of `verb`
+   done: whoever ran it is told, and running the verb again tries again. The board's bring-down
+   (`nido.coordinator.work/bring-down!`) downs what is up, so it does not: it says what was left once."
+  [name verb left]
+  (when-let [left (seq (distinct left))]
+    (throw (ex-info (str "The " (clojure.core/name verb) " of " name " is done but for what the dashboard ran in it: "
+                         (str/join "; " left))
+                    {:session name :left (vec left)}))))
+
+(defn- stop!
+  "Stop session `ctx`'s container and keep it, its registry entry gone, its chats and its preview
+   ended first, for `verb` — a :reset is refused where the core did not commit the down
+   (`commit-down!`). Answers what `csession/down!` does, with :left, why each of those that could
+   not be ended was not (`say-left!`)."
+  [{:keys [wt-path name] :as ctx} opts verb]
+  (with-runtime-stop
+   ctx verb
+   (fn []
+     (commit-down! ctx verb)
+     (let [left (end-chats-and-preview! ctx opts :down)
+           r    (csession/down! launch/call! (runtime-ctx name opts))]
+       (state/remove-from-registry! (str wt-path))
+       (core/log-step (str (:container r) ": " (clojure.core/name (:did r))))
+       (assoc (dissoc r :chats-left) :left (cond-> left (:chats-left r) (conj (:chats-left r))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   down!
-  "Stop the named session. Worktree and on-disk state are preserved."
+  "Stop the named session's container and keep it: its worktree, its state and its copies of its
+   project's services stay. The dashboard's chats in it and its preview end first; where one could
+   not be, the container is stopped all the same and this then throws, naming it."
   [name opts]
-  (let [{:keys [wt-path]} (with-context name opts)]
-    (when-not (fs/exists? wt-path)
-      (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
-    (with-lifecycle-locks
-     name opts :down
-     #(stop-kept! :down wt-path opts %))))
-
-(defn ^{:malli/schema [:=> [:cat :Path] [:maybe :Path]]}
-  sync!
-  "Bring the checkout of the runtime the session in `worktree` is on up to date with every
-   member's working copy (`engine/sync-runtime!`), holding that runtime's lifecycle lock, so its
-   membership is read and its checkout refreshed with no join or departure between them."
-  [worktree]
-  (let [instance-id (engine/resolve-instance-id worktree)]
-    (if instance-id
-      (with-session-lock instance-id :sync #(engine/sync-runtime! worktree instance-id))
-      (engine/sync-runtime! worktree nil))))
-
-(defn- carried-across-stop
-  "`opts` carrying what the session `name` was started with and a restart would lose: the
-   Run directory its home is linked to, which the stop removes with the home, and the profile it
-   came up with, which a start with none replaces by every service. Read before the stop, so the
-   start that follows restores both."
-  [opts project-name name]
-  (assoc opts
-         :run-dir (or (:run-dir opts)
-                      (run-link/run-dir (state/session-home-dir project-name name)))
-         :profile (or (:profile opts) (engine/read-profile-for-session project-name name))))
+  (if-not (verb-here?)
+    (remote! "down" name opts)
+    (with-session name opts :down #(let [{:keys [left] :as r} (stop! % opts :down)]
+                                     (say-left! name :down left)
+                                     (dissoc r :left)))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   restart!
-  "Internal: stop then start the named session (worktree must exist).
-   Used by the dashboard's restart button. Not exposed as a bb task —
-   `bb nido:session:down` followed by `:up` covers the CLI case."
+  "Internal: stop then start the named session. Used by the dashboard's restart button. Not
+   exposed as a bb task — `bb nido:session:down` followed by `:up` covers the CLI case. Answers
+   `up!`'s :warning."
   [name opts]
-  (let [{:keys [wt-path project-name]} (with-context name opts)
-        ;; Read under the lock once: a pass run again after its stop would find the home gone.
-        carried (atom nil)]
-    (with-lifecycle-locks
-     name opts :restart
-     (fn [{:keys [runtime-key] :as ctx}]
-       (let [opts (or @carried (clojure.core/reset! carried (carried-across-stop opts project-name name)))]
-         (keeping-failure :restart name opts ctx true
-                          #(engine/restart-session! wt-path (assoc opts :session-name name
-                                                                  :runtime-key runtime-key)
-                                                    (fn [] (down! name opts)) nil)))))))
-
-(defn- stop-to-restart!
-  "Stop the session in `wt-path` as the first half of `verb`. A failure to stop a service is logged,
-   and the verb goes on; a down the core did not commit is thrown, since nothing was stopped then,
-   and what the verb would delete next is still in use."
-  [wt-path verb]
-  (try (engine/stop-session! wt-path)
-       (catch Exception e
-         (when (= :down-not-committed (:reason (ex-data e))) (throw e))
-         (core/log-step (str "warning: stop during " verb ": " (ex-message e))))))
-
-(defn- effective-pg-mode
-  "Resolved PG mode for a session: the per-session override if set, else the
-   project's :postgresql service-def mode."
-  [project-name instance-id]
-  (or (:mode (state/read-pg-mode-override instance-id))
-      (let [svc (->> (:services (engine/load-session-edn project-name))
-                     (filter #(= :postgresql (:type %)))
-                     first)]
-        (pg/resolve-pg-mode (or svc {})))))
-
-(defn ^{:malli/schema [:=> [:cat :keyword :string :map :any] :any]}
-  with-runtime-to-itself
-  "Run `(f ctx)`, a verb that alters or measures a runtime as a whole — resets or re-provisions its
-   database, reboots it to time the boot — holding the lifecycle lock of every runtime the session
-   `name` touches — the one it comes up on and the one it is on now — and refusing, under those
-   locks, while any other session is on either: the verb would do it under all of them. Read under
-   the lock, so a session joining meanwhile is waited for, not missed. The verbs `f` runs on the
-   same session keep the hold."
-  [verb name opts f]
-  (with-lifecycle-locks
-   name opts verb
-   (fn [{:keys [instance-id on] :as ctx}]
-     (doseq [rt (distinct (remove nil? [instance-id on]))
-             :let [others (remove #{name} (engine/sessions-on rt))]
-             :when (seq others)]
-       (throw (ex-info (str "Refusing " (clojure.core/name verb) " of " name " — its runtime " rt
-                            " is shared with " (str/join ", " others)
-                            "; bring those down first.")
-                       {:reason :runtime-shared :verb verb :session name :with (vec others)})))
-     (f ctx))))
+  (telling-missing name opts (fn []
+  (if-not (verb-here?)
+    (remote! "restart" name opts)
+  (with-session
+   name opts :restart
+   (fn [{:keys [project-name] :as ctx}]
+     ;; Read before the stop: the Run directory its home links to and the profile it came up with.
+     (let [opts (assoc opts
+                       :run-dir (or (:run-dir opts)
+                                    (run-link/run-dir (state/session-home-dir project-name name)))
+                       :profile (or (:profile opts) (engine/read-profile-for-session project-name name)))]
+       (let [{:keys [left]} (stop! ctx opts :restart)
+             r (up! name (assoc opts :wait true))]
+         (say-left! name :restart left)
+         r))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   reset!
-  "Nuclear recovery for a session in a bad state: stop the session,
-   drop its PGDATA, then start it again so the :postgresql service
-   re-clones a fresh PGDATA from the current template. Distinct from
-   `down!` + `up!` (which preserves PGDATA) — call this when the local
-   DB is wedged or after `bb nido:template:pg:refresh` to pick up the
-   new template content.
-
-   Refuses for sessions on the shared cluster — a per-session reset there
-   would reset the DB for every session. Use `bb nido:shared:pg:reset`."
+  "Recovery for a session in a bad state: stop its container, release its copy of each of its
+   project's services, then bring it up again — which makes it fresh copies from what each service
+   holds now (a refreshed template, say). Its worktree and its container stay. Throws {:reason
+   :down-not-committed}, having touched nothing, where the core did not commit the session's down. Answers
+   `up!`'s :warning."
   [name opts]
-  (let [{:keys [wt-path project-name instance-id]} (with-context name opts)]
-    (when (= :shared (effective-pg-mode project-name instance-id))
-      (throw (ex-info (str "This session uses the shared cluster — a per-session "
-                           "reset would reset the shared DB for every session. Use "
-                           "`bb nido:shared:pg:reset :project " project-name "` instead, "
-                           "or `bb nido:session:isolate` this session first.")
-                      {:project-name project-name :session name})))
-    (when-not (fs/exists? wt-path)
-      (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
-    (with-runtime-to-itself
-     :reset name opts
-     (fn [{:keys [instance-id runtime-key] :as ctx}]
-      ;; Read under the locks, admitted: what the stop below removes.
-      (let [opts (carried-across-stop opts project-name name)]
-      (keeping-failure
-       :reset name opts ctx true
-       (fn []
-         (engine/restart-session!
-          wt-path (assoc opts :session-name name :runtime-key runtime-key)
-          (fn []
-            (stop-to-restart! wt-path "reset")
-            (let [pg-data (state/pg-data-dir instance-id)]
-              (when (fs/exists? pg-data)
-                (core/log-step (str "Dropping PGDATA at " pg-data))
-                (fs/delete-tree pg-data))))
-          nil))))))))
+  (telling-missing name opts (fn []
+  (if-not (verb-here?)
+    (remote! "reset" name opts)
+  (with-session
+   name opts :reset
+   (fn [{:keys [project-name wt-path] :as ctx}]
+     (when-not (fs/exists? wt-path)
+       (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
+     (let [{:keys [left]} (stop! ctx opts :reset)
+           {:keys [state-dir] :as rctx} (runtime-ctx name opts)
+           decl (engine/load-session-edn project-name)]
+       (doseq [s (declared/release! launch/call! rctx decl name state-dir)]
+         (core/log-step (str s ": " name "'s copy released")))
+       (let [r (up! name (assoc opts :wait true :profile (or (:profile opts)
+                                                              (engine/read-profile-for-session project-name name))))]
+         (say-left! name :reset left)
+         r))))))))
 
-(defn- restore-pg-mode-override!
-  "Put runtime `instance-id`'s pg-mode override back to `prior`, what `state/read-pg-mode-override`
-   read before it was changed — nil for none."
-  [instance-id prior]
-  (if-let [mode (:mode prior)]
-    (state/write-pg-mode-override! instance-id mode)
-    (state/clear-pg-mode-override! instance-id)))
+(defn- take-out-of-checkout!
+  "Before the symlink `wt-path` of session `name` goes: take what nido wrote for the session out of
+   the checkout it points at, which outlives it — its launch hooks, its home with them, and the
+   briefing Codex reads there, unless another registered session's worktree is that checkout too."
+  [{:keys [project-name wt-path name]}]
+  (launcher/remove-artifacts! project-name name)
+  (when (fs/exists? wt-path)
+    (let [checkout (canonical wt-path)]
+      (when-not (some (fn [dir] (and (not= (str dir) (str wt-path)) (= checkout (canonical dir))))
+                      (keys (state/read-registry)))
+        (agent-guidance/remove! checkout)))))
 
-(defn ^{:malli/schema [:=> [:cat :string :map] :any]}
-  isolate!
-  "Switch a session to a PRIVATE Postgres clone (for destructive tests): set a
-   per-session :isolated override, then stop+start so it re-provisions its own
-   PGDATA from the template. Other sessions are unaffected. Reverse with `share!`."
+(defn- remove-worktree!
+  "Remove session `ctx`'s worktree by what is at its path. Throws {:reason :worktree-left :path …}
+   where anything is still there, saying what stayed and how to go on."
+  [{:keys [project-dir wt-path branch name] :as ctx} link? delete-branch?]
+  (let [kept (when-not link? (kept-work ctx))
+        jj?  (and (not link?) (fs/exists? wt-path)
+                  (or (jj-workspace? wt-path) (boolean (and kept (emptied? wt-path)))))
+        why  (try (cond
+                    link? (do (take-out-of-checkout! ctx) (remove-symlink-worktree! wt-path) nil)
+                    jj?   (do (remove-jj-workspace! project-dir wt-path branch branch delete-branch?) nil)
+                    :else (remove-git-worktree! project-dir wt-path branch delete-branch?))
+                  (catch Exception e (str e)))]
+    (cond
+      (present? wt-path)
+      (throw (ex-info (str "Session " name " is stopped but not destroyed: its worktree " wt-path
+                           " was not removed" (when why (str " — " why)) ". Its files there are kept, and so are "
+                           "its container, its copies of its project's services, its state, links and profile. "
+                           (cond
+                             link? "Remove what holds the link"
+                             (and jj? kept) (str "All it held is in jj commit " kept ". Clear what kept its files, "
+                                                 "then destroy it again, which finishes")
+                             jj?   "Clear what kept its files, then destroy it again with :force true, which finishes"
+                             :else (str "If someone locked it, run `git worktree unlock " wt-path "` in " project-dir
+                                        "; otherwise take what you need out of it and delete it"))
+                           (when-not jj? ", then destroy it again, which finishes") ".")
+                      {:reason :worktree-left :path (str wt-path) :session name :why why}))
+      ;; what went wrong after the worktree was gone (its bookmark's deletion, say) keeps nothing
+      why (core/log-step (str "warning: " wt-path " is removed, but " why)))))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] :boolean]}
+  removal-begun?
+  "Whether a destroy of the named session began to remove its worktree and stopped before it was
+   gone: files may be missing there, which nobody deleted. A new up of it ends this."
   [name opts]
-  (let [{:keys [wt-path project-name]} (with-context name opts)]
-    (when-not (fs/exists? wt-path)
-      (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
-    (with-runtime-to-itself
-     :isolate name opts
-     (fn [{:keys [instance-id runtime-key] :as ctx}]
-       ;; Read under the locks, admitted: what the stop below removes.
-       (let [opts  (carried-across-stop opts project-name name)
-             prior (state/read-pg-mode-override instance-id)]
-         (state/write-pg-mode-override! instance-id :isolated)
-         (keeping-failure
-          :isolate name opts ctx true
-          (fn []
-            (engine/restart-session!
-             wt-path (assoc opts :session-name name :runtime-key runtime-key)
-             (fn []
-               (stop-to-restart! wt-path "isolate"))
-             #(restore-pg-mode-override! instance-id prior)))))))))
-
-(defn ^{:malli/schema [:=> [:cat :string :map] :any]}
-  share!
-  "Switch a session back to the shared cluster: clear its :isolated override,
-   drop its private PGDATA, then stop+start so it re-provisions against the
-   shared cluster. Safe to call on an already-shared session."
-  [name opts]
-  (let [{:keys [wt-path project-name]} (with-context name opts)]
-    (when-not (fs/exists? wt-path)
-      (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
-    (with-runtime-to-itself
-     :share name opts
-     (fn [{:keys [instance-id runtime-key] :as ctx}]
-       ;; Read under the locks, admitted: what the stop below removes.
-       (let [opts  (carried-across-stop opts project-name name)
-             prior (state/read-pg-mode-override instance-id)]
-         (state/clear-pg-mode-override! instance-id)
-         (keeping-failure
-          :share name opts ctx true
-          (fn []
-            ;; Admitted against the shared cluster before the session stops or its private copy
-            ;; goes: a refused share leaves it running, isolated, with its data.
-            (engine/restart-session!
-             wt-path (assoc opts :session-name name :runtime-key runtime-key)
-             (fn []
-               (stop-to-restart! wt-path "share")
-               (let [pg-data (state/pg-data-dir instance-id)]
-                 (when (fs/exists? pg-data)
-                   (core/log-step (str "Dropping private PGDATA at " pg-data))
-                   (fs/delete-tree pg-data))))
-             #(restore-pg-mode-override! instance-id prior)))))))))
-
-(defn- drop-test-databases!
-  "Drop the test database keyed by `db-key` — a runtime's instance id, or a session's own key for
-   the one it was handed on a runtime it did not run out of — in each test cluster the project
-   declares. Stop keeps a test database and the service protocol has no destroy, so this is the
-   one place a test database ends. A drop that fails is logged, naming why."
-  [project-name db-key]
-  (try
-    (doseq [svc (:services (engine/read-session-edn project-name))
-            :when (= :test-pg (:type svc))]
-      (test-pg/drop-session-db! project-name
-                                (assoc (select-keys svc [:db-user :max-connections :settings :locale :db-stem])
-                                       :instance-id db-key)))
-    nil
-    (catch Exception e
-      (core/log-step (str "warning: dropping test database: " (ex-message e))))))
-
-(defn- drop-test-databases-leased!
-  "Drop the test databases a destroy of session `name` leaves behind its locks, once those locks
-   are left: dropping one may start the project's test cluster, so where the project has one
-   (`test-cluster?`) a :session-start lease is taken first, before any lock — what the destroy's
-   stop freed is then free for it — and no start under a lock waits for memory
-   [admission-at-process-entry]. `pending` holds `[:own key]` — the session's own database, dropped
-   while the session has not been created again and none of its worktree is left — and
-   `[:runtime instance-id]` — the runtime's, dropped while no session is on it and, where the
-   runtime is the session's own, none of its worktree is left. Each is read again under the locks a destroy takes, in its
-   order."
-  [project-name name wt-path pending]
-  (when (test-cluster? project-name)
-    (admission/with-lease
-     :session-start
-     {:on-wait #(core/log-step (str "Waiting for memory to start the test cluster to drop "
-                                    name "'s test database: " %))}
-     (fn []
-       (with-session-lock
-        (str "member-" (state/session-key project-name name)) :destroy
-        (fn []
-          (doseq [[which db-key] pending]
-            (case which
-              :own     (when-not (fs/exists? wt-path)
-                         (drop-test-databases! project-name db-key))
-              ;; a runtime of the session's own shares its key, and its worktree keeps the database too
-              :runtime (when-not (and (= db-key (state/session-key project-name name)) (fs/exists? wt-path))
-                         (with-session-lock
-                          db-key :destroy
-                          #(when (empty? (engine/sessions-on db-key))
-                             (drop-test-databases! project-name db-key))))))))))))
+  (some? (kept-work (with-context name opts))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   destroy!
-  "Bring the named session down, drop its instance state-dir (PGDATA,
-   logs, session.edn) and its links, and remove its worktree. The state-dir
-   stays when the stop left a pid file: that file is the only record of a
-   process the stop could not show was gone.
+  "Remove the named session: its container, its copy of each of its project's services, its state,
+   links, profile, MCP config, home and registry entry, and its worktree. Its container is stopped
+   first, then its worktree removed, and only once nothing is at the worktree's path is the rest:
+   its copies and all else it has on disk stay as long as its worktree does.
    opts: {... :delete-branch? bool (default false) :force? bool (default false)
-          :workstream id — the one it was for, which work it leaves is kept under; the one whose
-          runtime it is up on when none is named}
+          :workstream id — the one it was for, which work it leaves is kept under}
    Also accepts :delete-branch and :force (no `?`) since `?` is a zsh glob char.
 
    Uncommitted work is not removed with the worktree (`keep-uncommitted-work!`): what a jj workspace
    holds is first set aside as a commit of its own in the repository, and a git worktree holding some is
-   refused {:reason :uncommitted-work :path …}, once the session is stopped and with everything
-   it has on disk kept. :force? removes it all the same.
+   refused {:reason :uncommitted-work :path …}, once the session's container is stopped and with
+   everything it has on disk kept. :force? removes it all the same.
 
    The worktree-removal layer is read from what is at the path. A symlink is removed itself,
    its target there or gone — the shared checkout is never touched, nor its uncommitted work
-   set aside. Otherwise: `.jj/` dir → `jj workspace forget`; a
-   `.git` entry → `git worktree remove`. Mixed-vintage trees (a project
-   that became jj-colocated after some sessions were already created with
-   `git worktree`) tear down on the same path they were created with.
+   set aside. Otherwise: `.jj/` dir → `jj workspace forget`; a `.git` entry → `git worktree
+   remove`. A worktree that stays all the same — git's, when someone locked it — throws {:reason
+   :worktree-left :path …}, saying what stayed and how to go on; a destroy run again finishes.
+   A symlink's checkout is left without the briefing nido wrote for Codex, unless another session
+   is registered on it.
+
+   Throws {:reason :down-not-committed}, forced or not, having touched nothing, where the core did
+   not commit the session's down (`commit-down!`).
 
    Throws ex-info {:reason :not-owned :path …}, having touched nothing, when the worktree (`:path`
    or the default) is not the session's own to remove: anything but its worktree-path strictly
    inside the project's worktrees dir, the project directory or above it, or a source checkout."
   [name opts]
-  (let [{:keys [project-dir project-name wt-path branch]} (with-context name opts)
-        delete-branch? (boolean (or (:delete-branch? opts) (:delete-branch opts)))
+  (if-not (verb-here?)
+    (remote! "destroy" name opts)
+  (let [delete-branch? (boolean (or (:delete-branch? opts) (:delete-branch opts)))
         force?         (boolean (or (:force? opts) (:force opts)))]
-    (when-let [pending
-               (seq
-                (with-lifecycle-locks
+    (with-session
      name opts :destroy
-     (fn [{:keys [on runtime-key] :as ctx}]
-      ;; Before anything is stopped, detached or removed: a directory that is not this session's
-      ;; own worktree — a source checkout above all — is never the destroy's to touch.
-      (refuse-not-owned! :destroy ctx)
-      (let [instance-id (or on (:instance-id ctx))
-            link?       (fs/sym-link? wt-path)
-            ;; read under the locks: the session may have come up on a workstream's runtime while
-            ;; this destroy waited for them
-            workstream  (or (:workstream opts) (when (not= name runtime-key) runtime-key))]
+     (fn [{:keys [project-dir project-name wt-path branch runtime-key] :as ctx}]
+       (refuse-not-owned! :destroy ctx)
+       (let [link?   (fs/sym-link? wt-path)
+             ;; read under the lock: the session may have come up for a workstream meanwhile
+             workstream (or (:workstream opts) (when (not= name runtime-key) runtime-key))
+             rctx    (runtime-ctx name opts)
+             left    (with-runtime-stop
+                      ctx :destroy
+                      (fn []
+                        (commit-down! ctx :destroy)
+                        (let [left (end-chats-and-preview! ctx opts :destroy)
+                              left (into left (some-> (:chats-left (csession/down! launch/call! rctx)) vector))]
+                          (state/remove-from-registry! (str wt-path))
+                          left)))]
+         ;; Once its container is stopped, so nothing the session ran writes past it, and before
+         ;; anything of it is removed: a refusal here leaves a stopped session with all it has on
+         ;; disk, whose next up lets previews start again.
          (try
-           (when (present? wt-path)
-             (stop-kept! :destroy wt-path opts ctx))
-           ;; Throwable, not Exception: the session is going whatever its stop, or the restart its
-           ;; departure makes, throws — an Error no record could be kept of included
-           ;; [failed-start-kept].
-           (catch Throwable e
-             (core/log-step (str "warning: stop-session error: " (ex-message e)))))
-         ;; After the stop, which takes the session off a runtime others are still on — its
-         ;; membership, registry entry and home go with it — and before anything is removed: a
-         ;; refusal here leaves the session detached and its worktree where the runtime needs it.
-         (engine/refuse-backing-worktree! :destroy name wt-path nil)
-         ;; After the stop too, so nothing the session ran writes past it.
-         (when-not link?
-           (keep-uncommitted-work! name (assoc ctx :workstream workstream) force?))
-         ;; The test database it was handed on a runtime it did not run out of is its own. Each
-         ;; is dropped once these locks are left, on a lease taken before the drop's own locks
-         ;; (`drop-test-databases-leased!`): dropping one may start the test cluster, and the
-         ;; stop that frees memory never waits for it first.
-         (let [pending (volatile! [])
-               own     (state/session-key project-name name)]
-           (when (not= own instance-id)
-             (vswap! pending conj [:own own]))
-         ;; A runtime other sessions are still on keeps its state and its test database.
-         (when (empty? (engine/sessions-on instance-id))
-           (vswap! pending conj [:runtime instance-id])
-           (let [state-dir (state/instance-state-dir instance-id)
-                 survivors (state/pid-files instance-id)]
-             (cond
-               ;; A pid file the stop left names a process it could not show was
-               ;; gone; the state dir is its only record, and reclaim keeps it
-               ;; and reports it while that process runs.
-               (seq survivors)
-               (core/log-step (str "warning: keeping " state-dir " — a process it records is still"
-                                   " running (" (str/join ", " survivors) ")"))
-
-               (fs/exists? state-dir)
-               (do (core/log-step (str "Dropping instance state-dir at " state-dir))
-                   (fs/delete-tree state-dir)))))
-         ;; Links, the profile and the MCP config live outside the state-dir (they have to survive
-         ;; reclaim, which eats it an hour after `down`), so destroy is the one verb that has to
-         ;; say so out loud. Without this they would outlive the session that owned them.
-         (links/delete-links! (state/session-key project-name name))
-         (fs/delete-if-exists (state/session-profile-path project-name name))
-         (fs/delete-if-exists (launcher/session-mcp-path project-name name))
-         (cond
-           link?
-           (remove-symlink-worktree! wt-path)
-
-           (and (fs/exists? wt-path) (jj-workspace? wt-path))
-           (remove-jj-workspace! project-dir wt-path branch branch delete-branch?)
-
-           :else
-           (remove-git-worktree! project-dir wt-path branch delete-branch?))
-         @pending)))))]
-      (drop-test-databases-leased! project-name name wt-path pending))))
+           (when-not link?
+             (keep-uncommitted-work! name (assoc ctx :workstream workstream) force?))
+           (remove-worktree! ctx link? delete-branch?)
+           (catch clojure.lang.ExceptionInfo e
+             (throw (if (seq left)
+                      (ex-info (str (ex-message e) " Of what the dashboard ran in it, this could not be ended: "
+                                    (str/join "; " (distinct left)))
+                               (assoc (ex-data e) :left (vec (distinct left))) e)
+                      e))))
+         ;; Its worktree gone, so goes the rest. Its copies first, from the record of them its
+         ;; state directory holds.
+         (let [r (csession/destroy! launch/call! rctx (or (engine/read-session-edn project-name) {}))]
+           (core/log-step (str (:container r) ": removed"))
+           (fs/delete-tree (state/instance-state-dir (session-state-id project-name name)))
+           ;; Links, the profile and the MCP config live outside the state-dir, so destroy is the one
+           ;; verb that has to say so out loud.
+           (links/delete-links! (state/session-key project-name name))
+           (fs/delete-if-exists (state/session-profile-path project-name name))
+           (fs/delete-if-exists (launcher/session-mcp-path project-name name))
+           (launcher/remove-artifacts! project-name name)
+           (fs/delete-tree (state/session-home-dir project-name name))
+           ;; its worktree gone, no preview starts of it whatever is said here
+           ((of-preview 'allow!) project-name name)
+           (say-left! name :destroy (cond-> left (:chats-left r) (conj (:chats-left r))))
+           (dissoc r :chats-left))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   status
   "Print status for a named session."
   [name opts]
-  (let [{:keys [wt-path instance-id project-name]} (with-context name opts)]
+  (let [{:keys [wt-path project-name]} (with-context name opts)
+        entry (registry-entry wt-path)]
     (println "session:" name)
     (println "worktree:" wt-path)
     (println "exists?:" (fs/exists? wt-path))
-    (if-let [pid (live-boot-pid wt-path)]
-      (println (str "services: starting in the background (pid " pid ", log: "
-                    (boot-log instance-id project-name name) ")"))
-      (when (fs/exists? wt-path)
-        (engine/session-status wt-path)))))
-
-(defn ^{:malli/schema [:=> [:cat] :Path]}
-  cd-target-file
-  "File the parent shell wrapper polls after `bb nido:tui` exits to decide
-   where to `cd`. Located inside `~/.nido/` so it's per-user and survives
-   reboots. The wrapper is responsible for removing it before invoking bb;
-   we only ever write."
-  []
-  (str (fs/path (core/nido-home) ".last-cd")))
-
-(defn- parse-cd-target
-  "Normalize the user-supplied `:cd` value (symbol from edn/read-string,
-   keyword, or string) to one of `:home` / `:worktree`. Defaults to
-   `:home` when nil. Throws on anything else with the valid set in the
-   message."
-  [v]
-  (let [s (cond
-            (nil? v)                    "home"
-            (or (keyword? v) (symbol? v)) (name v)
-            :else                       (str v))]
-    (case s
-      "home"     :home
-      "worktree" :worktree
-      (throw (ex-info (str "Invalid :cd value " (pr-str v))
-                      {:value v
-                       :valid #{"home" "worktree"}
-                       :hint "Pass :cd home (default) or :cd worktree"})))))
+    (cond
+      (live-boot-pid wt-path)
+      (println (str "services: coming up in the background (" (live-boot-pid wt-path)
+                    ", log: " (if (:boot-verb entry)
+                                (str (runtime/verb-dir (:boot-verb entry)) "/out")
+                                (boot-log project-name name)) ")"))
+      (:container entry)
+      (do (println "container:" (:container entry))
+          (when (:route entry) (println "app:" (app-url project-name name))))
+      entry (println "services: none provisioned")
+      :else (println "services: down"))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] [:maybe :Path]]}
   resolve-cd-target
-  "Resolve (as a path string) the cwd a session `:enter` should land in, or
-   throw with a hint. Shared by `enter!` (writes it to `cd-target-file` for the
-   parent-shell handoff) and `spawn-tab!` (opens it as a Warp tab).
+  "Resolve (as a path string) the directory a tab for session `name` opens at, or throw with a
+   hint (`spawn-tab!`).
 
    `:cd` selects the target:
      :home (default) — the session-home (CLAUDE.md, .mcp.json live here)
@@ -1678,7 +1822,16 @@
    and neither the session-home symlink nor the on-disk worktree exists."
   [name opts]
   (let [[project-name project] (resolve-project opts)
-        cd-target    (parse-cd-target (:cd opts))
+        cd-target    (let [v (:cd opts)
+                           s (cond (nil? v) "home"
+                                   (or (keyword? v) (symbol? v)) (clojure.core/name v)
+                                   :else (str v))]
+                       (case s
+                         "home" :home
+                         "worktree" :worktree
+                         (throw (ex-info (str "Invalid :cd value " (pr-str v))
+                                         {:value v :valid #{"home" "worktree"}
+                                          :hint "Pass :cd home (default) or :cd worktree"}))))
         session-home (state/session-home-dir project-name name)
         home-exists? (fs/exists? session-home)]
     (case cd-target
@@ -1704,53 +1857,34 @@
                            :hint "Run `bb nido:session:up` to recreate the worktree."})))
         resolved))))
 
-(defn ^{:malli/schema [:=> [:cat :string :map] :any]}
-  enter!
-  "Hand off a cwd to the parent shell via `cd-target-file`. bb cannot change
-   its parent's cwd, so a tiny zsh function (see Nido's CLAUDE.md) reads
-   this file after the bb task exits and `cd`s the user there. Used by the
-   CLI verb and, in non-Warp terminals, by the TUI (see `spawn-tab!` for the
-   Warp path).
-
-   `:cd` selects the target (see `resolve-cd-target`).
-
-   `:auto-up?` (default false) — call `up!` first. Idempotent on a running
-   session. Used by the TUI runs screen so `↵` on a downed run
-   transparently resumes the session."
-  [name opts]
-  (when (:auto-up? opts) (up! name opts))
-  (let [resolved (resolve-cd-target name opts)
-        target   (cd-target-file)]
-    (fs/create-dirs (fs/parent target))
-    (spit target resolved)
-    (core/log-step (str "Selected " resolved))))
-
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   warp?
   "True when a spawned session opens as a tab for the person: inside Warp on
-   this machine, or always when their desk is on another machine. Every other
-   case falls back to the `cd-target-file` handoff (`enter!`)."
+   this machine, or always when their desk is on another machine. Otherwise a
+   session is entered with `nido shell <session>`."
   []
   (desk/opens-terminals?))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   spawn-tab!
-  "Ask the person's desk for a new tab at the session's `:enter` cwd and return
-   that path. The title is set by the zsh precmd hook (see CLAUDE.md) from $PWD.
-   The TUI calls this when `warp?` so nido stays put; otherwise it uses
-   `enter!` + the parent-shell handoff instead.
+  "Ask the person's desk for a new tab at the session's directory (`resolve-cd-target`) and return
+   that path. The TUI calls this when `warp?`; otherwise it names `nido shell <session>`.
 
    `:command`, when given, runs in the tab as though typed at its prompt — on
    nido's host, wherever the person's tab is.
 
    `:dir`, when given, is where the tab opens instead — a resumed conversation reopens in the cwd
-   it ran in, which may lie below the home or the worktree. Otherwise `:cd` / `:auto-up?` behave
-   as in `enter!`."
+   it ran in, which may lie below the home or the worktree. `:auto-up?` brings the session up
+   first."
   [name {:keys [command dir] :as opts}]
   (when (:auto-up? opts) (up! name opts))
-  (let [path (str (or dir (resolve-cd-target name opts)))]
+  (let [path (str (or dir (resolve-cd-target name opts)))
+        ;; the session the tab is for, so a desk on the person's machine opens it as
+        ;; `nido shell` into the session's container
+        project (try (first (resolve-project opts)) (catch Exception _ nil))]
     (desk/request! (cond-> {:kind :terminal :dir path}
-                     command (assoc :command command)))
+                     command (assoc :command command)
+                     project (assoc :session {:project (str project) :name (str name)})))
     path))
 
 (defn- worktree-dir?
@@ -1779,22 +1913,18 @@
   list-all-data
   "Programmatic counterpart to `list-all`. Returns
    `{:project-name <name> :worktrees-dir <path> :sessions [{...}]}` where each
-   session map carries `:name :worktree :pg-port :app-port :nrepl-port :repl-pid`.
-   Registry-derived ports are nil for sessions that aren't tracked (i.e. down)."
+   session map carries `:name :worktree :container`, `:container` nil for a session
+   that isn't registered (i.e. down)."
   [opts]
   (let [[project-name {:keys [directory]}] (resolve-project opts)
         base (worktrees-dir project-name directory)
         registry (state/read-registry)
         sessions (when (fs/exists? base)
                    (mapv (fn [n]
-                           (let [wt-path (str (fs/path base n))
-                                 entry (get registry wt-path)]
-                             {:name n
-                              :worktree wt-path
-                              :pg-port (:pg-port entry)
-                              :app-port (:app-port entry)
-                              :nrepl-port (:nrepl-port entry)
-                              :repl-pid (:repl-pid entry)}))
+                           (let [wt-path (str (fs/path base n))]
+                             {:name      n
+                              :worktree  wt-path
+                              :container (:container (get registry wt-path))}))
                          (find-session-names base)))]
     {:project-name project-name
      :worktrees-dir base
@@ -1802,20 +1932,15 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   list-all
-  "List every session for a project, with quick liveness info."
+  "List every session for a project, with the container of each that is up."
   [opts]
   (let [{:keys [project-name worktrees-dir sessions]} (list-all-data opts)]
     (println "project:" project-name)
     (println "worktrees-dir:" worktrees-dir)
     (if (empty? sessions)
       (println "(no sessions)")
-      (doseq [{:keys [name pg-port app-port nrepl-port]} sessions]
-        (let [tracked? (or pg-port app-port nrepl-port)]
-          (println (str "- " name
-                        (when tracked?
-                          (str "  [pg=" (or pg-port "-")
-                               " app=" (or app-port "-")
-                               " repl=" (or nrepl-port "-") "]")))))))))
+      (doseq [{:keys [name container]} sessions]
+        (println (str "- " name (when container (str "  [" container "]"))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Link tracking (notion tickets, GH PRs, slack threads, etc.)

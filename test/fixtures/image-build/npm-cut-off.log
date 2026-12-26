@@ -1,0 +1,28 @@
+#19 [stage-1 13/28] RUN cd /opt/nido/tools/npm && npm ci --no-audit --no-fund && npm cache clean --force  && for b in claude codex claude-agent-acp mcp-server-postgres; do       p=/opt/nido/tools/npm/node_modules/.bin/$b;       if head -1 $p | grep -aq '^#!.*node'; then p="/opt/nido/tools/node/bin/node $p"; fi;       printf '#!/bin/sh\nexec %s "$@"\n' "$p" > /opt/nido/bin/$b && chmod 0755 /opt/nido/bin/$b; done  && claude --version && codex --version
+#19 1.747 npm warn deprecated @modelcontextprotocol/server-postgres@0.6.2: Archived and unmaintained; no security guarantees. See https://github.com/modelcontextprotocol/servers-archived
+#19 120.9 npm error code 1
+#19 120.9 npm error path /opt/nido/tools/npm/node_modules/@anthropic-ai/claude-code
+#19 120.9 npm error command failed
+#19 120.9 npm error command sh -c node install.cjs
+#19 120.9 npm error [@anthropic-ai/claude-code postinstall] Native package "@anthropic-ai/claude-code-linux-arm64" not found in full, because the disk is full (the install needs about 650 MB free) or the download was cut off. Install again.
+#19 120.9 npm error   Failing this install so npm does not leave a non-working claude in place.
+#19 120.9 npm notice
+#19 120.9 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+#19 120.9 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+#19 120.9 npm notice To update run: npm install -g npm@12.2.3
+#19 120.9 npm notice
+#19 120.9 npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-25T11_48_34_892Z-debug-0.log
+#19 ERROR: process "/bin/sh -c cd /opt/nido/tools/npm && npm ci --no-audit --no-fund && npm cache clean --force  && for b in claude codex claude-agent-acp mcp-server-postgres; do       p=/opt/nido/tools/npm/node_modules/.bin/$b;       if head -1 $p | grep -aq '^#!.*node'; then p=\"/opt/nido/tools/node/bin/node $p\"; fi;       printf '#!/bin/sh\\nexec %s \"$@\"\\n' \"$p\" > /opt/nido/bin/$b && chmod 0755 /opt/nido/bin/$b; done  && claude --version && codex --version" did not complete successfully: exit code: 1
+------
+ > [stage-1 13/28] RUN cd /opt/nido/tools/npm && npm ci --no-audit --no-fund && npm cache clean --force  && for b in claude codex claude-agent-acp mcp-server-postgres; do       p=/opt/nido/tools/npm/node_modules/.bin/$b;       if head -1 $p | grep -aq '^#!.*node'; then p="/opt/nido/tools/node/bin/node $p"; fi;       printf '#!/bin/sh\nexec %s "$@"\n' "$p" > /opt/nido/bin/$b && chmod 0755 /opt/nido/bin/$b; done  && claude --version && codex --version:
+120.9 npm error command failed
+120.9 npm error command sh -c node install.cjs
+120.9 npm error [@anthropic-ai/claude-code postinstall] Native package "@anthropic-ai/claude-code-linux-arm64" not found in full, because the disk is full (the install needs about 650 MB free) or the download was cut off. Install again.
+120.9 npm error   Failing this install so npm does not leave a non-working claude in place.
+120.9 npm notice
+120.9 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+120.9 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+120.9 npm notice To update run: npm install -g npm@12.2.3
+120.9 npm notice
+120.9 npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-25T11_48_34_892Z-debug-0.log
+------

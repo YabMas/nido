@@ -176,6 +176,11 @@
     "Every test that passed only when rerun on a landing of a registered project, with its project
      and the landings it was seen on, the most recently seen first: what the Operations page lists."
     {:signature [:=> [:catn] [:vector :map]]})
+  (Operation failed-upgrade
+    "The upgrade a landing leaves owed that failed, with why, or nil: what the Operations page lists
+     and a desktop notification says, since no workstream asks it."
+    {:signature [:=> [:catn] [:maybe :map]]
+     :delegates [domain/failed-upgrade]})
   (Operation shown-revivals
     "The casualties a render shows: the sweep's held copy while the process holds its rows,
      `owed-revivals` otherwise."
@@ -308,12 +313,10 @@
   (Operation facet-match? "Whether a row satisfies every active facet selection."
     {:signature [:=> [:catn [:facet-filter :map] [:row :map]] :boolean]})
   (Operation live-session-names
-    "The sessions of a project that are up as the core knows it: the members of its Sessions
-     domain's session-members-up reads as up, read through the replica so a render is told when one
-     moves — a runtime brought up before its services ran as Jobs probed on its ports until it is
-     brought up again. Of the sessions named alone, when some are."
-    {:signature [:=> [:catn [:project :project/id] [:names [:? [:set :string]]]] :any]
-     :delegates [domain/session-members-up]})
+    "The sessions of a project that are up: each the registry records whose container runs now,
+     read off its heartbeat by any container of the clutch. Of the sessions named alone, when
+     some are."
+    {:signature [:=> [:catn [:project :project/id] [:names [:? [:set :string]]]] :any]})
   (Operation owed-revivals
     "The unsettled casualties a person is owed a revive of, one per workstream: each whose
      workstream is open and no drain's slice and holds a session a person works in — an open unit

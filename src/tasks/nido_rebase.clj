@@ -13,48 +13,19 @@
             [nido.core.provision :as provision]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
-            [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]
             [nido.platform.task-args :as task-args]))
 
-(defn- own-enclosures
-  "Of the Enclosures `live`, those holding only what nido itself runs and nobody works in: every one
-   but a session's chat and the operator's — where a person's agent, and what a person started from
-   nido, run — and those of a Job still running, save `job`'s own and the services of a Session.
-   A Job is named by its stream `ws` and its id together, since a Job's id is its stream's alone.
-   `live` is the machine's, so another clutch's chats and Jobs are among them, as nobody
-   [nidos-own-processes-are-nobody] [other-clutchs-processes-are-nobody]."
-  [live {:keys [ws job chats running]}]
-  (let [own?    (fn [{w :ws j :job}] (and (some? job) (= job j) (= ws w)))
-        working (into #{} (keep (fn [{:keys [enclosure owners] :as r}]
-                                  (when-not (or (own? r) (= :session (:kind (first owners)))) enclosure)))
-                      running)]
-    (remove #(or (contains? chats %) (contains? working %) (= :operator (enclosure/class-of %))) live)))
-
-(defn- own-pids
-  "The pids of what nido itself runs that is nobody, for a step running as Job `job` of stream `ws`;
-   nil when the core or the machine could not be asked, since a person could then not be told from a
-   service."
-  [ws job]
-  (let [now      (System/currentTimeMillis)
-        sessions (core-client/states "session:")
-        running  (core-client/enclosures now now)
-        ;; one listing answers every Enclosure where the driver reads them all from one
-        call     (memoize launch/call!)
-        live     (:live (enclosure/live call))]
-    (when (and live (:states sessions) (:enclosures running))
-      (let [ids (own-enclosures live {:ws      ws
-                                      :job     job
-                                      :chats   (into #{} (comp (mapcat :chat-enclosures) (keep #(get-in % [:enclosure :id])))
-                                                     (vals (:states sessions)))
-                                      :running (remove :ended-at (:enclosures running))})
-            ms  (map #(:members (enclosure/members call %)) ids)]
-        (when (every? some? ms)
-          (into #{(.pid (java.lang.ProcessHandle/current))} cat ms))))))
+(defn- occupancy
+  "The core's answer to whether somebody is in the session at `q`: this step's own container is
+   nobody to it, and a core that did not answer has not said that nobody is there."
+  [q]
+  (let [{:keys [seen refused] :as a} (core-client/runtime! :occupancy q)]
+    (if seen a {:seen :unknown :why (or refused "the core did not answer")})))
 
 (defn- step
   "The outcome of bringing `unit` of workstream `ws-id` onto `onto`."
-  [{:keys [project ws-id unit onto job]}]
+  [{:keys [project ws-id unit onto]}]
   (let [u   (get-in (core-client/value! (core-client/state (core-client/ws-key project ws-id)) :state)
                     [:units unit])
         cwd (get-in u [:session :cwd])]
@@ -62,9 +33,9 @@
       {:outcome :failed :onto onto :words (str "unit " unit " has no working copy recorded")}
       ;; the unit's own project, where its session home is, which may not be its workstream's
       (lrebase/bring-onto! (keyword (or (:project u) project))
-                           {:session  {:name (provision/unit-session-name (assoc u :id unit)) :path cwd}
-                            :base     (:base u)
-                            :own-pids (own-pids (core-client/ws-key project ws-id) job)}
+                           {:session   {:name (provision/unit-session-name (assoc u :id unit)) :path cwd}
+                            :base      (:base u)
+                            :occupancy occupancy}
                            onto))))
 
 (defn- missing! [& words]
@@ -82,8 +53,7 @@
     (when (some str/blank? given)
       (missing! "nido:rebase:step needs :project, :ws-id, :unit and :onto"))
     (println (str "NIDO-REPORT "
-                  (pr-str (try (step {:project project :ws-id ws-id :unit unit :onto onto
-                                      :job (System/getenv "NIDO_CORE_JOB")})
+                  (pr-str (try (step {:project project :ws-id ws-id :unit unit :onto onto})
                                (catch Exception e
                                  {:outcome :failed :onto onto :words (or (ex-message e) (str (class e)))})))))))
 

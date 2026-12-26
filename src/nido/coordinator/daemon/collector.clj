@@ -3,7 +3,7 @@
    the loop the intake host runs beside its own, which feeds Metrology's store.
 
    HIDES the cadence of each pass — :fast (host and units) every 15 seconds, :jvm and :agents every
-   60, :pg every 5 minutes, :dirs every hour, a downsample after each :fast — that the :agents pass,
+   60, :dirs every hour, a downsample after each :fast — that the :agents pass,
    whose logs are the machine's and not a clutch's, runs only in the clutch `store/agents-clutch?`
    names, each pass reading the conversations changed since the one before it (since the newest
    `agent-pass` point the store holds, after a restart) and those whose read failed, which the store
@@ -13,8 +13,9 @@
    reads the halt flag or the intake tick; a halt stops intake, never measurement.
 
    Beside the passes, :census counts, every minute, what runs around the host's admission gate —
-   in the one clutch that reads the machine's agent conversations, since the gate is the host's
-   (`admission/census!`) [bypass-is-closed-unadmitted-reading] — and :operator-days accounts the
+   in every clutch of nido's runtime, whose containers each hold a service's own processes, and else
+   in the one clutch that reads the machine's agent conversations, whose host's processes are every
+   clutch's (`admission/census!`) [bypass-is-closed-unadmitted-reading] — and :operator-days accounts the
    operator chat: every hour, each of the seven UTC
    days before today whose operator row the core does not hold yet is read off the transcripts of
    this clutch's operator directory — the conversations its chats recorded, and no other — and
@@ -26,12 +27,13 @@
    [nido.metrology.sample :as sample]
    [nido.metrology.store :as store]
    [nido.platform.admission :as admission]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]))
 
 (def cadence
   "How often each pass kind is due, in ms."
-  {:fast 15000 :jvm 60000 :pg 300000 :dirs 3600000 :agents 60000 :operator-days 3600000 :census 60000})
+  {:fast 15000 :jvm 60000 :dirs 3600000 :agents 60000 :operator-days 3600000 :census admission/census-every-ms})
 
 (def ^:private operator-lookback-days
   "How many finished UTC days back an :operator-days pass accounts: a clutch down for longer
@@ -113,8 +115,8 @@
    `sample!` answers failed, append nothing. While it reads, the store holds the minute of `now`
    open (`store/holding-open`), so a slow pass's points land before their bucket is aggregated; a
    pass still reading past `store/hold-deadline` appends nothing and is answered failed. Answers
-   what `sample!` answered, or that failure. `opts` is handed to `sample!` too (its :db-user-by-home,
-   and for an :agents pass its :since-ms and :unread). An :agents pass's :unread — the log files
+   what `sample!` answered, or that failure. `opts` is handed to `sample!` too (for an :agents pass its
+   :since-ms and :unread). An :agents pass's :unread — the log files
    whose read still fails — is kept in the store before the pass is appended, together with
    `(:unread opts)`, and alone once it is: whenever the store holds a pass, it holds every file whose
    read had failed by then, so no restart reads past one. A pass whose :unread cannot be kept is
@@ -174,7 +176,6 @@
         (try
           (let [r (case kind
                     :operator-days (account-operator-days! (System/currentTimeMillis))
-                    ;; host-wide, like the agents' logs: counted by the one clutch that reads those
                     :census (or (admission/census! (System/currentTimeMillis))
                                 {:failed :census :why "the process table could not be read"})
                     (collect! kind (System/currentTimeMillis)
@@ -190,7 +191,8 @@
   start!
   "Start the collector: one daemon thread per pass kind, each running `collect!` at its cadence
    (`(:cadence opts)` overrides it) from now — the :agents pass only where `store/agents-clutch?`
-   says this clutch reads the machine's agent conversations (`(:agents? opts)` overrides it). A
+   says this clutch reads the machine's agent conversations (`(:agents? opts)` overrides it), and
+   the :census there or in nido's runtime. A
    pass still running when its next is due makes that one skipped, never queued; a pass that
    throws or fails is warned of and appends nothing. Answers a function that stops every thread
    and waits, up to five seconds each, for a pass still running to end — so nothing it writes
@@ -213,7 +215,9 @@
                         kept (when last-pass (kept-unread root))]
                     (reset! since (when kept last-pass))
                     (reset! unread (or kept #{}))))
-        kinds (cond-> (merge cadence (:cadence opts)) (not agents?) (dissoc :agents :census))
+        kinds (cond-> (merge cadence (:cadence opts))
+                (not agents?) (dissoc :agents)
+                (not (or agents? (container/runtime?))) (dissoc :census))
         threads (vec (for [[kind every] kinds]
                        (doto (Thread. ^Runnable (fn []
                                                   (when (= :agents kind) (resume!))

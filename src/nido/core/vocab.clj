@@ -92,6 +92,8 @@
    :review-claim    {:op :keyword :claim [:maybe :map]}
    :watch           {:watch :string :op :keyword :spec [:maybe :map] :replaces :any :how :any
                      :observed :any}
+   ;; :chat and :dirs, and :moved on a :chat-enclosure, stand in logs from before nido's runtime,
+   ;; where a chat could move between Sessions; nothing writes them now
    :session-down    {:at :any :measured [:maybe :map] :chat :any :dirs :any}
    :chat-enclosure  {:enclosure :any :at :any :moved [:maybe :map]}
    :chat-conversation {:conversation :string :at :any}
@@ -108,9 +110,11 @@
                      :onto [:maybe :string] :tip [:maybe :string] :commit [:maybe :string]
                      :by-hand [:maybe :boolean] :carries [:maybe :map] :words [:maybe :string] :outcome [:maybe :map]
                      :ask [:maybe :string] :content [:maybe :blob] :at :any}
-   ;; what main took that no core upgrade had put the services onto, and how an upgrade went
+   ;; what main took that no core upgrade had put the services onto, and how an upgrade went: paid,
+   ;; failed, or a try that started none, the :tries-th in a row, put off until :retry-at
    :landing-upgrade {:op :keyword :commit [:maybe :string] :dashboard-only [:maybe :boolean]
-                     :commits [:maybe [:vector :string]] :at :any}
+                     :commits [:maybe [:vector :string]] :tries [:maybe :int] :retry-at [:maybe :int]
+                     :words [:maybe :string] :at :any}
    ;; one project's whole trigger set as the intake host loaded it, recorded on
    ;; `nido.core.domain/triggers-stream` when it changed: {:name :enabled?}, and :schedule, the
    ;; cadence, of one a :schedule fires

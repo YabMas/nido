@@ -55,3 +55,33 @@
               (is (= at (commit-id path "@")))))
           (is (not= first-main (commit-id path "@-")))))
       (finally (fs/delete-tree root)))))
+
+(deftest a-workspace-whose-directory-is-gone-is-made-again
+  (let [root   (str (fs/create-temp-dir {:prefix "jj-main-lost"}))
+        at     (fn [& ps] (str (apply fs/path root ps)))
+        listed (fn [co] (set (str/split-lines (sh! co "jj" "workspace" "list" "-T" "name ++ \"\\n\""))))]
+    (try
+      (sh! root "git" "init" "--bare" "-b" "main" (at "origin.git"))
+      (sh! root "jj" "git" "clone" (at "origin.git") (at "seed"))
+      (let [main (push-main! (at "seed") "base.txt")
+            co   (at "there" "code" "p")
+            path (at "there" "home" "main")]
+        (fs/create-dirs (fs/parent co))
+        (sh! root "jj" "git" "clone" "--colocate" (at "origin.git") co)
+        (is (= path (jj/on-main! co path "nido-main")))
+        (testing "lost on its own machine"
+          (fs/delete-tree path)
+          (is (= path (jj/on-main! co path "nido-main")))
+          (is (= main (commit-id path "@-"))))
+        (testing "listed where the repository was carried from, as after a clutch's import"
+          (let [here (at "here" "p") main-here (at "here" "machine" "homes" "c" "main")]
+            (fs/create-dirs (fs/parent here))
+            (fs/copy-tree co here)
+            (fs/move (at "there") (at "gone"))
+            (is (contains? (listed here) "nido-main"))
+            (is (= main-here (jj/on-main! here main-here "nido-main")))
+            (is (= main (commit-id main-here "@-")))
+            (testing "one that stands in another directory is left there"
+              (is (nil? (jj/on-main! here (at "elsewhere" "main") "nido-main")))
+              (is (= main-here (jj/on-main! here main-here "nido-main")))))))
+      (finally (fs/delete-tree root)))))

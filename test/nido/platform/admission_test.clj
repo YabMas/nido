@@ -7,8 +7,11 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.admission :as admission]
+   [nido.platform.chat-relay :as relay]
    [nido.platform.enclosure]
-   [nido.platform.launch :as launch]))
+   [nido.platform.enclosure.container :as container]
+   [nido.platform.launch :as launch]
+   [nido.session.preview :as preview]))
 
 (def ^:private GiB (* 1024 1024 1024))
 (def ^:private headroom @#'admission/headroom-bytes)
@@ -39,14 +42,19 @@
   "A pool's reading as nido takes it, kept before any test stubs it."
   @#'admission/*read-pool*)
 
-(def ^:private host-root
+(defn- host-root
   "The host's gate directory for the protocol this code declares."
-  @#'admission/host-root)
+  []
+  (#'admission/host-root))
 
 (def ^:private unversioned-root
   "The gate directory of code from before protocol versions were declared — written out, since that
    code is what holds it to this path."
   "/tmp/nido-admission")
+
+(def ^:private version-1-root
+  "The gate directory of code that declares version 1, written out for the same reason."
+  "/tmp/nido-admission-v1")
 
 (def ^:private root (atom nil))
 
@@ -56,6 +64,7 @@
   false)
 
 (def ^:private real-enclosing @#'admission/enclosing)
+(def ^:private real-own-tag @#'admission/*own-tag*)
 
 (use-fixtures :each
   (fn [f]
@@ -71,6 +80,7 @@
                          #'admission/*inherited-lease* (constantly nil)
                          #'admission/*own-cgroup*      (constantly nil)
                          #'admission/*own-tag*         (constantly nil)
+                         #'admission/*own-host*        (constantly nil)
                          #'admission/*cgroup-of*       (constantly nil)
                          #'admission/*read-pool*       (constantly {:limit-bytes nil :used-bytes nil})
                          #'admission/*terminal?*       (constantly false)
@@ -80,6 +90,7 @@
         (finally
           (reset! @#'admission/entered nil)
           (doseq [id (keys @@#'admission/held)] (admission/release! {:id id}))
+          (doseq [id (keys @@#'admission/locks)] (#'admission/drop-lock! id))
           (fs/delete-tree d))))))
 
 (defn- admit-async
@@ -93,11 +104,15 @@
   [f ms]
   (not= ::pending (deref f ms ::pending)))
 
-(defn- wait-until [pred]
-  (loop [n 0]
-    (cond (pred) true
-          (> n 250) false
-          :else (do (Thread/sleep 20) (recur (inc n))))))
+(defn- wait-until
+  "Whether `pred` came to hold within `ms`, 5 s when not said."
+  ([pred] (wait-until pred 5000))
+  ([pred ms]
+   (let [end (+ (System/currentTimeMillis) ms)]
+     (loop []
+       (cond (pred) true
+             (> (System/currentTimeMillis) end) false
+             :else (do (Thread/sleep 20) (recur)))))))
 
 (deftest the-cost-table-refuses-an-entry-without-its-measurement
   (let [bad (fs/create-temp-file {:suffix ".edn"})]
@@ -109,7 +124,7 @@
 
 (deftest the-checked-in-cost-table-measures-every-kind-nido-admits
   (let [table (real-cost-table)]
-    (doseq [k [:fukan :session-start :agent-run]]
+    (doseq [k [:fukan :session-start :agent-run :explorer]]
       (testing (str k)
         (is (pos-int? (get-in table [k :peak-bytes])))
         (is (pos-int? (get-in table [k :measured :samples])))))))
@@ -133,69 +148,96 @@
         (admission/release! @second)))))
 
 (deftest a-lease-owes-its-request-less-what-its-container-uses
-  ;; Its container is a wrapper process, 4242, which the stub reads as alive.
-  (with-redefs-fn {#'admission/process-alive? (let [real @#'admission/process-alive?]
-                                                (fn [pid start] (or (= 4242 pid) (real pid start))))}
-    (fn []
-      (let [l (admission/contain! (admission/admit! :heavy {}) {:pid 4242})]
-        (swap! reading assoc
-               :available-bytes (+ (* 8 GiB) headroom (* 2 GiB))
-               ;; the wrapper already holds 6 GiB — and its child 1 GiB more — so the lease owes
-               ;; 1 GiB, not 8: MemAvailable already reflects what they hold.
-               :processes [{:pid 4242 :ppid 1 :rss-bytes (* 6 GiB)}
-                           {:pid 4243 :ppid 4242 :rss-bytes (* 1 GiB)}])
-        (let [second (admit-async :heavy)]
-          (is (settles? second 2000) "admitted: 10 GiB + headroom available, 1 GiB owed")
-          (admission/release! @second))
-        (admission/release! l)))))
+  ;; Its container is a wrapper process, 4242.
+  (admission/contain! (admission/admit! :heavy {}) {:pid 4242})
+  (swap! reading assoc
+         :available-bytes (+ (* 8 GiB) headroom (* 2 GiB))
+         ;; the wrapper already holds 6 GiB — and its child 1 GiB more — so the lease owes
+         ;; 1 GiB, not 8: MemAvailable already reflects what they hold.
+         :processes [{:pid 4242 :ppid 1 :rss-bytes (* 6 GiB)}
+                     {:pid 4243 :ppid 4242 :rss-bytes (* 1 GiB)}])
+  (let [second (admit-async :heavy)]
+    (is (settles? second 2000) "admitted: 10 GiB + headroom available, 1 GiB owed")
+    (admission/release! @second)))
 
-(deftest a-cgroup-or-enclosure-lease-owes-its-request-less-its-memory-current
+(deftest a-start-whose-use-this-process-cannot-read-owes-its-whole-request
+  ;; [admit-on-observed-headroom]: its memory is counted twice — in MemAvailable, and as owed —
+  ;; which only ever holds a start back.
+  (testing "a wrapper or verb of another container: its pids are not this one's"
+    (let [procs [{:pid 100 :ppid 1 :rss-bytes (* 2 GiB)}]
+          l     {:id "w" :state :admitted :request-bytes (* 3 GiB) :host "nido-c-cli" :container {:pid 100}}
+          owed  (fn [host] (with-redefs-fn {#'admission/*own-host* (constantly host)}
+                             #(get (#'admission/outstanding [l] procs) "w")))]
+      (is (= GiB (owed "nido-c-cli")) "netted by a reader in its own container")
+      (is (= (* 3 GiB) (owed "nido-c-brian-b1")) "owed whole by any other")))
+  (testing "a Job's, to a reader that reaches no runtime"
+    (let [asked (atom 0)]
+      (with-redefs-fn {#'container/delegated? (constantly true)
+                       #'launch/call!         (fn [& _] (swap! asked inc) {:exit 1 :out "" :err ""})}
+        #(let [l (admission/contain! (admission/admit! :heavy {}) {:enclosure "nido-ctr-0123456789abcdef"})]
+           (is (= (* 8 GiB) (get (#'admission/outstanding (#'admission/read-records) []) (:id l))))
+           (is (zero? @asked)))))))
+
+(deftest an-enclosure-lease-owes-its-request-less-its-memory-current
   (with-redefs-fn {#'admission/*read-container* (constantly {:live? true :used-bytes (* 7 GiB)})}
     (fn []
-      (let [l (admission/contain! (admission/admit! :heavy {}) {:cgroup "/nido-jobs-x.slice"})]
+      (let [l (admission/contain! (admission/admit! :heavy {}) {:enclosure "nido-ctr-0123456789abcdef"})]
         (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 1 GiB)))
         (let [second (admit-async :heavy)]
           (is (settles? second 2000) "admitted: 9 GiB + headroom available, 1 GiB owed")
           (admission/release! @second))
         (admission/release! l)))))
 
-(deftest the-gate-lists-the-processes-once-however-many-starts-hold
-  ;; Each ask reads every start's container; one listing per container would make a pass over the
-  ;; gate's waiters slower with every start that holds.
-  (let [ids   (mapv #(str "nido-enc-job-000000000000000" %) (range 5))
-        calls (atom 0)
-        call  (fn [_ _]
-                (swap! calls inc)
-                {:exit 0 :err ""
-                 :out (apply str (map-indexed (fn [i id] (str " " (+ 100 i) " 1 " (+ 100 i) " 1024 0.0 /bin/x NIDO_ENCLOSURE=" id "\n"))
-                                              ids))})]
-    (with-redefs [nido.platform.launch/call! call]
+(defn- runtime-call
+  "A bounded call standing in for the runtime: `docker top` answers one member, pid 100, of each
+   container in `(live)`, and no such container for the rest; `docker stats` answers 1MiB;
+   `docker ps`, the listing of every CI's containers, none. Counts each call in `calls`."
+  [live calls]
+  (fn [argv _]
+    (swap! calls inc)
+    (let [id (if (= "top" (second argv)) (nth argv 2) (last argv))]
+      (cond
+        (= "ps" (second argv)) {:exit 0 :err "" :out ""}
+        (not ((live) id)) {:exit 1 :out "" :err (str "Error: No such container: " id)}
+        (= "top" (second argv)) {:exit 0 :err "" :out "PID\n100\n"}
+        (= "stats" (second argv)) {:exit 0 :err "" :out "1MiB / 8GiB|0.00%\n"}
+        :else {:exit 1 :out "" :err "unexpected"}))))
+
+(deftest the-gate-asks-the-runtime-of-each-container-once-a-read
+  ;; Each ask reads every start's container; one answer per container per read, never kept past
+  ;; the read it was made for.
+  (let [ids   (mapv #(str "nido-ctr-000000000000000" %) (range 5))
+        calls (atom 0)]
+    (with-redefs [nido.platform.launch/call! (runtime-call (constantly (set ids)) calls)
+                  container/runtime?   (constantly true)
+                  container/delegated? (constantly false)
+                  ;; as where no runtime's cgroup tree is mounted: its peaks cost one ask more
+                  nido.platform.host/runtime-cgroup-root "/nonexistent"]
       (let [leases  (mapv #(admission/contain! (admission/admit! :light {}) {:enclosure %}) ids)
             _       (reset! calls 0)
             records (#'admission/read-records)]
         (is (= (set (map :id leases)) (set (map :id records))) "every one of them holds")
         (is (= #{1048576} (set (map #(get-in % [:nido.platform.admission/reading :used-bytes]) records)))
-            "each read by what its own member uses")
-        (is (= 1 @calls)))
+            "each read by what its own container uses")
+        (is (= 11 @calls) "its members and its usage, once each, and one listing of every CI's containers"))
       (#'admission/read-records)
-      (is (= 2 @calls) "the next read lists them again: a listing is never kept past the read it was made for"))))
+      (is (= 22 @calls) "the next read asks again"))))
 
 (deftest a-description-is-read-before-the-listing-it-is-judged-by
   ;; A read without the gate's lock, under way while Enclosures start and are named on their leases:
-  ;; as soon as it has listed the processes, the rest start. A description read after that listing
-  ;; names an Enclosure the listing does not hold, and would be deleted though its work runs.
+  ;; as soon as it has asked the runtime once, the rest start. A description read before its
+  ;; container was named, judged after, would be deleted though its work runs.
   (let [ls    (into {} (map (fn [_] (let [l (admission/admit! :light {})] [(:id l) l]))) (range 4))
-        ;; in the order the directory lists them, so the one read first is the one that lists
         order (keep #(second (re-matches #"(.+)\.edn" (.getName ^java.io.File %))) (.listFiles (fs/file @root)))
-        enc   (zipmap order (map #(str "nido-enc-job-000000000000000" %) (range)))
+        enc   (zipmap order (map #(str "nido-ctr-000000000000000" %) (range)))
         live  (atom #{}), rest-started? (atom true)
         name! (fn [id] (swap! live conj (enc id)) (admission/contain! (ls id) {:enclosure (enc id)}))
-        call  (fn [_ _]
-                (let [out (apply str (map-indexed (fn [i e] (str " " (+ 100 i) " 1 " (+ 100 i) " 1 0.0 /bin/x NIDO_ENCLOSURE=" e "\n"))
-                                                  (sort @live)))]
+        inner (runtime-call (fn [] @live) (atom 0))
+        call  (fn [argv opts]
+                (let [r (inner argv opts)]
                   (when (compare-and-set! rest-started? false true)
                     (run! name! (rest order)))
-                  {:exit 0 :err "" :out out}))]
+                  r))]
     (with-redefs [nido.platform.launch/call! call]
       (name! (first order))
       (reset! rest-started? false)
@@ -203,35 +245,283 @@
       (is @rest-started? "the rest started while it read")
       (is (= (set (keys ls)) (set (map :id (#'admission/read-records)))) "no live lease was deleted"))))
 
-(deftest a-start-whose-top-process-is-killed-holds-while-its-cgroup-has-a-process
-  ;; The surviving child: the process that took the lease is gone, a child lives on in its cgroup.
+(deftest a-start-whose-top-process-is-killed-holds-while-its-container-has-a-process
+  ;; The surviving child: the process that took the lease is gone, a child lives on in its container.
   (let [kernel (atom {:live? true :used-bytes 0})
         l      (admission/admit! :heavy {})]
     (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)}
       (fn []
-        (admission/contain! l {:cgroup "/nido-jobs-x.slice"})
-        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+        (admission/contain! l {:enclosure "nido-ctr-0123456789abcdef"})
+        (with-redefs-fn {#'admission/taker-state (constantly :free)}
           (fn []
             (is (= [(:id l)] (mapv :id (:leases (admission/status))))
-                "held: its top process is gone, its cgroup still has a process")
+                "held: its top process is gone, its container still has a process")
             (reset! kernel {:live? false})
-            (is (empty? (:leases (admission/status))) "stale once the cgroup is empty")
+            (is (empty? (:leases (admission/status))) "stale once the container is empty")
             (is (not (fs/exists? (fs/file @root (str (:id l) ".edn")))) "and its description deleted")))))))
 
-(deftest an-unreadable-cgroup-population-counts-as-held
-  (let [d (fs/create-temp-dir)]
+(deftest an-unreadable-container-population-counts-as-held
+  (with-redefs [nido.platform.launch/call! (fn [_ _] {:exit 1 :out "" :err "Cannot connect to the Docker daemon"})]
+    (is (:live? (@#'admission/*read-container* {:enclosure "nido-ctr-0123456789abcdef"})))))
+
+(deftest a-start-in-an-enclosure-nothing-here-made-is-held-by-its-taker-and-withdrawn
+  ;; A child of nido's own suite, enclosed by the suite's driver in the suite's container: the core
+  ;; that took its start has no driver for that id, and must not hold its capacity for ever.
+  (let [enc  "nido-enc-job-0123456789abcdef"
+        take! #(let [l (admission/try-admit! :heavy {:nest? false :key %})]
+                 (admission/contain! l {:enclosure enc :awaiting? true})
+                 l)]
+    (with-redefs [nido.platform.enclosure/made-here? (constantly false)]
+      (let [l (take! "home#ws/j8/0")]
+        (is (= (:id l) (:id (admission/keyed "home#ws/j8/0"))) "held while its Job runs")
+        (admission/release! l)
+        (is (nil? (admission/keyed "home#ws/j8/0")) "withdrawn once its Job ended"))
+      (take! "home#ws/j9/0")
+      (with-redefs-fn {#'admission/taker-state (constantly :free)}
+        #(is (nil? (admission/keyed "home#ws/j9/0")) "and gone with the core that took it")))))
+
+;; ── a start's life is its lock [held-is-read-off-the-kernel] ─────────────────
+
+(def ^:private taking
+  "What a child process does once it runs, by mode: each prints `ready` when the gate holds what it
+   took, and lives until it is ended — or, for :exit, until a line comes on its standard input."
+  {:enter "(a/enter! :child {:owner {:kind :verb :id \"child\"} :cap-bytes 1024}) (ready) (read-line) (System/exit 0)"
+   :spawn "(a/enter! :child {:owner {:kind :verb :id \"child\"} :cap-bytes 1024})
+           (println \"left\" (.pid (:proc (p/process [\"sleep\" \"300\"])))) (ready) (read-line)"
+   :exec  "(a/enter! :child {:owner {:kind :verb :id \"child\"} :cap-bytes 1024}) (ready) (p/exec [\"sleep\" \"300\"])"
+   :wait  "(a/enter! :child {:owner {:kind :verb :id \"child\"} :cap-bytes 1024 :on-wait (fn [_] (ready))})"
+   ;; a core: Jobs admitted under their keys, nested in nothing, their containers not to be read
+   :core  "(alter-var-root #'a/*read-container* (constantly (fn [_] {:live? true :unread? true})))
+           (let [take! #(a/try-admit! :child {:nest? false :key (str \"home#ws/\" % \"/0\") :cap-bytes 1024})]
+             (take! \"admitted\")
+             (a/contain! (take! \"running\") {:enclosure \"nido-ctr-00000000000000c1\" :awaiting? true})
+             (a/contain! (take! \"client\") {:enclosure \"nido-ctr-00000000000000c2\" :awaiting? true}))
+           (ready) (read-line)"})
+
+(defn- child!
+  "A real process of another container of the clutch (`nido-c-cli`, as it names itself), doing what
+   `mode` says at this test's gate — never the machine's, which only a child of a running
+   `bb nido:test` can leave — once it is ready: {:proc :left}, :left the pid it said it left
+   running."
+  [mode]
+  (assert (@#'admission/in-test-run? (System/getenv "NIDO_TEST_HOME"))
+          "run only inside a bb nido:test run: outside one the child would take the machine's gate")
+  (let [out  (fs/create-temp-file {:prefix "nido-admission-child"})
+        proc (babashka.process/process
+              {:out (fs/file out) :err (fs/file out) :in :pipe :dir (str (fs/cwd))
+               :env (assoc (into {} (System/getenv))
+                           "NIDO_RUNTIME" "1" "HOSTNAME" "nido-c-cli"
+                           "NIDO_ADMISSION_ROOT" (str @root)
+                           "NIDO_ADMISSION_READING" (pr-str {:available-bytes (if (= :wait mode) 0 (* 64 GiB))
+                                                             :pressure 0.0}))}
+              "bb" "-e" (str "(require '[nido.platform.admission :as a] '[babashka.process :as p]) "
+                             "(defn ready [] (println \"ready\") (flush)) " (taking mode)))
+        said #(slurp (fs/file out))]
+    (is (wait-until #(or (str/includes? (said) "ready") (not (.isAlive ^Process (:proc proc)))) 60000))
+    (is (str/includes? (said) "ready") (said))
+    (let [left (some->> (said) (re-find #"left (\d+)") second parse-long)]
+      (fs/delete-if-exists out)
+      {:proc proc :left left})))
+
+(defn- end!
+  "End child `c` as `how` says, and wait until it is gone."
+  [{:keys [proc]} how]
+  (let [^Process p (:proc proc)]
+    (case how
+      :exit (doto (.getOutputStream p) (.write (.getBytes "\n")) (.flush))
+      :term (.destroy p)
+      :kill (.destroyForcibly p))
+    (is (.waitFor p 60 java.util.concurrent.TimeUnit/SECONDS) (str how))))
+
+(defn- end-pid! [pid]
+  (some-> pid java.lang.ProcessHandle/of (.orElse nil) .destroyForcibly))
+
+(defn- reading-elsewhere
+  "Run `f` as a reader in another container than the child's, any runtime command it makes counted
+   in `calls` and unanswered."
+  [calls f]
+  (with-redefs-fn {#'admission/*own-host* (constantly "nido-c-brian-b1")
+                   #'launch/call! (fn [& _] (swap! calls inc) {:timed-out true})}
+    f))
+
+(defn- gate-files [] (set (map (comp str fs/file-name) (fs/list-dir @root))))
+
+(deftest a-start-holds-while-its-process-lives-and-no-longer
+  (doseq [how [:exit :term :kill]]
+    (testing (str how)
+      (let [calls (atom 0)
+            c     (child! :enter)]
+        (try
+          (reading-elsewhere calls
+            (fn []
+              (let [{:keys [leases untested]} (admission/status)]
+                (is (= [["nido-c-cli" (.pid ^Process (:proc (:proc c)))]] (map (juxt :host :holder) leases)))
+                (is (nil? untested) "its lock was tested"))
+              (is (= 1 (count (:leases (admission/status)))) "and testing it took nothing from it")
+              (end! c how)
+              (is (= 3 (count (gate-files))) "nothing withdraws a description: gate.lock, it and its lock")
+              (is (empty? (:leases (admission/status))) "gone at the first reading after its end")
+              (is (= #{"gate.lock"} (gate-files)) "its description and its lock file deleted")
+              (is (zero? @calls) "and no runtime was asked")))
+          (finally (end-pid! (.pid ^Process (:proc (:proc c))))))))))
+
+(deftest a-waiter-ended-by-a-signal-holds-back-nothing-behind-it
+  (doseq [how [:term :kill]]
+    (testing (str how)
+      (let [calls (atom 0)
+            c     (child! :wait)]
+        (try
+          (reading-elsewhere calls
+            (fn []
+              (is (= [(.pid ^Process (:proc (:proc c)))] (map :holder (:waiters (admission/status)))))
+              (let [behind (admit-async :light)]
+                (is (wait-until #(= 2 (count (:waiters (admission/status))))))
+                (is (not (settles? behind 300)) "it fits, and waits its turn")
+                (end! c how)
+                (is (settles? behind 30000) "admitted once the one ahead is gone")
+                (admission/release! @behind))
+              (is (zero? @calls) "no runtime was asked")))
+          (finally (end-pid! (.pid ^Process (:proc (:proc c))))))))))
+
+(deftest a-process-s-lock-is-not-its-child-s
+  ;; A wrapper killed with SIGKILL leaves its command running: the lease ends with the wrapper.
+  (let [{:keys [left] :as c} (child! :spawn)]
     (try
-      ;; A cgroup directory whose cgroup.procs cannot be read.
-      (fs/create-dirs (fs/path d "x"))
-      (spit (fs/file d "x" "cgroup.procs") "")
-      (fs/set-posix-file-permissions (fs/path d "x" "cgroup.procs") "---------")
-      (with-redefs [clojure.java.io/file (let [real io/file]
-                                           (fn [& xs] (if (= "/sys/fs/cgroup/x" (str (first xs)))
-                                                        (apply real (str d "/x") (rest xs))
-                                                        (apply real xs))))]
-        (is (:live? (@#'admission/*read-container* {:cgroup "/x"}))))
-      (finally (fs/set-posix-file-permissions (fs/path d "x" "cgroup.procs") "rw-------")
-               (fs/delete-tree d)))))
+      (is (= 1 (count (:leases (admission/status)))))
+      (end! c :kill)
+      (is (.isPresent (java.lang.ProcessHandle/of left)) "what it started lives on")
+      (is (empty? (:leases (admission/status))))
+      (finally (end-pid! left) (end-pid! (.pid ^Process (:proc (:proc c))))))))
+
+(deftest a-process-that-becomes-another-program-keeps-its-lock
+  (let [c   (child! :exec)
+        pid (.pid ^Process (:proc (:proc c)))
+        cmd #(some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .info .command (.orElse nil))]
+    (try
+      (is (wait-until #(str/ends-with? (str (cmd)) "sleep") 30000))
+      (is (= [pid] (map :holder (:leases (admission/status)))) "the same process, still holding")
+      (end! c :kill)
+      (is (empty? (:leases (admission/status))))
+      (finally (end-pid! pid)))))
+
+(deftest a-core-that-starts-again-finds-the-leases-that-outlived-the-one-before
+  (let [c    (child! :core)
+        key* #(str "home#ws/" % "/0")
+        file (fn [l] (fs/file @root (str (:id l) ".edn")))]
+    (try
+      (with-redefs-fn {#'admission/*own-host*       (constantly "nido-c-core")
+                       #'admission/*read-container* (fn [e] {:live? (= "nido-ctr-00000000000000c1" (:enclosure e))})}
+        (fn []
+          (let [before (into {} (map (fn [n] [n (admission/keyed (key* n))])) ["admitted" "running" "client"])]
+            (is (every? some? (vals before)) "all held while the core that took them runs")
+            (end! c :kill)
+            (testing "a Job admitted, its Attempt not recorded: its life was the old core's"
+              (is (nil? (admission/keyed (key* "admitted"))))
+              (let [again (admission/try-admit! :light {:nest? false :key (key* "admitted")})]
+                (is (:id again) "admitted again by the new core, under its key")
+                (is (not= (:id again) (:id (before "admitted"))))
+                (is (= (:id again) (:id (admission/keyed (key* "admitted")))))))
+            (testing "a Job whose Enclosure runs: held by it, and found under its key"
+              (is (= (:id (before "running")) (:id (admission/keyed (key* "running"))))))
+            (testing "a Job another process starts: held for the start grace, then taken over"
+              (let [l (admission/keyed (key* "client"))]
+                (is (= (:id (before "client")) (:id l)) "the lock is free, its start may still come")
+                (admission/contain! l {:enclosure "nido-ctr-00000000000000c3" :awaiting? true})
+                (let [d (edn/read-string (slurp (file l)))]
+                  (is (= [(#'admission/self-pid) "nido-c-core"] ((juxt :holder :host) d)) "this core is its taker now")
+                  (spit (file l) (pr-str (update d :awaited-at - (inc admission/await-start-grace-ms)))))
+                (is (= (:id l) (:id (admission/keyed (key* "client")))) "held while this core lives")
+                (admission/release! l)
+                (is (nil? (admission/keyed (key* "client")))))))))
+      (finally (end-pid! (.pid ^Process (:proc (:proc c))))))))
+
+(deftest reading-the-gate-lets-go-of-none-of-this-process-s-locks
+  ;; Closing any descriptor on a file drops every lock the process holds on it, so a reading that
+  ;; opened this process's own lock files would end its starts for every other process.
+  (let [l     (admission/admit! :light {:container (admission/wrapper-container! {:kind :verb :id "x"})})
+        k     (admission/try-admit! :light {:nest? false :key "home#ws/own/0"})
+        _     (dotimes [_ 3] (admission/status) (admission/allocation) (admission/keyed "home#ws/own/0"))
+        r     (babashka.process/shell
+               {:out :string :err :string :continue true :dir (str (fs/cwd))
+                :env (assoc (into {} (System/getenv)) "NIDO_ADMISSION_ROOT" (str @root))}
+               "bb" "-e" (str "(require '[nido.platform.admission :as a]) "
+                              "(prn (mapv @#'a/taker-state " (pr-str [(:id l) (:id k)]) "))"))]
+    (is (= "[:held :held]" (last (str/split-lines (str/trim (:out r))))) (str (:err r)))))
+
+(deftest a-lock-that-cannot-be-tested-reads-as-held-and-is-named
+  (let [l    (admission/admit! :light {})
+        id   (:id l)
+        lock (fs/file @root (str id ".lock"))]
+    (#'admission/drop-lock! id)
+    (testing "no lock file beside the description"
+      (is (= [[id] [id]] ((juxt #(mapv :id (:leases %)) :untested) (admission/status)))))
+    (testing "one that cannot be opened"
+      (spit lock "")
+      (fs/set-posix-file-permissions lock "---------")
+      (if (.canRead lock)
+        (println "nido.platform.admission-test: this user reads a mode-000 file; a lock that cannot be opened is skipped")
+        (is (= [[id] [id]] ((juxt #(mapv :id (:leases %)) :untested) (admission/status)))))
+      (fs/set-posix-file-permissions lock "rw-------"))
+    (testing "one that can be, and is free"
+      (is (= [[] nil] ((juxt :leases :untested) (admission/status))))
+      (is (= #{"gate.lock"} (gate-files))))))
+
+(deftest a-start-holds-its-lock-before-it-is-described
+  (let [real  @#'admission/write-record!
+        first-write (atom nil)]
+    (with-redefs-fn {#'admission/write-record!
+                     (fn [rec]
+                       (compare-and-set! first-write nil (contains? @@#'admission/locks (:id rec)))
+                       (real rec))}
+      #(admission/release! (admission/admit! :light {})))
+    (is (true? @first-write))))
+
+(deftest a-start-that-ended-keeps-no-lock-open
+  (with-redefs-fn {#'admission/*read-container* (constantly {:live? true})}
+    (fn []
+      (testing "released"
+        (admission/release! (admission/admit! :light {}))
+        (is (empty? @@#'admission/locks)))
+      (testing "its Enclosure named: its life is the Enclosure's"
+        (let [l (admission/contain! (admission/admit! :light {}) {:enclosure "nido-ctr-0123456789abcdef"})]
+          (is (empty? @@#'admission/locks))
+          (is (= [(:id l)] (mapv :id (:leases (admission/status)))) "and it holds")))
+      (testing "its description deleted by another reader: let go at the next start"
+        (admission/try-admit! :light {:nest? false :key "home#ws/swept/0"})
+        (fs/delete (fs/file @root (str (first (keys @@#'admission/locks)) ".edn")))
+        (let [l (admission/admit! :light {})]
+          (is (= [(:id l)] (keys @@#'admission/locks))))))))
+
+(deftest a-lease-that-names-its-enclosure-while-it-is-read-is-not-taken-for-gone
+  ;; Read before it named its Enclosure, its lock tested after it let it go.
+  (let [l    (admission/admit! :light {})
+        real @#'admission/taker-state
+        done (atom false)]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? true})
+                     #'admission/taker-state
+                     (fn [id]
+                       (when (compare-and-set! done false true)
+                         (admission/contain! l {:enclosure "nido-ctr-0123456789abcdef"})
+                         (spit (fs/file @root (str id ".lock")) ""))
+                       (real id))}
+      #(do (is (= [(:id l)] (mapv :id (:leases (admission/status)))))
+           (is (fs/exists? (fs/file @root (str (:id l) ".edn"))))))))
+
+(deftest two-containers-never-take-one-id
+  ;; The same pid, millisecond and count, as two containers can have them.
+  (is (= 100 (count (set (repeatedly 100 #(do (reset! @#'admission/arrivals 0) (#'admission/new-id))))))
+      "ids differ though the pid and the count are the same")
+  (reset! @#'admission/arrivals 0)
+  (let [id (#'admission/new-id)]
+    (is (re-matches #"\d+-\d+-1-[0-9a-f]{16}" id))))
+
+(deftest a-description-names-the-container-its-taker-runs-in
+  (with-redefs-fn {#'admission/*own-host* (constantly "nido-c-core")}
+    (fn []
+      (let [l (admission/admit! :light {})]
+        (is (= "nido-c-core" (:host (edn/read-string (slurp (fs/file @root (str (:id l) ".edn")))))))
+        (is (= [(:id l)] (mapv :id (:leases (admission/status)))) "and its own container reads its pid")
+        (admission/release! l)))))
 
 (deftest a-dispatcher-s-lease-outlives-the-dispatcher-and-ends-with-its-enclosure
   ;; The stopped core: the process that took it is gone, its Job's Enclosure still has a process.
@@ -240,7 +530,7 @@
     (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)}
       (fn []
         (admission/contain! l {:enclosure "nido-jobs-job:ws/j1_0123.slice"})
-        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+        (with-redefs-fn {#'admission/taker-state (constantly :free)}
           (fn []
             (is (= (:id l) (:id (admission/keyed "home#ws/j1/0")))
                 "a core that starts again finds it under its key")
@@ -255,13 +545,13 @@
   ;; stopped before it named the Enclosure as the lease's container.
   (let [kernel (atom {:live? false})
         l      (admission/try-admit! :heavy {:nest? false :key "home#ws/j3/0"})
-        enc    "nido-jobs-job:ws/j3_0123.slice"]
+        enc    "nido-ctr-00000000000000d3"]
     (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)}
       (fn []
         (is (= l (admission/contain! l {:enclosure enc :awaiting? true}))
             "awaiting names no container: an empty Enclosure is yet to start")
         (is (= (:id l) (:id (admission/keyed "home#ws/j3/0"))) "held by its holder while it lives")
-        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+        (with-redefs-fn {#'admission/taker-state (constantly :free)}
           (fn []
             (reset! kernel {:live? true :used-bytes 0 :members [5150]})
             (is (= (:id l) (:id (admission/keyed "home#ws/j3/0")))
@@ -280,8 +570,8 @@
         file (fs/file @root (str (:id l) ".edn"))]
     (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
       (fn []
-        (admission/contain! l {:enclosure "nido-jobs-job:ws/j4_0123.slice" :awaiting? true})
-        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+        (admission/contain! l {:enclosure "nido-ctr-00000000000000d4" :awaiting? true})
+        (with-redefs-fn {#'admission/taker-state (constantly :free)}
           (fn []
             (is (= (:id l) (:id (admission/keyed "home#ws/j4/0")))
                 "its holder is gone, no process runs there yet: held while its start may still come")
@@ -290,58 +580,62 @@
             (is (nil? (admission/keyed "home#ws/j4/0"))
                 "past its start grace with no process run there: the Job is admitted again")))))))
 
-(deftest a-lease-awaiting-an-enclosure-holds-past-its-start-grace-while-its-starter-lives
-  ;; The Attempt's record was answered committed and its launcher paused before starting the
-  ;; process, past the start grace, while the core that took the lease stopped.
-  (let [l       (admission/try-admit! :heavy {:nest? false :key "home#ws/j7/0"})
-        file    (fs/file @root (str (:id l) ".edn"))
-        starter (atom true)]
-    (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
-      (fn []
-        (admission/contain! l {:enclosure "nido-jobs-job:ws/j7_0123.slice" :awaiting? true
-                               :starter {:pid 4321 :start 99}})
-        (with-redefs-fn {#'admission/process-alive? (fn [pid _] (and (= 4321 pid) @starter))}
-          (fn []
-            (spit file (pr-str (update (edn/read-string (slurp file)) :awaited-at
-                                       - (inc admission/await-start-grace-ms))))
-            (is (= (:id l) (:id (admission/keyed "home#ws/j7/0")))
-                "past its start grace, held while the process that will start it lives")
-            (reset! starter false)
-            (is (nil? (admission/keyed "home#ws/j7/0"))
-                "its starter gone with nothing run there: nothing is coming")))))))
-
 (deftest a-lease-whose-work-ran-and-ended-before-its-enclosure-was-named-holds-nothing
   ;; [held-is-read-off-the-kernel]: the Attempt's process started and exited between the
-  ;; dispatcher's probes, its Enclosure never seen with a process; its holder (the core) and its
-  ;; launcher still live.
+  ;; dispatcher's probes, its Enclosure never seen with a process; its holder (the core) still lives.
   (let [l    (admission/try-admit! :heavy {:nest? false :key "home#ws/j8/0"})
-        enc  "nido-jobs-job:ws/j8_0123.slice"
-        work (atom true)]
+        file (fs/file @root (str (:id l) ".edn"))
+        enc  "nido-ctr-0123456789abcde8"]
     (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
       (fn []
-        (admission/contain! l {:enclosure enc :awaiting? true :starter {:pid 4321 :start 99}})
-        (with-redefs-fn {#'admission/process-alive? (fn [pid _] (case (long pid) 4321 true 777 @work true))}
-          (fn []
-            (is (= (:id l) (:id (admission/keyed "home#ws/j8/0"))) "held while its process is yet to start")
-            (is (nil? (admission/began! enc {:pid 777 :start 5})))
-            (is (= (:id l) (:id (admission/keyed "home#ws/j8/0")))
-                "held while the process started there lives, its Enclosure not yet seen populated")
-            (reset! work false)
-            (is (nil? (admission/keyed "home#ws/j8/0"))
-                "its process gone and its Enclosure empty: held no longer, though the core that took
-                 it and the launcher that started it both live")))))))
+        (admission/contain! l {:enclosure enc :awaiting? true})
+        (is (= (:id l) (:id (admission/keyed "home#ws/j8/0"))) "held while its process is yet to start")
+        (admission/began! "nido-ctr-0123456789abcde9")
+        (is (nil? (:began-at (edn/read-string (slurp file)))) "a start in another Enclosure leaves it as it is")
+        (is (nil? (admission/began! enc)))
+        (is (= (:id l) (:id (admission/keyed "home#ws/j8/0")))
+            "held for the grace: its container may not list its process yet")
+        (spit file (pr-str (update (edn/read-string (slurp file)) :began-at
+                                   - (inc admission/await-start-grace-ms))))
+        (is (nil? (admission/keyed "home#ws/j8/0"))
+            "its Enclosure still empty past it: held no longer, though the core that took it lives")
+        (is (nil? (admission/contain! l {:enclosure enc}))
+            "and whoever would name its Enclosure is told so, rather than left to run it unleased")))))
 
-(deftest a-start-said-begun-in-another-enclosure-leaves-a-lease-as-it-is
-  (let [l (admission/try-admit! :heavy {:nest? false :key "home#ws/j9/0"})]
-    (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
-      (fn []
-        (admission/contain! l {:enclosure "nido-jobs-job:ws/j9_0123.slice" :awaiting? true
-                               :starter {:pid 4321 :start 99}})
-        (with-redefs-fn {#'admission/process-alive? (fn [pid _] (= 4321 pid))}
-          (fn []
-            (admission/began! "nido-jobs-job:ws/other_0123.slice" {:pid 777})
-            (is (= (:id l) (:id (admission/keyed "home#ws/j9/0")))
-                "still held for the launcher that will start its process")))))))
+(deftest every-kind-of-lease-has-a-named-end
+  ;; [every-lease-kind-has-a-named-end]: every state a description can be in, as `parse-description`
+  ;; lets it be written, reads as a kind the table names; none is held by a pid or a process group.
+  (let [enc    {:enclosure "nido-ctr-0123456789abcdef"}
+        kinds  (set (for [state     [:waiting :admitted]
+                          container [nil {:pid 4242} enc {:enclosure "4242"}]
+                          awaits    [nil enc {:enclosure "4242"}]
+                          began-at  [nil 1]
+                          asked-at  [nil 1]]
+                      (#'admission/lease-kind {:state state :container container :awaits awaits
+                                               :began-at began-at :asked-at asked-at})))]
+    (is (= kinds (set (keys admission/lease-ends))) "every kind is named, and no name is of none")
+    (doseq [[k {:keys [held-by ends]}] admission/lease-ends]
+      (testing (str k)
+        (is (seq held-by))
+        (is (every? #{:lock :enclosure :grace :job-end} held-by) "held by the kernel, a clock or its Job")
+        (is (not (str/blank? ends)))
+        (is (some held-by [:lock :enclosure :grace]) "never by a taker's withdrawal alone"))))
+  (testing "a kind the table does not name holds nothing"
+    (with-redefs [admission/lease-ends {}]
+      (is (nil? (#'admission/reading-of {:id "x" :state :admitted :container {:pid 4242}} 0)))))
+  (testing "a recorded process that lives keeps nothing: this process's own pid, its lock not held"
+    (let [me  (.pid (java.lang.ProcessHandle/current))
+          enc {:enclosure "nido-ctr-0123456789abcdef"}]
+      (with-redefs-fn {#'admission/taker-state (constantly :free)
+                       #'admission/*read-container* (constantly {:live? false})}
+        #(doseq [rec [{:state :admitted :container {:pid me}}
+                      {:state :admitted :holder me}
+                      {:state :waiting :holder me}
+                      {:state :admitted :holder me :awaits enc :awaited-at 0}
+                      {:state :admitted :holder me :awaits enc :awaited-at 0 :began-at 0}
+                      {:state :admitted :holder me :container enc}]]
+           (is (nil? (#'admission/reading-of (assoc rec :id "x") (inc admission/await-start-grace-ms)))
+               (pr-str (#'admission/lease-kind rec))))))))
 
 (deftest a-process-allocation-s-memory-stops-at-another-enclosure
   ;; [admit-on-observed-headroom]: a session service a verb started in an Enclosure of its own
@@ -359,7 +653,7 @@
   (let [l (admission/try-admit! :heavy {:nest? false :key "home#ws/j5/0"})]
     (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
       (fn []
-        (admission/contain! l {:enclosure "nido-jobs-job:ws/j5_0123.slice" :awaiting? true})
+        (admission/contain! l {:enclosure "nido-ctr-00000000000000d5" :awaiting? true})
         (admission/release! l)
         (is (nil? (admission/keyed "home#ws/j5/0")) "withdrawn: its awaited Enclosure has no process")))))
 
@@ -367,7 +661,7 @@
   (let [l (admission/try-admit! :heavy {:nest? false :key "home#ws/j6/0"})]
     (admission/release! l)
     (is (thrown? clojure.lang.ExceptionInfo
-                 (admission/contain! l {:enclosure "nido-jobs-job:ws/j6_0123.slice" :awaiting? true}))
+                 (admission/contain! l {:enclosure "nido-ctr-00000000000000d6" :awaiting? true}))
         "said, never passed over: the work it was to cover must not start unleased")))
 
 (deftest a-lease-adopted-from-a-stopped-dispatcher-holds-the-starts-nested-in-it
@@ -381,7 +675,7 @@
                                                 {:pid 777 :ppid 1 :rss-bytes 0}]))
     (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)}
       (fn []
-        (admission/contain! l {:enclosure "nido-jobs-job:ws/p_0123.slice"})
+        (admission/contain! l {:enclosure "nido-ctr-00000000000000d7"})
         (spit file (pr-str (assoc (edn/read-string (slurp file)) :holder 777)))
         (swap! @#'admission/held dissoc id)
         (is (nil? (#'admission/nested-claim id)) "not held here: a claimed nesting is not taken at its word")
@@ -398,7 +692,7 @@
     (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
       (fn []
         (admission/contain! l {:enclosure "nido-jobs-job:ws/j2_0123.slice"})
-        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+        (with-redefs-fn {#'admission/taker-state (constantly :free)}
           #(is (empty? (:leases (admission/status))) "stale as soon as its Enclosure is empty"))))))
 
 (deftest a-description-with-a-mistyped-field-is-unparsed
@@ -430,19 +724,6 @@
   (is (= [:background] (mapv :class (:waiters (admission/status)))))
   (is (empty? (:unparsed (admission/status)))))
 
-(deftest a-lease-whose-wrapper-is-killed-ends-with-it
-  ;; A real process as the container, as on macOS: its wrapper.
-  (let [p (babashka.process/process ["sleep" "60"])
-        pid (.pid ^Process (:proc p))
-        l (admission/contain! (admission/admit! :light {}) {:pid pid :start (#'admission/process-start pid)})]
-    (with-redefs-fn {#'admission/process-alive? (let [real @#'admission/process-alive?]
-                                                  (fn [q start] (if (= q (#'admission/self-pid)) false (real q start))))}
-      (fn []
-        (is (= [(:id l)] (mapv :id (:leases (admission/status)))) "held while its wrapper lives")
-        (babashka.process/destroy-tree p)
-        @p
-        (is (wait-until #(empty? (:leases (admission/status)))) "ended with it")))))
-
 (deftest a-description-that-does-not-parse-is-no-start-and-is-named
   (fs/create-dirs @root)
   (spit (fs/file @root "garbage.edn") "{:id 1 :not")
@@ -457,19 +738,21 @@
   (is (fs/exists? (fs/file @root "garbage.edn")) "kept, for a person to see"))
 
 (deftest a-held-start-is-admitted-only-when-its-turn-comes
-  (swap! reading assoc :available-bytes 0)
-  (let [big   (admit-async :heavy {:class :unit})
+  ;; a heavy start runs, so the one held behind it waits on work that will end
+  (let [first-in (admission/admit! :heavy {:class :unit})
+        cost  (:cost-bytes first-in)
+        _     (swap! reading assoc :available-bytes 0)
+        big   (admit-async :heavy {:class :unit})
         _     (wait-until #(= 1 (count (:waiters (admission/status)))))
         small (admit-async :light {:class :unit})]
     (wait-until #(= 2 (count (:waiters (admission/status)))))
     ;; Enough for the light start, not the heavy one: the earlier heavy start holds its place.
-    (swap! reading assoc :available-bytes (+ (* 2 GiB) headroom))
+    (swap! reading assoc :available-bytes (+ cost (* 2 GiB) headroom))
     (is (not (settles? small 300)) "a later start of the same class never jumps an earlier one")
     (swap! reading assoc :available-bytes (* 64 GiB))
     (is (settles? big 2000))
     (is (settles? small 2000))
-    (admission/release! @big)
-    (admission/release! @small)))
+    (run! admission/release! [first-in @big @small])))
 
 (deftest nested-starts-wait-above-every-start-not-nested-whatever-its-class
   (let [outer (admission/admit! :light {})]
@@ -531,9 +814,10 @@
 
 (deftest a-refused-try-keeps-its-place-in-line-while-its-dispatcher-asks
   ;; A dispatcher's :person Job is refused for memory; a smaller :background start of another
-  ;; caller must not pass it between the dispatcher's asks.
-  (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
-  (let [r (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"})]
+  ;; caller must not pass it between the dispatcher's asks, while work that will end holds the room.
+  (let [running (admission/admit! :heavy {})
+        _ (swap! reading assoc :available-bytes (+ (* 9 GiB) headroom))
+        r (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"})]
     (is (contains? r :starved))
     (is (= [:person] (mapv :class (:waiters (admission/status)))) "it keeps its place, refused")
     (is (contains? (admission/try-admit! :light {:nest? false :class :background}) :starved)
@@ -549,7 +833,149 @@
         (is (:id l) "admitted at its next ask")
         (is (settles? bg 2000) "then the one behind it")
         (admission/release! l)
-        (admission/release! @bg)))))
+        (admission/release! @bg)))
+    (admission/release! running)))
+
+(deftest a-start-only-sessions-keep-out-holds-back-none-that-fits
+  ;; 14 GiB free, no lease that will end: what holds the rest is what is up.
+  (swap! reading assoc :available-bytes (+ (* 2 GiB) headroom) :total-bytes (* 40 GiB))
+  (with-redefs-fn {#'admission/*read-sessions* (constantly ["p/one" "p/two"])}
+    (fn []
+      (let [head  (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"})
+            [w]   (:waiters (admission/status))
+            light (admission/try-admit! :light {:nest? false :class :background})]
+        (is (contains? head :starved))
+        (is (= ["p/one" "p/two"] (:sessions w)) "the status names what is in its way")
+        (is (str/includes? (:why w) "a session has to be stopped"))
+        (is (:id light) "a smaller start of a lower class goes past it")
+        (is (= 1 (count (:waiters (admission/status)))) "and it keeps its place")
+        (testing "a lease that did not say it is endless ends by itself, whatever it runs in"
+          (is (false? (#'admission/endless? {:kind :agent-run :container {:pid 1 :tag "nido-ctr-session-0123456789abcdef-nido-b-session-x"}})))
+          (is (true? (#'admission/endless? {:kind :agent-run :container {:pid 1} :endless true}))))
+        (admission/release! light)
+        (testing "a session stopped: it fits, and the order is strict again"
+          (swap! reading assoc :available-bytes (+ (* 9 GiB) headroom))
+          (is (contains? (admission/try-admit! :light {:nest? false :class :background}) :starved))
+          (is (:id (doto (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"}) admission/release!)))))
+      (testing "held behind work that will end, it holds back those behind it"
+        (swap! reading assoc :available-bytes (* 64 GiB))
+        (let [running (admission/admit! :heavy {})]
+          (swap! reading assoc :available-bytes (+ (* 9 GiB) headroom))
+          (is (contains? (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jr/0"}) :starved))
+          (is (nil? (:sessions (first (:waiters (admission/status))))))
+          (is (str/includes? (:starved (admission/try-admit! :light {:nest? false :class :background})) "behind heavy"))
+          (admission/release! running))))))
+
+(defn- a-chats-agent
+  "The argv a chat's relay starts its agent with (`relay/agent!`), the agent a sleep."
+  []
+  (let [argv (atom nil)]
+    (with-redefs [launch/start-tethered! (fn [a _] (reset! argv a) {:started true :pid 0})]
+      (relay/agent! ["sleep" "60"] "NIDO_CHAT_KEY"))
+    @argv))
+
+(defn- a-preview
+  "The argv a preview is started with, the dashboard it wraps a sleep."
+  []
+  (let [argv (atom nil)]
+    (with-redefs-fn {#'preview/refuse-ended! (constantly nil)
+                     #'launch/start-owned!   (fn [_ a & _] (reset! argv a) {:because "only its argv is wanted"})}
+      #(try (#'preview/launch! ["p" "one"] (str (fs/cwd)) 1) (catch clojure.lang.ExceptionInfo _ nil)))
+    (concat (take-while (complement #{"--"}) @argv) ["--" "sleep" "60"])))
+
+(defn- with-an-open-lease
+  "Call `f` while `argv`, a start as nido makes it, holds its lease at this test's gate: run by the
+   real wrapper, in a process that names its container `host`."
+  [argv host f]
+  (let [out  (fs/create-temp-file {:prefix "nido-chat-lease"})
+        proc (apply babashka.process/process
+              {:out (fs/file out) :err (fs/file out) :in :pipe :dir (str (fs/cwd))
+               :env (assoc (into {} (System/getenv))
+                           "NIDO_RUNTIME" "1" "HOSTNAME" host
+                           "NIDO_ADMISSION_ROOT" (str @root)
+                           "NIDO_ADMISSION_READING" (pr-str {:available-bytes (* 64 GiB) :pressure 0.0}))}
+              (drop-while #(not (str/ends-with? % "bb")) argv))]
+    (try
+      (is (wait-until #(or (seq (:leases (admission/status))) (not (.isAlive ^Process (:proc proc)))) 60000))
+      (is (= 1 (count (:leases (admission/status)))) (slurp (fs/file out)))
+      (f)
+      (finally
+        (.destroy ^Process (:proc proc))
+        (.waitFor ^Process (:proc proc))
+        (fs/delete-if-exists out)))))
+
+(deftest a-chat-or-a-preview-that-is-open-holds-back-no-start-behind-a-head-only-sessions-keep-out
+  ;; round 12, I1; round 13, 1. Read as the core reads it: what holds the lease is a process of
+  ;; another container.
+  (assert (@#'admission/in-test-run? (System/getenv "NIDO_TEST_HOME")) "run only inside a bb nido:test run")
+  (let [behind (fn []
+                 (swap! reading assoc :available-bytes (+ (* 6 GiB) headroom) :total-bytes (* 40 GiB))
+                 (let [head  (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"})
+                       light (admission/try-admit! :light {:nest? false :class :background})]
+                   (when (:id light) (admission/release! light))
+                   [(:shut-out? head) (boolean (:id light)) (:starved light)]))]
+    (with-redefs-fn {#'admission/*own-host*      (constantly "nido-c-core")
+                     #'admission/*read-sessions* (constantly ["p/one"])}
+      (fn []
+        (doseq [[what argv host] [["a dashboard chat's" (a-chats-agent) "nido-c-chat-0123456789abcdef"]
+                                  ["a session's own chat's" (a-chats-agent) "nido-c-p-s"]
+                                  ["a session's preview's" (a-preview) "nido-ctr-0123456789abcdef"]]]
+          (testing what
+            (with-an-open-lease argv host
+              #(do (is (= host (:host (first (:leases (admission/status))))) "the lease is that container's")
+                   (is (= [true true nil] (behind)))))))
+        (testing "none"
+          (is (= [true true nil] (behind))))))))
+
+(deftest a-head-is-not-called-shut-out-where-a-running-start-s-use-cannot-be-read
+  ;; A Job that asked 1 GiB and uses 8, and a head its end would let in: 10 GiB free, 8 + 4 needed.
+  (let [job  (admission/admit! :light {})
+        _    (admission/contain! job {:enclosure "nido-ctr-00000000000000d8"})
+        _    (swap! reading assoc :available-bytes (+ (* 7 GiB) headroom))
+        ask  #(admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"})
+        why  #(:why (first (:waiters (admission/status))))
+        light #(admission/try-admit! :light {:nest? false :class :background})]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? true :members [1] :used-bytes (* 8 GiB)})}
+      (fn []
+        (is (contains? (ask) :starved))
+        (is (not (str/includes? (why) "session")) "the core reads what the Job uses: its end is enough")
+        (is (str/includes? (:starved (light)) "behind heavy"))))
+    (with-redefs-fn {#'container/delegated? (constantly true)
+                     #'admission/*read-sessions* (constantly ["p/one"])}
+      (fn []
+        (let [r (ask)]
+          (is (contains? r :starved))
+          (is (nil? (:shut-out? r))))
+        (is (str/includes? (:starved (light)) "behind heavy") "a process that reaches no runtime lets none past it")
+        (let [[w] (:waiters (admission/status))]
+          (is (str/includes? (:why w) "not known"))
+          (is (not (str/includes? (:why w) ": a session has to be stopped")))
+          (is (nil? (:sessions w)) "nor names a session to stop"))))))
+
+(deftest a-start-that-can-never-fit-is-refused-at-once
+  (swap! reading assoc :total-bytes (+ (* 7 GiB) headroom))
+  (let [r (admission/try-admit! :heavy {:nest? false :key "home#ws/jn/0"})]
+    (is (string? (:never-fits r)))
+    (is (= (:never-fits r) (:starved r)))
+    (doseq [w ["heavy" "8192 MiB" "4096 MiB" "11264 MiB"]] (is (str/includes? (:never-fits r) w))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"can never start here" (admission/admit! :heavy {})))
+  (is (empty? (:waiters (admission/status))) "it leaves no place behind")
+  (is (:id (doto (admission/try-admit! :light {:nest? false}) admission/release!)))
+  (swap! reading dissoc :total-bytes)
+  (is (:id (doto (admission/try-admit! :heavy {:nest? false}) admission/release!)) "a host that does not say refuses none"))
+
+(deftest a-kind-no-one-measured-is-named-with-what-it-asks
+  (reset! @#'admission/uncosted-said #{})
+  (let [err (java.io.StringWriter.)
+        l   (binding [*err* err]
+              (admission/release! (admission/admit! :brand-new {:cap-bytes (* 12 GiB)}))
+              (admission/admit! :brand-new {:cap-bytes (* 12 GiB)}))]
+    (is (= 1 (count (re-seq #"no cost of kind brand-new is measured" (str err)))) "said once")
+    (is (str/includes? (str err) "12288 MiB"))
+    (is (true? (:uncosted (first (:leases (admission/status))))))
+    (admission/release! l)
+    (swap! reading assoc :available-bytes headroom)
+    (is (str/includes? (:starved (admission/try-admit! :brand-new {:nest? false :cap-bytes (* 12 GiB)})) "no cost of kind brand-new is measured"))))
 
 (deftest a-dispatcher-s-own-kept-place-never-refuses-another-it-asks-for
   ;; A dispatcher asks for its own Jobs in the gate's order, one at a time, stating each Job's
@@ -620,16 +1046,92 @@
 
 (deftest a-nested-start-owes-its-own-request-never-its-parent-s
   (let [outer (admission/admit! :heavy {})]
-    ;; The outer start uses nothing, so it owes its whole 8 GiB. One byte short of 8 + 1 GiB plus
-    ;; headroom: a light start fits on top of that neither nested nor not — a nested start is an
-    ;; allocation of its own, never drawn from its parent's request.
-    (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 1 GiB) -1))
+    ;; The outer start waits on its nested one, so what it has not used yet is not counted against
+    ;; it; the nested one's own request is its own, never drawn from its parent's.
+    (swap! reading assoc :available-bytes (dec GiB))
     (let [nested (admit-async :light {:nested-in (:id outer)})]
-      (is (not (settles? nested 300)) "nested: still counted on top of the outer start")
-      (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 1 GiB)))
-      (is (settles? nested 2000) "admitted once its own request fits")
+      (is (not (settles? nested 300)) "held until its own request fits")
+      (swap! reading assoc :available-bytes GiB)
+      (is (settles? nested 2000) "admitted once it does: no other nested start will give memory back")
+      (testing "beside a nested start that runs, the next one keeps the headroom free"
+        (let [other (admit-async :light {:nested-in (:id outer)})]
+          (swap! reading assoc :available-bytes (+ (* 2 GiB) headroom -1))
+          (is (not (settles? other 300)) "1 GiB owed by the one that runs, its own, and the headroom")
+          (swap! reading assoc :available-bytes (+ (* 2 GiB) headroom))
+          (is (settles? other 2000))
+          (admission/release! @other)))
+      (testing "a start not nested counts what every start owes, the outer one's too"
+        (swap! reading assoc :available-bytes (+ (* 10 GiB) headroom -1))
+        (let [plain (admit-async :light)]
+          (is (not (settles? plain 300)) "8 GiB owed by the outer, 1 GiB by the nested, 1 GiB its own")
+          (swap! reading assoc :available-bytes (+ (* 10 GiB) headroom))
+          (is (settles? plain 2000))
+          (admission/release! @plain)))
       (admission/release! @nested))
     (admission/release! outer)))
+
+(deftest two-openers-each-waiting-on-a-nested-start-both-finish
+  ;; [no-hold-and-wait]: each opener's 8 GiB, unspent while it waits, would hold the
+  ;; other's nested start back for ever on a host with room for one start of theirs.
+  (let [p1 (admission/admit! :heavy {:nest? false})
+        p2 (admission/admit! :heavy {:nest? false})
+        _  (swap! reading assoc :available-bytes (* 9 GiB))
+        run (fn [p] (future (let [c (binding [*elsewhere?* true] (admission/admit! :heavy {:nested-in (:id p)}))]
+                              (Thread/sleep 100)
+                              (admission/release! c)
+                              ;; its nested start done, the opener finishes its own work
+                              (admission/release! p)
+                              :done)))
+        a  (run p1)
+        b  (run p2)]
+    (is (= [:done :done] [(deref a 10000 :stuck) (deref b 10000 :stuck)]))))
+
+;; ── room given up [never-kills-to-make-room] ─────────────────────────────────
+
+(defn- explorer!
+  "An explorer's lease held for `ms`, its work in Enclosure `enc`."
+  [enc ms]
+  (let [l    (admission/contain! (admission/admit! :explorer {:nest? false :cap-bytes (* 2 GiB)}) {:enclosure enc})
+        file (fs/file @root (str (:id l) ".edn"))]
+    (spit file (pr-str (update (edn/read-string (slurp file)) :admitted-at - ms)))
+    l))
+
+(deftest an-explorer-s-room-is-wanted-only-by-a-waiter-it-would-let-in
+  (let [e1 "nido-ctr-00000000000000e1" e2 "nido-ctr-00000000000000e2"
+        long-held (* 2 admission/yield-after-ms)]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? true :used-bytes (* 1 GiB)})}
+      (fn []
+        (explorer! e1 long-held)
+        (explorer! e2 0)
+        (let [avail! (fn [gib] (swap! reading assoc :available-bytes (+ headroom (* gib GiB))))]
+          ;; Each owes 1 GiB of its 2 and uses the other: ending one frees 2 GiB of the count.
+          (avail! 7)
+          (let [w (admit-async :heavy {:nest? false})]
+            (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+            (is (not (settles? w 200)) "5 GiB free of what is owed, 8 wanted")
+            (is (not (admission/room-wanted? e1)) "ending it would not let the waiter in: it stays")
+            (avail! 9)
+            (is (wait-until #(admission/room-wanted? e1)) "7 GiB free: ending it lets the waiter in")
+            (is (not (admission/room-wanted? e2)) "one just started is let finish its start")
+            (avail! 10)
+            (is (settles? w 2000))
+            (is (not (admission/room-wanted? e1)) "admitted, it wants nothing")
+            (admission/release! @w)))))))
+
+(deftest an-explorer-never-wants-another-s-room
+  ;; Two dashboards on one machine: the second's explorer waits, it does not end the first's.
+  (let [e1 "nido-ctr-00000000000000e1"]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? true :used-bytes GiB})}
+      (fn []
+        (explorer! e1 (* 2 admission/yield-after-ms))
+        (swap! reading assoc :available-bytes (+ headroom (* 2 GiB)))
+        (let [w (admit-async :explorer {:nest? false :cap-bytes (* 2 GiB)})]
+          (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+          (is (not (settles? w 200)))
+          (is (not (admission/room-wanted? e1)))
+          (swap! reading assoc :available-bytes (+ headroom (* 3 GiB)))
+          (is (settles? w 2000))
+          (admission/release! @w))))))
 
 (deftest pressure-above-the-threshold-pauses-admission-and-signals-nothing
   (let [threshold @#'admission/pressure-threshold
@@ -685,6 +1187,7 @@
       (spit (fs/file root (str id ".edn"))
             (pr-str {:id id :state :admitted :kind :heavy :request-bytes (* 8 GiB) :holder 999999
                      :priority 0 :arrival 1 :nested-in nil}))
+      (spit (fs/file root (str id ".lock")) "")
       (is (empty? (:leases (admission/status))))
       (is (not (fs/exists? (fs/file root (str id ".edn")))))))
   (testing "an older release's record and its lock file go the same way"
@@ -733,6 +1236,31 @@
       (babashka.process/destroy-tree sibling)
       (admission/release! other))))
 
+(deftest a-nesting-claimed-under-another-container-s-lease-is-shown-or-refused
+  (fs/create-dirs @root)
+  (let [id   "7-7-7"
+        rec! #(#'admission/write-record! (merge {:id id :state :admitted :kind :light :request-bytes GiB
+                                                 :holder (#'admission/self-pid) :arrival 1 :host "nido-c-elsewhere"} %))
+        claim (fn [redefs rec]
+                (with-redefs-fn (merge {#'admission/*own-host*       (constantly "nido-c-here")
+                                        #'admission/*read-container* (constantly {:live? true :members [1]})
+                                        #'admission/taker-state      (constantly :held)}
+                                       redefs)
+                  #(do (rec! rec) (#'admission/nested-claim id))))]
+    (is (nil? (claim {} {})) "its id alone shows nothing, though the holder's pid is one of this container's")
+    (is (nil? (claim {} {:container {:enclosure "nido-ctr-00000000000000d9"}})))
+    (is (= id (claim {#'admission/*own-tag* (constantly "nido-ctr-00000000000000d9")}
+                     {:container {:enclosure "nido-ctr-00000000000000d9"}}))
+        "this process runs in the lease's Enclosure")
+    (is (= id (claim {#'admission/*inherited-lease* (constantly id)} {})) "it was started under the lease")
+    (testing "where the host gives no process table, the claim is still shown or refused"
+      (swap! reading dissoc :processes)
+      (is (= id (claim {} {:host "nido-c-here"})) "taken by this very process")
+      (let [other (babashka.process/process ["sleep" "60"])]
+        (is (nil? (claim {} {:host "nido-c-here" :holder (.pid ^Process (:proc other))})) "not by a process of it that is no ancestor")
+        (babashka.process/destroy-tree other)))
+    (#'admission/forget! id)))
+
 (deftest a-start-made-inside-an-allocation-is-nested-in-it-unasked
   ;; Nothing names the lease — no environment, no lease this process holds — yet the start runs
   ;; inside the allocation's container: it is nested in it, and waits ahead of every start that is not.
@@ -744,70 +1272,47 @@
                    (#'admission/write-record! {:id id :state :admitted :kind :light :request-bytes GiB
                                                :holder 999998 :class :background :arrival 1
                                                :nested-in nil :container container}))]
-       (testing "running in the lease's cgroup, or one beneath it"
-         (lease "cg" {:cgroup "/nido.slice/nido-jobs.slice/nido-jobs-x.slice"})
-         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-x.slice/nido-in-y.scope")}
-           (fn [] (is (= "cg" (@#'admission/enclosing)))))
-         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-z.slice")}
-           (fn [] (is (nil? (@#'admission/enclosing)) "a sibling allocation contains nothing of it"))))
-       (testing "running in the cgroup the lease's Enclosure names"
-         (lease "en" {:enclosure "nido-jobs-agent-run:w_1.slice"})
-         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-agent-run:w_1.slice/x.scope")}
-           (fn [] (is (= "en" (@#'admission/enclosing))))))
+       (testing "carrying the Enclosure tag its Job's container gives every process in it"
+         (lease "en" {:enclosure "nido-ctr-0123456789abcdef"})
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-ctr-0123456789abcdef")}
+           (fn [] (is (= "en" (@#'admission/enclosing)))))
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-ctr-fedcba9876543210")}
+           (fn [] (is (nil? (@#'admission/enclosing)) "another Job's container contains nothing of it")))
+         (#'admission/forget! "en"))
        (testing "descended from the lease's container process, in its cgroup"
-         (#'admission/forget! "cg") (#'admission/forget! "en")
          (lease "pid" {:pid 4242 :start nil})
-         (with-redefs-fn {#'admission/process-alive? (constantly true)
-                          #'admission/*cgroup-of*    (fn [pid] (when (= 4242 pid) "/user.slice/term.scope"))
-                          #'admission/*own-cgroup*   (constantly "/user.slice/term.scope")}
+         (with-redefs-fn {#'admission/*cgroup-of*    (fn [pid] (when (= 4242 pid) "/"))
+                          #'admission/*own-cgroup*   (constantly "/")}
            (fn []
              (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
              (is (= "pid" (@#'admission/enclosing)))
              (is (= "pid" (@#'admission/nested-claim "pid")) "and the nesting it finds stands its check")
              (swap! reading assoc :processes [{:pid self :ppid 1 :rss-bytes 0}])
              (is (nil? (@#'admission/enclosing)) "outside it, it is nested in nothing"))))
-       (testing "descended from it, but placed in an Enclosure of its own: outside it"
-         (with-redefs-fn {#'admission/process-alive? (constantly true)
-                          #'admission/*cgroup-of*    (fn [pid] (when (= 4242 pid) "/user.slice/term.scope"))
-                          #'admission/*own-cgroup*   (constantly "/nido.slice/nido-operator-x.slice/boot.scope")}
+       (testing "descended from it, but started in an Enclosure of its own: outside it"
+         (with-redefs-fn {#'admission/*cgroup-of*    (fn [pid] (when (= 4242 pid) "/"))
+                          #'admission/*own-cgroup*   (constantly "/")
+                          #'admission/*own-tag*      (constantly "nido-ctr-fedcba9876543210")}
            (fn []
              (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
              (is (nil? (@#'admission/containing (#'admission/read-records))))
              (with-redefs-fn {#'admission/*inherited-lease* (constantly "pid")}
                (fn [] (is (nil? (@#'admission/containing (#'admission/read-records)))
                           "whatever its environment names"))))))
-       (testing "on a host with no cgroups, ancestry alone places nothing inside it"
-         (with-redefs-fn {#'admission/process-alive? (constantly true)}
+       (testing "a process of another container: only its environment places it"
+         (fs/create-dirs @root)
+         (#'admission/write-record! {:id "pid" :state :admitted :kind :light :request-bytes GiB
+                                     :holder 999998 :class :background :arrival 1 :host "nido-c-intake"
+                                     :nested-in nil :container {:pid 4242 :start nil}})
+         (with-redefs-fn {#'admission/*own-host*   (constantly "nido-c-core")
+                          #'admission/*cgroup-of*  (constantly "/")
+                          #'admission/*own-cgroup* (constantly "/")}
            (fn []
              (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
-             (is (nil? (@#'admission/containing (#'admission/read-records)))))))
+             (is (nil? (@#'admission/containing (#'admission/read-records))) "a pid of its is not one of ours")
+             (with-redefs-fn {#'admission/*inherited-lease* (constantly "pid")}
+               (fn [] (is (= "pid" (@#'admission/containing (#'admission/read-records)))))))))
        (#'admission/forget! "pid"))))
-
-(deftest a-helper-carrying-an-allocation-s-marker-is-inside-it-elsewhere
-  ;; [nested-work-runs-on-its-allocation]: on a host with no cgroups a helper is inside the
-  ;; allocation whose marker it inherits, and a process carrying another Enclosure's is not.
-  (with-redefs-fn {#'admission/process-alive? (constantly true)}
-    #(let [lease (fn [id container]
-                   (fs/create-dirs @root)
-                   (#'admission/write-record! {:id id :state :admitted :kind :light :request-bytes GiB
-                                               :holder 999998 :class :background :arrival 1
-                                               :nested-in nil :container container}))]
-       (lease "verb" {:pid 4242 :start nil :marker "nido-enc-job-aaaa"})
-       (lease "wrap" {:pid 4343 :start nil :tag "nido-enc-job-bbbb"})
-       (testing "the entered verb's helpers carry its marker"
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-job-aaaa")}
-           (fn [] (is (= "verb" (admission/allocation))))))
-       (testing "a process in another Enclosure is in neither"
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-operator-cccc")}
-           (fn [] (is (nil? (admission/allocation))))))
-       (testing "a wrapped command's helpers: named by the environment, in its wrapper's Enclosure"
-         (with-redefs-fn {#'admission/*inherited-lease* (constantly "wrap")
-                          #'admission/*own-tag*         (constantly "nido-enc-job-bbbb")}
-           (fn [] (is (= "wrap" (admission/allocation)))))
-         (with-redefs-fn {#'admission/*inherited-lease* (constantly "wrap")
-                          #'admission/*own-tag*         (constantly "nido-enc-session-dddd")}
-           (fn [] (is (nil? (admission/allocation)) "placed in a Session's Enclosure, it is outside it"))))
-       (#'admission/forget! "verb") (#'admission/forget! "wrap"))))
 
 (deftest a-helper-of-an-attempt-whose-enclosure-is-only-awaited-is-inside-it
   ;; [nested-work-runs-on-its-allocation]: a Job's Attempt runs in the Enclosure its lease awaits
@@ -818,80 +1323,35 @@
        (fs/create-dirs @root)
        (#'admission/write-record! {:id "att" :state :admitted :kind :light :request-bytes GiB
                                    :holder 999998 :class :unit :arrival 1 :nested-in nil
-                                   :awaits {:enclosure "nido-jobs-agent-run:w_1.slice"}
+                                   :awaits {:enclosure "nido-ctr-0123456789abcdef"}
                                    :awaited-at (System/currentTimeMillis)})
-       (testing "placed there by its driver"
-         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-agent-run:w_1.slice/x.scope")}
-           (fn [] (is (= "att" (admission/allocation))))))
-       (testing "tagged with it by a driver that places nothing"
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-jobs-agent-run:w_1.slice")}
+       (testing "carrying its tag"
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-ctr-0123456789abcdef")}
            (fn [] (is (= "att" (admission/allocation))))))
        (testing "and it is never entered again"
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-jobs-agent-run:w_1.slice")
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-ctr-0123456789abcdef")
                           #'admission/*own-allocation!* (fn [_] (throw (ex-info "entered again" {})))}
            (fn [] (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "t"}}))))))
        (#'admission/forget! "att"))))
 
-(deftest on-linux-without-placement-membership-follows-the-marker-not-the-cgroup
-  ;; Where Linux's systemd driver declined, Enclosures tag what they start rather than placing it:
-  ;; a helper carrying the allocation's marker is inside it though its cgroup names nothing, and a
-  ;; descendant sharing its starter's cgroup but tagged for another Enclosure is not.
-  (with-redefs-fn {#'admission/process-alive? (constantly true)
-                   #'admission/*read-container* (fn [c] (cond-> {:live? true}
-                                                          (:enclosure c) (assoc :members [999999])))
-                   #'admission/*own-cgroup* (constantly "/user.slice/term.scope")
-                   #'admission/*cgroup-of*  (constantly "/user.slice/term.scope")}
-    #(let [self  (.pid (java.lang.ProcessHandle/current))
-           lease (fn [id container]
-                   (fs/create-dirs @root)
-                   (#'admission/write-record! {:id id :state :admitted :kind :light :request-bytes GiB
-                                               :holder 999998 :class :background :arrival 1
-                                               :nested-in nil :container container}))]
+(deftest a-wrappers-descendant-is-inside-it-unless-started-in-another-enclosure
+  ;; A wrapper's descendant shares its cgroup — every process of a container reads one — and is
+  ;; inside its allocation, untagged or carrying the tag the wrapper ran under; one carrying
+  ;; another Enclosure's tag (a background boot's) is not.
+  (with-redefs-fn {#'admission/*own-cgroup* (constantly "/")
+                   #'admission/*cgroup-of*  (constantly "/")}
+    #(let [self (.pid (java.lang.ProcessHandle/current))]
+       (fs/create-dirs @root)
+       (#'admission/write-record! {:id "wrap" :state :admitted :kind :light :request-bytes GiB
+                                   :holder 999998 :class :background :arrival 1 :nested-in nil
+                                   :container {:pid 4242 :start nil :tag "nido-ctr-self-boot"}})
        (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
-       (testing "an Enclosure named by its tag"
-         (lease "en" {:enclosure "nido-enc-job-aaaa"})
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-job-aaaa")}
-           (fn [] (is (= "en" (admission/allocation)))))
-         (#'admission/forget! "en"))
-       (testing "an entered verb, by its marker"
-         (lease "verb" {:pid 4242 :start nil :marker "nido-enc-job-bbbb"})
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-job-bbbb")}
-           (fn [] (is (= "verb" (admission/allocation)))))
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-operator-cccc")}
-           (fn [] (is (nil? (admission/allocation)) "a background boot it tagged for another Enclosure is outside it")))
-         (#'admission/forget! "verb"))
-       (testing "a wrapper's descendant tagged for another Enclosure is outside it, cgroup shared or not"
-         (lease "wrap" {:pid 4242 :start nil :tag "nido-enc-job-dddd"})
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-job-dddd")}
-           (fn [] (is (= "wrap" (admission/allocation)))))
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-operator-eeee")}
-           (fn [] (is (nil? (admission/allocation)))))
-         (#'admission/forget! "wrap"))
-       (testing "a wrapper's descendant carrying no tag is inside it; a background boot is not"
-         ;; [the-boot-is-an-ordinary-up]: it shares its spawner's cgroup and descends from it, but
-         ;; carries a tag of its own, so nothing it does depends on that process staying alive.
-         (lease "wrap" {:pid 4242 :start nil})
-         (is (= "wrap" (admission/allocation)))
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-boot-0123456789abcdef")}
-           (fn [] (is (nil? (admission/allocation)))))
-         (#'admission/forget! "wrap"))
-       (testing "a cgroup or Enclosure its cgroup shares, when its tag says it was started in another"
-         ;; A readable cgroup is no proof the host places: an allocation another process's driver
-         ;; placed holds a boot this process's watchdog driver left in its cgroup only by tag.
-         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-x.slice/w.scope")}
-           (fn []
-             (doseq [[id container] [["cg" {:cgroup "/nido.slice/nido-jobs.slice/nido-jobs-x.slice"}]
-                                     ["enc" {:enclosure "nido-jobs-x.slice" :tag "nido-enc-operator-ffff"}]]]
-               (lease id container)
-               (is (= id (admission/allocation)) "untagged, it is inside")
-               (with-redefs-fn {#'admission/*own-tag* (constantly "nido-jobs-x.slice")}
-                 (fn [] (is (= id (admission/allocation)) "tagged for the Enclosure its cgroup names")))
-               (when (:tag container)
-                 (with-redefs-fn {#'admission/*own-tag* (constantly (:tag container))}
-                   (fn [] (is (= id (admission/allocation)) "tagged as its starter ran"))))
-               (with-redefs-fn {#'admission/*own-tag* (constantly "nido-boot-0123456789abcdef")}
-                 (fn [] (is (nil? (admission/allocation)) "a background boot is outside it")))
-               (#'admission/forget! id))))))))
+       (is (= "wrap" (admission/allocation)) "untagged")
+       (with-redefs-fn {#'admission/*own-tag* (constantly "nido-ctr-self-boot")}
+         (fn [] (is (= "wrap" (admission/allocation)) "tagged as its wrapper ran")))
+       (with-redefs-fn {#'admission/*own-tag* (constantly "nido-boot-0123456789abcdef")}
+         (fn [] (is (nil? (admission/allocation)) "a background boot, tagged for itself, is outside it")))
+       (#'admission/forget! "wrap"))))
 
 (deftest a-command-run-elsewhere-is-not-nested-in-this-process
   (let [l (admission/admit! :light {})]
@@ -932,24 +1392,30 @@
     (swap! reading assoc :available-bytes GiB)
     (is (contains? (admission/try-admit! :nope {}) :starved))))
 
-(deftest the-records-are-one-set-for-the-host-whatever-nido-home-a-process-runs-under
+(deftest the-records-are-one-set-for-the-machine-whatever-nido-home-a-process-runs-under
   ;; A root keyed by NIDO_HOME would be a gate of that home's alone, admitting without the leases
   ;; of every process under another. Only NIDO_ADMISSION_ROOT moves it.
-  (is (= host-root (#'admission/root-for nil true)))
-  (is (= host-root (#'admission/root-for "" true)))
-  (is (= "/tmp/gate-of-its-own" (#'admission/root-for "/tmp/gate-of-its-own" true)))
-  (is (= host-root (#'admission/root-for "/tmp/gate-of-its-own" false))
-      "outside a test run the variable moves nothing: every start decides under the host's lock"))
+  (let [machine (host-root)]
+    (is (= (str (nido.platform.clutch/machine-dir) "/admission/gate-v2") machine)
+        "under the machine directory, on the home volume — never a host's /tmp, which no other
+         container shares")
+    (is (= machine (#'admission/root-for nil true)))
+    (is (= machine (#'admission/root-for "" true)))
+    (is (= "/tmp/gate-of-its-own" (#'admission/root-for "/tmp/gate-of-its-own" true)))
+    (is (= machine (#'admission/root-for "/tmp/gate-of-its-own" false))
+        "outside a test run the variable moves nothing: every start decides under the machine's lock")))
 
 (deftest each-gate-protocol-has-a-directory-of-its-own-and-none-the-unversioned-one
   (let [dirs (map #'admission/gate-dir (range 1 100))]
-    (is (= host-root (#'admission/gate-dir @#'admission/gate-protocol)) "the host's gate is the declared version's")
+    (is (= (host-root) (#'admission/gate-dir @#'admission/gate-protocol)) "the host's gate is the declared version's")
+    (is (= version-1-root (first dirs)) "version 1's is where its code keeps it")
     (is (apply distinct? dirs))
     (is (not-any? #{unversioned-root} dirs))
     (is (not-any? #(str/starts-with? % (str unversioned-root "/")) dirs) "nor one inside it")))
 
 (deftest every-gate-the-host-has-had-is-read-as-the-host-s
-  (is (#'admission/host-gate? host-root))
+  (is (#'admission/host-gate? (host-root)))
+  (is (#'admission/host-gate? version-1-root) "code of an earlier version may still decide there")
   (is (#'admission/host-gate? unversioned-root) "code from before versions may still decide there")
   (is (not (#'admission/host-gate? "/tmp/gate-of-its-own"))))
 
@@ -983,7 +1449,7 @@
 
 (deftest only-a-gate-of-its-own-takes-a-declared-reading
   (let [declared (pr-str {:available-bytes (* 2 GiB) :pressure 0})]
-    (is (= {:available-bytes (* 2 GiB) :pressure 0.0 :processes nil :load 0.0
+    (is (= {:available-bytes (* 2 GiB) :pressure 0.0 :processes nil :load 0.0 :total-bytes nil
             :cores (.availableProcessors (Runtime/getRuntime))}
            (#'admission/declared-reading "/tmp/gate-of-its-own" declared))
         "no load declared is none, and the cores are this host's")
@@ -991,14 +1457,15 @@
            (select-keys (#'admission/declared-reading "/tmp/gate-of-its-own"
                                                       (pr-str {:available-bytes 1 :pressure 0 :load 3.5 :cores 4}))
                         [:load :cores])))
-    (is (nil? (#'admission/declared-reading host-root declared))
-        "the machine-wide gate always reads the host: a variable never admits what it would hold")
-    (is (nil? (#'admission/declared-reading unversioned-root declared))
-        "nor does the one code from before protocol versions uses")
-    (is (nil? (#'admission/declared-reading (str/replace host-root #"^/tmp/" "/tmp/../tmp/") declared))
-        "by whatever path names it")
-    (is (nil? (#'admission/declared-reading (str (str/replace host-root "nido-admission" "NIDO-Admission") "/") declared))
-        "in whatever case — macOS's filesystem ignores it, even before the host's directory exists")
+    (let [machine (host-root)]
+      (is (nil? (#'admission/declared-reading machine declared))
+          "the machine-wide gate always reads the host: a variable never admits what it would hold")
+      (doseq [earlier [unversioned-root version-1-root]]
+        (is (nil? (#'admission/declared-reading earlier declared)) "nor does one older code uses"))
+      (is (nil? (#'admission/declared-reading (str machine "/../" (fs/file-name machine)) declared))
+          "by whatever path names it")
+      (is (nil? (#'admission/declared-reading (str/upper-case machine) declared))
+          "in whatever case, even before the machine's directory exists"))
     (is (nil? (#'admission/declared-reading "/tmp/gate-of-its-own" nil)))
     (is (nil? (#'admission/declared-reading "/tmp/gate-of-its-own" "{:available-bytes 1}"))
         "a reading missing one is the host's")
@@ -1011,7 +1478,7 @@
     (let [taken (:available-bytes (edn/read-string declared))]
       (with-redefs-fn {#'admission/*root* (fn [] @root)}
         #(is (= taken (:available-bytes (real-read-host))) "the suite's gate takes it"))
-      (with-redefs-fn {#'admission/*root* (fn [] (io/file host-root))}
+      (with-redefs-fn {#'admission/*root* (fn [] (io/file (host-root)))}
         #(is (not= taken (:available-bytes (real-read-host))) "the host's gate never does")))))
 
 (deftest the-declared-headroom-override-only-ever-raises-it
@@ -1141,31 +1608,6 @@
                    (try (some #(when (= (:id l) (:id %)) %) (:leases (admission/status)))
                         (finally (admission/release! l))))))]
     (is (= @outer (:nested-in inner)) "nested in the lease its process holds")))
-
-(deftest macos-memorystatus-is-read-on-the-gates-scales
-  (testing "available is the kernel's free percentage of physical memory"
-    (is (= {:available-bytes (quot (* 48 GiB 87) 100) :pressure 0.0 :load nil}
-           (admission/darwin-reading (str (* 48 GiB) "\n87\n1\n")))))
-  (testing "the load is the 1-minute figure of vm.loadavg"
-    (is (= 12.13 (:load (admission/darwin-reading (str (* 48 GiB) "\n87\n1\n{ 12.13 15.02 25.84 }\n"))))))
-  (testing "critical is over any threshold; warn is under it; normal is none"
-    (is (= 5.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n20\n2\n"))))
-        "warn reads under the threshold: it pauses nothing, the free share still decides")
-    (is (= 100.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n5\n4\n"))))))
-  (testing "a line it cannot read is that reading untaken, never a guess"
-    (is (= {:available-bytes nil :pressure nil :load nil} (admission/darwin-reading "")))
-    (is (= {:available-bytes nil :pressure 0.0 :load nil} (admission/darwin-reading (str (* 48 GiB) "\nx\n1\n"))))
-    (is (nil? (:load (admission/darwin-reading (str (* 48 GiB) "\n87\n1\nbusy\n")))))
-    (is (nil? (:pressure (admission/darwin-reading (str (* 48 GiB) "\n87\n3\n")))))))
-
-(deftest on-macos-the-live-gate-is-measured
-  ;; on macOS the gate used to read neither memory nor pressure, admit every start blind and
-  ;; write "could not read memory or pressure" into each started command's stderr
-  (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
-    (let [{:keys [measured? available-bytes pressure]} (admission/status)]
-      (is measured?)
-      (is (pos? available-bytes))
-      (is (number? pressure)))))
 
 (deftest every-admission-appends-one-line-to-the-log
   (let [t0    (System/currentTimeMillis)
@@ -1347,105 +1789,6 @@
     (is (= 250 (:cpu (last (admission/admissions (- t0 1000) (+ (System/currentTimeMillis) 1000))))))
     (admission/release! l)))
 
-(def ^:private iostat-out
-  (str "              disk0       cpu    load average\n"
-       "    KB/t  tps  MB/s  us sy id   1m   5m   15m\n"
-       "    7.10  811  5.62   9  5 87  12.13 15.02 25.84\n"
-       "    6.86    7  0.05  13 15 71  12.13 15.02 25.84\n"))
-
-(deftest macos-cpu-busy-is-read-off-iostats-second-sample
-  (is (= (* 29 14) (admission/darwin-cpu-busy iostat-out 14))
-      "100 less the idle share of the second sample, of every core — never the load average beside it")
-  (is (nil? (admission/darwin-cpu-busy "" 14)))
-  (is (nil? (admission/darwin-cpu-busy "garbage\n" 14)))
-  (is (nil? (admission/darwin-cpu-busy "  1 2 3 4 5 x 7 8 9\n" 14))))
-
-(def ^:private mac? (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac"))
-
-(defn- stub-sh
-  "A launch/sh! answering iostat with `idle`'s idle share and sysctl with a 48 GiB host whose load
-   average reads 25, counting the iostat calls in `calls`."
-  [idle calls]
-  (fn [_ cmd & _]
-    (if (str/ends-with? cmd "iostat")
-      (do (swap! calls inc) {:exit 0 :out (str "x\n 1 2 3 10 10 " @idle " 5 5 5\n")})
-      {:exit 0 :out (str (* 48 GiB) "\n87\n1\n{ 25.00 20.00 15.00 }\n")})))
-
-(deftest macos-cpu-busy-is-shared-and-averaged-over-a-minute
-  (when mac?
-    (let [calls (atom 0)
-          idle  (atom 71)
-          f     #(fs/path @root "cpu-busy.reading")]
-      (with-redefs [launch/sh! (stub-sh idle calls)]
-        (is (= (* 0.29 14) (admission/measured-cpu-busy 14)) "the first measurement is the reading")
-        (reset! idle 0)
-        (is (= (* 0.29 14) (admission/measured-cpu-busy 14)) "a fresh reading answers without measuring")
-        (is (= 1 @calls))
-        (spit (str (f)) (pr-str {:at (- (System/currentTimeMillis) 59000) :cores (* 0.29 14) :last (* 0.29 14)}))
-        (let [r (admission/measured-cpu-busy 14)]
-          (is (= 2 @calls) "a stale reading is measured again")
-          (is (< (* 0.29 14) r 14.0) "a busy second moves the minute average, and does not take it over"))
-        (#'admission/read-records)
-        (is (fs/exists? (f)) "the gate does not take the shared reading for a dead record")))))
-
-(deftest concurrent-readers-of-a-stale-cpu-reading-measure-it-once
-  (when mac?
-    (let [calls (atom 0)
-          slow  (fn [_ cmd & _]
-                  (swap! calls inc)
-                  (Thread/sleep 200)
-                  {:exit 0 :out "x\n 1 2 3 10 10 50 5 5 5\n"})]
-      (fs/delete-if-exists (fs/path @root "cpu-busy.reading"))
-      (with-redefs [launch/sh! slow]
-        (let [rs (mapv deref (mapv (fn [_] (future (admission/measured-cpu-busy 14))) (range 4)))]
-          (is (= 1 @calls) "one measures; the others wait for it and read what it wrote")
-          (is (apply = rs) "every reader answers the one shared reading")))
-      (fs/delete-if-exists (fs/path @root "cpu-busy.reading")))))
-
-(deftest on-macos-the-gate-reads-the-measured-cpu-not-the-load-average
-  (when mac?
-    ;; the suite's gate may declare a reading of its own; this test is about the host's
-    (with-redefs [launch/sh! (stub-sh (atom 71) (atom 0))
-                  admission/declared-reading (constantly nil)]
-      ;; the reading takes this host's own cores, so the expectation does too
-      (let [cores (.availableProcessors (Runtime/getRuntime))]
-        (is (= (/ (* 29 cores) 100.0) (:load (real-read-host)))
-            "29% of every core busy, though the load average reads 25")))
-    (fs/delete-if-exists (fs/path @root "cpu-busy.reading"))
-    (with-redefs [admission/declared-reading (constantly nil)
-                  launch/sh! (fn [_ cmd & _]
-                               (if (str/ends-with? cmd "iostat")
-                                 {:exit 1 :out ""}
-                                 {:exit 0 :out (str (* 48 GiB) "\n87\n1\n{ 25.00 20.00 15.00 }\n")}))]
-      (is (= 25.0 (:load (real-read-host))) "iostat answering nothing, the load average is read instead"))))
-
-(deftest a-status-that-decides-nothing-takes-the-shared-cpu-reading-and-measures-none
-  (when mac?
-    (let [calls (atom 0)
-          file  (str (fs/path @root "cpu-busy.reading"))
-          at    (- (System/currentTimeMillis) 3600000)]
-      (fs/create-dirs @root)
-      (fs/delete-if-exists file)
-      (with-redefs [launch/sh!                  (stub-sh (atom 71) calls)
-                    admission/declared-reading  (constantly nil)
-                    admission/*read-host*       real-read-host]
-        (let [{:keys [cpu measured? unmeasured]} (admission/shared-status)]
-          (is (nil? (:load cpu)) "no reading was ever shared: none, and never the load average")
-          (is (not (contains? cpu :load-at)))
-          (is measured? "an admission measures for itself, so the gate is not unmeasured by it")
-          (is (nil? unmeasured)))
-        (spit file (pr-str {:at at :cores 3.5 :last 3.5}))
-        (let [cpu (:cpu (admission/shared-status))]
-          (is (= 350 (:load cpu)) "the shared reading as it is, an hour old")
-          (is (= at (:load-at cpu)) "with its time"))
-        (is (zero? @calls) "neither started iostat")
-        (let [cpu (:cpu (admission/status))]
-          (is (= 1 @calls) "the gate's own status measures")
-          (is (not (contains? cpu :load-at))))
-        (spit file (pr-str {:at at :cores 3.5 :last 3.5}))
-        (admission/release! @(admit-async :light {:cpu 100}))
-        (is (< 1 @calls) "and so does an admission")))))
-
 (deftest a-fukan-check-job-is-admitted-as-the-fukan-kind
   (let [kinds (atom [])
         port  ((requiring-resolve 'nido.core.release/machine-port) (constantly nil))]
@@ -1486,293 +1829,85 @@
        (testing "it holds while the process lives, and nothing releases it"
          (is (= 1 (count (:leases (admission/status)))))))))
 
-(deftest a-watchdog-holds-an-entered-allocations-helpers-to-its-cap
-  ;; A driver that adopts no running process (macOS's): an entered verb's allocation is its own
-  ;; process tree, however each helper was started, and a watchdog ends its helpers once the tree
-  ;; uses more than the allocation's memory cap — never a Job or a Session's service under it.
-  (let [ended (promise) sampled (atom 0)
-        procs (fn [rss] [{:pid 10 :ppid 1 :rss-bytes 100 :tag nil}
-                         {:pid 11 :ppid 10 :rss-bytes rss :tag nil}            ; started any way at all
-                         {:pid 12 :ppid 10 :rss-bytes 100 :tag "nido-enc-job-mark"}
-                         {:pid 13 :ppid 12 :rss-bytes 100 :tag "nido-enc-job-mark"}
-                         {:pid 14 :ppid 10 :rss-bytes (* 8 GiB) :tag "nido-enc-job-other"} ; a Job of its own
-                         {:pid 15 :ppid 14 :rss-bytes (* 8 GiB) :tag nil}
-                         {:pid 20 :ppid 1 :rss-bytes 100 :tag "nido-enc-job-mark"}   ; daemonized, reparented
-                         {:pid 21 :ppid 20 :rss-bytes 100 :tag nil}
-                         {:pid 30 :ppid 1 :rss-bytes (* 8 GiB) :tag nil}])]          ; nobody's
-    (testing "the tree: its untagged and marked helpers, a reparented marked one among them, never
-              what runs in another Enclosure"
-      (is (= #{10 11 12 13 20 21}
-             (set (map :pid (#'admission/allocation-tree (procs 100) 10 #{"nido-enc-job-mark"}
-                                                         "nido-enc-job-mark"))))))
-    (with-redefs-fn {#'admission/cap-watch-ms 10
-                     #'admission/*read-tagged-processes*
-                     (fn [] (swap! sampled inc) (procs (if (< @sampled 3) 100 (* 2 GiB))))
-                     #'admission/*end-pids!* (fn [pids] (deliver ended pids))}
-      #(let [^Thread t (#'admission/watch-cap! {:id "nido-enc-job-mark" :caps {:memory GiB}
-                                                 :capabilities {:enforcement :watchdog}}
-                                                10 #{"nido-enc-job-mark"})]
-         (try
-           (is (= #{11 12 13 20 21} (set (deref ended 5000 ::never)))
-               "its helpers are ended once the allocation uses more than the cap")
-           (is (<= 3 @sampled) "and not before")
-           (finally (.interrupt t) (.join t 2000)))))
-    (testing "a kernel-enforced Enclosure starts no watchdog"
-      (is (nil? (#'admission/watch-cap! {:id "x" :caps {:memory GiB} :capabilities {:enforcement :kernel}}
-                                        10 #{}))))))
-
-(deftest a-kernel-enforced-allocation-is-placed-by-the-port-alone
-  ;; [placement-is-platforms]: where the driver enforces caps in the kernel, the process is moved
-  ;; and capped by the port's adopt!; admission runs no platform command of its own.
-  (let [enc    {:id "nido-jobs-verb:x_0123456789abcdef.slice" :driver :systemd :class :job
-                :caps {:memory GiB} :capabilities {:enforcement :kernel}}
-        calls  (atom [])
-        adopts (atom [])]
-    (with-redefs-fn {#'launch/call!                 (fn [argv _] (swap! calls conj argv) {:exit 0 :out "" :err ""})
-                     #'launch/*enclosure*           nil
-                     #'launch/inherited-enclosure   (constantly nil)
-                     #'admission/operator-owner     (constantly {:kind :operator :id "op"})
-                     #'admission/*own-tag*          (constantly nil)
-                     (resolve 'nido.platform.enclosure/make)   (fn [_ _ _] enc)
-                     (resolve 'nido.platform.enclosure/adopt!) (fn [_ e pids] (swap! adopts conj [e pids])
-                                                                 {:adopted (vec pids) :failed []})}
-      #(do (is (= {:enclosure (:id enc)} (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})))
-           (is (= [[enc [(.pid (java.lang.ProcessHandle/current))]]] @adopts))
-           (is (empty? @calls) "no systemctl of admission's own")))
-    (with-redefs-fn {#'admission/operator-owner     (constantly {:kind :operator :id "op"})
-                     (resolve 'nido.platform.enclosure/make)   (fn [_ _ _] enc)
-                     (resolve 'nido.platform.enclosure/adopt!) (fn [_ _ pids]
-                                                                 {:adopted [] :failed [{:pid (first pids) :why "caps were refused"}]})}
-      #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"caps were refused"
-                             (#'admission/*own-allocation!* {:kind :verb :id "nido:x"}))
-           "a process the port could not place under its caps is no allocation"))))
-
-(deftest an-admitted-verb-runs-in-a-job-enclosure-its-operator-owns
-  ;; [operator-enclosure]: a verb admitted as it starts is placed as a Job's work is — moved into a
-  ;; :job Enclosure owned by its clutch's operator Owner, its bounded calls run there.
-  (let [made (atom nil)
-        op   {:kind :operator :id "op"}]
-    (with-redefs-fn {#'launch/*enclosure*           nil
-                     #'launch/inherited-enclosure   (constantly nil)
-                     #'launch/owner-durable         (constantly nil)
-                     #'admission/operator-owner     (constantly op)
-                     #'admission/*own-tag*          (constantly nil)
-                     (resolve 'nido.platform.enclosure/make)
-                     (fn [owner class _] (reset! made [owner class])
-                       {:id "nido-jobs-operator:op_0123456789abcdef.slice" :driver :systemd :class class :owner owner
-                        :caps {:memory GiB} :capabilities {:enforcement :kernel}})
-                     (resolve 'nido.platform.enclosure/adopt!) (fn [_ _ pids] {:adopted (vec pids) :failed []})}
-      #(do (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})
-           (is (= [op :job] @made) "a :job Enclosure, owned by the operator")
-           (is (= "nido-jobs-operator:op_0123456789abcdef.slice" (get-in (#'launch/placement) [:enclosure :id]))
-               "its bounded calls run in it")))))
-
-(deftest an-entered-verb-started-in-an-enclosure-tags-its-helpers-with-its-marker
-  ;; [nested-work-runs-on-its-allocation]: on a host with no cgroups, a verb that already carries
-  ;; an Enclosure's tag (a background boot) places its bounded calls in its new allocation's
-  ;; Enclosure, tagged with its marker, so a helper that daemonizes and is reparented away is
-  ;; still read as inside it — and each call still waits on its Owner's durability
-  ;; [owned-before-it-exists].
-  (with-redefs-fn {#'launch/inherited-enclosure     (constantly "nido-boot-0123456789abcdef")
-                   #'launch/*enclosure*             nil
-                   #'launch/owner-durable           (constantly nil)
-                   #'admission/*own-tag*            (constantly "nido-boot-0123456789abcdef")
-                   #'admission/operator-owner       (constantly {:kind :operator :id "op"})
-                   #'admission/watch-cap!           (fn [& _] nil)
-                   (resolve 'nido.platform.enclosure/make)
-                   (fn [_ _ _] {:id "nido-enc-job-mark" :driver :darwin :class :job
-                                :caps {:memory GiB} :capabilities {:enforcement :watchdog}})}
-    #(let [container (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})]
-       (is (= "nido-enc-job-mark" (:marker container)))
-       (is (= "nido-boot-0123456789abcdef" (:tag container)))
-       (is (= "nido-enc-job-mark" (get-in (#'launch/placement) [:enclosure :id]))
-           "its bounded calls are placed in the allocation's Enclosure, not the one it inherited")
-       (testing "and wait on the recorder's answer, as any call placed in a bound Enclosure does"
-         (with-redefs-fn {#'launch/owner-durable (constantly "refused")}
-           (fn [] (is (= {:refused "refused"} (#'launch/placement))))))
-       (let [helper {:pid 20 :ppid 1 :rss-bytes 100
-                     :tag (get-in (#'launch/placement) [:enclosure :id])}]
-         (is (= #{10 20}
-                (set (map :pid (#'admission/allocation-tree
-                                [{:pid 10 :ppid 1 :rss-bytes 100 :tag "nido-boot-0123456789abcdef"} helper]
-                                10 #{"nido-enc-job-mark" "nido-boot-0123456789abcdef"}
-                                "nido-enc-job-mark"))))
-             "a helper reparented away is still in the tree the watchdog caps")))))
-
-(deftest a-bound-wrapper-tags-its-helpers-with-its-marker
-  ;; [nested-work-runs-on-its-allocation] [owned-before-it-exists]: a wrapper run as
-  ;; `bb -m tasks.nido-admission` binds its clutch's operator and recorder as its own composition
-  ;; root (`nido.boot.launcher/bind!`); started inside an Enclosure, its bounded calls carry its new
-  ;; allocation's marker, never the tag it inherited — so a helper that daemonizes stays in the
-  ;; watchdog's tree — and each waits on the recorder's answer that the operator is durable.
-  (let [made (atom nil)
-        op   {:kind :operator :id "operator:clutch"}]
-    (with-redefs-fn {#'launch/inherited-enclosure     (constantly "nido-boot-0123456789abcdef")
-                     #'launch/*enclosure*             nil
-                     #'launch/*operator*              nil
-                     #'launch/*recorder*              nil
-                     #'admission/*own-tag*            (constantly "nido-boot-0123456789abcdef")
-                     #'admission/watch-cap!           (fn [& _] nil)
-                     (resolve 'nido.platform.enclosure/make)
-                     (fn [owner class _]
-                       (if (= :operator class)
-                         {:id "nido-enc-operator-0" :owner owner :driver :darwin :class :operator :caps {}
-                          :capabilities {:enforcement :watchdog}}
-                         (do (reset! made owner)
-                             {:id "nido-enc-job-mark" :owner owner :driver :darwin :class :job
-                              :caps {:memory GiB} :capabilities {:enforcement :watchdog}})))
-                     (resolve 'nido.core.client/operator-key) (constantly "operator:clutch")
-                     (resolve 'nido.core.client/owner-recorded)
-                     (fn [o] (if (= o op) {:recorded :committed :position 0 :committed-at 1}
-                                 {:recorded :refused :reason :owner-not-held}))}
-      #(do ((requiring-resolve 'nido.boot.launcher/bind!))
-           (let [container (#'admission/*own-allocation!* {:kind :verb :id "nido:admission:run"})]
-             (is (= op @made) "the allocation's Enclosure is owned by the clutch's operator")
-             (is (= "nido-enc-job-mark" (:marker container)))
-             (is (= "nido-enc-job-mark" (get-in (#'launch/placement) [:enclosure :id]))
-                 "its bounded calls carry the allocation's marker, not the tag it inherited, once the recorder confirmed its Owner")
-             (is (= #{10 20}
-                    (set (map :pid (#'admission/allocation-tree
-                                    [{:pid 10 :ppid 1 :rss-bytes 100 :tag "nido-boot-0123456789abcdef"}
-                                     {:pid 20 :ppid 1 :rss-bytes 100 :tag "nido-enc-job-mark"}]
-                                    10 #{"nido-enc-job-mark" "nido-boot-0123456789abcdef"}
-                                    "nido-enc-job-mark"))))
-                 "a helper reparented away is still in the tree the watchdog caps"))))))
-
-(deftest a-process-with-no-operator-port-is-made-no-allocation
-  ;; [owned-before-it-exists]: no Enclosure is made for an Owner no recorder could confirm.
-  (let [touched (atom [])]
-    (with-redefs-fn {#'admission/operator-owner     (constantly nil)
-                     (resolve 'nido.platform.enclosure/make)   (fn [& a] (swap! touched conj :make) {})
-                     (resolve 'nido.platform.enclosure/adopt!) (fn [& a] (swap! touched conj :adopt) {})}
-      #(do (is (thrown-with-msg? clojure.lang.ExceptionInfo #"binds no operator port"
-                                 (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})))
-           (is (empty? @touched) "nothing made, nothing moved")))))
-
-(deftest a-chat-wrapper-stays-in-its-session-s-enclosure
-  ;; [session-enclosure] [nested-work-runs-on-its-allocation]: a wrapper started inside a :session
-  ;; Enclosure — a Session's chat — is held where it runs, neither moved nor re-tagged, uncapped as
-  ;; its Session's Enclosure is, so the Session's down ends it. The cgroup is each case's own: the
-  ;; one this suite runs in is a Job's allocation on Linux, which a wrapper reads as :self.
-  (doseq [[host chat cgroup held]
-          [["a host that places nothing" "nido-enc-session-0123456789abcdef" nil
-            {:pid (.pid (java.lang.ProcessHandle/current))}]
-           ["a host that places" "nido-sessions-session:x_0123456789abcdef.slice"
-            "/nido.slice/nido-sessions.slice/nido-sessions-session:x_0123456789abcdef.slice/nido-in-0123456789abcdef.scope"
-            {:cgroup "/nido.slice/nido-sessions.slice/nido-sessions-session:x_0123456789abcdef.slice/nido-in-0123456789abcdef.scope"}]]]
-    (testing host
-      (with-redefs-fn {#'launch/inherited-enclosure (constantly chat)
-                       #'admission/*own-tag*        (constantly chat)
-                       #'admission/*own-cgroup*     (constantly cgroup)
-                       #'admission/read-records     (constantly [])
-                       #'admission/*own-allocation!* (fn [_] (throw (ex-info "moved into a Job allocation" {})))}
-        #(let [c (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})]
-           (is (= chat (:tag c)) "its container names the Session's Enclosure it runs in")
-           (is (= held (select-keys c [:pid :cgroup]))
-               "itself, or the scope its driver placed it in there")
-           (is (not (contains? c :marker)) "no marker of a new Enclosure")
-           (is (= {:env {"NIDO_ENCLOSURE" chat}} (#'launch/placement))
-               "its bounded calls stay in the Session's Enclosure")))))
-  (testing "a wrapper started in another Enclosure is made a Job allocation"
-    (let [made (atom false)]
-      (with-redefs-fn {#'admission/*own-tag*         (constantly "nido-enc-operator-0123456789abcdef")
-                       #'admission/*own-cgroup*      (constantly nil)
-                       #'admission/read-records      (constantly [])
-                       #'admission/*own-allocation!* (fn [_] (reset! made true) {:pid 1})}
-        #(do (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})
-             (is @made)))))
-  (testing "a wrapper placed in a Job's allocation no start names is that allocation's own"
-    (with-redefs-fn {#'admission/*own-tag*         (constantly "nido-jobs-job:x_0123456789abcdef.slice")
-                     #'admission/*own-cgroup*      (constantly "/nido.slice/nido-jobs.slice/nido-jobs-job:x_0123456789abcdef.slice/nido-in-0123456789abcdef.scope")
-                     #'admission/read-records      (constantly [])
-                     #'admission/*own-allocation!* (fn [_] (throw (ex-info "allocated twice" {})))}
-      #(is (= :self (admission/wrapper-container! {:kind :verb :id "nido:admission:run"}))))))
-
-(deftest a-helper-found-inside-with-no-tag-places-its-calls-in-the-allocation
-  ;; [nested-work-runs-on-its-allocation]: a helper inside an allocation's cgroup that was handed
-  ;; no Enclosure tag enters :inside and places its bounded calls in the allocation's Enclosure,
-  ;; never in the operator Enclosure its root bound.
-  (with-redefs-fn {#'launch/inherited-enclosure (constantly nil)
-                   #'admission/allocation        (constantly "alloc")
-                   #'admission/read-records      (constantly [{:id "alloc" :state :admitted
-                                                               :container {:enclosure "nido-enc-job-a"}}])}
-    #(do (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "v"}})))
-         (is (= {:env {"NIDO_ENCLOSURE" "nido-enc-job-a"}} (#'launch/placement))))))
-
-(deftest a-helper-inside-a-cgroup-allocation-with-no-tag-places-its-calls-there
-  ;; [nested-work-runs-on-its-allocation]: an allocation whose container is a bare cgroup (a Job's
-  ;; wrapper on a host that places) — a helper found inside it with no Enclosure tag runs its
-  ;; bounded calls unwrapped, so they stay in its cgroup, never in the operator Enclosure.
-  (with-redefs-fn {#'launch/inherited-enclosure (constantly nil)
-                   #'admission/allocation        (constantly "alloc")
-                   #'admission/read-records      (constantly [{:id "alloc" :state :admitted
-                                                               :container {:cgroup "/user.slice/nido.slice/nido-jobs.slice/nido-jobs-attempt:x_1.slice/nido-in-a.scope"}}])}
-    #(do (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "v"}})))
-         (is (= {:env {"NIDO_ENCLOSURE" "nido-jobs-attempt:x_1.slice"}} (#'launch/placement)))
-         (is (some? (#'admission/containment
-                     {:id "alloc" :container {:cgroup "/user.slice/nido.slice/nido-jobs.slice/nido-jobs-attempt:x_1.slice/nido-in-a.scope"}}
-                     "/user.slice/nido.slice/nido-jobs.slice/nido-jobs-attempt:x_1.slice/nido-in-a.scope"
-                     [] "nido-jobs-attempt:x_1.slice" nil))
-             "what those calls start is read as inside the allocation")))
-  (testing "the tag its starter ran under, where the container names one"
-    (with-redefs-fn {#'launch/inherited-enclosure (constantly nil)
-                     #'admission/allocation        (constantly "alloc")
-                     #'admission/read-records      (constantly [{:id "alloc" :state :admitted
-                                                                 :container {:cgroup "/a/nido-jobs-b.slice" :tag "nido-enc-t"}}])}
-      #(do (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "v"}})))
-           (is (= {:env {"NIDO_ENCLOSURE" "nido-enc-t"}} (#'launch/placement)))))))
-
-(deftest a-helper-handed-a-tag-keeps-it-when-it-enters-inside
-  (with-redefs-fn {#'launch/inherited-enclosure (constantly "nido-enc-job-own")
-                   #'admission/allocation        (constantly "alloc")
-                   #'admission/read-records      (constantly [{:id "alloc" :state :admitted
-                                                               :container {:enclosure "nido-enc-job-a"}}])}
-    #(do (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "v"}})))
-         (is (= {:env {"NIDO_ENCLOSURE" "nido-enc-job-own"}} (#'launch/placement))))))
-
-(deftest a-process-descended-from-an-entered-verb-is-its-helper-elsewhere
-  ;; [nested-work-runs-on-its-allocation]: on a host with no cgroups an entered verb's allocation
-  ;; holds what it starts however it started it — untagged, or carrying the tag the verb ran under
-  ;; — and nothing placed in another Enclosure.
-  (with-redefs-fn {#'admission/process-alive? (constantly true)}
-    #(let [parent (.pid ^java.lang.ProcessHandle (.get (.parent (java.lang.ProcessHandle/current))))]
+(deftest a-process-descended-from-an-entered-verb-is-its-helper
+  ;; [nested-work-runs-on-its-allocation]: an entered verb's allocation holds what it starts in its
+  ;; container however it started it — untagged, or carrying the tag the verb ran under — and
+  ;; nothing started in another Enclosure.
+  (with-redefs-fn {#'admission/*own-cgroup*   (constantly "/")
+                   #'admission/*cgroup-of*    (constantly "/")}
+    #(let [self   (.pid (java.lang.ProcessHandle/current))
+           parent (.pid ^java.lang.ProcessHandle (.get (.parent (java.lang.ProcessHandle/current))))]
        (fs/create-dirs @root)
+       (swap! reading assoc :processes [{:pid self :ppid parent :rss-bytes 0} {:pid parent :ppid 1 :rss-bytes 0}])
        (#'admission/write-record! {:id "verb" :state :admitted :kind :light :request-bytes GiB
                                    :holder parent :class :background :arrival 1 :nested-in nil
-                                   :container {:pid parent :start nil :marker "nido-enc-job-mark"
-                                               :tag "nido-enc-operator-boot"}})
+                                   :container {:pid parent :start nil :tag "nido-ctr-self-boot"}})
        (testing "an untagged descendant is inside it"
          (is (= "verb" (admission/allocation))))
        (testing "one carrying the tag the verb ran under is inside it"
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-operator-boot")}
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-ctr-self-boot")}
            (fn [] (is (= "verb" (admission/allocation))))))
-       (testing "one placed in another Enclosure is not"
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-session-dddd")}
-           (fn [] (is (nil? (admission/allocation))))))
-       (testing "a background boot, carrying a tag of its own, is not: it enters for itself"
-         ;; [the-boot-is-an-ordinary-up]: inside none of its spawner's, so nothing it does depends
-         ;; on that process staying alive.
-         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-boot-0123456789abcdef")}
+       (testing "one carrying another Enclosure's is not"
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-ctr-0123456789abcdef")}
            (fn [] (is (nil? (admission/allocation))))))
        (#'admission/forget! "verb"))))
 
-(deftest a-wrapper-outside-a-jobs-cgroup-admits-on-a-capped-allocation-of-its-own
-  ;; `nido:admission:run` launched from a Session's chat (`nido work`) runs in no Job's cgroup: its
-  ;; start is an allocation made for it — capped, or watched to its cap — never the bare wrapper
-  ;; process, so the helpers that find themselves inside it run under a cap.
+(deftest a-verb-run-beneath-one-docker-exec-started-is-inside-it
+  ;; What `docker exec` runs carries no tag; the launcher tags what that process starts with the
+  ;; container's own Enclosure. Both read the one tag, so the inner verb never waits for the outer.
+  (let [self   (.pid (java.lang.ProcessHandle/current))
+        parent (.pid ^java.lang.ProcessHandle (.get (.parent (java.lang.ProcessHandle/current))))
+        tag    (with-redefs-fn {#'admission/enclosure-tag (constantly nil)
+                                 #'container/runtime?      (constantly true)}
+                 #(real-own-tag))]
+    (is (= (container/self-id) tag))
+    (with-redefs-fn {#'admission/*own-cgroup* (constantly "/")
+                     #'admission/*cgroup-of*  (constantly "/")
+                     #'admission/*own-tag*    (constantly (container/self-id))}
+      #(do (fs/create-dirs @root)
+           (swap! reading assoc :processes [{:pid self :ppid parent :rss-bytes 0} {:pid parent :ppid 1 :rss-bytes 0}])
+           (#'admission/write-record! {:id "outer" :state :admitted :kind :nido-verb :request-bytes GiB
+                                       :holder parent :class :background :arrival 1 :nested-in nil
+                                       :container {:pid parent :start nil :tag tag}})
+           (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "inner"}})))
+           (testing "a verb exec'd into the same container, beneath no holder, carries the same tag and waits"
+             (swap! reading assoc :processes [{:pid self :ppid 1 :rss-bytes 0} {:pid parent :ppid 1 :rss-bytes 0}]
+                    :available-bytes (long (* 0.1 GiB)))
+             (is (nil? (admission/allocation)))
+             (let [waits (promise)
+                   e     (future (admission/enter! :light {:owner {:kind :verb :id "beside"} :on-wait (fn [w] (deliver waits w))}))]
+               (is (string? (deref waits 5000 nil)) "it is held")
+               (is (not (realized? e)))
+               (swap! reading assoc :available-bytes (* 64 GiB))
+               (is (= :admitted (deref e 5000 :still-waiting)))))
+           (#'admission/forget! "outer")))))
+
+(deftest a-wrapper-admits-on-an-allocation-of-its-own
+  ;; `nido:admission:run`: its start is an allocation of its own — the wrapper — so the helpers
+  ;; that find themselves inside it run on it.
   (let [made (atom nil)]
-    (with-redefs-fn {#'admission/own-container     (fn [_] (self-container))
-                     #'admission/*own-allocation!* (fn [owner] (reset! made owner)
-                                                     (assoc (self-container) :marker "nido-jobs-x"))}
-      #(do (is (= {:pid (:pid (self-container)) :start nil :marker "nido-jobs-x"}
-                  (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})))
+    (with-redefs-fn {#'admission/*own-allocation!* (fn [owner] (reset! made owner) (self-container))}
+      #(do (is (= (self-container) (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})))
            (is (= {:kind :verb :id "nido:admission:run"} @made) "made for the wrapper")))
-    (testing "one placed in a Job's allocation cgroup is under that Job's cap already"
-      (reset! made nil)
-      (with-redefs-fn {#'admission/own-container     (fn [_] {:cgroup "/x/nido-jobs-y.slice"})
-                       #'admission/*own-allocation!* (fn [owner] (reset! made owner) (self-container))}
-        #(do (is (= :self (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})))
-             (is (nil? @made) "no allocation made beside it"))))))
+    (testing "the allocation is the process itself, with the tag it was started under"
+      (with-redefs-fn {#'admission/*own-tag* (constantly "nido-ctr-0123456789abcdef")}
+        #(is (= {:pid (:pid (self-container)) :tag "nido-ctr-0123456789abcdef"}
+                (dissoc (#'admission/*own-allocation!* {:kind :verb :id "x"}) :start)))))))
+
+(deftest a-chat-wrapper-stays-in-its-session-s-enclosure
+  ;; [session-enclosure] [nested-work-runs-on-its-allocation]: a wrapper started inside a :session
+  ;; Enclosure — a Session's chat — is held where it runs, in its Session's container, neither moved
+  ;; nor re-tagged, uncapped as that container is, so the Session's down ends it.
+  (let [chat "nido-enc-session-0123456789abcdef"]
+    (with-redefs-fn {#'launch/inherited-enclosure (constantly chat)
+                     #'admission/*own-tag*        (constantly chat)}
+      #(let [c (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})]
+         (is (= chat (:tag c)) "its container names the Session's Enclosure it runs in")
+         (is (= (.pid (java.lang.ProcessHandle/current)) (:pid c)) "itself")
+         (is (not (contains? c :marker)) "no marker of a new Enclosure")
+         (is (not (contains? c :enclosure)) "no Enclosure made for it")
+         (is (= {:env {"NIDO_ENCLOSURE" chat}} (#'launch/placement))
+             "its bounded calls stay in the Session's Enclosure")))))
 
 (deftest a-verb-run-inside-an-allocation-enters-as-inside-at-once
   (let [outer (admission/admit! :light {})]
@@ -1814,16 +1949,16 @@
 ;; ── the census [bypass-is-closed-unadmitted-reading] ─────────────────────────
 
 (deftest the-census-counts-what-runs-around-the-gate
-  (let [job-enc  "nido-enc-job-0123456789abcdef"
-        free-enc "nido-enc-job-fedcba9876543210"
-        ses-enc  "nido-enc-session-0123456789abcdef"
+  (let [job-enc  "nido-ctr-0123456789abcdef"
+        free-enc "nido-ctr-fedcba9876543210"
+        ses-enc  "nido-ctr-self-nido-c-brian-s"
         records  [{:id "l1" :state :admitted :holder 1 :arrival 1 :container {:enclosure job-enc}}
                   {:id "w1" :state :waiting :holder 70 :arrival 2}]
-        procs    [{:pid 1 :ppid 0 :command "launchd"}
-                  {:pid 10 :ppid 1 :command "/opt/homebrew/bin/bb --config x/bb.edn nido:intake:run"}
+        procs    [{:pid 1 :ppid 0 :command "/sbin/docker-init -- bb nido:intake:run"}
+                  {:pid 10 :ppid 1 :command "bb --config /opt/nido/src/bb.edn nido:intake:run"}
                   ;; a turn inside its Job's admitted allocation
                   {:pid 20 :ppid 10 :command "claude -p hello" :tag job-enc}
-                  ;; its child, whose environment ps does not show: the Enclosure still holds it
+                  ;; its child, whose environment ps does not show: its parent's tag places it
                   {:pid 21 :ppid 20 :command "codex exec child"}
                   ;; an agent's CLI asked about itself: a provider's health probe, not a run
                   {:pid 22 :ppid 10 :command "claude --version"}
@@ -1836,13 +1971,13 @@
                   {:pid 41 :ppid 10 :command "bb nido:session:status"}
                   ;; a heavy verb the service started outside an allocation
                   {:pid 50 :ppid 10 :command "bb --config x/bb.edn nido:review:loop"}
-                  ;; an agent run a service started in a Session's Enclosure: no allocation
+                  ;; an agent run a service started tagged for another Enclosure: no allocation
                   {:pid 60 :ppid 10 :command "claude -p session" :tag ses-enc}
                   ;; a tool call whose arguments name an agent, and an agent whose prompt names a
                   ;; service: read by their program, not their arguments
                   {:pid 61 :ppid 10 :command "rg claude src"}
                   {:pid 62 :ppid 10 :command "claude -p Please investigate nido:ui today"}
-                  {:pid 63 :ppid 10 :command "node /opt/homebrew/bin/codex exec go"}
+                  {:pid 63 :ppid 10 :command "node /usr/local/bin/codex exec go"}
                   {:pid 64 :ppid 10 :command "java -cp x clojure.main -m fukan.cli check"}
                   ;; the chats `nido work` hands a terminal to, begun and resumed
                   {:pid 65 :ppid 10 :command "claude --dangerously-skip-permissions --session-id 0f-1 --name x"}
@@ -1850,16 +1985,12 @@
                   {:pid 67 :ppid 10 :command "codex --cd /wt --sandbox workspace-write"}
                   ;; a start still waiting at the gate
                   {:pid 70 :ppid 10 :command "bb nido:test"}
-                  ;; a process in a Job's Enclosure that no admitted start holds
-                  {:pid 80 :ppid 1 :command "python3 job.py" :tag free-enc}
-                  ;; its untagged helper: the Enclosure's member, so in the jobs slice with it
-                  {:pid 81 :ppid 80 :command "python3 helper.py"}
                   ;; something nobody of nido started
                   {:pid 90 :ppid 1 :command "claude -p mine"}]
-        c (#'admission/census-of records procs #{"nido:review:loop" "nido:test"} (constantly nil))]
-    (is (= [80 81] (map :pid (:jobs-slice c)))
-        "a process in a Job's Enclosure no admitted start holds, its untagged helper with it, and
-         not one its lease holds")
+        c (#'admission/census-of records procs #{"nido:review:loop" "nido:test"} #{job-enc free-enc}
+                                 (constantly nil))]
+    (is (= [{:enclosure free-enc}] (:jobs-slice c))
+        "a running Job container no admitted start names, and not one its lease holds")
     (is (= #{30 50 60 62 63 64 65 66 67} (set (map :pid (:started-by-services c))))
         "an agent run, a fukan reading and a heavy verb a service started outside every
          allocation; not a tool call, a light verb, a start waiting at the gate, or what no
@@ -1869,28 +2000,23 @@
            (into {} (map (juxt :pid :kind)) (:started-by-services c))))
     (is (every? #(= :intake (:service %)) (:started-by-services c)))))
 
-(deftest the-census-counts-a-chats-agent-and-a-tagged-job-where-the-cgroup-places-nothing
-  (let [job-enc  "nido-enc-job-0123456789abcdef"
-        free-enc "nido-enc-job-fedcba9876543210"
-        records  [{:id "l1" :state :admitted :holder 1 :arrival 1 :container {:enclosure job-enc}}]
-        procs    [{:pid 1 :ppid 0 :command "systemd --user"}
+(deftest the-census-counts-a-chats-agent-and-a-job-its-lease-awaits
+  (let [job-enc  "nido-ctr-0123456789abcdef"
+        await-enc "nido-ctr-00000000000000aa"
+        free-enc "nido-ctr-fedcba9876543210"
+        records  [{:id "l1" :state :admitted :holder 1 :arrival 1 :container {:enclosure job-enc}}
+                  {:id "l2" :state :admitted :holder 1 :arrival 1 :awaits {:enclosure await-enc}}]
+        procs    [{:pid 1 :ppid 0 :command "/sbin/docker-init -- bb nido:ui"}
                   {:pid 10 :ppid 1 :command "bb --config x/bb.edn nido:ui"}
                   ;; a chat's agent the dashboard started outside every allocation, as npx starts it
                   {:pid 20 :ppid 10 :command "npm exec @agentclientprotocol/claude-agent-acp@0.107.0"}
                   {:pid 21 :ppid 10 :command "npx -y @agentclientprotocol/claude-agent-acp@0.107.0"}
-                  {:pid 22 :ppid 21 :command "node /home/u/.npm/_npx/x/node_modules/.bin/claude-agent-acp"}
+                  {:pid 22 :ppid 21 :command "node /nido/user/.npm/_npx/x/node_modules/.bin/claude-agent-acp"}
                   ;; a tool call whose arguments name the adapter
-                  {:pid 23 :ppid 10 :command "rg claude-agent-acp src"}
-                  ;; a Job the tagging driver started, admitted, and one no lease holds — each left in
-                  ;; its starter's cgroup, which names no Enclosure
-                  {:pid 30 :ppid 1 :command "python3 held.py" :tag job-enc}
-                  {:pid 31 :ppid 30 :command "python3 held-helper.py"}
-                  {:pid 40 :ppid 1 :command "python3 job.py" :tag free-enc}
-                  {:pid 41 :ppid 40 :command "python3 helper.py"}]
-        c (#'admission/census-of records procs #{} (constantly "/user.slice/user-1000.slice/session-3.scope"))]
-    (is (= [40 41] (map :pid (:jobs-slice c)))
-        "a tagged Job's processes no admitted start holds count, though a cgroup unrelated to any
-         Enclosure is read; the admitted one's do not")
+                  {:pid 23 :ppid 10 :command "rg claude-agent-acp src"}]
+        c (#'admission/census-of records procs #{} #{job-enc await-enc free-enc} (constantly "/"))]
+    (is (= [{:enclosure free-enc}] (:jobs-slice c))
+        "a Job its lease only awaits is held as one it names")
     (is (= #{21 22} (set (map :pid (:started-by-services c))))
         "the ACP adapter a chat's agent runs as, through npx and as its script")
     (is (every? #(= :agent-run (:kind %)) (:started-by-services c)))))
@@ -1904,7 +2030,7 @@
   (let [argv @(requiring-resolve 'tasks.nido-admission/beneath-argv)]
     (is (= ["nido:bench:readings" "run" ":home" "/c"]
            (drop 3 (argv "nido:bench:readings" ["run" ":home" "/c"] "a1" nil)))
-        "the process that became the allocation keeps its watchdog: the verb runs again beneath it")
+        "the process that became the allocation stays it: the verb runs again beneath it")
     (is (some? (argv "nido:bench:readings" nil "a1" "another"))
         "a lease the environment names that is not its allocation's is not one it runs beneath")
     (is (nil? (argv "nido:bench:readings" ["run"] "a1" "a1"))
@@ -1914,6 +2040,385 @@
                         [:tasks 'nido:bench:readings :task])))
       "the readings bench, which execs its JVM, goes through it"))
 
+(defn- with-census
+  "Run `f` with the census of `procs` and the running `jobs` taken as in container `host` (nil: a
+   host outside the runtime), appended under this test's directory."
+  [host procs jobs f]
+  (with-redefs-fn {#'admission/*own-host*              (constantly host)
+                   #'admission/clutch-name             (constantly "c")
+                   #'admission/*read-census-processes* (constantly procs)
+                   #'admission/*read-live-jobs*        (constantly jobs)
+                   #'admission/*census-root*           (constantly (fs/file @root "census"))}
+    f))
+
+(deftest a-census-says-what-it-looked-at
+  (let [procs [{:pid 1 :ppid 0 :command "java -cp x clojure.main -m nido.core.release run /opt/nido/src"}
+               {:pid 2 :ppid 1 :command "claude -p x"}]]
+    (testing "in a container: its clutch and the services whose processes run there"
+      (with-census "nido-c-core" procs #{}
+        #(let [line (admission/census! 1000)]
+           (is (= {:clutch "c" :host "nido-c-core" :services [:core] :jobs-slice []}
+                  (select-keys line [:clutch :host :services :jobs-slice])))
+           (is (= [[2 :core]] (map (juxt :pid :service) (:started-by-services line))))
+           (is (= [line] (admission/censuses 0 2000)) "appended, and read back"))))
+    (testing "the Jobs could not be listed: it says nothing of them, and keeps the rest"
+      (with-census "nido-c-core" procs nil
+        #(let [line (admission/census! 3000)]
+           (is (not (contains? line :jobs-slice)))
+           (is (= 1 (count (:started-by-services line)))))))
+    (testing "on a host whose processes all share one table it looked at everything"
+      (with-census nil procs #{}
+        #(is (not-any? (admission/census! 5000) [:clutch :host :services]))))
+    (testing "the processes could not be read: nothing is appended"
+      (with-census "nido-c-core" nil #{}
+        #(do (is (nil? (admission/census! 7000)))
+             (is (empty? (admission/censuses 6000 8000))))))))
+
+(deftest a-service-s-own-census-is-taken-in-the-runtime-alone
+  (let [taken (promise)]
+    (with-redefs-fn {#'admission/*own-host* (constantly nil)
+                     #'admission/census!    (fn [now] (deliver taken now))}
+      #(is (nil? (admission/watch-census!)) "outside the runtime the intake host's sees every process"))
+    (is (not (realized? taken)))
+    (with-redefs-fn {#'admission/*own-host* (constantly "nido-c-core")
+                     #'admission/census!    (fn [now] (deliver taken now))}
+      #(let [t (admission/watch-census!)]
+         (is (int? (deref taken 10000 nil)) "one at once")
+         (.interrupt ^Thread t)))))
+
+;; ── standing aside [no-hold-and-wait] ────────────────────────────────────────
+
+(defn- standing-aside
+  "Stand the allocation `lease` aside until `:done` is delivered; answers {:resume :done :over}."
+  [lease]
+  (let [resume (promise) done (promise) up (promise)
+        over   (future (with-redefs [admission/allocation (constantly (:id lease))]
+                         (admission/stand-aside (fn [r] (deliver resume r) (deliver up true) @done :value))))]
+    @up
+    {:resume @resume :done done :over over}))
+
+(deftest a-start-that-stands-aside-holds-back-no-memory-and-no-cpu
+  ;; What a landing that waits for the test slot reserved would keep the suite that holds the slot
+  ;; from starting, on a machine with room for one of them.
+  (let [landing @(admit-async :heavy {:cpu 100})
+        _       (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom) :load 0.0 :cores 2)
+        suite   (admit-async :heavy {:cpu 400})]
+    (is (not (settles? suite 300)) "what the landing owes holds it")
+    (let [{:keys [done over]} (standing-aside landing)]
+      (is (settles? suite 2000) "admitted while the landing stands aside")
+      (is (= 1 (count (filter #(str/ends-with? (str %) ".aside") (fs/list-dir @root)))))
+      (admission/release! @suite)
+      (deliver done true)
+      (is (= :value (deref over 2000 :stuck)) "it answers what f does")
+      (is (empty? (filter #(str/ends-with? (str %) ".aside") (fs/list-dir @root))) "and leaves no mark"))
+    (admission/release! landing)))
+
+(def ^:private ^:dynamic *mine*
+  "The allocation the running thread's start holds, as a process reads its own."
+  nil)
+
+(deftest three-preparations-and-a-landing-all-end-on-a-runtime-of-23-5-gib
+  ;; Each asks for its 12 GiB cap and then only waits for the check or the suite it opens, 8 GiB: two
+  ;; of them holding what they asked for would leave no room for a third, nor for the landing's suite.
+  (swap! reading assoc :available-bytes (long (* 23.5 GiB)))
+  (let [step      {:kind :step :peak-bytes (* 12 GiB)
+                   :measured {:at "2026-12-25T00:00:00Z" :host "test" :samples 1 :bench "test"}}
+        waiting   (atom 0)
+        nested!   (fn [lease f]
+                    (let [l (binding [*elsewhere?* true] (admission/admit! :heavy {:nested-in (:id lease)}))]
+                      (try (f) (finally (admission/release! l)))))
+        run       (fn [landing?]
+                    (future
+                      (let [lease (binding [*elsewhere?* true] (admission/admit! :step {}))]
+                        (binding [*mine* (:id lease)]
+                          (try
+                            (admission/stand-aside
+                             (fn [resume]
+                               (swap! waiting inc)
+                               ;; none opens anything until all four stand aside together
+                               (when-not (wait-until #(= 4 @waiting) 10000)
+                                 (throw (ex-info (str "only " @waiting " of the four started") {})))
+                               (when landing? (binding [*elsewhere?* true] (resume)))
+                               (nested! lease #(Thread/sleep 100))))
+                            :done
+                            (catch Throwable e (ex-message e))
+                            (finally (admission/release! lease)))))))]
+    (with-redefs-fn {#'admission/*read-cost-table* (constantly (assoc costs :step step))
+                     #'admission/allocation        (fn [] *mine*)}
+      #(is (= [:done :done :done :done]
+              (mapv (fn [f] (deref f 30000 :stuck)) (mapv run [false false false true])))))
+    (is (= 0 (get-in (admission/status) [:cpu :reserved])))))
+
+(deftest a-start-that-stood-aside-owes-again-once-it-resumes
+  (let [landing @(admit-async :heavy {:cpu 100})
+        {:keys [resume done over]} (standing-aside landing)]
+    (is (= 0 (get-in (admission/status) [:cpu :reserved])))
+    (resume)
+    (is (= 100 (get-in (admission/status) [:cpu :reserved])))
+    (deliver done true)
+    (deref over 2000 nil)
+    (admission/release! landing)))
+
+(deftest a-start-whose-room-was-taken-while-it-stood-aside-is-admitted-again-before-it-owes
+  (let [reserved #(get-in (admission/status) [:cpu :reserved])
+        _        (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom) :cores 2)
+        turn     @(admit-async :light {:cpu 0})
+        landing  @(admit-async :light {:cpu 100 :nested-in (:id turn)})
+        {:keys [resume done over]} (standing-aside landing)
+        ;; the room of both, and the CPU, is another start's before the slot is had
+        other    @(admit-async :heavy {:cpu 100})
+        back     (future (binding [*elsewhere?* true] (resume)))]
+    (is (wait-until #(= 1 (count (:waiters (admission/status))))) "it asks again, in line")
+    (is (not (settles? back 300)))
+    (is (= 100 (reserved)) "and owes nothing while it waits: the budget holds the other start alone")
+    (testing "a start that arrived after it does not pass it"
+      (let [later (admit-async :light {:cpu 100})]
+        (is (wait-until #(= 2 (count (:waiters (admission/status))))))
+        (admission/release! other)
+        (is (settles? back 5000) "it finishes once the room is free")
+        (is (not (settles? later 300)))
+        (is (= 100 (reserved)) "what it owes is counted once")
+        (deliver done true)
+        (is (= :value (deref over 2000 :stuck)))
+        (admission/release! landing)
+        (admission/release! turn)
+        (is (settles? later 5000))
+        (admission/release! @later)))
+    (is (empty? (filter #(str/ends-with? % ".edn") (gate-files))) "nothing it asked with is left")))
+
+(deftest a-start-that-owes-only-cpu-is-admitted-again-in-its-place
+  ;; Its process uses more than it asked for, so it owes no memory; the CPU is another start's.
+  (let [_       (swap! reading assoc :cores 2)
+        landing (admission/contain! @(admit-async :light {:cpu 100 :class :person}) {:pid (#'admission/self-pid)})
+        _       (swap! reading assoc :processes [{:pid (#'admission/self-pid) :ppid 1 :rss-bytes (* 2 GiB)}])
+        {:keys [resume done over]} (standing-aside landing)
+        other   @(admit-async :light {:cpu 100})
+        back    (future (binding [*elsewhere?* true] (resume)))]
+    (is (wait-until #(= 1 (count (:waiters (admission/status))))) "it waits in line, as a start every reader takes")
+    (is (empty? (:unparsed (admission/status))))
+    (let [later (admit-async :light {:cpu 100 :class :background})]
+      (is (wait-until #(= 2 (count (:waiters (admission/status))))))
+      (is (= [:person :background] (mapv :class (:waiters (admission/status)))))
+      (admission/release! other)
+      (is (settles? back 5000))
+      (is (not (settles? later 300)) "a later start of a lower class does not pass it")
+      (deliver done true)
+      (deref over 2000 nil)
+      (#'admission/forget! (:id landing))
+      (is (settles? later 5000))
+      (admission/release! @later))))
+
+(deftest a-start-that-gives-up-waiting-to-be-admitted-again-leaves-nothing
+  (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom))
+  (let [landing @(admit-async :light {})
+        {:keys [resume done over]} (standing-aside landing)
+        other   @(admit-async :heavy {})
+        t       (Thread. #(try (resume) (catch InterruptedException _ nil)))]
+    (.start t)
+    (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+    (.interrupt t)
+    (.join t 5000)
+    (is (empty? (:waiters (admission/status))))
+    (deliver done true)
+    (deref over 2000 nil)
+    (admission/release! other)
+    (admission/release! landing)))
+
+(deftest what-a-start-that-stands-aside-is-nested-in-stands-aside-with-it
+  (let [turn    @(admit-async :light {:cpu 200})
+        landing @(admit-async :light {:cpu 100 :nested-in (:id turn)})
+        {:keys [done over]} (standing-aside landing)]
+    (is (= 0 (get-in (admission/status) [:cpu :reserved])))
+    (deliver done true)
+    (deref over 2000 nil)
+    (is (= 200 (get-in (admission/status) [:cpu :reserved])))
+    (admission/release! landing)
+    (admission/release! turn)))
+
+(deftest a-mark-its-maker-left-by-dying-counts-for-nothing
+  (let [landing @(admit-async :light {:cpu 100})
+        mark    (fs/file @root (str (:id landing) "~gone.aside"))]
+    (spit mark "")
+    (is (= 100 (get-in (admission/status) [:cpu :reserved])))
+    (is (not (fs/exists? mark)) "and a reader deletes it")
+    (admission/release! landing)))
+
+(deftest what-a-killed-start-left-is-swept-and-a-kept-place-is-not
+  (admission/release! (admission/admit! :light {}))
+  (spit (fs/file @root "9-9-9-dead.lock") "")
+  (spit (fs/file @root "9-9-9-dead.edn.tmp") "{:id")
+  (let [l (admission/admit! :light {})]
+    (is (= #{"gate.lock" (str (:id l) ".edn") (str (:id l) ".lock")} (gate-files))
+        "a lock file nothing holds and a half-written description, beside none, go at the next start")
+    (admission/release! l))
+  (testing "a stale place taken up again before its reader deletes it keeps its files"
+    (swap! reading assoc :available-bytes 0)
+    (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jt/0"})
+    (let [id   (:id (first (filter #(= "home#ws/jt/0" (:key %)) (#'admission/read-records))))
+          file (fs/file @root (str id ".edn"))
+          text (slurp file)]
+      (#'admission/forget-stale! id ".edn" (str text " "))
+      (is (fs/exists? file) "it says something else than what was read stale")
+      (is (fs/exists? (fs/file @root (str id ".lock"))))
+      (#'admission/forget-stale! id ".edn" text)
+      (is (not (fs/exists? file))))))
+
+(deftest a-job-that-declares-its-memory-is-refused-where-it-can-never-fit
+  ;; decision 28: 20 GiB declared, the headroom, and 2 GiB the clutch's always-on containers take
+  (let [line  (+ (* 22 GiB) headroom)
+        MiB   (* 1024 1024)
+        ask   #(admission/try-admit! :light {:nest? false :key "home#ws/ci/0" :request-bytes (* 20 GiB)})]
+    (with-redefs-fn {#'admission/*read-standing* (constantly (* 2 GiB))}
+      (fn []
+        (testing "a runtime one MiB too small: at once, with every figure and the way out, and no place kept"
+          (swap! reading assoc :total-bytes (- line MiB) :available-bytes (- line MiB (* 2 GiB)))
+          (let [r (ask)]
+            (doseq [w ["20480 MiB" "4096 MiB" "2048 MiB" "26624 MiB" "26623 MiB" "Give the runtime more memory"]]
+              (is (str/includes? (str (:never-fits r)) w))))
+          (is (empty? (:waiters (admission/status)))))
+        (testing "one that just holds it: admitted where it is free, and waiting, not refused, where it is not"
+          (swap! reading assoc :total-bytes line :available-bytes (- line (* 2 GiB)))
+          (is (:id (doto (ask) admission/release!)))
+          (swap! reading update :available-bytes - MiB)
+          (let [r (ask)]
+            (is (string? (:starved r)))
+            (is (nil? (:never-fits r)))))
+        (testing "what waited is refused once it can no longer fit: it never waits for ever"
+          (with-redefs-fn {#'admission/*read-standing* (constantly (* 3 GiB))}
+            #(is (string? (:never-fits (ask))))))))))
+
+(deftest what-fits-now-is-never-called-impossible
+  ;; round 12, I2: 40 GiB, 36 free, 29 asked — 33 with the headroom — and 8 the clutch's containers read as.
+  (swap! reading assoc :total-bytes (* 40 GiB) :available-bytes (* 36 GiB))
+  (with-redefs-fn {#'admission/*read-standing* (constantly (* 8 GiB))}
+    (fn []
+      (let [ask #(admission/try-admit! :light {:nest? false :key "home#ws/ci/0" :request-bytes (* 29 GiB)})]
+        (is (:id (doto (ask) admission/release!)))
+        (swap! reading assoc :available-bytes (* 32 GiB))
+        (is (str/includes? (str (:never-fits (ask))) "Run it again") "one that does not is, with the way out")))))
+
+(deftest a-start-nested-in-another-that-fits-beside-it-is-never-called-impossible
+  ;; round 13, 2: 23.5 GiB, 17 free, the clutch's containers read as 4, and a parent waiting on it
+  (swap! reading assoc :total-bytes (quot (* 47 GiB) 2) :available-bytes (* 17 GiB))
+  (with-redefs-fn {#'admission/*read-standing* (constantly (* 4 GiB))}
+    (fn []
+      (let [parent (admission/admit! :light {})
+            r      (admission/try-admit! :light {:nested-in (:id parent) :key "home#ws/ci/0" :request-bytes (* 16 GiB)})]
+        (is (nil? (:never-fits r)) (pr-str r))
+        (is (:id r) "its parent waits on it, and the headroom is not asked twice")
+        (when (:id r) (admission/release! r))
+        (admission/release! parent))
+      (testing "nor is what its opener still owes held against it, as the gate leaves it out"
+        ;; round 14, 3
+        (let [parent (admission/admit! :light {:request-bytes (* 8 GiB)})
+              r      (admission/try-admit! :light {:nested-in (:id parent) :key "home#ws/ci/1" :request-bytes (* 16 GiB)})]
+          (is (:id r) (pr-str r))
+          (when (:id r) (admission/release! r))
+          (admission/release! parent))))))
+
+(deftest how-many-parts-are-told-is-bounded-by-the-clutchs-own-containers
+  (let [told (fn [standing free]
+               (swap! reading assoc :total-bytes (* 40 GiB) :available-bytes free)
+               (with-redefs-fn {#'admission/*read-standing* (constantly standing)}
+                 #(admission/at-once {:bytes (* 5 GiB) :cap (* 10 GiB)})))]
+    (is (= 6 (:count (told 0 nil))) "36 GiB hold one of 10 and five of 5")
+    (is (= 4 (:count (told (* 8 GiB) nil))))
+    (is (str/includes? (:line (told (* 8 GiB) nil)) "8.0 GiB the clutch's own containers take"))
+    (testing "what is told is asked for and, at the same readings, never refused as impossible"
+      (doseq [standing (map #(* % GiB) [0 3 8 20]) free (map #(* % GiB) [15 20 26 33 40])
+              :let [{n :count b :bytes} (told standing free)]
+              :when (< 1 n)]
+        (with-redefs-fn {#'admission/*read-standing* (constantly standing)}
+          #(let [r (admission/try-admit! :light {:nest? false :key "home#ws/ci/0" :request-bytes b})]
+             (is (:id r) (pr-str n standing free r))
+             (when (:id r) (admission/release! r))))))))
+
+(deftest only-a-job-that-declares-its-memory-is-charged-for-it
+  (with-redefs-fn {#'admission/*read-standing* (fn [] (throw (ex-info "read for a start that declares none" {})))}
+    (fn []
+      (swap! reading assoc :total-bytes (+ (* 8 GiB) headroom) :available-bytes (+ (* 8 GiB) headroom))
+      (doseq [[kind opts bytes] [[:heavy {} (* 8 GiB)]                      ; its kind's measured peak
+                                 [:light {:cap-bytes (* 12 GiB)} (* 1 GiB)] ; a suite's: its cap is not its charge
+                                 [:unmeasured {:cap-bytes (* 6 GiB)} (* 6 GiB)]]]
+        (let [l (admission/try-admit! kind (merge {:nest? false} opts))]
+          (is (= bytes (some #(when (= (:id l) (:id %)) (:cost-bytes %)) (:leases (admission/status)))) (str kind))
+          (admission/release! l))))))
+
+(deftest a-ci-job-that-ends-gives-back-all-it-was-charged
+  (let [ask   #(admission/try-admit! :light {:nest? false :request-bytes %})
+        live  (atom #{})]
+    (with-redefs-fn {#'admission/*read-standing*  (constantly 0)
+                     #'admission/*read-container* (fn [c] (if (@live (:enclosure c))
+                                                            {:live? true :members [1] :used-bytes (* 5 GiB)}
+                                                            {:live? false}))}
+      (fn []
+        (doseq [[how job end!] [["finished: its container ended and the core withdrew the lease" "nido-ctr-00000000000000a1"
+                                 (fn [l job] (swap! live disj job) (admission/release! l))]
+                                ["killed, with nobody to withdraw it" "nido-ctr-00000000000000a2"
+                                 (fn [_ job] (swap! live disj job))]]]
+          (testing how
+            (swap! reading assoc :available-bytes (+ (* 29 GiB) headroom))
+            (let [l (ask (* 29 GiB))]
+              (is (:id l))
+              (swap! live conj job)
+              (is (admission/contain! l {:enclosure job}))
+              ;; its containers have taken 5 of the 29: 24 free, and all of it still owed
+              (swap! reading assoc :available-bytes (+ (* 24 GiB) headroom))
+              (is (:starved (ask GiB)) "while it runs, the room it has yet to take is no one else's")
+              (end! l job)
+              (swap! reading assoc :available-bytes (+ (* 29 GiB) headroom))
+              (let [n (ask (* 29 GiB))]
+                (is (:id n) "all of it, to the last byte")
+                (when (:id n) (admission/release! n))))))
+        (testing "cancelled before it started"
+          (admission/release! (ask (* 29 GiB)))
+          (is (:id (doto (ask (* 29 GiB)) admission/release!))))))))
+
+(deftest a-ci-jobs-containers-count-as-what-it-uses
+  ;; decision 28: its request is for them; counted as other work, the same memory is owed and gone at once
+  (let [job "nido-ctr-0123456789abcdef"]
+    (with-redefs-fn {#'admission/foreign? (constantly false)
+                     #'container/delegated? (constantly false)
+                     #'nido.platform.enclosure/members (fn [_ _] {:members [1]})
+                     #'nido.platform.enclosure/sample (fn [_ _] {:usage {:mem-bytes {:value (* 1 GiB)}}})
+                     #'container/runtime? (constantly true)
+                     #'container/ci-used (fn [_] {job (* 15 GiB) "nido-ctr-ffffffffffffffff" (* 9 GiB)})}
+      #(do (is (= (* 16 GiB) (:used-bytes (@#'admission/*read-container* {:enclosure job}))))
+           (testing "could not be listed: its memory is unread, and its whole request owed"
+             (doseq [ci [(constantly nil) (fn [_] (throw (ex-info "no answer" {})))]]
+               (with-redefs-fn {#'container/ci-used ci}
+                 (fn [] (is (= {:live? true :members [1] :used-bytes nil :unread? true}
+                               (@#'admission/*read-container* {:enclosure job})))))))
+           (testing "outside the runtime nothing is asked"
+             (with-redefs-fn {#'container/runtime? (constantly false)
+                              #'container/ci-used (fn [_] (throw (ex-info "asked" {})))}
+               (fn [] (is (= {:live? true :members [1] :used-bytes (* 1 GiB)}
+                             (@#'admission/*read-container* {:enclosure job}))))))))))
+
+(deftest what-the-clutchs-own-containers-take-stands-as-last-read-where-it-cannot-be-read
+  (let [says (atom nil)
+        read #(@#'admission/*read-standing*)]
+    (with-redefs-fn {#'container/runtime? (constantly true)
+                     #'container/always-on (fn [_] (if (= :throw @says) (throw (ex-info "no answer" {})) @says))
+                     #'admission/last-standing (atom nil)}
+      (fn []
+        (swap! reading assoc :total-bytes (* 40 GiB) :available-bytes (* 36 GiB))
+        (testing "never read: one part is told, and a start is neither refused for it nor called impossible"
+          (is (nil? (read)))
+          (is (= 1 (:count (admission/at-once {:bytes (* 5 GiB) :cap (* 10 GiB)}))))
+          (is (:id (doto (admission/try-admit! :light {:nest? false :key "home#ws/ci/0" :request-bytes (* 10 GiB)}) admission/release!)))
+          (swap! reading assoc :available-bytes (* 5 GiB))
+          (is (nil? (:never-fits (admission/try-admit! :light {:nest? false :key "home#ws/ci/1" :request-bytes (* 10 GiB)})))))
+        (reset! says (* 3 GiB))
+        (is (= (* 3 GiB) (read)))
+        (doseq [unread [nil :throw]]
+          (reset! says unread)
+          (is (= (* 3 GiB) (read)) (pr-str unread)))
+        (reset! says 0)
+        (is (= 0 (read)) "none is a figure")))
+    (with-redefs-fn {#'container/runtime? (constantly false)}
+      #(is (= 0 (read)) "outside the runtime there are none"))))
+
 ;; ── the containers' share ────────────────────────────────────────────────────
 
 (defn- with-pool
@@ -1921,120 +2426,97 @@
   [pool f]
   (with-redefs-fn {#'admission/*read-pool* (fn [_] @pool)} f))
 
-(defn- sleeper
-  "A process standing in for the script that runs a container."
-  []
-  (.start (ProcessBuilder. ["sleep" "60"])))
+(defn- reserve-async
+  "Reserve `gib` GiB on a thread of its own, as a script of container `host` does: it is another
+   process's reservation, held as long as that process's lock is."
+  [host gib]
+  (future (with-bindings {#'admission/*own-host* (constantly host)}
+            (admission/reserve-container! {:memory-bytes (* gib GiB) :class :unit}))))
 
-(defn- reserve-async [^Process p gib]
-  (future (admission/reserve-container! {:pid (.pid p) :memory-bytes (* gib GiB) :class :unit})))
+(defn- ends!
+  "The script of container `host` that `reserve-async` stood in for ends: the kernel lets its lock go.
+   A wait that was cancelled may have let its own go already."
+  [host]
+  (doseq [r (#'admission/read-records) :when (= host (:host r))]
+    (locking @#'admission/lock-monitor
+      (when-let [{:keys [^java.nio.channels.FileChannel channel]} (get @@#'admission/locks (:id r))]
+        (swap! @#'admission/locks dissoc (:id r))
+        (.close channel)))))
 
 (deftest containers-reserve-the-most-they-may-use-of-the-share-they-have
-  (let [pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0}) ps (repeatedly 4 sleeper) [a b c d] (doall ps)]
-    (try
-      (with-pool pool
-        (fn []
-          (is (settles? (reserve-async a 7) 5000))
-          (is (settles? (reserve-async b 7) 5000))
-          (testing "a third waits, though the first two use next to nothing yet"
-            (let [third (reserve-async c 7)]
-              (is (wait-until #(= 1 (count (:waiters (admission/status))))))
-              (is (= "containers" (:pool (first (:waiters (admission/status))))))
-              (is (not (settles? third 300)))
-              (testing "and holds back no start that runs outside the share"
-                (is (settles? (admit-async :light) 2000)))
-              (testing "but does one behind it in its own line, which would fit"
-                (let [small (reserve-async d 1)]
-                  (is (not (settles? small 300)))
-                  (testing "until a script that runs one ends"
-                    (.destroyForcibly a) (.waitFor a)
-                    (is (settles? third 5000))
-                    (is (settles? small 5000)))))))))
-      (finally (run! #(.destroyForcibly ^Process %) [a b c d])))))
+  (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
+    (fn []
+      (is (settles? (reserve-async "a" 7) 5000))
+      (is (settles? (reserve-async "b" 7) 5000))
+      (testing "a third waits, though the first two use next to nothing yet"
+        (let [third (reserve-async "c" 7)]
+          (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+          (is (= "containers" (:pool (first (:waiters (admission/status))))))
+          (is (not (settles? third 300)))
+          (testing "and holds back no start that runs outside the share"
+            (is (settles? (admit-async :light) 2000)))
+          (testing "but does one behind it in its own line, which would fit"
+            (let [small (reserve-async "d" 1)]
+              (is (not (settles? small 300)))
+              (testing "until a script that runs one ends"
+                (ends! "a")
+                (is (settles? third 5000))
+                (is (settles? small 5000))))))))))
 
 (deftest containers-nothing-asked-for-count-as-what-they-use
-  (let [pool (atom {:limit-bytes (* 16 GiB) :used-bytes (* 12 GiB)}) p (sleeper)]
-    (try
-      (with-pool pool
-        (fn []
-          (let [f (reserve-async p 6)]
-            (is (not (settles? f 400)))
-            (swap! pool assoc :used-bytes (* 9 GiB))
-            (is (settles? f 5000)))))
-      (finally (.destroyForcibly p)))))
+  (let [pool (atom {:limit-bytes (* 16 GiB) :used-bytes (* 12 GiB)})]
+    (with-pool pool
+      (fn []
+        (let [f (reserve-async "a" 6)]
+          (is (not (settles? f 400)))
+          (swap! pool assoc :used-bytes (* 9 GiB))
+          (is (settles? f 5000)))))))
 
 (deftest a-container-that-can-never-fit-is-refused-at-once
-  (let [p (sleeper)]
-    (try
-      (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
-        #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"can never fit"
-                               (admission/reserve-container! {:pid (.pid p) :memory-bytes (* 17 GiB)}))))
-      (finally (.destroyForcibly p) (.waitFor p)))
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no process"
-                          (admission/reserve-container! {:pid (.pid p) :memory-bytes GiB})))))
+  (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
+    #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"can never fit"
+                           (admission/reserve-container! {:memory-bytes (* 17 GiB)})))))
 
 (deftest a-waiting-container-is-refused-once-the-limit-shows-it-can-never-fit
   (doseq [[why before] {"the limit could not be read as it asked" {:limit-bytes nil :used-bytes nil :unread? true}
                         "the limit was lowered while it waited"  {:limit-bytes (* 32 GiB) :used-bytes (* 20 GiB)}}]
     (testing why
-      (let [pool (atom before) [a b] (doall (repeatedly 2 sleeper)) host @reading]
+      (let [pool (atom before) host @reading]
         (try
           (with-pool pool
             (fn []
               (swap! reading assoc :available-bytes (* 4 GiB))
-              (let [big (reserve-async a 17)]
+              (let [big (reserve-async "a" 17)]
                 (is (wait-until #(= 1 (count (:waiters (admission/status))))))
                 (is (not (settles? big 300)))
-                (let [small (reserve-async b 1)]
+                (let [small (reserve-async "b" 1)]
                   (is (wait-until #(= 2 (count (:waiters (admission/status))))))
                   (reset! pool {:limit-bytes (* 16 GiB) :used-bytes 0})
                   (is (thrown-with-msg? java.util.concurrent.ExecutionException #"can never fit"
                                         (deref big 5000 nil)))
                   (reset! reading host)
-                  (is (settles? small 5000) "and holds back none behind it")))))
-          (finally (reset! reading host)
-                   (run! #(.destroyForcibly ^Process %) [a b])
-                   (run! #(.waitFor ^Process %) [a b])))))))
+                  (is (settles? small 5000) "and holds back none behind it")
+                  (ends! "b")))))
+          (finally (reset! reading host)))))))
 
 (deftest a-container-larger-than-any-machine-is-refused-whatever-the-share-reads
   (with-pool (atom {:limit-bytes nil :used-bytes nil})
     #(doseq [bytes [(inc (bit-shift-left 1 60)) Long/MAX_VALUE]]
        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"can never fit"
-                             (admission/reserve-container! {:pid (.pid (java.lang.ProcessHandle/current))
-                                                            :memory-bytes bytes})))
+                             (admission/reserve-container! {:memory-bytes bytes})))
        (is (= [] (:waiters (admission/status)))))))
 
 (deftest a-script-reserves-once-so-no-two-wait-for-each-other
-  (let [[a b] (doall (repeatedly 2 sleeper))]
-    (try
-      (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
-        (fn []
-          (is (settles? (reserve-async a 10) 5000))
-          (let [other (reserve-async b 10)]
-            (is (wait-until #(= 1 (count (:waiters (admission/status))))) "another script's waits")
-            (is (thrown-with-msg? java.util.concurrent.ExecutionException #"already holds"
-                                  (deref (reserve-async a 6) 5000 nil))
-                "its second would fit, and would wait behind one that waits for its first")
-            (.destroyForcibly ^Process a) (.waitFor ^Process a)
-            (is (settles? other 5000)))))
-      (finally (run! #(.destroyForcibly ^Process %) [a b])))))
-
-(deftest a-script-s-own-reservations-are-its-own-however-its-start-time-was-read
-  (let [read-start @#'admission/process-start]
-    (doseq [[reading later] {"a little later" #(some-> % (+ 400))
-                             "not at all"     (constantly nil)}]
-      (testing (str "its start time is read " reading " by its second call")
-        (let [p (sleeper)]
-          (try
-            (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
-              (fn []
-                (is (settles? (reserve-async p 10) 5000))
-                (with-redefs-fn {#'admission/process-start
-                                 (fn [pid] (cond-> (read-start pid) (= pid (.pid ^Process p)) later))}
-                  (fn []
-                    (is (thrown-with-msg? java.util.concurrent.ExecutionException #"already holds"
-                                          (deref (reserve-async p 10) 5000 nil)))))))
-            (finally (.destroyForcibly ^Process p))))))))
+  (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
+    (fn []
+      (is (settles? (reserve-async "a" 10) 5000))
+      (let [other (reserve-async "b" 10)]
+        (is (wait-until #(= 1 (count (:waiters (admission/status))))) "another script's waits")
+        (is (thrown-with-msg? java.util.concurrent.ExecutionException #"already holds"
+                              (deref (reserve-async "a" 6) 5000 nil))
+            "its second would fit, and would wait behind one that waits for its first")
+        (ends! "a")
+        (is (settles? other 5000))))))
 
 (deftest a-gate-with-a-declared-reading-reads-no-real-containers
   (let [real {:limit-bytes 100 :used-bytes 90}]
@@ -2047,24 +2529,22 @@
           (is (= real (real-read-pool "containers")) "any other gate reads the host's"))))))
 
 (deftest every-other-start-leaves-room-for-what-containers-may-still-take
-  (let [pool (atom {:limit-bytes nil :used-bytes 0}) p (sleeper)]
-    (try
-      (with-pool pool
-        (fn []
-          (is (settles? (reserve-async p 8) 5000) "a host whose containers share no limit holds none on it")
-          (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 4 GiB)))
-          (let [heavy (admit-async :heavy)]
-            (is (not (settles? heavy 300)) "the container may still take 8 GiB of the 16")
-            ;; it has grown by 4 GiB, which the host's available memory now shows too
-            (swap! pool assoc :used-bytes (* 8 GiB))
-            (is (settles? heavy 2000))
-            (admission/release! @heavy))))
-      (finally (.destroyForcibly p)))))
+  (let [pool (atom {:limit-bytes nil :used-bytes 0})]
+    (with-pool pool
+      (fn []
+        (is (settles? (reserve-async "a" 8) 5000) "a host whose containers share no limit holds none on it")
+        (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 4 GiB)))
+        (let [heavy (admit-async :heavy)]
+          (is (not (settles? heavy 300)) "the container may still take 8 GiB of the 16")
+          ;; it has grown by 4 GiB, which the host's available memory now shows too
+          (swap! pool assoc :used-bytes (* 8 GiB))
+          (is (settles? heavy 2000))
+          (admission/release! @heavy))))))
 
 (deftest a-container-s-reservation-is-no-allocation-of-the-script-that-runs-it
   (with-pool (atom {:limit-bytes nil :used-bytes nil})
     (fn []
-      (let [l (admission/reserve-container! {:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes GiB})]
+      (let [l (admission/reserve-container! {:memory-bytes GiB})]
         (is (nil? (#'admission/containing [(assoc l :arrival 1)])))
         (testing "nor of the process that reserved it, whose next start is nested in nothing"
           (is (nil? (real-enclosing)))
@@ -2073,32 +2553,29 @@
 
 (deftest a-reservation-leaves-the-allocation-it-is-made-in-the-parent
   (let [outer (admission/admit! :light {})]
-    (admission/reserve-container! {:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes GiB})
+    (admission/reserve-container! {:memory-bytes GiB})
     (is (= (:id outer) (:nested-in (admission/admit! :light {}))))))
 
 (deftest a-reservation-whose-script-ends-while-it-waits-is-given-up
-  (let [pool (atom {:limit-bytes (* 16 GiB) :used-bytes (* 12 GiB)}) [a b] (doall (repeatedly 2 sleeper))]
-    (try
-      (with-pool pool
-        (fn []
-          (let [big (reserve-async a 8)]
-            (is (wait-until #(= 1 (count (:waiters (admission/status))))))
-            (.destroyForcibly ^Process a) (.waitFor ^Process a)
-            (is (settles? (reserve-async b 2) 5000) "it holds back none behind it")
-            (is (thrown-with-msg? java.util.concurrent.ExecutionException #"has ended" (deref big 5000 nil))))))
-      (finally (run! #(.destroyForcibly ^Process %) [a b])))))
+  (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes (* 12 GiB)})
+    (fn []
+      (let [big (reserve-async "a" 8)]
+        (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+        (future-cancel big)
+        (ends! "a")
+        (is (settles? (reserve-async "b" 2) 5000) "it holds back none behind it")
+        (is (= [] (:waiters (admission/status))))))))
 
 (deftest an-unreadable-containers-share-is-said
   (with-pool (atom {:limit-bytes nil :used-bytes nil :unread? true})
     (fn []
       (is (= {:measured? false :unmeasured #{:containers}}
              (select-keys (admission/status) [:measured? :unmeasured])))
-      (let [err  (java.io.StringWriter.)
-            self (.pid (java.lang.ProcessHandle/current))]
+      (let [err (java.io.StringWriter.)]
         (binding [*err* err]
           (admission/admit! :light {})
           (is (= "" (str err)) "a start that draws nothing on it is told nothing")
-          (admission/reserve-container! {:pid self :memory-bytes GiB}))
+          (admission/reserve-container! {:memory-bytes GiB}))
         (is (str/includes? (str err) "could not read containers"))))))
 
 (deftest the-census-reads-no-reservation-as-an-allocation
@@ -2108,7 +2585,7 @@
         cg    "/user.slice/nido.service"
         seen  (fn [rec]
                 (with-redefs-fn {#'admission/*cgroup-of* (constantly cg)}
-                  #(map :pid (:started-by-services (#'admission/census-of [rec] procs #{} (constantly cg))))))
+                  #(map :pid (:started-by-services (#'admission/census-of [rec] procs #{} #{} (constantly cg))))))
         rec   {:id "r" :state :admitted :holder 21 :arrival 1 :container {:pid 20}}]
     (is (= [] (seen rec)) "a wrapper's allocation holds what runs beneath it")
     (is (= [30] (seen (assoc rec :pool "containers"))))
@@ -2121,19 +2598,17 @@
   ;; its ancestor waits for it, so what the ancestor holds is freed only once it has ended
   (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
     (fn []
-      (let [child (.start (ProcessBuilder. ["sleep" "60"]))]
-        (try
-          (admission/reserve-container! {:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes GiB})
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"already holds a reservation of 1024 MiB"
-                                (admission/reserve-container! {:pid (.pid child) :memory-bytes GiB}))
-              "though it would fit")
-          (testing "or never could: it is told of what is held, since no size would be admitted"
-            (doseq [pid [(.pid child) (.pid (java.lang.ProcessHandle/current))]
-                    ask [(* 17 GiB) Long/MAX_VALUE]]
-              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"already holds a reservation of 1024 MiB"
-                                    (admission/reserve-container! {:pid pid :memory-bytes ask})))))
-          (is (= [] (:waiters (admission/status))))
-          (finally (.destroyForcibly child)))))))
+      (let [own   (#'admission/self-pid)
+            child 999999
+            ask   (fn [bytes] (admission/reserve-container! {:memory-bytes bytes}))]
+        (ask GiB)
+        (testing "though it would fit, or never could: it is told of what is held, since no size would be admitted"
+          (doseq [[who line] {own [own 1] child [child own 1]}, bytes [GiB (* 17 GiB) Long/MAX_VALUE]]
+            (with-redefs-fn {#'admission/self-pid (constantly who) #'admission/own-ancestry (constantly line)}
+              #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"already holds a reservation of 1024 MiB" (ask bytes))))))
+        (testing "one of another container whose pids read the same is no ancestor's"
+          (is (settles? (reserve-async "elsewhere" 1) 5000)))
+        (is (= [] (:waiters (admission/status))))))))
 
 (deftest what-the-containers-cgroup-reads
   (is (= "/containers.slice" (#'admission/container-cgroup "{\n \"cgroup-parent\": \"containers.slice\"\n}")))

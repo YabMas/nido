@@ -97,16 +97,19 @@
         (nil? session) (result! {:error "a session name is required"} 1)
         :else
         (case (some-> (:want opts) name)
-          "up"        (do ;; The verb enters admission itself, as its first act, only where it brings
-                          ;; something up — a stop, a destroy or the core's :check probe takes no lease
-                          ;; before it frees its own; a start one makes later leases its own — in the class of the stream the core named
-                          ;; [admission-at-process-entry] [order-is-class-then-arrival].
-                          (admission/enter! :session-start
-                                            (cond-> {:owner   {:kind :verb :id "nido:session:provision"}
-                                                     :on-wait #(binding [*out* *err*]
-                                                                 (println (str "nido admission: waiting to bring " session " up — " %)))}
-                                              (unit-class (:for-ws opts)) (assoc :class (unit-class (:for-ws opts)))))
-                          (binding [admission/*stated-class* (unit-class (:for-ws opts))]
+          "up"        (do ;; The verb enters admission itself, only where it brings something up — a
+                          ;; stop, a destroy or the core's :check probe takes no lease — and where the
+                          ;; start asks for it (`lifecycle/*admit*`): holding the session's lock, once
+                          ;; what waits for another start's admission is had [no-hold-and-wait] — in
+                          ;; the class of the stream the core named [order-is-class-then-arrival].
+                          (binding [admission/*stated-class* (unit-class (:for-ws opts))
+                                    lifecycle/*admit*
+                                    (delay
+                                      (admission/enter! :session-start
+                                                        (cond-> {:owner   {:kind :verb :id "nido:session:provision"}
+                                                                 :on-wait #(binding [*out* *err*]
+                                                                             (println (str "nido admission: waiting to bring " session " up — " %)))}
+                                                          (unit-class (:for-ws opts)) (assoc :class (unit-class (:for-ws opts))))))]
                             (lifecycle/up! session (on-its-workstream lopts session (:runtime-key opts))))
                           (let [cwd      (str (:wt-path (lifecycle/session-coords session lopts)))
                                 writable (try (writable-dirs (:project lopts) cwd)

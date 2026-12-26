@@ -86,5 +86,12 @@
                        "Why: 2 tests failed")))
   (testing "one whose position the core could not say names none"
     (is (str/includes? (board-html {:queued-landing {:step :ready}}) "Landing queue · ready, waiting its turn")))
+  (testing "a rebase somebody holds back says since when and who"
+    (let [html (board-html {:rebase-held-back {:unit "u" :since 1790000000000 :words "a shell is open in x\nmore"}})]
+      (is (re-find #"Not brought onto main since 2026-09-\d\d \d\d:\d\d: a shell is open in x<" html)))
+    (is (str/includes? (board-html {:rebase-held-back {:since 1790000000000 :words "whether somebody is in /a could not be told: no answer"}})
+                       ": whether somebody is in /a could not be told: no answer"))
+    (is (re-find #"since \d\d:\d\d: a shell" (board-html {:rebase-held-back {:since (System/currentTimeMillis) :words "a shell"}})))
+    (is (not (str/includes? (board-html {}) "Not brought onto main"))))
   (testing "a row with none says nothing of the queue"
     (is (not (str/includes? (board-html {}) "Landing queue")))))

@@ -99,6 +99,8 @@
     (is (= 2 (count events)) "two causes, two recoveries — not three")
     (let [e (first (get by-cause (failure/cause a1)))]
       (is (= "F1,F3" (:failures e)))
+      (is (= "brian/feat-a,brian/feat-b" (:sessions e))
+          "r3-sessions I1: the sessions it acts on, which the core grants its turn's Jobs")
       (is (= (str (failure/cause a1) "@F1") (:id e))
           "the ref is keyed by the cause and its earliest owed failure")
       (is (= :session-recovery (:adapter e)))

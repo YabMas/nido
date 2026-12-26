@@ -1,15 +1,15 @@
 # Nido
 
-Standalone Babashka project for managing per-worktree agent sessions from one place.
-
-For now, this ports the `agent-session` lifecycle that was previously embedded in `brian-next`.
+Standalone Babashka project for managing per-worktree agent sessions from one place. Its services,
+Jobs and sessions run as containers (`docs/reference/runtime.md`).
 
 ## Commands
 
-Run from this project:
+Listed by task, or grouped with what each is for:
 
 ```bash
 bb tasks
+bb nido:help
 ```
 
 ### Bring a session up
@@ -18,10 +18,9 @@ bb tasks
 bb nido:session:up :project brian feature-x
 ```
 
-Optional overrides (heap, aliases, branch, base):
+From another base than the project's main:
 
 ```bash
-bb nido:session:up :project brian feature-x :jvm-heap-max 1500m
 bb nido:session:up :project brian feature-x :base develop
 ```
 
@@ -37,7 +36,7 @@ bb nido:session:status :project brian feature-x
 bb nido:session:down :project brian feature-x
 ```
 
-### Nuclear recovery (drops PGDATA, re-clones template)
+### Recovery (stops its container, then brings it up with fresh copies of the project's services)
 
 ```bash
 bb nido:session:reset :project brian feature-x
@@ -57,8 +56,7 @@ bb nido:session:list :project brian
 
 ## Notes
 
-- Session state for each target project is written to `<project>/.codex/session.edn`.
-- Nido registry is written to `$CODEX_HOME/nido/sessions.edn` (or `~/.codex/nido/sessions.edn`).
-- Legacy registry at `$CODEX_HOME/agent-cockpit/sessions.edn` is still read for compatibility.
-- The default startup path is compatible with `brian-next` without requiring local code changes:
-  it attempts `(development/start {:datastar-port ...})` and falls back to an equivalent manual mount startup if needed.
+- A project's services, commands and session settings are declared in
+  `<home>/projects/<project>/session.edn`, `<home>` being the clutch's home.
+- A session's files are in its session home, `<home>/sessions/<project>/<session>/`, and the registry
+  of sessions in `<home>/state/sessions.edn`.

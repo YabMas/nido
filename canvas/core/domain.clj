@@ -197,22 +197,9 @@
      its previous down — or nil: the one reading its row's up time is taken from."
     {:signature [:=> [:catn [:state :map]] [:maybe :int]]})
   (Operation session-chat-enclosure
-    "The Enclosure the Session whose stream state it is runs its chat in now — the latest recorded
-     since a down last ended its chat or left it to another Session — or nil."
+    "The Enclosure the Session whose stream state it is runs its chat in now — the one opened after
+     its latest down — or nil."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
-  (Operation session-chat-enclosures
-    "Every Enclosure the Session whose stream state it is holds a chat in now: its own, and any
-     that came with a chat from another Session."
-    {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
-  (Operation session-chat-others
-    "The other Sessions a chat of the Session whose stream state it is ever came from or left to:
-     followed from one to the next they reach every Session that may hold a chat of its."
-    {:signature [:=> [:catn [:state :map]] [:set :string]]})
-  (Operation session-chat-windows
-    "What the next down of the Session whose stream state it is meters its chat from: which
-     conversations, in which directories, from when — its own chat's from its latest down, and each
-     chat's that came from another Session from when that one accounted for it."
-    {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation session-command?
     "Whether a command decided against a stream state is on a Session's stream, the one that opens
      it among them."
@@ -222,31 +209,15 @@
      gives the next at the system's time: later than every Session's before it for one on a
      Session's stream, and never before the latest given for any."
     {:signature [:=> [:catn [:times :map] [:session :boolean] [:wall :int]] :map]})
-  (Operation session-chat-to-carry
-    "What the Session `to` names records of the chat it takes over from the one whose stream state
-     it is — its Enclosures, the windows that one has not accounted for, and when it left — or nil."
-    {:signature [:=> [:catn [:state :map] [:to :string] [:dirs [:sequential :string]]] [:maybe :map]]})
-  (Operation without-unreceived-leavings
-    "A Session's stream state without each record of a chat leaving it that the Session it names,
-     read in the states given, never received: such a move was never made, so the chat is on this
-     one's row."
-    {:signature [:=> [:catn [:state :map] [:others [:map-of :string [:maybe :map]]]] :map]})
-  (Operation uncarried-chats
-    "The commands that record each chat a Session's down left to another on that one, where nobody
-     has: one command for the whole move, named by the Session it left and when."
-    {:signature [:=> [:catn [:states [:map-of :string :map]]] [:sequential :map]]})
-  (Operation session-members-up
-    "The names of a Session's members that are up as the core knows it: one that runs no service
-     while it is a member, one that does while its Session's state says a service Job serves; a
-     Session that never opened a Job answers its serving members by the probe it is given."
-    {:signature [:=> [:catn [:state :map] [:unknown-up? [:? ifn?]]] [:set :string]]}
-    (Claim up-is-read-from-what-serves
-      "session-members-up answers a member that runs services as up exactly when its Session's :serving names a Job, or, where its Session never opened one, when the probe it is given says so. It works the same answer out of the Jobs themselves only for a state without :serving, which a core older than that key serves."
-      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation session-chat-conversations
-    "The conversations the Session whose stream state it is recorded its chat running since a
-     down last ended its chat or left it to another Session: those its next down's AccountingRow carries."
+    "The conversations the Session whose stream state it is recorded its chat running since its
+     latest down: those its next down's AccountingRow carries."
     {:signature [:=> [:catn [:state :map]] [:set :string]]})
+  (Operation session-carried
+    "The name and worktree of every session the Session whose stream state it is carried since its
+     latest down, those that left it since among them: where its next down's AccountingRow meters
+     its chat."
+    {:signature [:=> [:catn [:state :map]] [:set [:tuple :string :string]]]})
   (Operation violations
     "Every invariant a state breaks, as data; empty when the state is legal."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
@@ -271,6 +242,11 @@
      needing work."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]
      :delegates [rebase/owed-by]})
+  (Operation rebase-held-back
+    "The rebase the core owes and has tried in vain for longest, once that is long enough to tell;
+     else nil."
+    {:signature [:=> [:catn [:state :map] [:now :int]] [:maybe :map]]
+     :delegates [rebases-owed rebase/held-back]})
   (Operation core-rebases-due
     "The rebases the core may start now: those it owes itself whose unit nothing holds still."
     {:signature [:=> [:catn [:state :map] [:now :int]] [:sequential :map]]
@@ -290,12 +266,16 @@
     "Every unit whose session's destroy was refused, with the working copy kept and why — read
      whatever the stream's standing, since a refusal is terminal."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
+  (Operation failed-upgrade
+    "The newest landing whose upgrade failed, with why, or nil: nothing asks the person about it, so
+     surfaces read it here."
+    {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
   (Operation summary
     "What a reader of many workstreams needs of one, read off its state alone — project, title,
      refs, facets, birth, closure, ledger position, liveness and the asks awaiting the person, and
-     whether a person owes it a move now — and, only when there is one, its refused sessions."
+     whether a person owes it a move now — and, only when there is one, its refused sessions and its failed upgrade."
     {:signature [:=> [:catn [:state :map]] :map]
-     :delegates [asks-the-person? awaiting-person refused-sessions]})
+     :delegates [asks-the-person? awaiting-person refused-sessions failed-upgrade]})
   (Operation exhausted?
     "Whether an Attempt's ending detail says the host refused it resources. Such an Attempt of a
      conductor's Dispose Job is no failure — it counts toward no stop ask — but defers the next

@@ -1,0 +1,11 @@
+{
+  "name": "nido-runtime",
+  "private": true,
+  "description": "What nido's runtime image runs from npm: the agents, the chat's ACP adapter, the sessions' postgres MCP server. Its lock names every package with its checksum; after a bump here: npm install --package-lock-only",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.107.0",
+    "@anthropic-ai/claude-code": "2.1.352",
+    "@modelcontextprotocol/server-postgres": "0.6.2",
+    "@openai/codex": "0.167.2"
+  }
+}

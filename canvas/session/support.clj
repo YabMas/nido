@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
+            [canvas.platform.admission :as admission]
             [canvas.platform.io :as io]
             [canvas.session.state :as sstate :refer []]
             [canvas.vocab.claim :refer [Claim]]
@@ -22,22 +23,15 @@
 (Module session-context
   "Template substitution over a session's context.
 
-   The reason services are declared rather than scripted: a service definition names
-   `{{pg.port}}` and this resolves it after Postgres has said what port it took, so nothing has
-   to know a port before it exists."
+   A project command names `{{session.checkout}}` and the like, and this resolves it against the
+   session's context, so no command has to know where a session lives."
   {:child [SessionContext]}
   (Operation resolve-ref "A dotted reference like `pg.port` against the context."
     {:signature [:=> [:catn [:ctx SessionContext] [:ref-str :string]] :any]})
   (Operation substitute-value "One value with its references resolved."
     {:signature [:=> [:catn [:ctx SessionContext] [:v :any]] :any] :delegates [resolve-ref]})
   (Operation substitute "A whole structure with every reference resolved."
-    {:signature [:=> [:catn [:ctx SessionContext] [:data :any]] :any] :delegates [substitute-value]})
-  (Operation merge-context "A service's contributions, under its own name."
-    {:signature [:=> [:catn [:ctx SessionContext] [:service-name :any] [:contributions :map]] SessionContext]})
-  (Operation prepare-jvm
-    "Joined-string forms of JVM config, so a service definition can interpolate them directly
-     instead of every template knowing how to join a classpath."
-    {:signature [:=> [:catn [:jvm :map]] :map]}))
+    {:signature [:=> [:catn [:ctx SessionContext] [:data :any]] :any] :delegates [substitute-value]}))
 
 (Module session-links
   "The links a session carries: tickets, pull requests, threads.
@@ -83,29 +77,6 @@
     {:signature [:=> [:catn [:project :project/id] [:profile-kw :keyword]] [:maybe Profile]]
      :delegates [load-registry]}))
 
-(Module session-template
-  "The per-project Postgres template cluster — the source every session's database is cloned from.
-
-   A template plus APFS clones rather than an initdb per session: bringing a session up is a
-   copy-on-write clone of a cluster that already has the schema, which is the difference between
-   seconds and minutes."
-  (Operation init! "Build a fresh template cluster from scratch."
-    {:signature [:=> [:catn [:project-name :project/id] [:opts [:* :any]]] :any]
-     :delegates [sstate/template-pg-data-dir sstate/write-template-meta!]})
-  (Operation refresh! "Bring the template up to date by running the project's declared refresh."
-    {:signature [:=> [:catn [:project-name :project/id]] :any]
-     :delegates [sstate/template-pg-data-dir sstate/write-template-meta!]})
-  (Operation rollback! "Restore the template a killed refresh left half-built from its pre-refresh
-     snapshot. Refuses while the template runs: a live refresh has a snapshot too."
-    {:signature [:=> [:catn [:project-name :project/id]] :any]
-     :delegates [sstate/template-pg-data-dir sstate/refresh-snapshot-dir]})
-  (Operation status "What state a project's template is in."
-    {:signature [:=> [:catn [:project-name :project/id]] :any] :delegates [sstate/read-template-meta]})
-  (Operation stop! "Stop the template cluster. No-op when it was never initialised."
-    {:signature [:=> [:catn [:project-name :project/id]] :any] :delegates [sstate/template-pg-data-dir]})
-  (Operation destroy! "Stop and delete the template cluster."
-    {:signature [:=> [:catn [:project-name :project/id]] :any]}))
-
 (Module session-commands
   "Project-declared commands: a keyword-addressable layer over shell invocations.
 
@@ -125,7 +96,7 @@
     {:signature [:=> [:catn] [:maybe :string]]})
   (Operation run-command! "Run a named project command against a context."
     {:signature [:=> [:catn [:commands-map :map] [:ref :any] [:context :map] [:opts [:? :any]]] :any]
-     :delegates [resolve-command resolve-java-home]}
+     :delegates [resolve-command resolve-java-home admission/at-once]}
     (Claim an-inherited-error-output-is-said-once
       "What run-command! answers as :err for a command whose error output its caller inherits is only nido's own reason that the command did not start or did not run to its end, never what the command wrote, whether a bounded call or a runner ran it: the caller printed that as it ran."
       {:evidence "test" :kind "guarantee" :source "judged"})))

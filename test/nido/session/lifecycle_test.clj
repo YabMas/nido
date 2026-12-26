@@ -65,96 +65,22 @@
           "real directory must NOT be deleted by remove-symlink-worktree!")
       (finally (fs/delete-tree tmp)))))
 
-(deftest enter!-auto-up?-calls-up!-when-session-home-missing
+(deftest spawn-tab!-names-its-session-so-a-desk-opens-nido-shell
   (let [tmp (fs/create-temp-dir)
-        project-name "fakeproj"
-        session-name "feat-x"
-        session-home (str (fs/path tmp "sessions" project-name session-name))
-        up-called?   (atom false)]
-    (try
-      (with-redefs [nido.platform.core/nido-home              (constantly (str tmp))
-                    nido.session.state/session-home-dir (fn [_ _] session-home)
-                    nido.session.lifecycle/resolve-project
-                    (fn [_] [project-name {:directory (str tmp)}])
-                    nido.session.lifecycle/up!
-                    (fn [_n _]
-                      (reset! up-called? true)
-                      ;; simulate up! creating the session-home
-                      (fs/create-dirs session-home))]
-        (lifecycle/enter! session-name {:project project-name :auto-up? true})
-        (is @up-called? "up! must be called when :auto-up? true")
-        (is (= session-home
-               (slurp (str (fs/path tmp ".last-cd"))))
-            "after auto-up, .last-cd points at the session-home"))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest enter!-worktree-falls-back-to-on-disk-path-when-session-home-missing
-  (let [tmp (fs/create-temp-dir)
-        project-name "fakeproj"
-        project-dir  (str (fs/path tmp "src" project-name))
-        session-name "feat-x"
-        wt-root      (str (fs/path tmp "src" (str project-name "-worktrees")))
-        wt-path      (str (fs/path wt-root session-name))
-        session-home (str (fs/path tmp "sessions" project-name session-name))]
-    (try
-      (fs/create-dirs wt-path)               ; on-disk worktree exists
-      (fs/create-dirs project-dir)
-      ;; session-home is deliberately NOT created
-      (with-redefs [nido.platform.core/nido-home              (constantly (str tmp))
-                    nido.session.state/session-home-dir (fn [_ _] session-home)
-                    nido.session.lifecycle/resolve-project
-                    (fn [_] [project-name {:directory project-dir}])
-                    nido.session.engine/load-session-edn
-                    (fn [_] {})]              ; default worktrees-dir
-        (lifecycle/enter! session-name {:project project-name :cd :worktree})
-        (is (= wt-path
-               (slurp (str (fs/path tmp ".last-cd"))))
-            ".last-cd points at the on-disk worktree, not the session-home symlink"))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest enter!-worktree-throws-focused-error-when-worktree-also-gone
-  (let [tmp (fs/create-temp-dir)
-        project-name "fakeproj"
-        project-dir  (str (fs/path tmp "src" project-name))
-        session-name "feat-x"
-        session-home (str (fs/path tmp "sessions" project-name session-name))]
-    (try
-      (fs/create-dirs project-dir)
-      (with-redefs [nido.platform.core/nido-home              (constantly (str tmp))
-                    nido.session.state/session-home-dir (fn [_ _] session-home)
-                    nido.session.lifecycle/resolve-project
-                    (fn [_] [project-name {:directory project-dir}])
-                    nido.session.engine/load-session-edn
-                    (fn [_] {})]
-        (let [ex (try (lifecycle/enter! session-name
-                                        {:project project-name :cd :worktree})
-                      nil
-                      (catch clojure.lang.ExceptionInfo e e))]
-          (is ex "enter! must throw when neither session-home nor worktree exists")
-          (is (re-find #"Worktree no longer exists for 'feat-x'" (ex-message ex)))))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest spawn-tab!-opens-warp-new-tab-at-session-home-without-handoff-file
-  (let [tmp (fs/create-temp-dir)
-        project-name "fakeproj"
-        session-name "feat-x"
-        session-home (str (fs/path tmp "sessions" project-name session-name))
-        captured     (atom nil)]
+        session-home (str (fs/path tmp "sessions" "fakeproj" "feat-x"))
+        asked        (atom nil)]
     (try
       (fs/create-dirs session-home)
       (with-redefs [nido.platform.core/nido-home                 (constantly (str tmp))
                     nido.session.state/session-home-dir (fn [_ _] session-home)
                     nido.session.lifecycle/resolve-project
-                    (fn [_] [project-name {:directory (str tmp)}])
-                    nido.platform.launch/sh!
-                    (fn [& args] (reset! captured (vec args)) nil)]
-        (let [ret (lifecycle/spawn-tab! session-name {:project project-name})]
-          (is (= session-home ret) "spawn-tab! returns the resolved cwd")
-          (is (= ["open" (str "warp://action/new_tab?path=" session-home)]
-                 (remove map? @captured))
-              "opens a Warp new_tab URI at the session-home")
-          (is (not (fs/exists? (str (fs/path tmp ".last-cd"))))
-              "spawn-tab! must NOT write the cd-target-file handoff")))
+                    (fn [_] ["fakeproj" {:directory (str tmp)}])
+                    nido.platform.desk/request! (fn [e] (reset! asked e) true)]
+        (is (= session-home (lifecycle/spawn-tab! "feat-x" {:project "fakeproj"})))
+        (is (= {:kind :terminal :dir session-home :session {:project "fakeproj" :name "feat-x"}} @asked))
+        (is (= "nido shell :project 'fakeproj' 'feat-x'"
+               (:command (nido.platform.desk/localize-container nil "nido-m-cli" @asked)))
+            "the person's desk opens it as a shell in the session's container"))
       (finally (fs/delete-tree tmp)))))
 
 (deftest spawn-tab!-runs-a-command-through-a-tab-config-that-deletes-itself
@@ -184,28 +110,6 @@
       (finally
         (System/setProperty "user.home" home-prop)
         (fs/delete-tree tmp)))))
-
-(deftest spawn-tab!-url-encodes-the-path-but-keeps-slashes-literal
-  (let [tmp (fs/create-temp-dir)
-        project-name "fakeproj"
-        session-name "feat x"                  ; a space forces encoding
-        session-home (str (fs/path tmp "sessions" project-name session-name))
-        captured     (atom nil)]
-    (try
-      (fs/create-dirs session-home)
-      (with-redefs [nido.platform.core/nido-home                 (constantly (str tmp))
-                    nido.session.state/session-home-dir (fn [_ _] session-home)
-                    nido.session.lifecycle/resolve-project
-                    (fn [_] [project-name {:directory (str tmp)}])
-                    nido.platform.launch/sh!
-                    (fn [& args] (reset! captured (vec args)) nil)]
-        (lifecycle/spawn-tab! session-name {:project project-name})
-        (let [uri (last (remove map? @captured))]
-          (is (str/starts-with? uri "warp://action/new_tab?path=/")
-              "leading path slashes stay literal (Warp accepts them)")
-          (is (str/includes? uri "feat%20x") "spaces are percent-encoded")
-          (is (not (str/includes? uri "feat x")) "no raw space survives in the URI")))
-      (finally (fs/delete-tree tmp)))))
 
 ;; bookmark-exists? — `jj bookmark list <name>` exits 0 for both hit and miss,
 ;; so existence is read from stdout; a non-zero exit (stale/locked working
@@ -563,109 +467,6 @@
 (deftest an-output-shape-nobody-recognises-is-refused-rather-than-assumed-good
   ;; Failing closed: a landing is what gets recorded on the strength of this.
   (is (= :rejected (:outcome (lifecycle/classify-push {:exit 0 :out "???" :err ""})))))
-
-;; destroy! used to delete the instance state dir whatever its stop left behind,
-;; so a REPL that survived the stop, or could not be shown to be the session's,
-;; lost the pid file that was its only record.
-
-(defn- destroy-with-pid-left!
-  "destroy! a session whose stop leaves `left` pid files; true when its state
-   dir survived."
-  [left]
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [nido.platform.core/nido-home            (constantly (str tmp))
-                    nido.platform.core/log-step             (constantly nil)
-                    lifecycle/resolve-project               (constantly ["p" {}])
-                    lifecycle/with-context                  (fn [_ _] {:project-dir (str tmp) :project-name "p" :wt-path (str tmp "/wt")
-                                                                       :name "wt" :own-path (str tmp "/wt") :worktrees-dir (str tmp)
-                                                                       :branch "b" :instance-id "p--s"})
-                    engine/refuse-backing-worktree!         (fn [& _] nil)
-                    engine/read-profile-for-session         (constantly {:worktree {:strategy :symlink}})
-                    lifecycle/remove-symlink-worktree!      (fn [_] nil)
-                    nido.session.links/delete-links!        (fn [_] nil)]
-        (let [dir (nido.session.state/instance-state-dir "p--s")]
-          (fs/create-dirs dir)
-          (doseq [n left] (spit (str (fs/path dir (str n ".pid"))) "4242"))
-          (lifecycle/destroy! "s" {})
-          (fs/exists? dir)))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest destroy-keeps-the-state-of-a-process-its-stop-left-running
-  (is (true? (destroy-with-pid-left! ["repl"])) "the pid file and its dir stay")
-  (is (false? (destroy-with-pid-left! [])) "with nothing left on record, the dir goes"))
-
-(deftest destroy-leaves-the-test-database-of-a-runtime-others-are-on
-  ;; The runtime's test database is the one its REPL reads, so a sibling on it is still using it.
-  (let [tmp     (fs/create-temp-dir)
-        dropped (atom [])]
-    (try
-      (with-redefs [nido.platform.core/nido-home            (constantly (str tmp))
-                    nido.platform.core/log-step             (constantly nil)
-                    lifecycle/resolve-project               (constantly ["p" {}])
-                    lifecycle/with-context                  (fn [_ _] {:project-dir (str tmp) :project-name "p" :wt-path (str tmp "/wt")
-                                                                       :name "wt" :own-path (str tmp "/wt") :worktrees-dir (str tmp)
-                                                                       :branch "b" :instance-id "p--ws-1"})
-                    engine/refuse-backing-worktree!         (fn [& _] nil)
-                    engine/read-profile-for-session         (constantly {:worktree {:strategy :symlink}})
-                    engine/read-session-edn                 (constantly {:services [{:name :test-db :type :test-pg}]})
-                    nido.session.test-pg/drop-session-db!   (fn [_ m] (swap! dropped conj (:instance-id m)))
-                    nido.session.lifecycle/test-cluster?    (constantly true)
-                    nido.platform.admission/admit!          (fn [kind _] {:id "l" :kind kind})
-                    nido.platform.admission/release!        (constantly nil)
-                    lifecycle/remove-symlink-worktree!      (fn [_] nil)
-                    nido.session.links/delete-links!        (fn [_] nil)]
-        (with-redefs [engine/sessions-on (constantly ["other"])]
-          (lifecycle/destroy! "s" {})
-          (is (= ["p--s"] @dropped)
-              "its own test database goes; a sibling still on the runtime keeps the runtime's"))
-        (reset! dropped [])
-        (with-redefs [engine/sessions-on (constantly [])]
-          (lifecycle/destroy! "s" {})
-          (is (= ["p--s" "p--ws-1"] @dropped) "the last session off the runtime drops the runtime's too")))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest a-departure-whose-restart-fails-is-kept-under-the-member-it-restarts-for
-  ;; A down and a destroy of the last session that wanted services both restart the runtime for the
-  ;; others: the failed start is the remaining member's, with none of the leaver's options.
-  (let [tmp  (fs/create-temp-dir)
-        ;; what its profile says it is: a link to a shared checkout, which holds no work of its own
-        wt   (str (fs/create-sym-link (fs/path tmp "wt") (fs/create-dirs (fs/path tmp "shared"))))
-        kept (atom [])]
-    (try
-      (with-redefs [nido.platform.core/nido-home     (constantly (str tmp))
-                    nido.platform.core/log-step      (constantly nil)
-                    lifecycle/resolve-project        (constantly ["p" {}])
-                    lifecycle/with-context           (fn [_ _] {:project-dir (str tmp) :project-name "p" :wt-path wt
-                                                                :name "wt" :own-path wt :worktrees-dir (str tmp)
-                                                                :branch "b" :instance-id "p--ws-1"})
-                    engine/departure-restarts?       (constantly true)
-                    engine/resolve-instance-id       (constantly "p--ws-1")
-                    engine/stop-session!             (fn [_] (throw (ex-info "no JVM" {})))
-                    engine/sessions-on               (constantly ["other"])
-                    engine/refuse-backing-worktree!  (fn [& _] nil)
-                    engine/read-session-edn          (constantly {:services []})
-                    engine/read-profile-for-session  (fn [_ n] (if (= "other" n)
-                                                                 {:services [:repl]}
-                                                                 {:worktree {:strategy :symlink}}))
-                    nido.session.state/read-session  (constantly {:members {wt "wt" "/w/other" "other"}})
-                    nido.session.failure/record!     (fn [m _] (swap! kept conj m) {:id "f1"})
-                    nido.platform.admission/admit!   (fn [kind _] {:id "l" :kind kind})
-                    nido.platform.admission/release! (constantly nil)
-                    lifecycle/remove-symlink-worktree! (fn [_] nil)
-                    nido.session.links/delete-links! (fn [_] nil)]
-        (is (thrown-with-msg? Exception #"no JVM" (lifecycle/down! "wt" {:project "p" :path wt})))
-        (lifecycle/destroy! "wt" {:project "p" :path wt})
-        (is (= [[:down "other" {:project "p" :profile {:services [:repl]}}]
-                [:destroy "other" {:project "p" :profile {:services [:repl]}}]]
-               (mapv (juxt :verb :session :opts) @kept))
-            "a destroy goes on, and still keeps the failed restart")
-        (with-redefs [engine/stop-session!         (fn [_] (throw (StackOverflowError. "no JVM")))
-                      nido.session.failure/record! (constantly nil)]
-          (lifecycle/destroy! "wt" {:project "p" :path wt})
-          (is (not (fs/exists? (nido.session.state/session-profile-path "p" "wt")))
-              "nor does an Error no record could be kept of stop it")))
-      (finally (fs/delete-tree tmp)))))
 
 (deftest a-kept-failure-keeps-no-runtime-key
   ;; Whoever restores a failed start asks nido which workstream holds the session then; a key kept

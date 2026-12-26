@@ -47,3 +47,23 @@
       (provision/provision ":project" "brian" ":want" "up" "s"))
     (is (= [{:kind :unit :ws "brian/ws-1" :unit "u1"} nil] @origins)
         "the core's start carries its unit; one made by hand carries none, and is kept as a person's")))
+
+(deftest a-provision-enters-admission-where-its-start-asks-for-it
+  ;; The session's start asks for admission once it holds the session's lock and has what another
+  ;; start's admission may hold back [no-hold-and-wait]; one that finds the session up asks for none.
+  (let [entered (atom [])
+        run     (fn [asks? & args]
+                  (reset! entered [])
+                  (with-redefs [lifecycle/up!            (fn [_ _]
+                                                           (is (empty? @entered) "nothing entered before the start asks")
+                                                           (when asks? (force lifecycle/*admit*)))
+                                nido.platform.admission/enter! (fn [kind opts] (swap! entered conj [kind (:class opts)]) :admitted)
+                                lifecycle/session-coords (fn [_ _] {:wt-path "/wt"})
+                                provision/writable-dirs  (fn [_ _] nil)
+                                provision/result!        (fn [_ _] nil)
+                                nido.coordinator.record.workstream/of-session (fn [_ _] nil)]
+                    (apply provision/provision args))
+                  @entered)]
+    (is (= [[:session-start :unit]]
+           (run true ":project" "brian" ":want" "up" "s" ":for-ws" "brian/ws-1" ":for-unit" "u1")))
+    (is (= [] (run false ":project" "brian" ":want" "up" "s")))))

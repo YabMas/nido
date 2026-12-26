@@ -10,7 +10,8 @@
    only things that would change."
   (:require [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.code.module :refer [Module]]
-            [canvas.platform.clutch :as clutch]))
+            [canvas.platform.clutch :as clutch]
+            [canvas.platform.secrets :as secrets]))
 
 (Module platform-phonehome
   "Hand a message to the mothership without waiting for it to be read."
@@ -37,4 +38,14 @@
     "In the destination home, acknowledge the pending message with this id, after which pending no
      longer answers it. Acknowledging one already acknowledged changes nothing."
     {:signature [:=> [:catn [:id :string]] :any]
-     :delegates [clutch/current]}))
+     :delegates [clutch/current]})
+  (Operation ssh-argv
+    "The argv that runs a command on an ssh host, never prompting — with the clutch's ssh config
+     (credential nido-ssh-config, where a host alias resolves), its ssh key (nido-ssh-key) and the
+     host keys it learned (nido-ssh-known-hosts), each where the clutch keeps one."
+    {:signature [:=> [:catn [:host :string] [:command :string]] [:vector :string]]
+     :delegates [secrets/secret-path]})
+  (Operation remote-command
+    "The command line that runs a POSIX shell script on a remote machine's machine directory —
+     in a short container holding its machine volume where the remote runs nido's runtime."
+    {:signature [:=> [:catn [:remote :map] [:script :string]] :string]}))

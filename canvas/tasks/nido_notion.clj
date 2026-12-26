@@ -12,8 +12,8 @@
 (Module nido-notion
   "Bb task entry points for Notion auth (Stage 5). Recommended token type is"
   (Operation auth-set
-    "bb nido:notion:auth:set — read a token from stdin, store in macOS Keychain."
+    "bb nido:notion:auth:set — read a token from stdin, keep as the clutch's credential (nido.platform.secrets: its secrets volume in nido's runtime)."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation auth-check
-    "bb nido:notion:auth:check — print whether the keychain has a token."
+    "bb nido:notion:auth:check — print whether the clutch keeps a token."
     {:signature [:=> [:catn [:args [:* :any]]] :any]}))

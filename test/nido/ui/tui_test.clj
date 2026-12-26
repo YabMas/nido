@@ -333,14 +333,15 @@
   (with-redefs [nido.coordinator.work/environment (fn [_ _] {:name "impl-br-1" :weight :heavy})
                 nido.ui.dev/session-dev-state (fn [& _] {:state :running :url "http://localhost:3100"})
                 nido.session.lifecycle/list-all-data
-                (fn [_] {:sessions [{:name "impl-br-1" :app-port 3100 :pg-port 5500
-                                     :nrepl-port 6100 :worktree "/wt/impl-br-1"}]})
+                (fn [_] {:sessions [{:name "impl-br-1" :container "nido-t-brian-impl-br-1"
+                                     :worktree "/wt/impl-br-1"}]})
                 nido.session.state/session-home-dir (fn [_ _] "/home/brian/impl-br-1")
-                nido.ui.tui/session-link-entries (fn [_ _] [])]
+                nido.ui.tui/session-link-entries (fn [_ _] [])
+                nido.session.lifecycle/app-url (fn [p s] (str "http://" s "." p ".localhost"))]
     (let [block (#'tui/environment-block "brian" "w")]
       (is (str/includes? block "running") "live dev-state status shown")
-      (is (str/includes? block "http://localhost:3100") "dev URL shown")
-      (is (str/includes? block "5500") "pg port shown"))))
+      (is (str/includes? block "http://impl-br-1.brian.localhost") "app URL shown")
+      (is (str/includes? block "nido-t-brian-impl-br-1") "its container shown"))))
 
 (deftest environment-block-empty-state-when-no-env
   (with-redefs [nido.coordinator.work/environment (fn [_ _] nil)]
@@ -349,17 +350,17 @@
 
 (deftest session-info-body-lists-link-and-basic-info
   ;; The inline block lists the session's links plus the basic info the user
-  ;; missed: dev URL, ports, session home, worktree.
+  ;; missed: app URL, container, session home, worktree.
   (with-redefs [nido.session.state/session-home-dir (fn [_ _] "/home/brian/impl-br-1")
                 nido.ui.tui/session-link-entries
                 (fn [_ _] [{:type :notion :url "https://notion.so/BR-1" :title "BR-1"}])
                 nido.session.links/group-by-type (fn [es] {:notion es})
-                nido.session.links/display-labels (fn [_ _] "Notion")]
+                nido.session.links/display-labels (fn [_ _] "Notion")
+                nido.session.lifecycle/app-url (fn [p s] (str "http://" s "." p ".localhost"))]
     (let [body (#'tui/session-info-body "brian" "impl-br-1"
-                                        {:worktree "/wt/impl-br-1" :app-port 3100
-                                         :pg-port 5500 :nrepl-port 6100})]
-      (is (str/includes? body "http://localhost:3100") "dev URL listed")
-      (is (str/includes? body "3100") "app port listed")
+                                        {:worktree "/wt/impl-br-1" :container "nido-t-brian-impl-br-1"})]
+      (is (str/includes? body "http://impl-br-1.brian.localhost") "app URL listed")
+      (is (str/includes? body "nido-t-brian-impl-br-1") "container listed")
       (is (str/includes? body "worktree") "worktree listed")
       (is (str/includes? body "https://notion.so/BR-1") "session link listed"))))
 

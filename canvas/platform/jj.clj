@@ -57,20 +57,6 @@
      place of a person's checkout. A lock beside it keeps two callers from moving it at once."
     {:signature [:=> [:catn [:dir Path] [:path Path] [:ws-name :string]] [:maybe :string]]
      :delegates [jj! repo? fetch-origin! base-revset]})
-  (Operation rebase-onto-main!
-    "Rebase the working copy's arc of a checkout onto origin's main, as the checkout last fetched
-     it — or onto the revision `onto` names, when given — and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
-     when it recorded none — once the checkout holds the commit it must hold cleanly, with no commit
-     of origin's main beyond that destination under it, so a caller
-     can revert that rebase later, or {:op-unknown <why>} when it holds it but its operation could
-     not be found, so nothing can revert it; otherwise undo that rebase — reverting its own operation, never
-     restoring the repository — and answer {:failed <why>}; or {:failed <why> :not-undone true}
-     when that undo did not land, so the checkout may still hold the rebase."
-    {:signature [:=> [:catn [:dir Path] [:must-hold :string] [:onto [:? :string]]]
-                 [:or [:map {:closed true} [:op [:maybe :string]]]
-                      [:map {:closed true} [:op-unknown :string]]
-                      [:map {:closed true} [:failed :string] [:not-undone {:optional true} :boolean]]]]
-     :delegates [jj!]})
   (Operation current-change-id
     "The change id of the working copy."
     {:signature [:=> [:catn [:dir Path]] [:maybe :string]] :delegates [jj!]})

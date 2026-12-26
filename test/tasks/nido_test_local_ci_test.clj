@@ -28,19 +28,19 @@
          (remove str/blank?))))
 
 (defn- full-ci?
-  "Whether `cmd` starts brian's full CI: a `nido:run … ci` — not ci-light — anywhere in it."
+  "Whether `cmd` starts brian's full CI: a `nido run … ci` — not ci-light — anywhere in it."
   [cmd]
-  (boolean (re-find #"nido:run\b.*\sci(\s|$)" cmd)))
+  (boolean (re-find #"nido[: ]run\b.*\sci(\s|$)" cmd)))
 
 (deftest local-ci-starts-the-full-ci-through-the-test-verb
   (let [cmds (skill-commands)]
-    (testing "the full run is `bb nido:test`, from the session home"
-      (is (some #{"bb nido:test"} cmds) (pr-str cmds)))
-    (testing "no full CI starts by `bb nido:run … ci` but under the verb"
+    (testing "the full run is `nido test`, from the session home"
+      (is (some #{"nido test"} cmds) (pr-str cmds)))
+    (testing "no full CI starts by `nido run … ci` but under the verb"
       (doseq [c (filter full-ci? cmds)]
-        (is (str/starts-with? c "bb nido:test -- ") c)))
+        (is (str/starts-with? c "nido test -- ") c)))
     (testing "light mode, which runs no tests, is unchanged"
-      (is (not (full-ci? "bb nido:run :project p s ci-light"))))))
+      (is (not (full-ci? "nido run :project p s ci-light"))))))
 
 (deftest brians-declared-ci-runs-through-the-session-holding-the-slot
   (let [seen (atom {:held 0})]

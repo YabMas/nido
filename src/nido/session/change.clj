@@ -6,9 +6,10 @@
    sealed — the working copy moves to a new change above it — how the worktree is brought onto main
    — a rebase that drops what main's content empties — or onto a named commit in a jj workspace or
    a git worktree, and how such a rebase is undone (`abandon-rebase!`), how a revert is made, that
-   publishing is the landing verb run in the session's worktree, told the sealed revision and
-   started through platform-kept-run under the label publish, and where publish output is kept and
-   which of it is kept. How the landing is detached and its exit line written are kept-run's.
+   publishing is the landing verb run in the session's worktree, told the sealed revision — as the
+   :publish Job its caller hands a runner of, in a container of its own, which writes its own exit
+   line; else started through platform-kept-run under the label publish — and where publish output
+   is kept and which of it is kept.
 
    A change is a value, `{:description :files :rev :conflicts}`: the description of its newest
    described commit (what it would land as; blank when the agent has not described it), every path
@@ -914,6 +915,8 @@
   [line]
   (some-> (re-find exit-line line) second parse-long))
 
+(declare job-file)
+
 (defn- new-output!
   "Make the file a publish of `rev` writes its output to, named for now and the revision, then
    delete the session's outputs beyond its newest `kept`. Throws when the file cannot be made."
@@ -935,7 +938,7 @@
     ;; Once the file is made a publish starts whatever pruning does: an output that cannot be
     ;; deleted is kept, and goes at a later publish's start.
     (doseq [old (try (drop-last kept (outputs project session)) (catch Exception _ nil))]
-      (try (fs/delete-if-exists old) (catch Exception _ nil)))
+      (try (fs/delete-if-exists old) (fs/delete-if-exists (job-file old)) (catch Exception _ nil)))
     (str f)))
 
 (defn- await-end
@@ -964,32 +967,89 @@
   (try (kept-run/start! spec)
        (catch Exception _ {:settled (future (await-end enclosure log))})))
 
-(defn- follow!
-  "Call `on-line` with each line written to `log`, but its exit line, until `settled` is realized
-   and the file is read to its end. A line `on-line` throws on is lost, and the next one read."
-  [log settled on-line]
-  ;; Bytes, decoded a whole line at a time: a character the landing has half written when the
-  ;; file's end is reached is read whole on the next pass.
-  (with-open [in (io/input-stream log)]
-    (let [line (java.io.ByteArrayOutputStream.)
-          emit! #(let [l (.toString line "UTF-8")]
-                   (.reset line)
-                   (when-not (exit-of l)
-                     (try (on-line l)
-                          (catch Throwable e
-                            (binding [*out* *err*]
-                              (println (str "publish: a line of " log " was not followed: " (ex-message e))))))))]
-      (loop []
-        (let [ended? (realized? settled)
-              b      (.read in)]
-          (cond
-            (= b -1) (if ended?
-                       (when (pos? (.size line)) (emit!))
-                       (do (Thread/sleep 100) (recur)))
-            (= b 10) (do (emit!) (recur))
-            :else    (do (.write line (int b)) (recur))))))))
+(defn- landing-job-argv
+  "The argv a published landing's Job runs: `land-argv` (bb nido:land :rev <rev>), which opens the
+   :landing Job its gate runs in itself, under `env`, its clutch's,
+   its output and its error appended to the kept output `log`, then the line
+   `publish exited · <code>` written there by the Job itself — so the end of the landing is
+   recorded where the publisher reads it even when the publisher has ended."
+  [env land-argv log]
+  (into ["env"]
+        (concat (for [[k v] env :when v] (str k "=" v))
+                ["sh" "-c" (str "log=$1; shift; exec >>\"$log\" 2>&1; \"$@\"; code=$?; "
+                             ;; the exit on a line of its own, whatever the landing's last line lacked
+                             "[ -n \"$(tail -c1 \"$log\")\" ] && echo; echo \"publish exited · $code\"")
+                 "sh" (str log)]
+                land-argv)))
 
-(defn ^{:malli/schema [:=> [:cat :any :string :string :any] [:map [:exit :int] [:log :string]]]}
+(defn- follow!
+  "Hand `on-line` each line written to `log` as it is written, until `ended?` answers true and the
+   file has no more to read; answers the code its `publish exited · <code>` line records, else nil.
+   A line `on-line` throws on is lost, and the next one read. Bytes, decoded a whole line at a time:
+   a character half written when the file's end is reached is read whole on the next pass."
+  [log on-line ended?]
+  (let [code (atom nil)]
+    (with-open [in (io/input-stream log)]
+      (let [line (java.io.ByteArrayOutputStream.)
+            emit! #(let [l (.toString line "UTF-8")]
+                     (.reset line)
+                     (if-let [c (exit-of l)]
+                       (reset! code c)
+                       (try (on-line l)
+                            (catch Throwable e
+                              (binding [*out* *err*]
+                                (println (str "publish: a line of " log " was not followed: " (ex-message e))))))))]
+        (loop []
+          (let [done? (ended?)
+                b     (.read in)]
+            (cond
+              (= b -1) (if (or done? @code)
+                         (when (pos? (.size line)) (emit!))
+                         (do (Thread/sleep 100) (recur)))
+              (= b 10) (do (emit!) (recur))
+              :else    (do (.write line (int b)) (recur)))))))
+    @code))
+
+(defn- followed!
+  "`follow!`, a file that can no longer be followed ending nothing: it is said on stderr and answers
+   nil once `settled` is realized."
+  [log on-line settled]
+  (try (follow! log on-line #(realized? settled))
+       (catch Exception e
+         (binding [*out* *err*] (println (str "publish: " log " is no longer followed: " (ex-message e))))
+         (try (deref settled) (catch Exception _ nil))
+         nil)))
+
+(defn- job-file
+  "Where the Job a landing whose output is `log` runs as is named, beside that output."
+  [log]
+  (str log ".job"))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
+  landing-job
+  "The Job the landing whose kept output is `log` runs as, as its runner named it ({:stream :job});
+   nil when none is recorded: it ran as no Job, or none was opened for it."
+  [log]
+  (try (edn/read-string (slurp (job-file log))) (catch Exception _ nil)))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] :nil]}
+  record-job-end!
+  "Record in kept output `log`, unless it records an exit already, that its landing's Job ended as
+   `end` ({:state :why :ran?}, or {:failed why :ran?} where it did not run or could not be followed)
+   without the landing recording an exit of its own, then an exit line of -1. A landing that ran may
+   have pushed, and the line says so."
+  [log {:keys [state why ran? failed]}]
+  (when-not (some exit-of (str/split-lines (slurp log)))
+    (spit log (str (when-let [t (not-empty (slurp log))] (when-not (str/ends-with? t "\n") "\n"))
+                   "the landing's Job "
+                   (if state (str "ended " (name state) (when why (str " (" why ")"))) (str (if ran? "was not followed to its end (" "did not run (") failed ")"))
+                   (cond ran?  " and recorded no exit: the landing may have pushed — check main before publishing again"
+                         state " before its landing began")
+                   "\npublish exited · -1\n")
+          :append true))
+  nil)
+
+(defn ^{:malli/schema [:=> [:cat :any :string :string :any [:? [:maybe :map]]] [:map [:exit :int] [:log :string]]]}
   publish!
   "Land `session`'s sealed revision `rev` on origin's main by running `bb nido:land :rev <rev>` in
    its worktree, calling `on-line` with each line it prints as it prints it; once it has finished,
@@ -1000,28 +1060,50 @@
    process's clutch, which the worktree, outside the home, would not resolve from its cwd.
 
    The output is kept: the file is made under the home's publishes/<project>/<session>/ before the
-   landing starts — the session's newest ten are kept — and once the landing exits its own session
-   appends `publish exited · <code>` to it, which `on-line` is never handed. A landing that cannot
-   be started writes why and an exit line of -1 there. Throws only before anything is started: when
-   the session's worktree or this process's clutch cannot be told, or the file cannot be made. An
-   `on-line` that throws loses its line, never the landing's end; nor does an output that can no
-   longer be followed, or a landing whose process could not be recorded.
+   landing starts — the session's newest ten are kept — and once the landing exits the line
+   `publish exited · <code>` is appended to it, which `on-line` is never handed. A landing that
+   cannot be started writes why and an exit line of -1 there. Throws only before anything is
+   started: when the session's worktree or this process's clutch cannot be told, or the file cannot
+   be made. An `on-line` that throws loses its line, never the landing's end; nor does an output
+   that can no longer be followed, or a landing whose process could not be recorded.
 
-   The landing outlives the process that publishes it — the dashboard, which the upgrade a
-   landing leaves owed restarts: it is started through platform-kept-run and writes to the file
-   this follows, so the end of its publisher neither kills it nor breaks the pipe it prints to."
-  [project session rev on-line]
-  (let [dir       (worktree project session)
-        env       (clutch/child-env)
-        enclosure (launch/operator-enclosure)
-        log       (new-output! project session rev)
-        proc      (start-landing! {:argv ["bb" "nido:land" ":rev" rev] :dir dir
-                                   :log log :label "publish" :env env :enclosure enclosure})]
-    (if-not proc
-      {:exit -1 :log log}
-      (do
-        (try (follow! log (:settled proc) on-line)
-             (catch Exception e
-               (binding [*out* *err*]
-                 (println (str "publish: " log " is no longer followed: " (ex-message e))))))
-        {:exit (try @(:settled proc) (catch Exception _ (await-end enclosure log))) :log log}))))
+   The landing outlives the process that publishes it — the dashboard, whose container an upgrade a
+   landing leaves owed replaces. Given `:job!` in `opts` — (fn [argv {:dir :on-open}]) ->
+   {:answer future}, a runner of the :publish Job its caller may open (`nido.boot.jobs`
+   background-runner), what the dashboard hands it in nido's runtime — the landing runs as that
+   Job, in a container of its own that the core owns and takes back once its opener is gone, and
+   the Job itself appends its output and its exit line to the kept file (`landing-job-argv`). Which
+   Job it is is kept beside that file (`landing-job`), so a dashboard that took the place of the one
+   that published asks the core how a Job that recorded no exit ended (`nido.ui.chat-change`).
+   Without it the landing is started through platform-kept-run in a process session of its own,
+   which outlives its publisher's process but not the container that process runs in."
+  ([project session rev on-line] (publish! project session rev on-line nil))
+  ([project session rev on-line {:keys [job!]}]
+   (let [dir  (worktree project session)
+         argv ["bb" "nido:land" ":rev" rev]]
+     (if job!
+       (let [env    (clutch/child-env)
+             log    (new-output! project session rev)
+             answer (try (:answer (job! (landing-job-argv env argv log)
+                                        {:dir dir :on-open #(spit (job-file log) (pr-str %))}))
+                         (catch Exception e (doto (promise) (deliver {:failed (or (ex-message e) (str e))}))))
+             code   (followed! log on-line answer)]
+         (when-not code
+           (let [a (try (deref answer) (catch Exception e {:failed (or (ex-message e) (str e))}))]
+             (record-job-end!
+              log
+              (case (:answer a)
+                ;; a Job that ended with no Outcome of an Attempt ended before one began
+                (:ended :succeeded) {:state (:state a :succeeded) :ran? (or (= :succeeded (:answer a)) (contains? a :outcome))}
+                :not-started        {:failed (or (:because a) (some-> (:refused a) name) "nothing says why") :ran? false}
+                {:failed (or (:failed a) (some-> (:answer a) name) "nothing says why")
+                 :ran?   (some? (landing-job log))}))))
+         {:exit (or code (some exit-of (str/split-lines (slurp log))) -1) :log log})
+       (let [env       (clutch/child-env)
+             enclosure (launch/operator-enclosure)
+             log       (new-output! project session rev)
+             proc      (start-landing! {:argv argv :dir dir :log log :label "publish" :env env :enclosure enclosure})]
+         (if-not proc
+           {:exit -1 :log log}
+           (do (followed! log on-line (:settled proc))
+               {:exit (try @(:settled proc) (catch Exception _ (await-end enclosure log))) :log log})))))))

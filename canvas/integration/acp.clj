@@ -49,20 +49,19 @@
   [:map [:items [:vector Item]] [:busy? :boolean] [:started-at {:optional true} :int]])
 
 (Module acp-client
-  "One ACP connection: the agent adapter's process and JSON-RPC 2.0 over its stdio.
+  "One ACP connection: JSON-RPC 2.0 over the relay of an agent adapter's container.
 
    Every request answers with the agent's result, or throws an ex-info naming the method and
-   carrying the agent's error — or a timeout, or the process having exited. A throw is the one
+   carrying the agent's error — or a timeout, or the connection having ended. A throw is the one
    failure outcome; nothing is answered half-done.
 
-   HIDES the process, the framing, request-id correlation and which ACP methods and protocol
+   HIDES the socket, the relay's greeting, the framing, request-id correlation and which ACP methods and protocol
    version are spoken. A caller starts sessions and prompts them; every notification and every
    request the agent makes of the client arrives at the one handler it supplied."
   (Operation connect!
-    "Start an agent command in a directory, acting for this process's clutch, inside the Enclosure
-     it is given — else its clutch's operator Enclosure — and initialize it.
-     Given a pid file, its pid is kept there while it runs, so a reader of the home sees it running.
-     `on-message` receives every notification and agent request."
+    "Reach the relay of an agent's container with its key and initialize the agent — or, where an
+     earlier connection's turn or conversation is what the relay holds, answer so and initialize
+     nothing. `on-message` receives every notification and agent request."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation new-session! "Create a session; its id."
     {:signature [:=> [:catn [:conn :map] [:opts :map]] :string]})
@@ -78,7 +77,7 @@
     {:signature [:=> [:catn [:conn :map] [:session-id :string]] :any]})
   (Operation respond! "Answer a request the agent made of the client."
     {:signature [:=> [:catn [:conn :map] [:request-id :any] [:result :any]] :any]})
-  (Operation close! "Stop the agent process."
+  (Operation close! "Tell the relay the conversation is over, which ends its agent."
     {:signature [:=> [:catn [:conn :map]] :any]}))
 
 (Module acp-transcript

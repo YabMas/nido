@@ -12,8 +12,8 @@
 
 (Kind ProcessKind
   "What a person thinks a process is: a Claude session, one of its MCP servers, a REPL or app
-   server, postgres, or none of those."
-  [:enum :claude :mcp :repl :postgres :other])
+   server, or none of those."
+  [:enum :claude :mcp :repl :other])
 
 (Kind HostModel
   "The host as the card and its page read it — one of two alternatives. Unreadable: no reading,
@@ -31,7 +31,7 @@
                       [:swap-used-bytes :int]]]]
     [:disk [:maybe [:map [:path :string] [:total-bytes :int] [:used-bytes :int] [:free-bytes :int]]]]
     [:coordinator [:maybe [:map [:pid :int] [:rss-bytes [:maybe :int]] [:cpu-share [:maybe :double]]]]]
-    [:kinds [:maybe [:vector [:map [:kind [:enum :claude :mcp :repl :postgres :other]]
+    [:kinds [:maybe [:vector [:map [:kind [:enum :claude :mcp :repl :other]]
                               [:count :int] [:rss-bytes :int]
                               [:processes [:vector [:map [:pid :int] [:command :string]
                                                     [:rss-bytes [:maybe :int]]]]]]]]]
@@ -45,7 +45,7 @@
    whether any of it needs a person. What nido's work used of it, by owner and over time, is
    view-machine's.
 
-   HIDES how a process is told to be a Claude session, an MCP server, a REPL or postgres, and the
+   HIDES how a process is told to be a Claude session, an MCP server or a REPL, and the
    thresholds past which the host asks for someone."
   {:child [ProcessKind HostModel]}
   (Operation host-model

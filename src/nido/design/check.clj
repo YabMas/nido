@@ -23,7 +23,8 @@
             [edamame.core :as e]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]
-            [nido.platform.project :as project])
+            [nido.platform.project :as project]
+            [nido.platform.shared-tmp :as shared-tmp])
   (:import [java.nio.channels FileChannel]
            [java.nio.file OpenOption StandardOpenOption]
            [java.security MessageDigest]))
@@ -60,6 +61,12 @@
    model build behind it reads no code at all (~0.5s; the rest is JVM start), and this one is
    in the path of a session briefing, which must not sit for minutes waiting to say something
    it can equally well not say."
+  60000)
+
+(def ^:private render-admission-ms
+  "How long a render's Job may wait to be admitted. A session's start holds a lease of its own
+   while it waits for its briefing's render, so starts waiting for renders the machine has no room
+   for, because of the starts, would wait on each other for good."
   60000)
 
 (defn- config-of
@@ -114,8 +121,10 @@
 
 (def fukan-memory-max
   "The memory one fukan verb may hold: it runs in a :job Enclosure of its own capped at this, with
-   no swap, wherever it is called from — a Job, a session briefing in the core, a person's shell —
-   and, where the systemd driver encloses, its JVM sizes its heap to three quarters of it. A verb
+   no swap, wherever it is called from — a Job, a session briefing in the core, a person's shell.
+   In nido's runtime that is its container's --memory, and its JVM sizes its default heap to three
+   quarters of it (`-XX:MaxRAMPercentage=75`, the container driver's JAVA_OPTS); the harness's
+   driver, outside the runtime, caps nothing. A verb
    the cap kills exits by signal, which reads as `:undecidable` like any check that did not
    complete."
   (* 8 1024 1024 1024))
@@ -153,6 +162,17 @@
           (:not-started r) {:exit -1 :out "" :err (str (:message r)) :not-started true}
           :else            r)))
 
+(defn- unanswered
+  "Why fukan's finished run `done` gave no answer, where its output says nothing better: what it
+   printed on stderr, and its exit. The exit is always named — a run killed by a signal prints
+   nothing of it, and what stands on stderr is then a warning of an earlier moment."
+  [{:keys [exit err not-started]}]
+  (let [e (str/trim (str err))]
+    (cond
+      (str/blank? e) (str "fukan exited " exit)
+      not-started    e
+      :else          (str e " (fukan exited " exit ")"))))
+
 (defn- run-fukan
   "Run one fukan verb over `worktree`, once its Job is admitted, or `::timeout`.
    The verb is appended to the configured `:cmd`, so a project that consumes fukan differently
@@ -162,6 +182,17 @@
   ;; The Job's admission is its memory gate: the program runs on that allocation and takes no
   ;; lease of its own inside it [nested-work-runs-on-its-allocation].
   (run-check! (vec (fukan-argv cmd (str worktree) verb flags)) worktree timeout-ms on-start))
+
+(defn- run-soon
+  "`run-fukan`, or `::not-admitted` where its Job is still waiting to be admitted `wait-ms` after it
+   was asked for — which cancels it."
+  [design worktree verb flags timeout-ms wait-ms]
+  (let [begun (promise)
+        run   (future (try (run-fukan design worktree verb flags timeout-ms #(deliver begun true))
+                           (finally (deliver begun true))))]
+    (if (deref begun wait-ms nil)
+      @run
+      (do (future-cancel run) ::not-admitted))))
 
 (defn- unrendered-message
   "Why a render that ran out of time did, and what to do about it.
@@ -218,18 +249,23 @@
            ;; one got it from a baseline that read the code, and the default was set by someone
            ;; who had not
            select (or scope (:select design))
-           done   (run-fukan design worktree "describe"
-                             (cond-> ["--spec-dirs" (str/join "," spec-dirs)]
-                               select (conj "--select" (pr-str select)))
-                             describe-timeout-ms)]
+           done   (run-soon design worktree "describe"
+                            (cond-> ["--spec-dirs" (str/join "," spec-dirs)]
+                              select (conj "--select" (pr-str select)))
+                            describe-timeout-ms render-admission-ms)]
        (cond
+         (= ::not-admitted done)
+         {:status :undecidable
+          :error  (str "the design was not rendered: the machine had no room for the render's Job within "
+                       (quot render-admission-ms 1000) "s (bb nido:queues:show says what holds it). "
+                       "Run bb nido:design:check, or fukan describe, once it has.")}
+
          (= ::timeout done)
          {:status :undecidable :error (unrendered-message design select)}
 
          (not (zero? (long (:exit done))))
          {:status :undecidable
-          :error  (let [e (str/trim (str (:err done)))]
-                    (if (str/blank? e) (str "fukan exited " (:exit done)) e))}
+          :error  (unanswered done)}
 
          (str/blank? (str/trim (str (:out done))))
          {:status :undecidable :error "fukan rendered an empty document"}
@@ -377,7 +413,9 @@
    entry provides fukan's CLI — (`clojure -Spath` over the command's own
    aliases, in `worktree`) and, where that root is a jj workspace, the commit its working copy
    sits on, whether the copy holds edits of its own, and whether the root is the fukan project's
-   registered checkout (`:working-copy`) rather than a workspace kept for a pin. The commit is read
+   registered checkout (`:working-copy`) rather than a workspace kept for a pin. The root is the
+   one providing fukan's own `fukan.cli` where the classpath holds it, else `main`'s: a main that
+   wraps fukan (a project's own script on the alias's `.` path) is provided by the worktree. The commit is read
    at the operation the files were checked out at (`checkout-operation`), not at jj's newest, so a
    workspace another one has made stale names the commit its files hold. A root that is no jj
    workspace but the top of a git checkout — as a git dependency's fetched tree is — is read the
@@ -444,10 +482,13 @@
 
 (defn- parse-report
   "Read the checker's stdout. Unparseable output is UNDECIDABLE rather than clean: stdout is
-   the report, and if it is not a report then nothing was decided."
+   the report, and if it is not a report then nothing was decided. Lines before the report that
+   are not EDN — what the Clojure CLI prints as it fetches a cold classpath (`Downloading: …`) — are
+   passed over: the report is the map that starts a line."
   [out]
-  (try (let [r (edn/read-string out)] (when (map? r) r))
-       (catch Exception _ nil)))
+  (let [read-map (fn [s] (try (let [r (edn/read-string s)] (when (map? r) r)) (catch Exception _ nil)))]
+    (or (read-map out)
+        (some->> (re-find #"(?s)(?:^|\n)(\{.*)" (str out)) second read-map))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The heavy readings — `check` and `elements` — are each a cold JVM and a model build over the
@@ -793,7 +834,7 @@
    for, so what a caller holds while a Job runs it can give up before the next one waits."
   [design worktree verb flags timeout-ms & [{:keys [on-run before-retry]}]]
   (let [;; nowhere to write the stats is no reason not to read: fukan is then asked without them
-        stats (try (fs/create-temp-file {:prefix "nido-fukan-stats-" :suffix ".edn"})
+        stats (try (shared-tmp/create-file! "nido-fukan-stats-" ".edn")
                    (catch Exception _ nil))
         admission (atom nil)
         run!  (fn [flags]
@@ -913,7 +954,7 @@
            {:status :undecidable
             :error  (str "the design check did not finish within "
                          (quot check-timeout-ms 1000) "s")}
-           (let [{:keys [exit out err]} done
+           (let [{:keys [exit out]} done
                  report (parse-report out)]
              (case (long exit)
                0 {:status :satisfied}
@@ -921,7 +962,7 @@
                    {:status :violated :violations (:violations report)}
                    {:status :undecidable :error (str "unreadable report: " (str/trim (str out)))})
                {:status :undecidable
-                :error  (or (:error report) (str/trim (str err)) (str "exit " exit))}))))))))
+                :error  (or (:error report) (unanswered done))}))))))))
 
 (def ^:private load-trace-timeout-ms
   "How long to wait for a canvas namespace to be required on its own. One JVM and one namespace's
@@ -1022,8 +1063,7 @@
            (cond
              (not (zero? (long exit)))
              (let [e (or (some-> (:error listing) str str/trim not-empty)
-                         (not-empty (str/trim (str err)))
-                         (str "fukan exited " exit))]
+                         (unanswered done))]
                (if-let [[_ named] (re-find unloaded-ns e)]
                  (load-failure design worktree named changed e)
                  {:status :undecidable :cause :unanswered :error e}))
@@ -1081,8 +1121,7 @@
               :else
               {:status :undecidable :cause :unanswered
                :error  (or (some-> (:error readings) str str/trim not-empty)
-                           (not-empty (str/trim (str err)))
-                           (str "fukan exited " exit))})))))))
+                           (unanswered done))})))))))
 
 (def statement-heads
   "The forms that declare a claim in a canvas: nido's Claim and the fabric's statement types."
@@ -1224,7 +1263,7 @@
 
         :else
         {:status :undecidable :cause :unanswered
-         :error (or (not-empty (str/trim (str (:err done)))) (str "fukan exited " (:exit done)))}))
+         :error (unanswered done)}))
     {:status :unmodelled}))
 
 (defn ^{:malli/schema [:=> [:cat :DeclaredElements] [:map-of :string :map]]}
@@ -1458,4 +1497,4 @@
         (if (and (#{0 1} (long exit)) (map? r) (vector? (:nodes r)))
           (assoc r :status :read :fukan fukan)
           {:status :undecidable :cause :unanswered
-           :error (or (not-empty (str/trim (str err))) (str "fukan exited " exit))})))))
+           :error (unanswered done)})))))

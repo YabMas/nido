@@ -182,16 +182,6 @@
            (str/replace "\t" "\\t"))
        "\""))
 
-(defn- warp-new-tab-uri
-  "`warp://action/new_tab` URI that lands a fresh tab at `path`. The path is
-   URL-encoded (slashes kept literal — Warp accepts them and they're the common
-   case) so spaces or specials in a path don't break the URI."
-  [path]
-  (str "warp://action/new_tab?path="
-       (-> (java.net.URLEncoder/encode (str path) "UTF-8")
-           (str/replace "+" "%20")
-           (str/replace "%2F" "/"))))
-
 (defn- warp-tab-config-uri!
   "Write a Warp tab config that opens at `path` and runs `command` as though typed
    at its prompt, and return the `warp://tab_config/` URI that opens it. The
@@ -216,12 +206,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
   open-terminal!
-  "Open a Warp tab in the current window at `:dir`, running `:command` when
-   given. Returns whether `open` accepted it."
+  "Open a Warp tab in the current window at `:dir`, running `:command` — a desk
+   localizes every terminal effect of nido's runtime into one (`nido shell`).
+   Returns whether `open` accepted it."
   [{:keys [dir command]}]
-  (ok? "open" (if (str/blank? command)
-                (warp-new-tab-uri dir)
-                (warp-tab-config-uri! dir command))))
+  (ok? "open" (warp-tab-config-uri! dir (if (str/blank? command) ":" command))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :boolean]}
   open-url!

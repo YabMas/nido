@@ -111,7 +111,9 @@
       (case (:op r)
         :owed   [(ev :main-landed-on {:commit (:commit r) :at (:at r) :dashboard-only? (:dashboard-only r)})]
         :paid   [(ev :upgrade-answered {:commits (:commits r) :paid? true :at (:at r)})]
-        :failed [(ev :upgrade-answered {:commits (:commits r) :paid? false :at (:at r)})]
+        :failed [(ev :upgrade-answered {:commits (:commits r) :paid? false :words (:words r) :at (:at r)})]
+        :put-off [(ev :upgrade-put-off {:commits (:commits r) :tries (:tries r) :retry-at (:retry-at r)
+                                        :words (:words r) :at (:at r)})]
         [])
       ;; The attempt an outcome closes lives in control; the outcome says what it wanted.
       :session-outcome
@@ -144,7 +146,7 @@
            :unadmitted (ev :job-unadmitted j)
            :asked     (ev :job-asked (assoc j :call (:call r)))
            :resumed   (ev :job-resumed j)
-           :expired   (ev :job-expired (assoc j :clock (:clock r)))
+           :expired   (ev :job-expired (cond-> (assoc j :clock (:clock r)) (:detail r) (assoc :why (:detail r))))
            :exhausted (ev :job-exhausted (assoc j :detail (:detail r)))
            :ended     (ev :job-ended (assoc j :outcome (:outcome r) :detail (:detail r)
                                             :actions-unknown? (:actions-unknown r) :launched (:launched r)
@@ -186,7 +188,7 @@
                        :set       (ev :watch-set {:watch (:spec r) :replaces (:replaces r)})
                        :withdrawn (ev :watch-withdrawn {:watch (:watch r)})
                        :fired     (ev :watch-fired {:watch (:watch r) :how (:how r) :observed (:observed r)}))]
-      :session-down      [(ev :session-down {:at (:at r) :chat (:chat r) :dirs (:dirs r)})]
+      :session-down      [(ev :session-down {:at (:at r)})]
       :chat-enclosure    [(ev :chat-enclosure-opened {:enclosure (:enclosure r) :at (:at r) :moved (:moved r)})]
       :chat-conversation [(ev :chat-conversation-recorded {:conversation (:conversation r) :at (:at r)})]
       :session-member    [(case (:op r)

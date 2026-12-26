@@ -1023,9 +1023,7 @@
   (let [rd     (fn [rel] (vals (read-ok e rel)))
         by     (fn [k f rows] (into {} (map (fn [[x rs]] [x (f rs)])) (group-by k rows)))
         gates  (by :project #(set (map :gate %)) (rd :project-gate))]
-    {:live-session     (into #{} (map (juxt :project :name)) (rd :live-session))
-     :winding-down     (into {} (map (juxt :ws :wind)) (rd :winding-down))
-     :board            (into #{} (map :ws) (rd :board))
+    {:board            (into #{} (map :ws) (rd :board))
      :held-start       (into #{} (map (juxt :project :session)) (rd :held-start))
      :red-schedule     (by :project #(mapv :red (sort-by :nth %)) (rd :red-schedule))
      ;; no trigger set is kept of it: not that it has none red
@@ -1182,7 +1180,7 @@
         sizes (frequencies (map :ws (vals (get-in v [:state :base :ledger-entry]))))
         standing-sizes (frequencies (map :ws (vals (read-ok e :standing))))
         printed (into {} (for [r [:standing :pipeline :board-row :binding :slice-position :drain-position
-                                            :claim-progress :rebases-owed :claim-held :ws-gate :project-gate :winding-down]]
+                                            :claim-progress :rebases-owed :claim-held :ws-gate :project-gate :finished-worker]]
                            [r (printed-chars e r)]))
         _ (println "step 2: stepped in" (Math/round wall) "ms; heap" heap "MB, without the parse cache" heap-no-cache
                    "MB, without today's entry caches too" heap-no-entry-caches "MB")

@@ -62,6 +62,7 @@
             [nido.design.check :as design]
             [nido.platform.jj :as jj]
             [nido.platform.project :as project]
+            [nido.platform.shared-tmp :as shared-tmp]
             [nido.review.launch :as launch]
             [nido.review.own-state :as own-state]))
 
@@ -776,7 +777,7 @@
         src   (cond (nil? dir) src
                     (nil? src) (code-src dir held)
                     :else      (vec (distinct (concat src (vals (aside-code dir held))))))
-        empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
+        empty (shared-tmp/create-file! "nido-base-ledger-" ".edn")]
     (try
       (if dir
         (assoc (without-probes

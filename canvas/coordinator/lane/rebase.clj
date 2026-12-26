@@ -3,6 +3,7 @@
    unit's working copy onto it."
   (:require [canvas.core.rebase :refer [RebaseOutcome]]
             [canvas.session.chat :as chat]
+            [canvas.session.container :as container]
             [canvas.session.fleet :as fleet]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
@@ -26,7 +27,7 @@
   (Operation bring-onto!
     "Bring a unit's working copy onto a commit and say how it ended, never throwing: nothing is
      moved while somebody is in the session, and a rebase that conflicts is put back before it is
-     answered. The unit is given by its project, session and working copy; what nido itself runs in
-     the session is given as its own."
+     answered. The unit is given by its project, session and working copy, and the core's answer to
+     who is in a session as a function."
     {:signature [:=> [:catn [:project :project/id] [:unit :map] [:commit :string]] RebaseOutcome]
-     :delegates [fleet/occupancy chat/holds? chat/carried chat/rebase-onto! chat/abandon-rebase! chat/rebase-standing]}))
+     :delegates [fleet/session-homes container/read-services chat/holds? chat/carried chat/rebase-onto! chat/abandon-rebase! chat/rebase-standing]}))

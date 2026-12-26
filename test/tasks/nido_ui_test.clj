@@ -17,3 +17,13 @@
     (is (= 9123 (bind-port {:port 9123 :owner "preview:p/s"})))
     (is (thrown? clojure.lang.ExceptionInfo (bind-port {:port 9124 :owner "preview:p/s"})))
     (is (thrown? clojure.lang.ExceptionInfo (bind-port {:port 9123 :owner "preview:q/s"})))))
+
+(deftest in-the-runtime-a-dashboard-binds-the-port-its-container-publishes
+  ;; a runtime clutch is registered with a band of its own; its container publishes the dashboard's
+  ;; in-container port at the clutch's port, so binding the band's first port would serve nothing
+  (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)
+                nido.platform.clutch/current (constantly [:clutch {:name "b" :band [18960 18969]}])]
+    (is (= nido.platform.runtime/ui-port (#'ui/dashboard-port))))
+  (with-redefs [nido.platform.enclosure.container/runtime? (constantly false)
+                nido.platform.clutch/current (constantly [:clutch {:name "b" :band [18960 18969]}])]
+    (is (= 18960 (#'ui/dashboard-port)))))

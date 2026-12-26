@@ -79,3 +79,37 @@
   (is (thrown? Exception
                (lock/with-lock* "ci" "boom" {} (fn [] (throw (ex-info "boom" {}))))))
   (is (nil? (lock/holder "ci")) "the lock must not survive a throwing body"))
+
+(defn- write-owner! [lock-name owner]
+  (fs/create-dirs (lock/locks-dir))
+  (spit (str (fs/path (lock/locks-dir) (str lock-name ".lock"))) (pr-str owner)))
+
+(defn- age! [lock-name ms]
+  (.setLastModified (fs/file (fs/path (lock/locks-dir) (str lock-name ".lock")))
+                    (- (System/currentTimeMillis) ms)))
+
+(deftest a-lock-held-in-another-container-is-held-while-its-heartbeat-is-fresh
+  ;; Containers of one clutch share the locks directory but not a pid namespace: a holder's pid,
+  ;; read from another container, names nothing — or another process.
+  (write-owner! "svc" {:pid 1 :host "nido-c-verb-0123456789ab" :label "other"})
+  (is (= "other" (:label (lock/holder "svc"))) "fresh: held, whatever pid 1 is here")
+  (is (false? (lock/acquire! "svc" "me" {})))
+  (age! "svc" 60000)
+  (is (nil? (lock/holder "svc")) "its heartbeat is past the lease: its holder is gone")
+  (is (true? (lock/acquire! "svc" "me" {})) "and the lock is taken over")
+  (lock/release! "svc"))
+
+(deftest a-lock-whose-pid-was-reused-on-this-host-reads-free
+  (let [me (.pid (java.lang.ProcessHandle/current))
+        host (or (not-empty (System/getenv "HOSTNAME"))
+                 (.getHostName (java.net.InetAddress/getLocalHost)))]
+    (write-owner! "reused" {:pid me :host host :started "1970-01-01T00:00:00Z" :label "old"})
+    (is (nil? (lock/holder "reused")) "a live pid started after the holder recorded is another process")))
+
+(deftest a-claim-records-its-host-and-start-and-keeps-its-heartbeat
+  (is (true? (lock/acquire! "hb" "me" {})))
+  (let [o (lock/holder "hb")]
+    (is (string? (:host o)))
+    (is (string? (:started o))))
+  (lock/release! "hb")
+  (is (nil? (lock/holder "hb"))))

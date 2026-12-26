@@ -1,0 +1,9 @@
+.jj
+.git
+**/.cpcache
+.clj-kondo/.cache
+.lsp
+.calva
+.nrepl-port
+**/node_modules
+_run-status.edn

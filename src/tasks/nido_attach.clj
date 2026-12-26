@@ -158,7 +158,7 @@
        :not-mechanical
        (if sname
          [(str "this is a turn in the tree, not a task — nothing runs it for you")
-          (str "  take it: bb nido:session:enter :project " (name project) " " sname)]
+          (str "  take it: nido shell :project " (name project) " " sname)]
          [(str "this is a turn in the tree, and there is no session to take it in")
           (str "  bring one up: bb nido:session:up :project " (name project) " <name>")])
 

@@ -1,1 +1,1 @@
-/Users/yabmas/Code/brian/.claude/guide-rules.md
+/nido/code/brian/.claude/guide-rules.md

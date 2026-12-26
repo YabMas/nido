@@ -1,0 +1,11 @@
+;; nido session config for nido itself — in nido's runtime. The session's nREPL is babashka's,
+;; started in the worktree so nido's bb.edn (its :paths and :deps) is on the classpath — the release
+;; image has the JDK deps.clj needs, so nrepl.bb.edn's deps-free detour is no longer needed — on all
+;; interfaces at 1667 so a unit's turn in a Job container reaches it by name.
+{:lands-locally? true
+ :services
+ [{:name    :repl
+   :scope   :session
+   :port    1667
+   :command "bb nrepl-server 0.0.0.0:1667"
+   :ready-timeout-ms 300000}]}

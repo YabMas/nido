@@ -279,7 +279,8 @@
 (defn ^{:malli/schema [:=> [:cat :any] :any]} awaiting-restart
   "Call `f` with every request made inside it — on this thread or one it conveys its bindings to —
    waiting out a core restart: a request that finds no core asks again until the core serves or
-   as long as `nido.core.release/upgrade!` gives a new release to bind the socket has passed.
+   as long as an upgrade gives a new release to bind the socket
+   (`nido.core.release/upgrade-timeout-ms`) has passed.
    Past that it answers `Unavailable`, as it would have at once."
   [f]
   (binding [*restart-wait-ms* release/upgrade-timeout-ms]
@@ -586,3 +587,26 @@
         ;; Under a key of its own: `key` answers the refusal it committed, every time it is asked.
         (command! k (str key "/opened") {:command :append-record :record record :after after}))
       o)))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :string]]} ctl-socket
+  "The core's control socket where this process mounts it (NIDO_CTL_SOCKET names a socket that is
+   there: the clutch's dashboard, cli and intake), else nil."
+  []
+  (when-let [s (not-empty (System/getenv "NIDO_CTL_SOCKET"))]
+    (when (.exists (java.io.File. s)) s)))
+
+(defn ^{:malli/schema [:=> [:cat :keyword :any [:? [:maybe [:map-of :string :string]]]] :any]} runtime!
+  "Ask the core to make runtime command `verb` on `arg` for this process, which reaches no runtime
+   itself (`nido.platform.enclosure.container/delegated?`), `env` the values of the variables a
+   Job's container is given by name: its answer, or `Unavailable` when no core answers. Asked on the
+   core's control socket where this process mounts it (`ctl-socket`), else on its socket with the
+   token the core handed this process's container (NIDO_JOB_TOKEN), which is all the core answers
+   there. Always the daemon's: no in-process core starts containers."
+  [verb arg & [env]]
+  (let [ctl (ctl-socket)
+        s   (or ctl (socket))
+        tok (when-not ctl (not-empty (System/getenv "NIDO_JOB_TOKEN")))]
+    (or (ask-at s (cond-> {:op :runtime :verb verb :arg arg}
+                    (seq env) (assoc :env env)
+                    tok (assoc :token tok)))
+        (unavailable s))))

@@ -32,8 +32,10 @@
    last landing run went is not state here: it is read from the output the run kept."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
+            [nido.boot.jobs :as jobs]
             [nido.coordinator.control :as control]
             [nido.coordinator.control.release :as control-release]
+            [nido.platform.enclosure.container :as container]
             [nido.session.change :as change]
             [nido.session.chat :as chat]
             [nido.session.preview :as preview]))
@@ -108,7 +110,7 @@
 
 (defn- changed! [{:keys [on-change]}] (when on-change (on-change)))
 
-(declare rejoin! say-owed!)
+(declare rejoin! say-owed! watch!)
 
 (defn- release-worktree!
   "Release the session's worktree lock, then make a rejoin that found it held."
@@ -137,9 +139,10 @@
   "Holding the worktree lock, with no turn running: bring the worktree onto origin's main if it is
    not already there, forget the sealed revision once it is, and say in the conversation which
    paths a rebase left conflicted — once for each set of them. A worktree that cannot be read is
-   left as it is."
+   left as it is, and one whose session's destroy has begun is not touched."
   [{:keys [project session] c :chat :as desk}]
-  (when-let [paths (try (change/onto-main! project session) (catch Exception _ nil))]
+  (when-let [paths (try (preview/unless-destroyed project session #(change/onto-main! project session))
+                        (catch Exception _ nil))]
     (swap! publishing update (k-of desk) dissoc :sealed)
     (when (and (seq paths) (not= paths (get @noted-conflicts (k-of desk))))
       (chat/note! c (str "Bringing the newer edits onto main left conflicts in "
@@ -152,6 +155,7 @@
    holds the worktree now — a send, a close, a seal or a rejoin — it is made when that releases
    the lock. Never waits for the lock, so a caller already holding it cannot deadlock on it."
   [desk]
+  (watch! desk)
   (let [k (k-of desk)]
     ;; Owed before the attempt: a holder releasing between a failed attempt and the mark would miss it.
     (swap! rejoin-deferred assoc k true)
@@ -162,9 +166,25 @@
              (say-owed! desk))
            (finally (release-worktree! desk))))))
 
+(defonce ^:private awaited
+  ;; the [project session]s whose preview's start waits for memory and is awaited here
+  (atom #{}))
+
+(defn- preview-waits!
+  "The session's preview waits for memory: said in the conversation, once a wait, and the caller told
+   when it has started. The wait is off the worktree lock, which it must not hold."
+  [{:keys [project session on-preview] c :chat}]
+  (let [k [project session] [before] (swap-vals! awaited conj k)]
+    (when-not (contains? before k)
+      (chat/note! c "The preview waits for memory. It is shown here once other work has ended.")
+      (future (try (when (and (preview/await-started! project session) on-preview) (on-preview))
+                   (finally (swap! awaited disj k)))))
+    nil))
+
 (defn- refresh-preview!
-  "Bring the session's preview to what its worktree holds now and tell the caller; a refresh that
-   fails is said in the conversation, prefixed by `why`, and the preview is left as it was. Under
+  "Bring the session's preview to what its worktree holds now and tell the caller; one that waits for
+   memory is said in the conversation, and the caller told once it has started; a refresh that
+   fails is said there too, prefixed by `why`, and the preview is left as it was. Under
    the worktree lock, and only while the caller still acts on the session, so no preview is
    started after a close decided under it."
   [{:keys [project session on-preview] c :chat :as desk} why]
@@ -172,15 +192,26 @@
          #(try (preview/refresh! project session)
                (when on-preview (on-preview))
                (catch Exception e
-                 (chat/note-error! c (str why (ex-message e)))))))
+                 (if (preview/waiting? e)
+                   (preview-waits! desk)
+                   (chat/note-error! c (str why (ex-message e))))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :boolean]]}
+  ensure-preview!
+  "Start the session's preview where none answers, under the worktree lock and only while the caller
+   still acts on the session; answers whether it started one. One that waits for memory is said in
+   the conversation, and the caller told once it has started. Throws when it will not start."
+  [{:keys [project session] :as desk}]
+  (guard desk #(try (preview/ensure! project session)
+                    (catch Exception e (if (preview/waiting? e) (preview-waits! desk) (throw e))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   after-turn!
   "After a turn on the session: bring the worktree onto main if a landing left it behind, refresh
    the session's preview with what the agent changed, and tell the caller the change and the
-   preview moved. When the sync refuses or the preview will not start, the conversation says why,
-   under the turn: the edit is in the worktree but not on screen, and a person must not read the
-   old preview as the new code."
+   preview moved. When the rebase leaves conflicts or the preview will not start, the conversation
+   says why, under the turn: the edit is in the worktree but not on screen, and a person must not
+   read the old preview as the new code. Of a session that has ended nothing is moved or started."
   [desk]
   (rejoin! desk)
   (refresh-preview! desk "The preview was not refreshed, so it still shows the code before this turn: ")
@@ -208,6 +239,11 @@
   ;; landing's: `publish exited · <code>`.
   #"^publish exited · (-?\d+)$")
 
+(def ^:private core-end-line
+  ;; The line before an exit line the landing did not write (`change/record-job-end!`): how its Job
+  ;; ended, as the core committed it.
+  #"^(the landing's Job (?:ended|did not run|was not followed).*)$")
+
 (defn- trim-blank-end [lines]
   (vec (reverse (drop-while str/blank? (reverse lines)))))
 
@@ -220,7 +256,8 @@
    `<verb> INTERRUPTED · …` printed where no block is open — why a landing that refused nothing
    stopped, which opens no block and is a line like any other within one; `:exit`, the code the landing's own
    session recorded once it exited, absent while none is; `:pushed`, the commit origin's main
-   took, absent when none; `:failed`, what failed after the push, absent when nothing did."
+   took, absent when none; `:failed`, what failed after the push, absent when nothing did;
+   `:core-end`, how the landing's Job ended where the landing recorded no end of its own."
   [lines]
   (let [close (fn [acc] (if-let [b (:open acc)]
                           (-> acc (update :blocks conj (trim-blank-end b)) (dissoc :open))
@@ -231,6 +268,7 @@
                  (cond
                    (:exit acc)                  acc
                    exit                         (assoc (close acc) :exit exit)
+                   (re-find core-end-line line) (assoc (close acc) :core-end (second (re-find core-end-line line)))
                    (re-find refusal-line line)  (assoc (close acc) :open [line])
                    (and (nil? (:open acc)) (re-find interrupted-line line))
                    (cond-> acc (nil? (:interrupted acc)) (assoc :interrupted line))
@@ -280,9 +318,17 @@
 (defn- outcome-text
   "A landing run's outcome in words, its kept output named last: the note a publish ends with, and
    what the conversation's agent is told."
-  [{:keys [blocks exit pushed failed interrupted log]}]
+  [{:keys [blocks exit pushed failed interrupted log core-end]}]
   (let [kept (str "The landing's full output is kept at " log ".")]
     (cond
+      (and core-end (not pushed) (str/includes? core-end "may have pushed"))
+      (str "Whether this landing published is not known: " core-end ".\n\n" kept
+           " Every edit, the ones made since Publish included, is still in the worktree.")
+
+      (and core-end (not pushed))
+      (str "Not published: " core-end ".\n\n" kept " Nothing was pushed, and every edit, the ones made "
+           "since Publish included, is still in the worktree.")
+
       (and pushed (= 0 exit))
       (str "Published to main as " pushed ". The services are put onto it apart from the landing; "
            "one that does not complete is said above the conversation. " kept)
@@ -311,20 +357,125 @@
   (boolean (some #(and (= :note (:kind %)) (str/includes? (str (:text %)) log))
                  (:items (chat/transcript c)))))
 
+(defonce ^:private told
+  ;; [project session] -> the kept output whose outcome this process saw said
+  (atom {}))
+
 (defn- say-outcome!
   "Put the landing run's outcome `o` into the conversation, unless a note naming its kept output is
    already there."
   [{c :chat :as desk} o]
   (when-not (said? desk (:log o))
-    (chat/note! c (outcome-text o))))
+    (chat/note! c (outcome-text o)))
+  (swap! told assoc (k-of desk) (:log o)))
+
+(defn- settle-ended!
+  "Where the session's last landing run recorded no end and the Job it ran as has ended, as the core
+   says, record that end in its kept output (`change/record-job-end!`): a landing the core ended
+   records none, and the dashboard that published it, which would have, may be gone. Not while a
+   publish of it runs here, whose own that is."
+  [desk]
+  (when-not (:running? (state-of desk))
+    (when-let [{:keys [log exit]} (latest-outcome desk)]
+      (when-not exit
+        (when-let [end (some-> (change/landing-job log) jobs/ended)]
+          (change/record-job-end! log end))))))
 
 (defn- say-owed!
   "Holding the worktree lock with no turn and no publish running: say the outcome of the session's
    last landing run once its output records an end, when no note names it — a publish whose
    publisher, the dashboard, ended before its landing did."
   [desk]
+  (settle-ended! desk)
   (when-let [o (latest-outcome desk)]
     (when (:exit o) (say-outcome! desk o))))
+
+(defonce ^:private watched
+  ;; [project session] -> the desk this dashboard serves it with, while its chat is open here
+  (atom {}))
+
+(def ^:private watch-ms
+  "How often a live dashboard looks for a landing that ended since it last looked."
+  5000)
+
+(defn- owed-now?
+  "Whether `desk`'s last landing run has recorded an end this process has not seen said, and no
+   publish of it runs here."
+  [desk]
+  (settle-ended! desk)
+  (let [o (latest-outcome desk)]
+    (boolean (and (:exit o) (not= (:log o) (get @told (k-of desk)))
+                  (not (:running? (state-of desk)))))))
+
+(defonce ^:private telling
+  ;; [project session] -> true while a tell of its landing's end runs on a task of its own
+  (atom #{}))
+
+(defonce ^:private tell-pool
+  (delay (java.util.concurrent.Executors/newCachedThreadPool
+          (reify java.util.concurrent.ThreadFactory
+            (newThread [_ r] (doto (Thread. ^Runnable r "nido-landing-tell") (.setDaemon true)))))))
+
+(def ^:private ^:dynamic *run-tell*
+  "How a watch pass runs the tell of one desk: on a task of its own, so a rejoin that waits on jj
+   (bringing the worktree onto main) holds up neither the watch nor any other chat's tell."
+  (fn [f] (.submit ^java.util.concurrent.ExecutorService @tell-pool ^Runnable f)))
+
+(defn- watch-pass!
+  "One look over the desks this dashboard serves: a chat closed here is dropped; one whose last
+   landing ended unsaid, and is not being told already, is handed to a task of its own that rejoins
+   it — which says it once nothing holds the worktree (`say-owed!`) — and redraws its bar. The look
+   itself reads each desk's newest kept output, and of one with no end what the core says of its Job:
+   no jj runs on the watch's thread."
+  []
+  (doseq [[k desk] @watched]
+    (try (cond
+           (not (open? desk)) (swap! watched dissoc k)
+           (and (owed-now? desk) (not (@telling k)))
+           (do (swap! telling conj k)
+               (*run-tell* (fn [] (try (rejoin! desk) (changed! desk)
+                                       (catch Throwable _ nil)
+                                       (finally (swap! telling disj k)))))))
+         (catch Throwable _ nil))))
+
+(defonce ^:private watcher
+  (delay
+    (doto (java.util.concurrent.Executors/newSingleThreadScheduledExecutor
+           (reify java.util.concurrent.ThreadFactory
+             (newThread [_ r] (doto (Thread. ^Runnable r "nido-landing-watch") (.setDaemon true)))))
+      (.scheduleWithFixedDelay ^Runnable #(watch-pass!) watch-ms watch-ms
+                               java.util.concurrent.TimeUnit/MILLISECONDS))))
+
+(defn- watch!
+  "Keep `desk` under this dashboard's watch while its chat is open here, so a landing that ends —
+   by its own exit line, or as a Job the core ended (`settle-ended!`) — is
+   told to the conversation within `watch-ms`, not only when the chat is next opened."
+  [desk]
+  (swap! watched assoc (k-of desk) desk)
+  (force watcher)
+  nil)
+
+(def ^:private landing-budget
+  "The budget of a published landing's Job, as a landing run from a terminal gets."
+  "6h")
+
+(defn- landing-job
+  "What a publish hands session-change in nido's runtime to run its landing as a :publish Job:
+   a container of its own the core owns, so the landing outlives this dashboard, whose
+   container its upgrade replaces after the push [published-landing-outlives-its-dashboard]. Its
+   stdout and stderr go to a directory of this process's own, which the landing never writes:
+   the Job appends its output to the publish's kept file itself. It holds no merge lane, which the
+   :landing Job the landing opens for its gate takes: one held by both would wait for itself. nil outside the runtime."
+  []
+  (when (container/runtime?)
+    {:job! (fn [argv {:keys [dir on-open]}]
+             (let [tmp (str (fs/create-temp-dir {:prefix "nido-publish-"}))
+                   r   ((jobs/background-runner :publish)
+                        argv {:dir dir :budget landing-budget :on-open on-open
+                              :out-file (str (fs/path tmp "out")) :err-file (str (fs/path tmp "err"))})]
+               (future (try (deref (:answer r)) (catch Throwable _ nil)
+                            (finally (try (fs/delete-tree tmp) (catch Exception _ nil)))))
+               r))}))
 
 (defn- land!
   "Land the sealed revision `sealed` — the worktree lock held, and released here as soon as the
@@ -336,12 +487,14 @@
   [{:keys [project session] c :chat :as desk} sealed]
   (let [released (atom false)
         release! #(when (compare-and-set! released false true) (release-worktree! desk))
-        result   (try (change/publish! project session sealed
+        result   (try (apply change/publish! project session sealed
                                        (fn [line]
                                          (when-let [[_ st] (re-find step-line line)]
                                            (release!)
                                            (swap! publishing update (k-of desk) assoc :step st)
-                                           (changed! desk))))
+                                           (changed! desk)))
+                                       ;; in the runtime, the :publish Job's runner; elsewhere none
+                                       (some-> (landing-job) vector))
                       (catch Exception e {:error (or (ex-message e) (str e))})
                       (finally (release!)))]
     (if-let [err (:error result)]
@@ -497,6 +650,7 @@
    survives it. A worktree that cannot be read — there is none yet, or jj refuses — shows no
    change and says why under `:unreadable`."
   [{:keys [project session] :as desk}]
+  (watch! desk)
   (let [{:keys [sealed] :as p} (state-of desk)
         [change unreadable] (try [(change/pending project session sealed) nil]
                                  (catch Exception e [nil (or (ex-message e) (str e))]))]

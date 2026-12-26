@@ -6,6 +6,7 @@
   (:require
    [nido.test.drain-claim]
    [babashka.fs :as fs]
+   [babashka.process :as process]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.drain :as lane]
@@ -586,6 +587,45 @@
           (is (empty? (drain/refused-plans (ws/read-ws p d)))
               "nor is the plan refused: the next poll's fire tries again"))))))
 
+(deftest a-git-merge-of-rested-on-work-is-signed-as-the-repository-s-commits-are
+  (let [d    (str (fs/create-temp-dir {:prefix "drain-sign-"}))
+        repo (str (fs/create-dirs (fs/path d "repo")))
+        key  (str (fs/path d "key"))
+        run! (fn [& argv]
+               (let [r @(process/process (vec argv) {:dir repo :out :string :err :string})]
+                 (when-not (zero? (:exit r)) (throw (ex-info (str (str/join " " argv) ": " (:err r)) {})))
+                 (str/trim (:out r))))
+        base #(with-redefs-fn {#'lane/project-dir            (constantly repo)
+                               #'lifecycle/session-coords    (fn [b _] {:wt-path (str (fs/path d b))})}
+                (fn [] (#'lane/rested-base p "ws-1" ["one" "two"])))]
+    (try
+      ;; a key of this test's own, never one of the person's
+      (run! "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "t" "-f" key)
+      (spit (str (fs/path d "allowed")) (str "t@t " (slurp (str key ".pub"))))
+      (run! "git" "init" "-q" "-b" "main")
+      (doseq [[k v] {"user.name" "t" "user.email" "t@t" "commit.gpgSign" "false" "gpg.format" "ssh"
+                     "gpg.ssh.program" "ssh-keygen" "user.signingKey" (str key ".pub")
+                     "gpg.ssh.allowedSignersFile" (str (fs/path d "allowed"))}]
+        (run! "git" "config" k v))
+      (run! "git" "commit" "-q" "--allow-empty" "-m" "base")
+      (doseq [b ["one" "two"]]
+        (run! "git" "worktree" "add" "-q" "-b" b (str (fs/path d b)) "main")
+        (spit (str (fs/path d b b)) b)
+        (run! "git" "-C" (str (fs/path d b)) "add" "-A")
+        (run! "git" "-C" (str (fs/path d b)) "commit" "-q" "-m" b))
+      (testing "unsigned where they are not"
+        (is (not (str/includes? (run! "git" "cat-file" "commit" (base)) "gpgsig"))))
+      (run! "git" "config" "commit.gpgSign" "true")
+      (testing "signed, by a signature git verifies, where they are"
+        (let [m (base)]
+          (is (= "one\ntwo" (run! "git" "ls-tree" "--name-only" m)))
+          (is (str/includes? (run! "git" "cat-file" "commit" m) "gpgsig -----BEGIN SSH SIGNATURE"))
+          (is (= "" (run! "git" "verify-commit" m)))))
+      (testing "refused, not made unsigned, where the signature cannot be made"
+        (run! "git" "config" "gpg.ssh.program" "false")
+        (is (= :base-failed (refused base))))
+      (finally (fs/delete-tree d)))))
+
 (deftest a-slice-on-top-starts-on-the-unlanded-work-it-rests-on
   (doseq [jj? [true false]]
     (testing (if jj? "a jj project" "a git project")
@@ -1011,11 +1051,11 @@
     (fn []
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             b (lane/coordinator-brief p d)
-            levers (filter #(re-find #"nido:drain:" %) (str/split-lines b))]
+            levers (filter #(re-find #"^- nido drain:" %) (str/split-lines b))]
         (is (str/includes? b "none approved yet — propose one"))
         (is (seq levers))
-        (is (every? #(str/includes? % "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:drain:") levers)
-            "every lever runs from the core's workstream directory")
+        (is (= 8 (count levers)) "every lever is the runtime's `nido` command, run from the core's workstream directory")
+        (is (not (str/includes? b "core/current")) "no lever names an installed release a container does not hold")
         (is (str/includes? b "a failed landing") "a failed landing is among its wakes")
         (is (str/includes? b "ask the person"))
         (is (not (re-find #"(?i)act only|mcp__|conductor tools" b))
@@ -1671,7 +1711,7 @@
                 (is (some? (pipeline/slice-held p s)))
                 (let [t (conductor-told s)]
                   (is (re-find told t))
-                  (is (not (re-find #"nido:workstream:pr:land" t)) "and no landing"))
+                  (is (not (re-find #"nido workstream:pr:land" t)) "and no landing"))
                 (lane/wakes! p *core*)
                 (is (= 1 (count (held-notices s))) "its conductor is woken")
                 (passed-review! s)
@@ -1710,7 +1750,7 @@
           (is (= ["canvas.x/holds"] (:review-asks (pipeline/of p s))))
           (let [t (conductor-told s)]
             (is (re-find #"canvas\.x/holds" t))
-            (is (re-find #"(?s)Ask the person.*nido:design:accept.*nido:review:loop" t) "their answer first, then the review"))
+            (is (re-find #"(?s)Ask the person.*nido design:accept.*nido review:loop" t) "their answer first, then the review"))
           (built! s)
           (is (nil? (:review-asks (pipeline/of p s))) "built on since: what it asked is asked again by the next review"))))))
 
@@ -1859,7 +1899,7 @@
                                          :summary "The first."}))
               (do (lane/wakes! p *core*)
                   (let [[wake & more] (filter #(str/starts-with? (:id %) "wake:findings:") (wakes d))
-                        named         (re-seq #"nido:[a-z:-]*[a-z]" (str (:text wake)))]
+                        named         (mapv #(str "nido:" (second %)) (re-seq #"nido ([a-z-]+:[a-z:-]*[a-z])" (str (:text wake))))]
                     (is (and wake (empty? more)) "its coordinator hears of the findings")
                     ;; [no-wake-directs-what-only-the-person-may-run]
                     (is (= ["nido:workstream:entry:add"] named))
@@ -2133,7 +2173,7 @@
                       "Steps:\n- s\n\n"
                       "Ready gates — every one passes before you hand back ready:\n- g\n\n"
                       "Standing orders:\n- o\n\n"
-                      "When an instance does not fit the recipe, record it — `bb nido:drain:misfit :instance \"…\" :note \"…\"` "
+                      "When an instance does not fit the recipe, record it — `nido drain:misfit :instance \"…\" :note \"…\"` "
                       "from this session — and end your turn: the drain's coordinator answers it. When every ready "
                       "gate passes, end your turn saying the slice is ready. Landing is never yours to start: it is "
                       "granted on this slice — by the person, or by nido on an autonomous drain — and then your "
@@ -2170,7 +2210,7 @@
             n (held-claim! d)
             b (lane/coordinator-brief p d)]
         (is (str/includes? b (str "#" n " waits on the person's approval as design")))
-        (is (str/includes? b (str "nido:drain:claim :project brian :drain " d " :design " n)) "the lever that records their approval, naming the drain")
+        (is (str/includes? b (str "`nido drain:claim :project brian :drain " d " :design " n)) "the lever that records their approval, naming the drain")
         (is (str/includes? b (str "one option reading exactly `Approve claim #" n "`")) "the one answer the lever takes")))))
 
 (deftest a-claim-is-approved-by-where-the-project-declares-its-design
@@ -2410,11 +2450,12 @@
                     (is (nil? (at)))
                     (land)
                     (testing "a reading that failed is not a claim that is missing, and is not kept"
-                      (doseq [[v fail] {#'lane/materialize-canvas! (fn [& _] (throw (ex-info "jj timed out" {})))
-                                        #'lane/commit-facts        (fn [& _] (throw (ex-info "could not be read" {})))}]
+                      (doseq [[v fail why] [[#'lane/materialize-canvas! (fn [& _] (throw (ex-info "jj timed out" {}))) "jj timed out"]
+                                            [#'lane/commit-facts        (fn [& _] (throw (ex-info "it was torn" {}))) "it was torn"]]]
                         (with-redefs-fn {v fail}
-                          #(do (is (= {:standing :unread} (lane/claim-landing p d n)))
-                               (is (re-find #"main could not be read" (str (:because (press d n)))))))))
+                          #(do (is (= {:standing :unread :why why} (lane/claim-landing p d n)))
+                               (is (re-find (re-pattern (str "main could not be read to find it \\(" why "\\)")) (str (:because (press d n))))
+                                   "and the refusal says what was thrown")))))
                     (is (= {:standing :landed :commits [c] :generics [{:says "A rule is pure." :held-by "rule"}]}
                            (lane/claim-landing p d n))
                         "found once main moved, in the words the commit states")
@@ -2463,7 +2504,7 @@
                           (is (= [m one] ((juxt :design :commit) (at)))))
                         (git "update-ref" "-d" "refs/remotes/origin/main")
                         (when jj? (run "jj" "git" "import"))
-                        (is (= {:standing :unread} (lane/claim-landing p d m)) "a main that cannot be read is not one without it"))))))
+                        (is (= {:standing :unread :why "the project's checkout names no main of origin"} (lane/claim-landing p d m)) "a main that cannot be read is not one without it"))))))
               (finally (fs/delete-tree dir)))))))))
 
 (deftest a-waiting-claim-is-looked-for-when-its-answer-can-have-changed
@@ -2567,7 +2608,7 @@
           (is (= ["wake:graduation-owed:pure"] (map :id ws)) "woken once for the generics owed")
           (is (str/includes? (:text (first ws)) ":graduation true")))
         (is (str/includes? (lane/coordinator-brief p d) "Graduation owed at exit (D9): pure"))
-        (is (str/includes? (lane/coordinator-brief p d) "nido:drain:graduate :commit"))
+        (is (str/includes? (lane/coordinator-brief p d) "nido drain:graduate :commit"))
         (testing "the graduation is planned as a slice briefed on the generics it replaces"
           (deliver-wakes! d)
           (let [census (:seq (drain/newest-census (ws/read-ws p d)))
@@ -2638,7 +2679,7 @@
             "it waits in the slice conductor's inbox, which wakes it")
         (testing "the brief lists the lever, and the slice with what it was returned for"
           (let [b (lane/coordinator-brief p d)]
-            (is (str/includes? b "nido:drain:return :slice"))
+            (is (str/includes? b "nido drain:return :slice"))
             (is (str/includes? b (str "returned by you at #" n ": Rerun the gate")))))
         (testing "one a clearance withdrew before it was posted is not posted"
           (in-turn c #(lane/return! p d s "Again."))

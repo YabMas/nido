@@ -195,6 +195,12 @@
   window.parent.postMessage({type: 'nido-location', href: location.pathname + location.search}, '*');
 })();")
 
+(defn ^{:malli/schema [:=> [:cat] :any]}
+  picker-script
+  "The element picker's script element, for a page policy to allow (`wire/script-policy`)."
+  []
+  [:script (h/raw picker-js)])
+
 (defn ^{:malli/schema [:=> [:cat :map :string [:maybe :string]] :string]}
   catalog-page
   "The catalog for `registry`, as an HTML document: a sidebar of its groups, and every scene of
@@ -216,7 +222,7 @@
         [:style (h/raw stylesheet)]
         [:style (h/raw (str "@layer catalog {\n" chrome-css "\n}"))]]
        [:body
-        (when (:embed? sel) [:script (h/raw picker-js)])
+        (when (:embed? sel) (picker-script))
         [:div.cat
          [:nav.cat-side
           [:h1 "Components"]

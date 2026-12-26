@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [nido.core.domain :as d]
             [nido.core.policy :as policy]
-            [nido.core.provision :as provision]))
+            [nido.core.provision :as provision]
+            [nido.platform.runtime :as runtime]))
 
 (deftest the-session-verb-is-told-the-units-profile
   (let [argv (fn [a] (provision/verb-argv {:nido-dir "/n"} (merge {:unit "u" :want :up :project "brian"} a)))]
@@ -15,6 +16,15 @@
     (is (= ["u" ":for-ws" "brian/ws-1"] (take-last 3 (argv {:want :destroyed :ws "brian/ws-1"})))
         "a destroy names the workstream, for the work it keeps")
     (is (= [":profile" "lite"] (take-last 2 (argv {:profile :lite}))))))
+
+(deftest the-verbs-container-is-asked-for-by-the-sessions-name
+  ;; whatever options follow the session in the verb's argv
+  (doseq [a [{:want :stopped} {:want :up :ws "brian/ws-1" :profile :lite :cwd "/w/u"} {:want :destroyed :ws "brian/ws-1"}]]
+    (let [asked (atom nil)]
+      (with-redefs [runtime/start-session-verb! (fn [_ m] (reset! asked m) {:started "c"})
+                    runtime/await-verb!         (fn [& _] {:exit 0 :out "{}"})]
+        (#'provision/run-in-verb-container! (provision/verb-argv {:nido-dir "/n"} (merge {:unit "u" :project "brian"} a)) 1000))
+      (is (= "u" (:session @asked)) (pr-str a)))))
 
 ;; A held session brought up under its own name lands on a fresh runtime, off the database its
 ;; workstream's runtime was isolated onto, and the migration guard refuses it on the shared cluster.

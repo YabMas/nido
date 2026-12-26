@@ -12,16 +12,16 @@
 (Module nido-slack
   "Bb task entry points for Slack auth + write actions. The token is an"
   (Operation auth-set
-    "bb nido:slack:auth:set — read a bot token from stdin, store in macOS Keychain."
+    "bb nido:slack:auth:set — read a bot token from stdin, keep as the clutch's credential (nido.platform.secrets: its secrets volume in nido's runtime)."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation auth-check
-    "bb nido:slack:auth:check — print whether the keychain has a token."
+    "bb nido:slack:auth:check — print whether the clutch keeps a token."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation app-auth-set
-    "bb nido:slack:app-auth:set — read an app-level token from stdin, store in macOS Keychain."
+    "bb nido:slack:app-auth:set — read an app-level token from stdin, keep as the clutch's credential (nido.platform.secrets: its secrets volume in nido's runtime)."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation app-auth-check
-    "bb nido:slack:app-auth:check — print whether the keychain has an app-level token."
+    "bb nido:slack:app-auth:check — print whether the clutch keeps an app-level token."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation react
     "bb nido:slack:react :channel <C> :ts <ts> [:name eyes]"

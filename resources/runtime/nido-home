@@ -1,0 +1,17 @@
+#!/bin/sh
+# Every container's entrypoint, beneath tini: what its HOME holds before its command runs — Cozo's
+# native library, linked from the image so no JVM downloads it (the Dockerfile says why), and a
+# writable ~/.claude.json of its own. Claude Code rewrites that file on every start, so containers never
+# share one; the person's, carried in by the cutover's import, sits on the claude volume as
+# ~/.claude/nido-claude.json and is copied to $HOME/.claude.json where the container has none yet.
+# A container without the claude volume, or one that already has the file, is left as it is.
+s="$HOME/.claude/nido-claude.json"
+if [ -n "$HOME" ] && [ -r "$s" ] && [ ! -e "$HOME/.claude.json" ]; then
+  cp "$s" "$HOME/.claude.json" 2>/dev/null || true
+fi
+if [ -n "$HOME" ] && mkdir -p "$HOME/.cozo_java_native_lib" 2>/dev/null; then
+  for f in /opt/nido/tools/cozo/*; do
+    [ ! -f "$f" ] || [ -e "$HOME/.cozo_java_native_lib/${f##*/}" ] || ln -s "$f" "$HOME/.cozo_java_native_lib/" 2>/dev/null || true
+  done
+fi
+exec "$@"

@@ -116,19 +116,19 @@
   nido:core:install
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Install this checkout as a core release and the core's supervised service, and start it."
+   :doc "Refused: nido runs in its runtime, where the clutch is containers — bb nido:runtime:up brings it up."
    :task (nido-core/install)}
 
   nido:core:upgrade
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Make this checkout the running core release through a gated restart; the previous release is restored when the new one does not serve. [:only dashboard] installs this checkout as a release and moves the dashboard alone onto it, through its own link core/dashboard, restarting only the dashboard — kept once it serves, else put back on the release it ran; the core and the intake host are left on core/current. The board's data for the release is made first, the current release running on meanwhile, and where it cannot be made the upgrade is refused; [:without-data true] upgrades all the same, for the day the running release is the broken one: the board is then without rows for some minutes."
+   :doc "In nido's runtime: move the clutch onto the release image built from a clean export of what the clutch follows — nido's main on the mothership, the newest release tag (release/<date>-<n>) on every other clutch, never main there — fetched with its release tags from the URL the release carries into the origin store on the control volume, never a checkout (or :commit <c> main holds, or :image sha256:<id> — an image you built, resolved to its content id on your side: a tag is refused) through a gated upgrade; the gates are never moved by it (bb nido:runtime:gates:replace, from the host). The previous release is restored when the new one does not serve. :only dashboard moves the dashboard alone onto it — the core, intake and the cli keep running — and puts it back when it does not serve. The board's data for the release is made first, by the release itself, the current one running on meanwhile, and where it cannot be made the upgrade is refused; [:without-data true] upgrades all the same, for the day the running release is the broken one: the board is then without rows for some minutes. Refused outside the runtime. [:only dashboard] [:image sha256:<id>] [:commit <c>] [:without-data true]"
    :task (apply nido-core/upgrade *command-line-args*)}
 
   nido:core:update
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Bring this clutch's own nido checkout (the source its running release records) onto what the clutch follows — origin's main on the mothership, the newest release tag (release/<date>-<n>) on every other clutch — and upgrade the clutch from it, under the upgrade lock: fetch origin, refuse while no target resolves or the checkout's own changes above main touch bb.edn, deps.edn, src/, resources/ or libraries/, rebase, then bb nido:core:upgrade there; a failed upgrade puts the checkout back. What the dashboard's Update runs."
+   :doc "Refused: a release is an image in nido's runtime — run bb nido:core:upgrade from the clutch's cli, which fetches nido's main and its release tags from the URL the release carries into the control volume and builds a clean export of what the clutch follows: main's tip on the mothership, the newest release tag (release/<date>-<n>) on every other clutch, never main there (or :commit, a commit main holds; an unlanded tree only as an image you built, by its content id); no checkout is read."
    :task (nido-core/update)}
 
   nido:clutch:list
@@ -140,31 +140,31 @@
   nido:clutch:adopt
   {:admission :light
    :requires ([tasks.nido-clutch :as nido-clutch])
-   :doc "Make the machine's mothership: the legacy ~/.nido moved to ~/.nido/homes/mothership, or a fresh one. [:band [lo hi]] [:install false]"
+   :doc "Host-era: make a machine not yet adopted (no clutches.edn) the mothership — the legacy ~/.nido moved to ~/.nido/homes/mothership, or a fresh one. Nothing in nido's runtime needs it: bb nido:runtime:up registers each clutch there. [:band [lo hi]]"
    :task (apply nido-clutch/adopt *command-line-args*)}
 
   nido:clutch:split
   {:admission :light
    :requires ([tasks.nido-clutch :as nido-clutch])
-   :doc "Move a project group out of the current clutch into a new one. :name <clutch> :projects [<p> …] [:band [lo hi]] [:install false]"
+   :doc "Move a project group out of the current clutch into a new one. :name <clutch> :projects [<p> …] [:band [lo hi]]"
    :task (apply nido-clutch/split *command-line-args*)}
 
   nido:clutch:export
   {:admission :light
    :requires ([tasks.nido-clutch :as nido-clutch])
-   :doc "Write what another machine's nido:clutch:import needs to run the current clutch there — its home less what is machine-local, its credentials, a manifest — into a new directory. Changes nothing here. :to <dir>"
+   :doc "Write what another machine's import needs to run the current clutch there — the filter the import streams the home with (the home itself is streamed from where it lies, never copied here), its credentials, a manifest — into a new or empty directory. Changes nothing here. :to <dir>"
    :task (apply nido-clutch/export-cmd *command-line-args*)}
 
   nido:clutch:import
   {:admission :light
    :requires ([tasks.nido-clutch :as nido-clutch])
-   :doc "Run here a clutch another machine exported: move its home in, relocate the paths it names to this machine's checkouts and home, register it, store its credentials and install its services. :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:remote-host <ssh host>] [:install false]"
+   :doc "Run here a clutch another machine exported: move its home in, relocate the paths it names to this machine's checkouts and home, register it and store its credentials; bring its containers up with bb nido:runtime:up. :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:mothership {:host :home}] [:remote-host <ssh host> :remote-machine <dir> :remote-volume <v>]"
    :task (apply nido-clutch/import-cmd *command-line-args*)}
 
   nido:clutch:moved-away
   {:admission :light
    :requires ([tasks.nido-clutch :as nido-clutch])
-   :doc "Record that a clutch now runs on another machine: remove its units and its entry here; for the mothership, say where it lives now. Its home is left on disk. :name <c> [:host <ssh host> :home <its home there>]"
+   :doc "Record that a clutch now runs on another machine: remove its entry here; for the mothership, say where it lives now. Its home is left on disk. :name <c> [:host <ssh host> :home <its home there>]"
    :task (apply nido-clutch/moved-away-cmd *command-line-args*)}
 
   nido:phonehome
@@ -176,19 +176,19 @@
   nido:core:status
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Which core release runs, the release tag it records (or none), whether it answers on its socket, and the release each service runs — the core's and the intake host's (core/current) and the dashboard's (core/dashboard)."
+   :doc "In nido's runtime: which core release runs, the release tag it records (or none), whether it answers on its socket, whether its signer signs, and the release each role (core, intake, dashboard, cli) runs — saying so when the dashboard runs another than the core."
    :task (nido-core/status)}
 
   nido:core:start
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Start the core's supervised service."
+   :doc "Refused: nido runs in its runtime — bb nido:runtime:up starts the clutch's containers."
    :task (nido-core/start)}
 
   nido:core:stop
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Stop the core's supervised service."
+   :doc "Refused: nido runs in its runtime — bb nido:runtime:down stops the clutch's containers."
    :task (nido-core/stop)}
 
   nido:intake:run
@@ -204,13 +204,13 @@
    :task (apply nido-session-provision/provision *command-line-args*)}
 
   nido:session:up
-  {:admission :session-start
+  {:admission :light
    :requires ([tasks.nido-session :as nido-session])
    :doc "Bring a session of your own up — no workstream's; a workstream's session is the core's to provision: :project <p> <session> [:wait true] — returns once the worktree and session home exist, services boot in the background (:wait true waits for them); prints session-home path. :ws-id puts the session on that workstream (a fork child, say) instead of minting a one-off; refused before provisioning when it cannot join."
    :task (apply nido-session/up *command-line-args*)}
 
   nido:session:revive
-  {:admission :session-start
+  {:admission :light
    :requires ([tasks.nido-session :as nido-session])
    :doc "Bring back the sessions a host boot took down: newest activity first, under the memory budget, each conversation reopened where it ran. [:dry-run true] [:only [<session> …]] [:all true] [:dismiss [<session> …]]"
    :task (apply nido-session/revive *command-line-args*)}
@@ -222,9 +222,9 @@
    :task (apply nido-session/down *command-line-args*)}
 
   nido:session:reset
-  {:admission :session-start
+  {:admission :light
    :requires ([tasks.nido-session :as nido-session])
-   :doc "Nuclear recovery: :project <p> <session> — down, drop PGDATA, re-clone template, up"
+   :doc "Recovery: :project <p> <session> — stop its container, release its copies of its project's services, then up with fresh copies"
    :task (apply nido-session/reset *command-line-args*)}
 
   nido:session:destroy
@@ -233,29 +233,45 @@
    :doc "Destroy a session: :project <p> <session> — down + remove worktree"
    :task (apply nido-session/destroy *command-line-args*)}
 
-  nido:session:isolate
-  {:admission :session-start
-   :requires ([tasks.nido-session :as nido-session])
-   :doc "Switch a session to a private DB clone for destructive tests: :project <p> <session>"
-   :task (apply nido-session/isolate *command-line-args*)}
 
-  nido:session:share
-  {:admission :session-start
-   :requires ([tasks.nido-session :as nido-session])
-   :doc "Switch a session back to the shared DB, dropping its private clone: :project <p> <session>"
-   :task (apply nido-session/share *command-line-args*)}
 
-  nido:session:enter
+  nido:session:exec
+  {:admission :self
+   :requires ([tasks.nido-session :as nido-session])
+   :doc "What a verb container runs (nido's runtime): <verb> <session> <opts-edn> — the session verb, here, its answer on the last line. Enters admission itself for an up or a reset."
+   :task (apply nido-session/exec *command-line-args*)}
+
+  nido:session:shell
   {:admission :light
    :requires ([tasks.nido-session :as nido-session])
-   :doc "Write session-home path to ~/.nido/.last-cd: :project <p> <session> [:cd home|worktree] (pair with the `nido` shell wrapper)"
-   :task (apply nido-session/enter *command-line-args*)}
+   :doc "In nido's runtime: where a shell in a session's container is — :project <p> <session>; prints container, worktree and user, tab-separated (the host's `nido shell` runs docker exec -it from it)"
+   :task (apply nido-session/shell *command-line-args*)}
 
-  nido:session:sync
-  {:admission :session-start
+  nido:session:containers
+  {:admission :light
    :requires ([tasks.nido-session :as nido-session])
-   :doc "Bring your runtime's checkout up to date with every member's working copy — run from your worktree"
-   :task (nido-session/sync-runtime)}
+   :doc "The clutch's containers and their state, asked of the core — from any container of the clutch, a Job's included: [:project <p> [<session>]]"
+   :task (apply nido-session/containers *command-line-args*)}
+
+  nido:session:claude-token
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
+   :doc "In nido's runtime: print, for a shell to capture, the Claude token an agent started now runs under (the account in use now, asked of the core) — never to a terminal"
+   :task (apply nido-session/claude-token *command-line-args*)}
+
+  nido:service:advance
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
+   :doc "In nido's runtime: replace a project service's container with one on the image its session.edn names now, keeping its data — :project <p> <service>"
+   :task (apply nido-session/service-advance *command-line-args*)}
+
+  nido:service:refresh
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
+   :doc "In nido's runtime: renew a project service's data by its session.edn :refresh steps, each in a container of its own — :project <p> <service> [:dump <path in the runtime>] (a step reads it as {{refresh.dump}}, empty where none is given)"
+   :task (apply nido-session/service-refresh *command-line-args*)}
+
+
 
   nido:session:status
   {:admission :light
@@ -263,17 +279,7 @@
    :doc "Session status: :project <p> <session>"
    :task (apply nido-session/status *command-line-args*)}
 
-  nido:session:cold-starts
-  {:admission :light
-   :requires ([tasks.nido-session :as nido-session])
-   :doc "An on-demand JVM's cold starts, oldest first, with how each ended and how long it took: :project <p> [<session>]"
-   :task (apply nido-session/cold-starts *command-line-args*)}
 
-  nido:session:front
-  {:admission :light
-   :requires ([nido.session.front :as front])
-   :doc "Internal — the front of an on-demand JVM, started by its :process service: <instance-id> <service>"
-   :task (front/main *command-line-args*)}
 
   nido:session:list
   {:admission :light
@@ -299,83 +305,18 @@
    :doc "List session links grouped by type  (project+session auto-resolved from session-home cwd)"
    :task (apply nido-session-link/list-cmd *command-line-args*)}
 
-  nido:template:pg:init
-  {:admission :session-start
-   :requires ([tasks.nido-template :as nido-template])
-   :doc "Initialize a per-project Postgres template cluster (empty schema)"
-   :task (apply nido-template/init *command-line-args*)}
 
-  nido:template:pg:refresh
-  {:admission :session-start
-   :requires ([tasks.nido-template :as nido-template])
-   :doc "Refresh the template from a fresh dump via project-declared :refresh-steps"
-   :task (apply nido-template/refresh *command-line-args*)}
 
-  nido:template:pg:rollback
-  {:admission :light
-   :requires ([tasks.nido-template :as nido-template])
-   :doc "Restore the template from the snapshot a killed refresh left behind"
-   :task (apply nido-template/rollback *command-line-args*)}
 
-  nido:template:pg:status
-  {:admission :light
-   :requires ([tasks.nido-template :as nido-template])
-   :doc "Show template cluster status for a project"
-   :task (apply nido-template/status *command-line-args*)}
 
-  nido:template:pg:stop
-  {:admission :light
-   :requires ([tasks.nido-template :as nido-template])
-   :doc "Stop the template cluster (no-op if already stopped)"
-   :task (apply nido-template/stop *command-line-args*)}
 
-  nido:template:pg:destroy
-  {:admission :light
-   :requires ([tasks.nido-template :as nido-template])
-   :doc "Delete the template cluster for a project"
-   :task (apply nido-template/destroy *command-line-args*)}
 
-  nido:shared:pg:up
-  {:admission :session-start
-   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
-   :doc "Ensure the project's shared Postgres cluster is up (seed+start). Idempotent."
-   :task (apply nido-shared-pg/up *command-line-args*)}
 
-  nido:shared:pg:status
-  {:admission :light
-   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
-   :doc "Show shared cluster status for a project"
-   :task (apply nido-shared-pg/status *command-line-args*)}
 
-  nido:shared:pg:down
-  {:admission :light
-   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
-   :doc "Stop the shared cluster (preserves data; does not run on session down)"
-   :task (apply nido-shared-pg/down *command-line-args*)}
 
-  nido:shared:pg:reset
-  {:admission :session-start
-   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
-   :doc "Stop, drop PGDATA, re-clone from template, start — recover from a bad migration"
-   :task (apply nido-shared-pg/reset *command-line-args*)}
 
-  nido:shared:pg:destroy
-  {:admission :light
-   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
-   :doc "Delete the shared cluster for a project"
-   :task (apply nido-shared-pg/destroy *command-line-args*)}
 
-  nido:test-pg:status
-  {:admission :light
-   :requires ([tasks.nido-test-pg :as nido-test-pg])
-   :doc "Show a project's test cluster and the session test databases in it"
-   :task (apply nido-test-pg/status *command-line-args*)}
 
-  nido:test-pg:reset
-  {:admission :session-start
-   :requires ([tasks.nido-test-pg :as nido-test-pg])
-   :doc "Delete a project's test cluster and every session test database in it"
-   :task (apply nido-test-pg/reset *command-line-args*)}
 
   nido:reclaim
   {:admission :light
@@ -407,28 +348,16 @@
    :doc "Print the memory admission gate now: MemAvailable and pressure (or which could not be read), the live leases and the waiters in the order they will be admitted."
    :task (apply nido-admission/status *command-line-args*)}
 
-  nido:bench:memory
-  {:admission :light
-   :requires ([tasks.nido-bench :as nido-bench])
-   :doc "Run the memory-bench lever matrix for a project: :project <name> [:levers [kw...]] [:session <name>]"
-   :task (apply nido-bench/memory *command-line-args*)}
-
   nido:bench:costs
   {:admission :light
    :requires ([tasks.nido-bench :as nido-bench])
-   :doc "Measure each admitted job kind's peak memory and write the admission cost table (resources/nido/admission/costs.edn): [:kinds [:fukan :agent-run :session-start]] [:samples 3] [:session-project \"brian\"] [:session-name \"cost-bench\"]"
+   :doc "Measure each admitted job kind's peak memory and write the admission cost table (resources/nido/admission/costs.edn): [:kinds [:fukan :agent-run :session-start :explorer]] [:samples 3] [:project <p> — whose sessions :session-start starts] [:nido-dir <checkout>] [:host <the machine, where this process's host name is a container's>]"
    :task (apply nido-bench/costs *command-line-args*)}
-
-  nido:bench:memory:levers
-  {:admission :light
-   :requires ([tasks.nido-bench :as nido-bench])
-   :doc "List known bench levers"
-   :task (apply nido-bench/levers *command-line-args*)}
 
   nido:census
   {:admission :light
    :requires ([tasks.nido-bench :as nido-bench])
-   :doc "Load every dashboard page in a browser and print each one's median load: [:port 8800] [:loads 3] [:project nido] [:deadline-s 90] [:out <path>]"
+   :doc "Load every dashboard page in a browser and print each one's median load; in nido's runtime as a Job in the census's image: [:host localhost] [:port 8800] [:loads 3] [:project nido] [:deadline-s 90] [:out <path — in the runtime, one under /nido/code or /nido/machine>]"
    :task (apply nido-bench/census *command-line-args*)}
 
   nido:bench:surfaces
@@ -458,6 +387,12 @@
    :doc "Start the nido dashboard on its clutch's band's first port"
    :task (apply nido-ui/start *command-line-args*)}
 
+  nido:ui:open
+  {:admission :light
+   :requires ([tasks.nido-ui :as nido-ui])
+   :doc "Print the address that gives this browser the clutch's dashboard key, so it may act there (in the cli: `nido ui:open`)"
+   :task (apply nido-ui/open *command-line-args*)}
+
   nido:tui
   {:admission :light
    :requires ([tasks.nido-tui :as nido-tui])
@@ -480,7 +415,7 @@
   nido:land
   {:admission :light
    :requires ([tasks.nido-land :as nido-land])
-   :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. First prepare it, outside the merge lane: copy its arc onto origin's main in a workspace of the landing's own and read bb nido:land:check there, having claims main's move left unjudged judged once. Then, in a :landing Job that waits for the merge lane with the landings the queue starts: check it again only if main moved, run bb nido:test there (an arc that changes only the Surface band runs only the tests that reach Surface), run the tests that failed once more, have the core admit the push, push main and record the landing on the worktree's workstream. The services' upgrade onto it is left owed, and the core starts it (nido:land:upgrade). Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Says how it ended, and exits non-zero when nothing was pushed. [:cwd <dir>] [:rev <revision>]"
+   :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. First prepare it, outside the merge lane: copy its arc onto origin's main in a workspace of the landing's own and read bb nido:land:check there, having claims main's move left unjudged judged once. Then, in a :landing Job that waits for the merge lane with the landings the queue starts: check it again only if main moved, run bb nido:test there (an arc that changes only the Surface band runs only the tests that reach Surface), run the tests that failed once more, have the core admit the push, push main and record the landing on the worktree's workstream. The services' upgrade onto it is left owed, and the core starts it (nido:land:upgrade): in nido's runtime, onto a release built from a clean export of origin's main in the origin store, the dashboard alone where only the Surface band changed. The mothership's alone: a clutch that follows release tags refuses a landing, and takes it once a release tag holds it. Outside the runtime (a host checkout before cutover) its Jobs run under the test harness's Enclosure driver, as bb nido:test's do, and it upgrades nothing and says why; its land:check refuses a landing driven by a nido that predates its runtime (the host's `nido land`). Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Says how it ended, and exits non-zero when nothing was pushed. [:cwd <dir>] [:rev <revision>]"
    :task (apply nido-land/land-cmd *command-line-args*)}
 
   nido:land:step
@@ -510,13 +445,13 @@
   nido:release
   {:admission :light
    :requires ([tasks.nido-release :as nido-release])
-   :doc "Cut a release of nido — the mothership only: tag a commit of origin's main whose verdict is green (verifying it first when it has none) as release/<yyyy-mm-dd>-<n> and push the tag to origin; every clutch but the mothership updates onto the newest release tag. Refuses a red or undecided commit, or one a release tag names already. [:rev <commit>, default main@origin]"
+   :doc "Cut a release of nido — the mothership only: tag a commit of origin's main whose verdict is green (verifying it first when it has none) as release/<yyyy-mm-dd>-<n> and push the tag to origin; every clutch but the mothership upgrades onto the newest release tag (bb nido:core:upgrade in its runtime). Refuses a red or undecided commit, or one a release tag names already. [:rev <commit>, default main@origin]"
    :task (apply nido-release/release *command-line-args*)}
 
   nido:land:check
   {:admission :light
    :requires ([tasks.nido-land :as nido-land])
-   :doc "Refuse a landing whose design does not stand: retracted, never decided, or decided on a survey retracted since. Exits non-zero and prints the way out. [:cwd <dir>] [:ws-cwd <dir> — hold :cwd's files to this worktree's workstream] [:report <file> — also write what each question answered, as data]"
+   :doc "Refuse a landing whose design does not stand: retracted, never decided, or decided on a survey retracted since. Exits non-zero and prints the way out. Outside nido's runtime its fukan readings run as Jobs under the test harness's Enclosure driver. [:cwd <dir>] [:ws-cwd <dir> — hold :cwd's files to this worktree's workstream] [:report <file> — also write what each question answered, as data]"
    :task (apply nido-land/cmd *command-line-args*)}
 
   nido:recovery:failures
@@ -532,7 +467,7 @@
    :task (apply nido-recovery/dismiss-cmd *command-line-args*)}
 
   nido:recovery:restore
-  {:admission :session-start
+  {:admission :light
    :requires ([tasks.nido-recovery :as nido-recovery])
    :doc "Restore the owed failures of a recovery run's cause: start each session a person was in here, withdraw a start made for a run or a reply, record each outcome on the run. Refuses without a recorded :session-diagnosis. [:run <run-id>, default the calling turn's run]"
    :task (apply nido-recovery/restore-cmd *command-line-args*)}
@@ -576,7 +511,7 @@
   nido:desk
   {:admission :light
    :requires ([tasks.nido-desk :as nido-desk])
-   :doc "Run the desk on the person's machine: hold an ssh connection to nido's host, perform the terminal tabs, URLs and notifications it asks for here, and forward its dashboard. :host <ssh-host> [:remote-dir ~/Code/nido] [:remote-home <NIDO_HOME>] [:dashboard-port 8800] [:local-port <port, default the dashboard's>]"
+   :doc "Run the desk on the person's machine: hold a connection to the clutch's cli container (or an ssh connection to nido's host), perform the terminal tabs, URLs and notifications it asks for here, and forward its dashboard. :container nido-<clutch>-cli (a clutch in this machine's runtime) | :host <ssh-host> :container nido-<clutch>-cli :dashboard-port <p> (one in that host's runtime) | :host <ssh-host> [:remote-dir ~/Code/nido] [:remote-clutch <name> [:remote-machine <dir>]]; [:dashboard-port 8800] [:local-port <port, default the dashboard's>] [:dry-run true]"
    :task (apply nido-desk/run-cmd *command-line-args*)}
 
   nido:desk:stream
@@ -590,6 +525,12 @@
    :requires ([tasks.nido-desk :as nido-desk])
    :doc "Declare where the person sits relative to this host. :here (default) performs effects in place; :elsewhere records them for a desk on their machine."
    :task (apply nido-desk/person-cmd *command-line-args*)}
+
+  nido:desk:install
+  {:admission :light
+   :requires ([tasks.nido-desk :as nido-desk])
+   :doc "On the person's Mac: write the LaunchAgent dev.nido.desk.<c> that keeps the desk of a clutch in nido's runtime running, and print the commands that load it and check it took — it loads nothing itself. :clutch <c> [:host <ssh-host> :dashboard-port <p> [:local-port <p>]] [:checkout <nido checkout, default the cwd>] [:dir ~/Library/LaunchAgents]"
+   :task (apply nido-desk/install-cmd *command-line-args*)}
 
   nido:notify:install
   {:admission :light
@@ -628,40 +569,154 @@
 
 
 
+  nido:container:token:add
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Keep a Claude account's setup-token (stdin) for the agents Job containers run: nido container:token:add <account>."
+   :task (apply nido-container/token-add *command-line-args*)}
+
+  nido:container:token:list
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "List the Claude accounts Job containers run under, the current one, and which are spent."
+   :task (apply nido-container/token-list *command-line-args*)}
+
+  nido:container:token:use
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Make a Claude account the one Job containers run under: nido container:token:use <account>."
+   :task (apply nido-container/token-use *command-line-args*)}
+
+  nido:container:token:remove
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Forget a Claude account and its token: nido container:token:remove <account>."
+   :task (apply nido-container/token-remove *command-line-args*)}
+
+  nido:runtime:image:build
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Build the runtime image (resources/runtime: BuildKit, its external bases pulled by their pinned digests and checked) and this checkout's release FROM its content id (the classic builder) — never on a tag; the release records in its source every namespace's code key and, with :tag, the release tag naming its commit, and is refused where its declared readings reach I/O: [:only base | :only release :base sha256:<id>] [:commit c] [:tag release/<date>-<n>] [:dir checkout] [:id-file <file to write the release's content id to>]."
+   :task (apply nido-container/image-build *command-line-args*)}
+
+  nido:runtime:up
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Bring a clutch up on nido's runtime, idempotently — networks, volumes, signer (with a new signing key where the clutch has none, its public half printed), gates, core, intake, dashboard, cli — run in the release image with the runtime's socket mounted: :clutch <c> :user <uid:gid> [:image sha256:<id>] [:port <p>] :zone <the clutch's zone, needed the first time> [:volumes machine=…,code=…,claude=…,cache=…]."
+   :task (apply nido-container/up *command-line-args*)}
+
+  nido:runtime:import
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "The cutover: run an exported clutch in nido's runtime — volumes made ready, checkouts copied onto the code volume, its home imported onto the machine volume and registered, the clutch brought up. Run like nido:runtime:up, the export bound at the same path. :from <dir> :user <uid:gid> :zone <the clutch's zone> [:image sha256:<id>] [:port <p>] [:name <c>] [:volumes …] [:declarations cutover/<c>] [:code {<p> <dir> …}] [:claude ~/.claude] [:codex ~/.codex] [:claude-json ~/.claude.json] [:mothership {:host :home}] [:remote-host <h> :remote-machine <m> :remote-volume <v>]. Run again after a failure that came once the home was moved in, it resumes after the move."
+   :task (apply nido-clutch/runtime-import-cmd *command-line-args*)}
+
+  nido:runtime:retire-host
+  {:admission :light
+   :requires ([tasks.nido-retire :as nido-retire])
+   :doc "The cutover's first step, run on the machine a clutch leaves (outside the runtime): refused, touching nothing, while an agent of the person's works under the clutch's home, checkouts or worktrees (the core's own turns are waited for, not refused); boot its LaunchAgents out / disable its systemd --user units for good, wait for host Attempts to end, end every other process a record under the home names (postmasters by fast shutdown) with :stop-sessions, name what still runs, check its dashboard port is free. [:clutch <c>] [:machine <dir>] [:wait <seconds>] [:stop-sessions true] [:dry-run true]"
+   :task (apply nido-retire/retire-host-cmd *command-line-args*)}
+
+  nido:runtime:preflight
+  {:admission :light
+   :requires ([tasks.nido-retire :as nido-retire])
+   :doc "The cutover's preflight, run on the machine a clutch leaves before anything of it: what the move writes into the runtime (the home less its history, each CODE directory, the carried ~/.claude and ~/.codex) against what is free where the runtime will write (a Mac: OrbStack's disk; elsewhere :data-root <dir>, the directory H2 makes Docker's data root — required there, never the root being left — counting, where H2 copies Docker's data root onto another filesystem, what H2 copies: on the containerd image store its local volumes and containers alone — images and build cache stay in containerd's own root — and on the classic store all of it); refuses where anything could not be measured, short, and on a checkout CODE leaves out; names the person's agents the retire refuses for, apart from the core's own turns. :clutch <c> [:machine <dir>] :code '{<name> <dir> …}' [:agent <home>] [:data-root <dir>] (required off a Mac)"
+   :task (apply nido-retire/preflight-cmd *command-line-args*)}
+
+  nido:runtime:history:drop
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "Stop a cut-over clutch reading the history it left on the host (the old home's launch/jobs and runs, mounted read-only): its gate and role containers are made again without those mounts, after which the host directories may be deleted. Run like nido:runtime:up, in the release image with the runtime's socket mounted. :clutch <c> [:names [jobs runs]]"
+   :task (apply nido-clutch/history-drop-cmd *command-line-args*)}
+
+  nido:runtime:carry-credentials
+  {:admission :light
+   :requires ([tasks.nido-retire :as nido-retire])
+   :doc "The cutover's credentials step, run on the machine a clutch leaves, on its export before the import: write the credentials only the host reads (the Keychain's Notion and Slack tokens, gh auth token, the name commits are made under from jj's or git's configuration, the Claude token from CLAUDE_CODE_OAUTH_TOKEN or the Keychain) into the export, so the import stores them before the clutch starts. :into <export dir> [:claude-account main]"
+   :task (apply nido-retire/carry-credentials-cmd *command-line-args*)}
+
+  nido:runtime:down
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Remove every container of a clutch on nido's runtime, its Jobs', its gates' and its signer: :clutch <c> [:volumes true] (its networks, its home and its volumes too — its signing key with them, which it says — the data volumes of the services its projects declare among them) [:volumes-spec machine=…,…] (else NIDO_RUNTIME_VOLUMES, as up reads it)."
+   :task (apply nido-container/down *command-line-args*)}
+
+  nido:runtime:job
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Ask the core to make a runtime command for a Job's container on this process's behalf, which reaches no runtime itself: <verb> <edn>. Run by the container driver."
+   :task (apply nido-container/job *command-line-args*)}
+
+  nido:runtime:upgrade:run
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "The runtime upgrade itself, run in its own container: :id <id> [:image sha256:<id> | :commit <c>] [:only dashboard] [:landed <c>] [:make true [:prepare true] | :readings <store> :from <image>] [:without-data true]. Started by bb nido:core:upgrade and by a landing (through the core)."
+   :task (apply nido-container/upgrade-run *command-line-args*)}
+
+  nido:runtime:secret:put
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Keep the value on stdin as the clutch's credential <service> (nido-notion, nido-slack, nido-slack-app, nido-github, nido-committer — the `Name <email>` its commits are made under — and for a mothership that fetches remote outboxes nido-ssh-config, nido-ssh-key, nido-ssh-known-hosts), on its secrets volume: how the host hands one in, by value on stdin (from its Keychain, or `gh auth token` for nido-github)."
+   :task (apply nido-container/secret-put *command-line-args*)}
+
+  nido:runtime:gate
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Serve nido's Docker gate in the foreground: :port p [:socket s] [:mode clutch|ci] [:clutch c] [:binds a,b] [:volumes a,b] [:code-volume v :code-root r] [:memory bytes :cgroup-parent slice]."
+   :task (apply nido-container/gate *command-line-args*)}
+
+  nido:chat:relay
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "The program of a dashboard chat's container, which the core starts: the chat's agent, reached on :port p by the holder of the key NIDO_CHAT_KEY gives. Ends with the agent."
+   :task (apply nido-container/chat-relay *command-line-args*)}
+
+  nido:runtime:signer:key
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Run by the person from the runtime's HOST, as nido:runtime:up is: print the public half of a clutch's signing key, making the key inside its signer's volume where there is none — one that is there is never replaced, one that is lost only with :new true — for the person to add to GitHub as a SIGNING key, never an authentication key. The private half never leaves the volume. :clutch c :user uid:gid [:image sha256:<id>] [:new true]"
+   :task (apply nido-container/signer-key *command-line-args*)}
+
+  nido:runtime:gates:replace
+  {:admission :light
+   :requires ([tasks.nido-container :as nido-container])
+   :doc "Run by the person from the runtime's HOST: replace a clutch's CI gate, gate and signer, through the runtime's own socket, onto the release built from a checkout you name — its runtime image built with it, never on a tag — (or an image, by its content id), pinned by its content — the one way a gate's or the signer's code changes after the bootstrap; an upgrade or a landing never does. :clutch c (:dir <nido checkout> | :image sha256:<id>). Refused inside a clutch."
+   :task (apply nido-container/gates-replace *command-line-args*)}
+
   nido:notion:auth:set
   {:admission :light
    :requires ([tasks.nido-notion :as nido-notion])
-   :doc "Store a Notion integration token in the macOS Keychain (interactive)."
+   :doc "Store a Notion integration token as the clutch's credential, from stdin (its secrets volume in nido's runtime)."
    :task (apply nido-notion/auth-set *command-line-args*)}
 
   nido:notion:auth:check
   {:admission :light
    :requires ([tasks.nido-notion :as nido-notion])
-   :doc "Print whether a Notion token is present in the macOS Keychain."
+   :doc "Print whether a Notion token is kept as the clutch's credential."
    :task (apply nido-notion/auth-check *command-line-args*)}
 
   nido:slack:auth:set
   {:admission :light
    :requires ([tasks.nido-slack :as nido-slack])
-   :doc "Store a Slack bot token in the macOS Keychain (interactive)."
+   :doc "Store a Slack bot token as the clutch's credential, from stdin (its secrets volume in nido's runtime)."
    :task (apply nido-slack/auth-set *command-line-args*)}
 
   nido:slack:auth:check
   {:admission :light
    :requires ([tasks.nido-slack :as nido-slack])
-   :doc "Print whether a Slack token is present in the macOS Keychain."
+   :doc "Print whether a Slack token is kept as the clutch's credential."
    :task (apply nido-slack/auth-check *command-line-args*)}
 
   nido:slack:app-auth:set
   {:admission :light
    :requires ([tasks.nido-slack :as nido-slack])
-   :doc "Store the Slack app-level token (xapp-) for Socket Mode in the macOS Keychain (interactive)."
+   :doc "Store the Slack app-level token (xapp-) for Socket Mode as the clutch's credential, from stdin (its secrets volume in nido's runtime)."
    :task (apply nido-slack/app-auth-set *command-line-args*)}
 
   nido:slack:app-auth:check
   {:admission :light
    :requires ([tasks.nido-slack :as nido-slack])
-   :doc "Print whether a Slack app-level token is present in the macOS Keychain."
+   :doc "Print whether a Slack app-level token is kept as the clutch's credential."
    :task (apply nido-slack/app-auth-check *command-line-args*)}
 
   nido:slack:react

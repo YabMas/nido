@@ -12,8 +12,9 @@
      :core         what the core answers of it (`nido.core.answers/of`), nil when the core holds none: its :state, its
                    :activity, its :failure, whether a person holds every open unit (:held-units?), its
                    :position, the unit whose start failed (:failed-start), whether the landing queue
-                   moves its change on by itself (:moves-on?), and the asks awaiting the person, the
-                   machine's :failures apart from the :questions
+                   moves its change on by itself (:moves-on?), the rebase it has long tried in vain
+                   (:rebase-held-back), and the asks awaiting the person, the machine's :failures
+                   apart from the :questions
      :core-settled what the core would answer of it once its close reached the core: nothing asked,
                    and no failed start
      :status       the pipeline's status of it
@@ -408,6 +409,9 @@
    A row whose change is in the landing queue carries it (:queued), settled or not: a work record may
    be closed by hand while its change is still queued.
 
+   A row that is not settled carries the rebase the core has long tried in vain
+   (:rebase-held-back), as its caller read it: every further try reads it again.
+
    A row the ledger settled takes its band from its closure and reads no status — ~1000
    workstreams sit on a board and nearly all are settled and drawn nowhere, so skipping it is
    what keeps a refresh to the rows a person can see. It is still SHOWN, with status's position,
@@ -483,7 +487,9 @@
           (not (contains? unrendered-bands band))
           (assoc :phase (phase-progress ledger standing-of))
 
-          queued (assoc :queued-landing queued))))))
+          queued (assoc :queued-landing queued)
+
+          (:rebase-held-back core) (assoc :rebase-held-back (:rebase-held-back core)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :WorkstreamRow]}
   workstream-row

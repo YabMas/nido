@@ -1,0 +1,11 @@
+;; nido session config for babel — in nido's runtime. A pure-JVM library: no project services; the
+;; session's nREPL on all interfaces at 7888, reached by a unit's turn as <session container>:7888.
+{:setup
+ [{:name "warm-deps" :command "clojure -P -M:test:dev:nrepl" :timeout-ms 1800000}]
+
+ :services
+ [{:name    :repl
+   :scope   :session
+   :port    7888
+   :command "clojure -J-Xmx1g -M:test:dev:nrepl --bind 0.0.0.0 --port 7888"
+   :ready-timeout-ms 600000}]}

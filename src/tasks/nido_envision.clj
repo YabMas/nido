@@ -24,6 +24,7 @@
             [nido.coordinator.record.records :as records]
             [nido.core.client :as client]
             [nido.coordinator.agent :as agent]
+            [nido.boot.jobs :as jobs]
             [nido.platform.core :as pcore]
             [nido.platform.launch :as plaunch]
             [nido.review.implementation :as impl]
@@ -80,23 +81,46 @@
    on."
   (* 15 60 1000))
 
+(def ^:private review-mark
+  "What marks the Attempt a review verb opened of itself, and whatever it starts."
+  "NIDO_REVIEW_JOB")
+
+(defn- unidentified-job
+  "Why a review verb whose environment is `env` may open no Job and run nowhere: it is the Attempt
+   a review verb opened of itself, yet was told no Job — so it would open another, which would open
+   another. nil otherwise. Pure."
+  [env]
+  (when (and (seq (get env review-mark)) (not (seq (get env "NIDO_CORE_JOB"))))
+    (str "runs as the review Job another opened (" review-mark ") but was not told which "
+         "(NIDO_CORE_JOB): it opens no second one. That is a defect of nido's.")))
+
 (defn ^{:malli/schema [:=> [:cat :string [:sequential :any] fn?] :any]}
   as-review-job
   "Run review verb `task` with `args` — `run`, which runs it here — as a person runs it by hand: in
    no Job (no `NIDO_CORE_JOB`) and from a workstream's worktree, the verb opens a :review Job owned
-   by that workstream, through coordinator-agent, and runs itself again as that Job's Attempt, so
+   by that workstream, through coordinator-agent, and runs itself again as that Job's Attempt —
+   marked as one (`review-mark`), so a run that was not told its Job refuses rather than opens
+   another (`unidentified-job`) — so
    every judge, lens and fixer it opens is a Job owned by the review's [judges-are-child-jobs]. Its
    :budget is the run's wall clock (`:wall-clock`, else `run-wall-clock`) and `job-margin-ms`.
    Inside a Job, or where no workstream owns the directory, `run` runs here. Otherwise this process
    exits with the exit of the Attempt that ran the verb — 2 when no Job could be run, saying why.
    Either way a core restarting under it, as the upgrade landings leave owed restarts it, is waited out.
    A core that still does not say who owns the directory has it refused, exit 1: run as nobody's, the
-   review would be under no wall clock and recorded on no workstream."
+   review would be under no wall clock and recorded on no workstream.
+   Outside nido's runtime the review's Job, and every Job it opens — its judges, lens and fixer, its
+   fukan readings — run under the harness's Enclosure driver (`jobs/harness-outside-runtime!`), as
+   `bb nido:land:check`'s do, in this process and in the Attempt that runs the verb again: what lets
+   the review `land:check` names as its way out run from a host checkout, before cutover."
   [task args run]
+  (jobs/harness-outside-runtime!)
   (records/awaiting-core-restart
    (fn []
      (let [[_ opts] (task-args/split-args args)
            cwd       (str (or (:cwd opts) (System/getProperty "user.dir")))
+           _         (when-let [why (unidentified-job (System/getenv))]
+                       (binding [*out* *err*] (println (str "nido: " task " " why)))
+                       (System/exit 2))
            [p ws-id] (when-not (System/getenv "NIDO_CORE_JOB")
                        (saying-unread task #(rcwd/known-owner (or (lifecycle/worktree-from-cwd cwd) cwd))))]
        (if-not (and p ws-id)
@@ -108,7 +132,8 @@
                                       :job-type :review
                                       :owner {:kind :workstream :id (client/ws-key p ws-id)}
                                       :budget (str (quot (+ wall job-margin-ms 999) 1000) "s")
-                                      :cwd cwd})]
+                                      :cwd cwd
+                                      :env {review-mark "1"}})]
            (System/exit
             (case (:answer answer)
               :succeeded 0

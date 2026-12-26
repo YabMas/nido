@@ -33,7 +33,7 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   auth-set
-  "bb nido:slack:auth:set — read a bot token from stdin, store in macOS Keychain.
+  "bb nido:slack:auth:set — read a bot token from stdin, keep as the clutch's credential (nido.platform.secrets: its secrets volume in nido's runtime).
    Stdin is echoed (Babashka can't trivially disable terminal echo); the user
    should clear their terminal scrollback after running this."
   [& _args]
@@ -46,30 +46,30 @@
       :else
       (let [{:keys [exit err]} (slack/keychain-set! token)]
         (if (zero? exit)
-          (println "Token stored. Run `bb nido:slack:auth:check` to verify, then `bb nido:coordinator:restart`.")
+          (println "Token stored. Run `bb nido:slack:auth:check` to verify, then restart intake, which reads it at its start: `docker restart nido-<clutch>-intake` on the runtime's host.")
           (do (println "security failed (exit" exit ").")
               (println err)
               (System/exit exit)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   auth-check
-  "bb nido:slack:auth:check — print whether the keychain has a token."
+  "bb nido:slack:auth:check — print whether the clutch keeps a token."
   [& _args]
   (let [token (slack/keychain-token)]
     (cond
       (nil? token)
-      (do (println "No Slack token in keychain. Run `bb nido:slack:auth:set`.")
+      (do (println "No Slack token in the clutch's secrets. Run `bb nido:slack:auth:set`.")
           (System/exit 1))
 
       (str/blank? token)
-      (do (println "Keychain entry is empty.") (System/exit 1))
+      (do (println "Stored credential is empty.") (System/exit 1))
 
       :else
-      (println "Slack token present in keychain (length" (count token) ")."))))
+      (println "Slack token present in the clutch's secrets (length" (count token) ")."))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   app-auth-set
-  "bb nido:slack:app-auth:set — read an app-level token from stdin, store in macOS Keychain.
+  "bb nido:slack:app-auth:set — read an app-level token from stdin, keep as the clutch's credential (nido.platform.secrets: its secrets volume in nido's runtime).
    The token (xapp-, scope connections:write) opens the Socket Mode connection the :slack-events
    source holds. Stdin is echoed; clear the terminal scrollback afterwards."
   [& _args]
@@ -79,20 +79,20 @@
       (do (println "Empty token; aborted.") (System/exit 1))
       (let [{:keys [exit err]} (socket/app-token-set! token)]
         (if (zero? exit)
-          (println "App token stored. Run `bb nido:slack:app-auth:check` to verify, then `bb nido:coordinator:restart`.")
+          (println "App token stored. Run `bb nido:slack:app-auth:check` to verify, then restart intake, which reads it at its start: `docker restart nido-<clutch>-intake` on the runtime's host.")
           (do (println "security failed (exit" exit ").")
               (println err)
               (System/exit exit)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   app-auth-check
-  "bb nido:slack:app-auth:check — print whether the keychain has an app-level token."
+  "bb nido:slack:app-auth:check — print whether the clutch keeps an app-level token."
   [& _args]
   (let [token (socket/app-token)]
     (if (str/blank? token)
-      (do (println "No Slack app-level token in keychain. Run `bb nido:slack:app-auth:set`.")
+      (do (println "No Slack app-level token in the clutch's secrets. Run `bb nido:slack:app-auth:set`.")
           (System/exit 1))
-      (println "Slack app-level token present in keychain (length" (count token) ")."))))
+      (println "Slack app-level token present in the clutch's secrets (length" (count token) ")."))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   react

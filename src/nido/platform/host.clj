@@ -1,12 +1,15 @@
 (ns nido.platform.host
-  "One reading of the machine nido runs on: cores, load, memory, the volume a path lives on, and
-   the processes the reading user owns.
+  "One reading of the machine nido runs on: cores, load, memory and its pressure, the volume a path
+   lives on, and the processes the reading user owns.
 
-   Read from the kernel's own files and the JVM, never by starting a process: the dashboard reads
-   this on its poll, and a `ps` per render is the cost this exists to avoid. Load, memory and
-   processes come from /proc, so a host without it (macOS) reads them as nil; cores and disk come
-   from the JVM and are read everywhere. Nothing here throws — every caller is observability, and
-   a reading that can break its page is worse than none."
+   The machine is the runtime's Linux — OrbStack's VM on a Mac, the devbox itself — read from inside
+   one of its containers: /proc's loadavg, meminfo and pressure are the runtime's own, and its cgroup
+   v2 tree is mounted read-only at `runtime-cgroup-root` in every container nido starts
+   (`runtime-cgroup-mount`). Read from the kernel's own files and the JVM, never by starting a process: the
+   dashboard reads this on its poll, and a `ps` per render is the cost this exists to avoid. Every
+   root is configurable, so a test reads a fixture tree; a figure whose file is absent is nil.
+   Nothing here throws — every caller is observability, and a reading that can break its page is
+   worse than none."
   (:require
    [clojure.string :as str])
   (:import
@@ -18,12 +21,46 @@
    from without starting a process (getconf), so it is stated rather than read."
   100.0)
 
+(def ^{:malli/schema :int} held-back-bytes
+  "The memory of the machine nido starts nothing into: what admission keeps free beside a start
+   (`nido.platform.admission`), and so the most one container may take is all of it but this
+   (`nido.platform.enclosure.container`'s cap of what a project's CI creates)."
+  (* 4 1024 1024 1024))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :int]]}
+  size-bytes
+  "The bytes a memory size says as a project's declaration writes one — \"20g\", \"512m\" — or nil
+   for anything else. Pure."
+  [s]
+  (when-let [[_ n unit] (and (string? s) (re-matches #"([1-9][0-9]{0,6})([mg])" s))]
+    (* (parse-long n) (if (= "g" unit) 1073741824 1048576))))
+
 (defn- slurp-proc
   "A /proc file's contents, or nil where it is absent or vanished mid-read. Read as bytes: a /proc
    file reports size 0, and the stream slurp opens on it throws under babashka."
   [path]
   (try (String. (Files/readAllBytes (Paths/get (str path) (make-array String 0))) "UTF-8")
        (catch Exception _ nil)))
+
+(def ^{:malli/schema :string} runtime-cgroup-root
+  "Where the runtime's cgroup v2 tree is mounted, read-only, in the containers that measure the
+   machine (`nido.platform.runtime`): the root of the runtime's hierarchy, not this container's."
+  "/nido/host-cgroup")
+
+(def ^{:malli/schema [:vector :string]} runtime-cgroup-mount
+  "The runtime's cgroup v2 tree, read-only at `runtime-cgroup-root`, as `docker run` arguments.
+   Every container nido starts carries it — its roles, upgrader and verb containers, its Jobs and
+   its sessions — so admission reads the runtime's pressure on one path wherever it runs, never
+   the pressure of the container it happens to run in. Read-only: the gate refuses a writable
+   bind of it."
+  ["--mount" (str "type=bind,src=/sys/fs/cgroup,dst=" runtime-cgroup-root ",readonly")])
+
+(defn ^{:malli/schema [:=> [:cat] :string]}
+  cgroup-root
+  "The runtime's cgroup tree as this process sees it: `runtime-cgroup-root` where it is mounted,
+   else /sys/fs/cgroup (a process outside a container, whose own tree is the machine's)."
+  []
+  (if (.isDirectory (java.io.File. ^String runtime-cgroup-root)) runtime-cgroup-root "/sys/fs/cgroup"))
 
 (defn- field [text re]
   (some-> (re-find re text) second))
@@ -43,6 +80,14 @@
              :swap-total-bytes (or (k "SwapTotal") 0)
              :swap-free-bytes  (or (k "SwapFree") 0)}]
       (when (and (:total-bytes m) (:available-bytes m)) m))))
+
+(defn- read-pressure
+  "Memory pressure, `some avg10` in percent: /proc/pressure/memory, else the root cgroup's
+   memory.pressure (the same figure where the kernel keeps PSI per cgroup); nil where the kernel
+   keeps no PSI (OrbStack's VM)."
+  [proc-root cgroup-root]
+  (some (fn [f] (some-> (slurp-proc f) (field #"(?m)^some\s+avg10=([0-9.]+)") parse-double))
+        [(str proc-root "/pressure/memory") (str cgroup-root "/memory.pressure")]))
 
 (defn- read-disk [path]
   (try
@@ -94,19 +139,25 @@
                                    (catch Exception _ nil)))))
               (sort-by #(or (parse-long %) 0) names))))))
 
-(defn ^{:malli/schema [:=> [:cat [:map [:path :string] [:cpu-pids {:optional true} [:set :int]]]] :HostReading]}
+(defn ^{:malli/schema [:=> [:cat [:map [:path :string] [:cpu-pids {:optional true} [:set :int]]
+                                  [:proc-root {:optional true} :string]
+                                  [:cgroup-root {:optional true} :string]]] :HostReading]}
   read-host
-  "The host now, as a HostReading: `:cores`, and `:load`, `:memory`, `:disk` (the volume `:path`
-   lives on) and `:processes` (every process the reading user owns, with `:cpu-seconds` on the
-   `:cpu-pids` asked) — each nil where this host will not give it. Never throws.
+  "The host now, as a HostReading: `:cores`, and `:load`, `:memory`, `:pressure` (memory's `some
+   avg10`, percent), `:disk` (the volume `:path` lives on) and `:processes` (every process the
+   reading user owns, with `:cpu-seconds` on the `:cpu-pids` asked) — each nil where this host will
+   not give it. Never throws.
 
-   `:proc-root` points the /proc reads elsewhere; tests pass a fixture directory."
-  [{:keys [path cpu-pids proc-root] :or {cpu-pids #{} proc-root "/proc"}}]
+   `:proc-root` and `:cgroup-root` point the reads elsewhere — by default /proc and `cgroup-root`;
+   tests pass fixture directories."
+  [{:keys [path cpu-pids proc-root cgroup-root] :or {cpu-pids #{} proc-root "/proc"}}]
   (let [safe (fn [f] (try (f) (catch Throwable _ nil)))
+        cgroup-root (or cgroup-root (nido.platform.host/cgroup-root))
         proc? (.exists (java.io.File. (str proc-root "/self/status")))]
     {:at-ms     (System/currentTimeMillis)
      :cores     (.availableProcessors (Runtime/getRuntime))
      :load      (when proc? (safe #(read-load proc-root)))
      :memory    (when proc? (safe #(read-memory proc-root)))
+     :pressure  (safe #(read-pressure proc-root cgroup-root))
      :disk      (safe #(read-disk path))
      :processes (when proc? (safe #(read-processes proc-root (set cpu-pids))))}))

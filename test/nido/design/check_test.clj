@@ -242,6 +242,21 @@
                     "the message names the escape — the reader is an agent or a hurried human")))))
         (finally (fs/delete-tree wt))))))
 
+(deftest a-render-the-machine-has-no-room-for-is-given-up
+  ;; a session's start holds a lease while it renders: waiting for good, starts wait on each other
+  (let [wt (worktree-with {"canvas/bands.clj" "(ns canvas.bands)"}) withdrawn (promise)]
+    (try
+      (with-redefs [project/get-project (constantly {:design {:cmd ["fukan"]}})]
+        (with-redefs-fn {#'design/render-admission-ms 100
+                         #'design/*runner* (fn [_ _] (try (Thread/sleep 30000) {:exit 0 :out "late" :err ""}
+                                                          (catch InterruptedException e (deliver withdrawn true) (throw e))))}
+          (fn []
+            (let [{:keys [status error]} (design/describe "p" wt)]
+              (is (= :undecidable status))
+              (is (str/includes? error "had no room for the render's Job"))
+              (is (true? (deref withdrawn 5000 nil)) "its Job is withdrawn, never left in line")))))
+      (finally (fs/delete-tree wt)))))
+
 (deftest the-document-is-whole-however-large-it-is
   (testing "the seam renders, it does not budget. A cap here was inherited by every reader,
             including the one that compares two renderings — for which a truncated document is
@@ -1039,6 +1054,15 @@
                  (is (nat-int? (:wait-ms r)))))))
       (finally (fs/delete-tree wt) (fs/delete-tree gate)))))
 
+(deftest a-report-after-a-cold-classpath-fetch-is-still-read
+  ;; round 4 (decision 9): the first fabric reading on an empty cache volume printed the CLI's
+  ;; fetch lines before its report, and read as undecidable
+  (let [parse #'nido.design.check/parse-report]
+    (is (= {:nodes []} (parse "{:nodes []}")))
+    (is (= {:nodes [1]} (parse "Downloading: fukan/x/1.0/x.pom from central\nCloning: https://github.com/x/y.git\n{:nodes [1]}\n")))
+    (is (nil? (parse "Downloading: a\nno report here")) "no report: nothing was decided")
+    (is (nil? (parse "[:not :a :map]")))))
+
 (deftest a-claim-written-under-another-namespace-is-read-as-moved
   ;; fukan's clauses on elements: a claim moved into its owner's form keeps its name and takes its
   ;; owner's namespace as its id's
@@ -1118,3 +1142,10 @@
     (is (not (current? ["a" nil]))))
   (is ((design/trace-current? {:digests {"a" "d"}}) ["a" "d"])
       "a reading from a fukan that prints no :digests-with-doc reads as before"))
+
+(deftest a-reading-fukan-did-not-answer-names-its-exit
+  (let [why @#'design/unanswered]
+    (is (= "canvas-source: no spec root found (fukan exited 134)"
+           (why {:exit 134 :err "canvas-source: no spec root found\n"})) "a warning alone never reads as the cause")
+    (is (= "fukan exited 137" (why {:exit 137 :err ""})))
+    (is (= "no room" (why {:exit -1 :err "no room" :not-started true})) "it never ran: it has no exit")))

@@ -35,8 +35,9 @@
      :delegates [notifier-app]})
   (Operation open-terminal!
     "Open a Warp tab in the current window at `:dir`, running `:command` as though typed at its
-     prompt when given — through a one-use tab config, since Warp's new-tab URI cannot carry a
-     command. Whether `open` accepted it."
+     prompt — through a one-use tab config, since Warp's new-tab URI cannot carry a command; a
+     desk localizes every terminal effect of nido's runtime into one (`nido shell`). Whether
+     `open` accepted it."
     {:signature [:=> [:catn [:terminal :map]] :boolean]})
   (Operation open-url!
     "Open a URL in the default browser without waiting for it; whether an opener was found."

@@ -246,8 +246,7 @@
    drawer. Two questions, two facades.
 
    It is the only thing above Record that may reach Daemon, which is what makes the seal mean
-   something: a surface asking whether the coordinator is up goes through here, and a surface
-   cannot reach a launchd plist at all.
+   something: a surface asking whether the coordinator is up goes through here.
 
    It reaches `Core` for the release the clutch's services run: which one, how it stands to nido's
    main, and the person's update of it are daemon control, and the release is `nido.core.release`'s

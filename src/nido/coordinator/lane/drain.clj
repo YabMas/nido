@@ -74,6 +74,7 @@
    [nido.platform.jj :as jj]
    [nido.platform.launch :as launch]
    [nido.platform.project :as project]
+   [nido.platform.shared-tmp :as shared-tmp]
    [nido.session.lifecycle :as lifecycle]))
 
 (defn- refuse! [message reason data]
@@ -230,7 +231,7 @@
            (str "- rests on plans " (str/join ", " (:rests-on plan)) " (" (name (:start plan)) ")\n"))
          (when (:note plan) (str "- note: " (:note plan) "\n"))
          "\n" recipe "\n\n"
-         "When an instance does not fit the recipe, record it — `bb nido:drain:misfit :instance \"…\" :note \"…\"` "
+         "When an instance does not fit the recipe, record it — `nido drain:misfit :instance \"…\" :note \"…\"` "
          "from this session — and end your turn: the drain's coordinator answers it. When every ready "
          "gate passes, end your turn saying the slice is ready. Landing is never yours to start: it is "
          "granted on this slice — by the person, or by nido on an autonomous drain — and then your "
@@ -296,10 +297,10 @@
        " Approving or rejecting a recipe is always the person's, and what you escalate reaches the person."))
 
 (def ^:private lever-verb
-  "How the brief prints a lever: with the config of the release the clutch installed, since the
+  "How the brief prints a lever: the `nido` command of the release the clutch runs, since the
    coordinator's turn runs in the core's workstream directory, which holds no bb.edn of its own,
-   and a nido checkout elsewhere on the machine may be stale (`nido.core.domain/nido-cli`)."
-  "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\"")
+   and a nido checkout elsewhere may be stale (`nido.core.domain/nido-cli`)."
+  "nido")
 
 (defn- claim-text
   "What the brief says of the drain's claim — the claim comes first (D6): approved, waiting on the
@@ -315,7 +316,7 @@
                       "a :design entry whose :establishes names the holders and whose design states the generic "
                       "the drain makes hold of every player"))
          (when p (str "; #" (:seq p) " waits on the person's approval as design. Ask them, one option reading exactly "
-                      "`Approve claim #" (:seq p) "`; once they choose it, run `" lever-verb " nido:drain:claim :project "
+                      "`Approve claim #" (:seq p) "`; once they choose it, run `" lever-verb " drain:claim :project "
                       (name (:project w)) " :drain " (:id w) " :design "
                       (:seq p) "`, with `:commit <sha>` where the project declares its design in a canvas — the "
                       "canvas-only commit naming this drain that landed the claim on main. No other answer approves it"))
@@ -335,8 +336,9 @@
    misfits and residue (due instances neither a started batch nor an open plan holds), and its
    open escalations as record-drain reads them — and, through
    lane-establish's `conclusion-text`, the conclusion of the Establish workstream the charter names
-   as having established its pattern, where one did; and the levers it pulls, each printed with nido's config so it runs from the core's workstream directory. The
-   drain's conductor turn is told it when it starts (`nido:drain:brief`), beside the core's own
+   as having established its pattern, where one did; and the levers it pulls, each printed as the
+   `nido` command of the release the clutch runs (`lever-verb`), so it runs from the core's
+   workstream directory. The drain's conductor turn is told it when it starts (`nido:drain:brief`), beside the core's own
    rules on asking the person, so it says only what the drain is and which levers it pulls: never
    which tools the turn may act through, nor how an ask is made."
   [project drain-id]
@@ -404,16 +406,16 @@
            "- none") "\n"
          "Open escalations: " (if (seq bl) (str/join "; " (map report/blocker-question-text bl)) "none") "\n\n"
          "Your levers, each run as printed:\n"
-         "- " lever-verb " nido:drain:propose :reason \"…\" :recipe '{:steps […] :ready-gates […] :standing-orders […]}'\n"
-         "- " lever-verb " nido:drain:plan :instances '[…]' :rests-on '[<plan seq> …]' :start on-top|after-landing :census <seq> [:replaces <seq>] [:note \"…\"]"
+         "- " lever-verb " drain:propose :reason \"…\" :recipe '{:steps […] :ready-gates […] :standing-orders […]}'\n"
+         "- " lever-verb " drain:plan :instances '[…]' :rests-on '[<plan seq> …]' :start on-top|after-landing :census <seq> [:replaces <seq>] [:note \"…\"]"
          " — or :graduation true and no :instances for the graduation a drain owing one plans last\n"
-         "- " lever-verb " nido:drain:withdraw :plan <seq> :why \"…\"\n"
-         "- " lever-verb " nido:drain:clear :slice <ws-id>\n"
-         "- " lever-verb " nido:drain:return :slice <ws-id> :note \"…\""
+         "- " lever-verb " drain:withdraw :plan <seq> :why \"…\"\n"
+         "- " lever-verb " drain:clear :slice <ws-id>\n"
+         "- " lever-verb " drain:return :slice <ws-id> :note \"…\""
          " (sends the slice's conductor your words on what it still owes, and withdraws a clearance you gave it; it grants nothing, and is refused while the slice's landing is under way)\n"
-         "- " lever-verb " nido:drain:move :instance \"…\" [:from <plan seq>] :to '{:plan <seq>}'|:closing|:out\n"
-         "- " lever-verb " nido:drain:graduate :commit <sha> (once the canvas-only commit naming the drain that replaces each computed generic with a law has landed on main)\n"
-         "- " lever-verb " nido:drain:answer :misfit <seq> :answer '{:as :moved :move <seq>}' "
+         "- " lever-verb " drain:move :instance \"…\" [:from <plan seq>] :to '{:plan <seq>}'|:closing|:out\n"
+         "- " lever-verb " drain:graduate :commit <sha> (once the canvas-only commit naming the drain that replaces each computed generic with a law has landed on main)\n"
+         "- " lever-verb " drain:answer :misfit <seq> :answer '{:as :moved :move <seq>}' "
          "(or {:as :design-change :design <seq>}, {:as :disputed :rebuttal \"…\"}, {:as :escalated :asks \"<one question, ending in ?>\"}, which asks the person that question about the misfit)\n"
          (mode-text (drain/autonomy w)) "\n\n"
          "This brief was read from the drain's records when your turn started.")))
@@ -624,7 +626,7 @@
     (if (jj-repo? repo)
       (when-let [d (jj/materialize-tree! repo rev (spec-dirs project))]
         {:dir d :done! #(fs/delete-tree d)})
-      (let [d (str (fs/create-temp-dir {:prefix "nido-graduation-"}))
+      (let [d (shared-tmp/create-dir! "nido-graduation-")
             _ (fs/delete-tree d)
             r (sh repo ["git" "worktree" "add" "--detach" d (str rev)])]
         (when (zero? (:exit r))
@@ -679,9 +681,10 @@
    `:landed`, by the one commit on main that can have landed it; `:several`, more than one can;
    `:missing`, none can, or the design nido holds is given no generic by it; `:unread`, main could
    not be read. :generics are the claim in its own words, known only of a claim held or landed;
-   :commits what main holds of it."
+   :commits what main holds of it; :why what kept main from being read."
   [:map
    [:standing [:enum :held :landed :several :missing :unread]]
+   [:why {:optional true} :string]
    [:commits {:optional true} [:vector :string]]
    [:generics {:optional true} [:vector [:map [:says :string] [:held-by :string]]]]])
 
@@ -704,7 +707,7 @@
 
 (defn- claim-landings
   "The commits on main that can have landed the claim drain `drain-id` holds at :design seq `design`,
-   newest first, each `{:commit :generics}` with the generics it states — or nil when main, or any
+   newest first, each `{:commit :generics}` with the generics it states — or {:unread why} when main, or any
    commit on it that may be one, could not be read: canvas-only, naming the drain
    (`canvas-landing-problem`), writing or changing a generic held by an element that :design establishes (`generics-stated`), committed no earlier than
    it was written, and cited by no approval or graduation of the drain already."
@@ -722,7 +725,8 @@
                            "-r" (str "::main@origin & description(substring:" (pr-str (:id w)) ")")
                            "-T" "commit_id ++ \" \" ++ committer.timestamp().format(\"%s\") ++ \"\\n\""]
                           ["git" "log" "--fixed-strings" (str "--grep=" (:id w)) "--format=%H %ct" "origin/main"])))]
-        (when (and r (zero? (:exit r)))
+        (if-not (and r (zero? (:exit r)))
+          {:unread (if r (str "its history: " (or (not-empty (str/trim (str (:err r)))) (str "exit " (:exit r)))) "the claim says no time it was written at")}
           (vec (for [l     (str/split-lines (:out r))
                      :let  [[id at] (str/split (str/trim l) #" ")
                             at      (some-> at parse-long)]
@@ -732,7 +736,7 @@
                                      (generics-stated project id holds))]
                      :when (seq stated)]
                  {:commit id :generics stated}))))
-      (catch Exception _ nil))))
+      (catch Exception e {:unread (or (ex-message e) (str (class e)))}))))
 
 (defn- main-commit
   "The commit the project's main sits on at origin, as its checkout knows it, or nil unread."
@@ -749,7 +753,7 @@
   [project drain-id design]
   (if (canvas-project? project)
     (let [found (claim-landings project drain-id design)]
-      (cond (nil? found)   {:standing :unread}
+      (cond (map? found)   {:standing :unread :why (:unread found)}
             (empty? found) {:standing :missing}
             (next found)   {:standing :several :commits (mapv :commit found)}
             :else          {:standing :landed :commits [(:commit (first found))] :generics (:generics (first found))}))
@@ -776,7 +780,7 @@
           main (main-commit project)
           kept (get @!landings k)]
       (cond
-        (nil? main)            {:standing :unread}
+        (nil? main)            {:standing :unread :why "the project's checkout names no main of origin"}
         (= main (:main kept)) (:landing kept)
         :else (let [l (find-landing project drain-id design)]
                 (when-not (= :unread (:standing l)) (swap! !landings assoc k {:main main :landing l}))
@@ -824,7 +828,7 @@
           (nil? main) {:standing :unread :main tip :why "the project's checkout names no main of origin"}
           :else       (let [l (find-landing project drain-id design)]
                         (cond-> (assoc l :main main)
-                          (= :unread (:standing l)) (assoc :why "main, or a commit on it that may be the claim's, could not be read"))))))
+                          (= :unread (:standing l)) (update :why #(str "main, or a commit on it that may be the claim's, could not be read: " %)))))))
     (catch Exception e {:standing :unread :main tip :why (or (ex-message e) (str (class e)))})))
 
 (def ^:private first-wait-ms "How long after a claim could not be read it is looked for again, at first." 60000)
@@ -947,7 +951,7 @@
    commit on main — and refused, saying why, wherever it does not. Answers the :claim-approved seq."
   [project drain-id {:keys [design commit]}]
   (let [canvas? (canvas-project? project)
-        {:keys [standing commits]} (when-not commit (find-landing project drain-id design))
+        {:keys [standing commits why]} (when-not commit (find-landing project drain-id design))
         commit  (or commit (when (= :landed standing) (first commits)))
         by-hand (str (name project) " declares its design in a canvas: the claim lands as its own canvas-only commit naming "
                      drain-id ", which the approval names as :commit — ")]
@@ -969,7 +973,7 @@
       :else
       (refuse! (str by-hand
                     (case standing
-                      :unread  "and main could not be read to find it: try again"
+                      :unread  (str "and main could not be read to find it (" why "): try again")
                       :several (str "and main holds several since the claim was written: "
                                     (str/join ", " (map #(subs % 0 12) commits)))
                       (str "and main holds none since the claim was written that writes or changes "
@@ -1253,8 +1257,8 @@
        :text (str "Drain " (:id w) "'s exit holds, but it owes a graduation: " (str/join ", " owed)
                   " " (if (next owed) "are" "is") " computed, so each becomes a law (D9). Its close is refused until a "
                   "canvas-only commit on main, naming " (:id w) ", replaces " (if (next owed) "each" "it")
-                  " with a law of the same statement. Plan that as the drain's last slice — nido:drain:plan :graduation true, naming no "
-                  "instance — and, once it has landed, record it with nido:drain:graduate :commit <sha>.")}])
+                  " with a law of the same statement. Plan that as the drain's last slice — nido drain:plan :graduation true, naming no "
+                  "instance — and, once it has landed, record it with nido drain:graduate :commit <sha>.")}])
    ;; Findings filed on a drain whose exit holds keep it from closing, whoever closes it.
    (when-let [n (and (drain/exit-holds? w)
                      (readable (:id w) #(= :findings-open (:at (pipeline/of project (:id w)))))
@@ -1264,7 +1268,7 @@
                   "person where it should not be done: leaving one undone is theirs to say. Once the work of one is "
                   "landed, or they said so, record it as a :findings-resolved naming the round, the item ids and that "
                   "commit or answer ({:format :findings-resolved :round N :items [..] :by \"..\"}), with "
-                  "nido:workstream:entry:add :project " (name project) " :ws-id " (:id w)
+                  "nido workstream:entry:add :project " (name project) " :ws-id " (:id w)
                   " :kind :findings-resolved :file <edn>.")}])
    (for [{:keys [slice seq step]} (refused-landing-steps core project w)]
      {:key (str "wake:landing-refused:" slice ":" seq)
@@ -1580,13 +1584,22 @@
                :base-failed {:bases bases}))
     r))
 
+(defn- signs-commits?
+  "Whether git signs the commits made in the project's repository (commit.gpgSign, which nido's
+   runtime sets on every git call): what `git commit` reads for itself and `git commit-tree` never
+   does. A setting that cannot be read refuses the start (:base-failed), as `in-repo!` does."
+  [project who bases]
+  (= "true" (str/trim (:out (in-repo! project who bases
+                                      ["git" "config" "--type=bool" "--default" "false" "--get" "commit.gpgSign"])))))
+
 (defn- rested-base
   "The revision a slice resting :on-top of the sessions in `bases` starts from: the one's work, or a
    merge of several's. In a jj project that work is each base's working copy, snapshotted first; in
    a git project it is each base's branch — its committed work, since a git worktree's uncommitted
    edits are no revision, and so a start is refused (:base-uncommitted) while any base's worktree
    holds uncommitted edits, rather than starting without them; nothing is recorded, so the next
-   poll's fire tries again. Refused (:base-failed) when the work cannot be read or merged — a git
+   poll's fire tries again. A git merge is signed where the repository's commits are
+   (`signs-commits?`). Refused (:base-failed) when the work cannot be read, merged or signed — a git
    merge that conflicts among them."
   [project who bases]
   (let [what (str who " rests on " (str/join ", " bases))
@@ -1610,12 +1623,13 @@
                 :when (not (str/blank? (:out (in-repo! project who bases ["git" "status" "--porcelain"] wt))))]
           (refuse! (str who " waits for " b " to commit its work: a git slice starts on committed work only")
                    :base-uncommitted {:bases bases :uncommitted b}))
-        (reduce (fn [acc b]
-                  (let [other (head b)
-                        tree  (first (str/split-lines (:out (git ["merge-tree" "--write-tree" acc other]))))]
-                    (str/trim (:out (git ["commit-tree" tree "-p" acc "-p" other "-m" what])))))
-                (head (first bases))
-                (rest bases))))))
+        (let [sign (delay (when (signs-commits? project who bases) ["-S"]))]
+          (reduce (fn [acc b]
+                    (let [other (head b)
+                          tree  (first (str/split-lines (:out (git ["merge-tree" "--write-tree" acc other]))))]
+                      (str/trim (:out (git (concat ["commit-tree"] @sign [tree "-p" acc "-p" other "-m" what]))))))
+                  (head (first bases))
+                  (rest bases)))))))
 
 (defn- place-branch!
   "Put the branch session `session-name` starts from — its jj bookmark or git branch — on revision

@@ -249,11 +249,6 @@
       :release    (:running-release (state w d/release-stream))}
      project session)))
 
-(defn live-sessions
-  "Every session that is up, as [project name]."
-  [w]
-  (into #{} (for [[p _ st] (streams-of w "session:") n (d/session-members-up st)] [p n])))
-
 (defn- workstreams [w] (filter #(and (re-matches #"[^:/]+/.*" %) (live w %)) (keys @(:states w))))
 
 (defn- queued
@@ -316,13 +311,6 @@
   [w k]
   (let [r (board-row w k)] (if (= :unreadable r) (board/unread-gate (inputs w k)) (:gate r))))
 
-(defn winding-down
-  "The winding-down row of `k`, or nil."
-  [w k]
-  (let [row (board-row w k)]
-    (when-let [wind (and (map? row) (:wind row))]
-      (board/still-live wind (into #{} (keep (fn [[p n]] (when (= p (:project wind)) n))) (live-sessions w))))))
-
 (defn gates
   "Every project's cards: its workstreams' and its red triggers'."
   [w]
@@ -364,7 +352,10 @@
    :board-row     [#(or-unreadable (one %1 :board-row %2) :entry) board-row]
    :board         [#(or-unreadable (one %1 :board %2) :entry)
                    #(let [r (board-row %1 %2)] (when-not (= :done (get-in r [:row :stage])) r))]
-   :winding-down  [#(:wind (one %1 :winding-down %2)) winding-down]})
+   :finished-worker [#(set (map (juxt :project :worker) (rows %1 :finished-worker {:ws %2})))
+                     #(let [r (board-row %1 %2)
+                            {:keys [project workers]} (when (map? r) (:wind r))]
+                        (into #{} (map (fn [n] [project n])) workers))]})
 
 (defn- started-sessions [w]
   (into #{} (for [[p nm _] (streams-of w "journal:") :when (= "recovery" nm)
@@ -374,7 +365,6 @@
 (def ^:private of-all
   "Of the whole clutch, by relation: what the engine holds, and what the states say."
   {:rebases-owed  [#(set (rows % :rebases-owed)) rebases-owed]
-   :live-session  [#(into #{} (map (juxt :project :name)) (rows % :live-session)) live-sessions]
    :held-start    [#(into #{} (map (juxt :project :session)) (rows % :held-start))
                    (fn [w] (into #{} (filter (fn [[p s]] (held-start? w p s))) (started-sessions w)))]
    :red-schedule  [(fn [w] (into {} (map (fn [[p rs]] [p (mapv :red (sort-by :nth rs))])) (group-by :project (rows w :red-schedule))))

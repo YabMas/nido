@@ -14,10 +14,6 @@
   "Every session-lifecycle verb that starts a session keeps exactly one failure record through session-failure when the start throws — the error chain, the tails of the instance's service logs, the verb and options attempted, and the origin its caller passed — and rethrows with the original message and ex-data plus the record's id. A stop whose departure restarts the runtime for the sessions still on it starts one too, so a down or a destroy keeps that failure the same way; a destroy, whose session is going whatever happens, reports it and carries on instead of rethrowing. A record that cannot be kept never replaces the start's exception."
   {:evidence "round" :owner session-lifecycle :reads [session-lifecycle canvas.session.lifecycle/up!] :kind "guarantee" :source "judged"})
 
-(Claim a-departures-restart-failure-is-the-remaining-members
-  "A down whose departure restarts the runtime for the sessions still on it keeps a failed restart under the member it restarted for, with none of the departing session's own options — its worktree, branch or profile — so a restore brings that member up as itself."
-  {:evidence "test" :owner session-lifecycle :reads [session-lifecycle] :kind "guarantee" :source "judged"})
-
 (Claim failure-outlives-its-session
   "A kept failure lives apart from the session it describes: destroying, tearing down or reclaiming that session removes no failure record."
   {:evidence "round" :owner session-failure :reads [session-failure] :kind "guarantee" :source "judged"})

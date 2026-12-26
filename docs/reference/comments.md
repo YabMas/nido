@@ -1,8 +1,8 @@
 # Comments
 
 **Harness-side doctrine, owned by nido.** It reaches every session because the
-root nido checkout is on `--add-dir`; read it at
-`~/Code/nido/docs/reference/comments.md`. `lane-comments` is the only thing that
+nido source the session runs is on `--add-dir` (in nido's runtime the release's own,
+`/opt/nido/src`); read it at `/opt/nido/src/docs/reference/comments.md`. `lane-comments` is the only thing that
 judges a line against it.
 
 After John Ousterhout, *A Philosophy of Software Design*, ch. 12–16.

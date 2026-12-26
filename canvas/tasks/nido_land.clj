@@ -12,13 +12,13 @@
             [canvas.coordinator.daemon.lifecycle :as daemon]
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.design.footprint :as footprint]
-            [canvas.tasks.nido-core :as nido-core]
             [canvas.tasks.nido-envision :as nido-envision]
             [canvas.coordinator.view.landings :as landings]
             [canvas.core.landing :as core-landing]
             [canvas.core.release :as release]
+            [canvas.core.client :as client]
             [canvas.platform.clutch :as clutch]
-            [canvas.platform.jj :as jj]
+            [canvas.platform.runtime :as runtime]
             [canvas.platform.test-slot :as test-slot]
             [canvas.review.implementation :as review]
             [fukan.common.typing.malli]))
@@ -48,8 +48,17 @@
      told."
     {:signature [:=> [:catn [:files :string] [:cwd :string] [:may-ask? [:? :boolean]]] :int]})
   (Operation cmd
-    "bb entry point: exits non-zero on a refusal, so a recipe that runs it before"
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+    "bb entry point: exits non-zero on a refusal, so a recipe that runs it before the push stops
+     there; a landing of a nido that predates its runtime is refused before anything is read
+     (`pre-runtime-landing`)."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [pre-runtime-landing check]})
+  (Operation pre-runtime-landing
+    "Why a check must refuse before it reads anything: outside nido's runtime, inside a landing
+     that did not mark the check as its own — a nido that predates its runtime, whose step after
+     the push rebases the host's nido checkout and restarts the host's services from it; nil
+     otherwise."
+    {:signature [:=> [:catn [:opts [:map-of :keyword :any]]] [:maybe :string]]})
   (Operation record
     "Record the landing of the commit given, else the worktree's tip, once origin's main holds it:
      close the workstream and append a :merged naming that commit and the design that stands, once however often it runs.
@@ -69,6 +78,12 @@
      test slot and pushes nothing."
     {:signature [:=> [:catn [:cwd :string] [:rev [:? :string]]] :map]
      :delegates [check review/rejudge! clutch/current]})
+  (Claim nothing-unsigned-is-landed
+    "In nido's runtime a landing pushes no commit without a good signature of the clutch's signer: a signer that does not sign ends the attempt interrupted before anything is copied, each copy still unsigned is signed before the arc's tip is read, and one that is not then ends the attempt interrupted before its check, its suite and its push, naming the commit. Nothing is learnt of the change from either, so the landing is tried again."
+    {:evidence "round" :reads [nido-land prepare! gate! unsigned-of] :kind "guarantee" :source "judged"})
+  (Operation unsigned-of
+    "The commits of a listing that carry no good signature, each with its title and why. Pure."
+    {:signature [:=> [:catn [:text [:maybe :string]]] [:maybe [:vector :string]]]})
   (Operation gate!
     "Land a prepared change, or say how the attempt ended: take platform-test-slot's slot, fetch,
      duplicate the arc onto origin's main in a workspace of its own, read the check again where
@@ -79,24 +94,16 @@
      :delegates [check footprint/footprint footprint/landing-tests clutch/current
                  test-slot/with-slot test-slot/hold-env]})
   (Operation restart-daemon!
-    "Put the mothership's core, intake host and dashboard on the code that landed, holding the
-     clutch's upgrade lock from before its rebase through the upgrade it runs, which runs under the
-     hold handed down to it, and rebasing nothing while another process holds it: rebase the
-     checkout the mothership's projects registry names as the nido project's :directory onto
-     the landed commit it is given, or, where a service already runs a release past that, onto the
-     commit that one was made on, then upgrade the mothership's core to a release of the commit it
-     went onto and of nothing else the checkout holds (`nido:core:upgrade`, run as a child
-     given the mothership's child-env, the mothership found among clutches, or the legacy home's
-     before adoption), which
-     restarts the other two once the new release serves and points the dashboard's own release
-     link at that release with current, so all three end on one release. A rebase that fails,
-     conflicts or leaves the checkout without the landing is undone and upgrades nothing. Where
-     the services run a release that holds the landing already, or the store made for the landing stands
-     no longer, it moves nothing.
-     {:upgraded <commit>} | {:already <commit>} | {:skipped :way-out} | {:failed :way-out}."
+    "Put the mothership's core, intake host, dashboard and cli — never the gates — on the code that
+     landed, holding the clutch's upgrade lock while it asks and asking nothing while another
+     process holds it: ask the core — by the landed commit alone, never a directory — to move the
+     clutch onto the release its data was made by, the dashboard alone where that is all that is owed,
+     or, told to prepare, to have that release and its data made; then follow what the core's
+     upgrader or maker prints until its verdict. Where the services hold the landing already, or the
+     store made for it stands no longer, it moves nothing. {:upgraded <commit>} | {:already <commit>} |
+     {:skipped :way-out} | {:failed :way-out}."
     {:signature [:=> [:catn [:landed :string]] :map]
-     :delegates [clutch/current clutch/clutches clutch/child-env jj/rebase-onto-main! nido-core/upgrade-ms
-                 release/with-upgrade-lock release/readings-prepared release/readings-prepared! control-release/services-at]})
+     :delegates [client/runtime! release/with-upgrade-lock]})
   (Operation land
     "bb nido:land: prepare the revision given, else the worktree's tip read once, then land it
      through the gate in a :landing Job, print how it ended, record it on the worktree's
@@ -121,7 +128,7 @@
      Job, holding the same lane. One that only makes what the owed upgrade's release goes on from
      is a :readings-prepare Job, which holds none."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [restart-daemon! control-release/services-at release/with-upgrade-lock nido-core/prepare-readings-of! release/readings-made release/readings-prepared! release/readings-prepared? release/readings-ms nido-core/upgrade-ms]}
+     :delegates [restart-daemon! release/readings-made release/readings-prepared? runtime/landing-served?]}
     (Claim an-upgrade-names-what-it-pays
       "Where an upgrade is owed, upgrade-cmd prints one line `land · pays <commit> …` naming every landed commit some stream still leaves unpaid that this upgrade stands for, once it has read them holding the merge lane and before it moves any service; the line says `the dashboard alone` where that is all it moves. A run that only makes what the owed upgrade's release goes on from prints that line where it could not, and only there. Where none is owed it prints no such line. A run that only settles pushes by hand (:settle) pays nothing and prints no such line, whether or not an upgrade is owed."
       {:evidence "test" :kind "guarantee" :source "judged"}))

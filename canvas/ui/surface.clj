@@ -18,8 +18,11 @@
             [canvas.integration.acp :as acp]
             [canvas.libraries.ui :as lib]
             [canvas.session.chat :as chat]
+            [canvas.session.preview :as preview]
             [canvas.ui.held :as held :refer [Taken]]
+            [canvas.ui.person-key :as person-key]
             [canvas.ui.presentation :as presentation]
+            [canvas.platform.runtime :as runtime]
             [canvas.ui.structure :as structure]
             [canvas.ui.domain :as domain]
             [canvas.vocab.claim :refer [Claim]]
@@ -173,6 +176,30 @@
     "The stylesheet every nido chrome emits, assembled once by the library."
     {:signature [:=> [:catn] :string] :delegates [stylesheet registry]}))
 
+(Module ui-components-notice
+  "What the dashboard says that asks no move on any workstream: over the page a person is on, of
+   something they did there, and among Operations' cards, of something nido could not do itself.
+
+   HIDES the words and the look. A notice over a page covers a corner and takes no focus; one among
+   the cards is a card. It reads nothing and keeps no state: where it is drawn, when it is seen and
+   what putting it away does are the caller's."
+  (Operation refused-act
+    "That what was just pressed did nothing, for want of the dashboard's key in this browser, and the
+     command that hands it over; or, with none, that this is a preview, which only reads."
+    {:signature [:=> [:catn [:command [:maybe :string]] [:dismiss :string]] :any]})
+  (Operation ops-notice
+    "An operational notice among Operations' cards: a title, a headline and its lines, which say what
+     to do. No link of its own."
+    {:signature [:=> [:catn [:notice :map]] :any]})
+  (Operation failed-upgrade
+    "The upgrade the landings owed that failed: the commit nido's services are not on, why, and what
+     puts them there; or that it could not be read."
+    {:signature [:=> [:catn [:upgrade [:or :map [:= :unreadable]]]] :any] :delegates [ops-notice]})
+  (Operation cut-off-upgrade
+    "The upgrade cut off that the core gave up putting back: what stayed set aside, why, and what a
+     person does."
+    {:signature [:=> [:catn [:cut-off :map]] :any] :delegates [ops-notice]}))
+
 (Module ui-components-state
   "A workstream's state as a reader sees it: the words each facet is said in, and the mark that
    says it.
@@ -269,6 +296,10 @@
     "How a row says its workstream's change stands in the landing queue: its place, what nido is
      doing with it at this step, and why it was last put back or stopped, in the landing's words."
     {:signature [:=> [:catn [:queued :map]] :any]})
+  (Operation rebase-held-back-line
+    "How a row says that nido has long not brought its workstream onto a moved main: since when, and
+     why."
+    {:signature [:=> [:catn [:held :map]] :any]})
   (Operation gate-standing
     "How a needs-you card says where its request stands: working while its resolve runs, parked on
      the session it waits in, else the category's word."
@@ -489,8 +520,9 @@
   (Operation shell
     "The page chrome every page sits inside: a top bar — the project drop-down, marking each project
      the person is needed in, and the focused project's needs kinds, an icon and count each — and a
-     sidebar of the focused project's slices."
-    {:signature [:=> [:catn [:ctx :map] [:body :any]] :any] :delegates [assembled-stylesheet lib/script]})
+     sidebar of the focused project's slices. An act refused for want of the dashboard's key is said
+     over it."
+    {:signature [:=> [:catn [:ctx :map] [:body :any]] :any] :delegates [assembled-stylesheet lib/script refused-act]})
   (Operation needs-fragment "The home column: what needs the person in the focused project, one section per kind — or the one kind the request names — each headed by its mark and count."
     {:signature [:=> [:catn [:ctx :map]] :any]}
     (Claim unknown-red-is-no-unread-project
@@ -544,11 +576,12 @@
      current over a fetch of origin that is not fresh. The schedules card appears only where some
      project declares a scheduled trigger, and lists every scheduled trigger with its next fire and
      its last fire's outcome, red ones first. Beside
-     them, the operational notices — host casualties to revive — each only
+     them, the operational notices — host casualties to revive, an upgrade that failed, one cut off that could not be put back — each only
      when there is one: what nido wants a person to know that is no workstream's question."
     {:signature [:=> [:catn [:recovery [:maybe :map]] [:queues [:maybe [:vector :map]]]
                   [:notices [:maybe :map]] [:host [:maybe HostModel]] [:release [:maybe ReleaseStanding]]
-                  [:schedules [:maybe :map]] [:ages [:? [:maybe :map]]]] :any]})
+                  [:schedules [:maybe :map]] [:ages [:? [:maybe :map]]]] :any]
+     :delegates [ops-notice failed-upgrade cut-off-upgrade]})
   (Operation schedules-fragment
     "Every scheduled trigger, one row each: its project and name, its cadence and missed-fire
      policy, whether it is enabled, paused, halted or a dry run, the next fire, and the last
@@ -626,12 +659,12 @@
      done, that there is no vocabulary or no `main`, or why fukan did not answer, with a way to
      ask again."
     {:signature [:=> [:catn [:ctx :map] [:answer :map] [:view :string]] :any]
-     :delegates [shell readings]})
+     :delegates [shell readings person-key/frame-address]})
   (Operation structure-page
     "The Structure slice's Explore tab: fukan's explorer framed edge to edge, or why there is
      nothing to draw, beneath the slice's three tabs — Explore, Establish, Drain — and the start
      of an Explorer chat on the focused project."
-    {:signature [:=> [:catn [:ctx :map] [:explorer :map] [:view :string]] :any] :delegates [shell]})
+    {:signature [:=> [:catn [:ctx :map] [:explorer :map] [:view :string]] :any] :delegates [shell person-key/frame-address]})
   (Operation establish-fragment
     "The Establish tab's list, patched by the poll: one row per Establish workstream of the
      focused project — its candidate pattern, its state as a chip, linking to its workstream — and,
@@ -648,11 +681,11 @@
   (Operation presentation-page
     "The Presentation slice: the focused project's catalog framed edge to edge through the
      dashboard's own forward, or a notice saying why there is nothing to frame."
-    {:signature [:=> [:catn [:ctx :map] [:target :map]] :any] :delegates [shell]})
+    {:signature [:=> [:catn [:ctx :map] [:target :map]] :any] :delegates [shell person-key/frame-address]})
   (Operation development-page "Pages for working on the dashboard itself, one tile each."
     {:signature [:=> [:catn [:ctx :map]] :any] :delegates [shell]})
-  (Operation not-found-page "The 404."
-    {:signature [:=> [:catn] :any] :delegates [shell]})
+  (Operation not-found-page "The 404, in the chrome of a page that acts as `acting` says."
+    {:signature [:=> [:catn [:acting [:maybe :map]]] :any] :delegates [shell]})
   (Operation drains-fragment
     "The drains index the poll patches, routed to the dashboard's drain routes."
     {:signature [:=> [:catn [:drains [:vector :map]] [:notice [:? [:maybe :string]]]
@@ -686,6 +719,13 @@
    between requests, how often each is renewed and how long that may take.
 
    `read-rail-daemon` is a named seam over the daemon reading so a test can stub it."
+  (Claim a-page-runs-only-the-dashboards-scripts
+    "No page of the dashboard, its catalog's included, loads a script from another origin, and each is answered with a policy that has a browser run no script but the dashboard's own files and the inline scripts its pages carry; every other answer of the dashboard's own runs nothing in a browser that opens it by itself."
+    {:evidence "test" :reads [ui-server wrap-page-policy] :kind "guarantee" :source "judged"})
+  (Operation wrap-page-policy
+    "Wrap a handler so every page it answers carries the policy of what it may run, and any other
+     answer one that lets it run nothing; an answer that carries a policy keeps its own."
+    {:signature [:=> [:catn [:handler fn?]] fn?]})
   (Operation read-rail-daemon "The rail's daemon reading. A stubbing seam."
     {:signature [:=> [:catn] :map] :delegates [control/read-daemon-health]})
   (Operation derive-screen
@@ -697,13 +737,15 @@
      :delegates [work/screen work/owed-revivals work/read-gates]})
   (Operation foreign-refusal
     "Why a request is not the dashboard's to answer, or nil: one under a name that is not its own,
-     or one the browser says another origin's page sent."
-    {:signature [:=> [:catn [:req :map]] [:maybe :string]]})
+     or one the browser says another origin's page sent, but for what a page it frames as one of
+     no origin asks."
+    {:signature [:=> [:catn [:req :map]] [:maybe :string]]
+     :delegates [person-key/of-a-frame? preview/own-names preview/previewing? runtime/names]})
   (Operation wrap-own-pages
     "Wrap a handler so a request foreign-refusal names a reason for is refused with it before the
-     handler sees it, and logged."
+     handler sees it, and logged; one under a frame's address goes on as for what it stands for."
     {:signature [:=> [:catn [:handler :any]] :any]
-     :delegates [foreign-refusal]})
+     :delegates [foreign-refusal person-key/unframed]})
   (Operation wrap-slow-request-log
     "Wrap a handler so a request slower than the threshold leaves one line in the daemon log.
      The dashboard's own latency is otherwise unobservable after the fact."
@@ -736,7 +778,19 @@
     "Start the dashboard server. It calls handle-request, and the wrappers around it, through
      their vars on every request, so a definition evaluated at the REPL answers the next request."
     {:signature [:=> [:catn [:opts :map]] :any]
-     :delegates [handle-request wrap-own-pages wrap-slow-request-log coalesce-polls]})
+     :delegates [handle-request wrap-own-pages wrap-page-policy wrap-person-key wrap-slow-request-log coalesce-polls]})
+  (Operation person-key-refusal
+    "The refusal of a request that acts — anything but a read — without the clutch's dashboard key,
+     as the header its own pages send, no cookie standing in for it, in nido's runtime, where a Job or a session reaches the dashboard's
+     port; a key that cannot be read refuses every act; nil where it may go on. A read acts on nothing,
+     though opening a chat's stream or an explorer can start its agent's container, held to
+     its memory cap; no other read starts one. Pure."
+    {:signature [:=> [:catn [:req :map] [:the-key [:maybe :string]]] [:maybe :map]]})
+  (Operation wrap-person-key
+    "Wrap a handler so a request that acts goes on only with the clutch's dashboard key, and
+     /_enter with that key hands a browser the page that keeps it for the dashboard's origin."
+    {:signature [:=> [:catn [:handler :any]] :any]
+     :delegates [person-key-refusal runtime/ui-key]})
   (Operation stop! "Stop it."
     {:signature [:=> [:catn] :any]}))
 
@@ -789,8 +843,6 @@
      :delegates [dev-state-for]})
   (Operation ws-session-dev-states "Dev state for every session of a workstream."
     {:signature [:=> [:catn [:project :project/id] [:ws :map]] :map] :delegates [session-dev-state]})
-  (Operation app-port-for-instance "The app port an instance holds."
-    {:signature [:=> [:catn [:instance-id :any]] [:maybe :int]]})
   (Operation stop-session! "Bring one session down."
     {:signature [:=> [:catn [:project :project/id] [:session :any]] :any]})
   (Operation dev-action! "Run a dev-environment lever against a session."
@@ -810,6 +862,8 @@
      the stylesheet every nido chrome emits."
     {:signature [:=> [:catn [:query-string [:maybe :string]]] :string]
      :delegates [lib/catalog-page registry assembled-stylesheet]})
+  (Operation host-script "The script element of the page that frames the catalog."
+    {:signature [:=> [:catn] :any]})
   (Operation chat-page
     "The catalog with its chat: the scene page in a frame beside the chat's side panel — closed,
      its toggle alone; open, the panel with Pick, which puts the frame into select mode, under the
@@ -817,4 +871,4 @@
      conversation, its change, where the frame points and whether it starts open are its caller's."
     {:signature [:=> [:catn [:transcript acp/Conversation] [:frame-src :string] [:view :map]
                             [:open? :boolean] [:change-bar :any]] :any]
-     :delegates [lib/render lib/kit]}))
+     :delegates [lib/render lib/kit host-script]}))

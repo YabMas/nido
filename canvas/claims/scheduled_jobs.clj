@@ -253,7 +253,7 @@
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim unnarrowed-run-is-the-full-suite
-  "Run outside every session with no narrowing, bb nido:test runs nido's own full suite of the loaded tree; run from a core release, which is a copy that holds no tests, it runs the suite of the source checkout the release records as its source."
+  "Run outside every session with no narrowing, bb nido:test runs nido's own full suite of the loaded tree — in nido's runtime the release image's, which holds the tests."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim full-suite-jobs-owned-by-env-job

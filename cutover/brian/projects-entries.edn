@@ -1,0 +1,26 @@
+;; What the cutover merges, key by key, into each project's carried projects.edn entry
+;; (`runtime:import :declarations`), over what the entry carried.
+;;
+;; brian
+;;   :test-command  its CI, as /local-ci says: `nido test` runs the :ci project-command (declared
+;;                  :ci-gate true in session.edn), holding the machine's test slot. The live entry
+;;                  declared none, so `nido test` refused (r3-sessions I5).
+;;   :mcp-servers   the three Playwright MCPs, their configs under the machine volume
+;;                  (/nido/machine/playwright-mcp/, installed by the cutover from playwright-mcp/
+;;                  beside this file where the machine carries none — the devbox's ~/.nido carries
+;;                  none today) and the server the session image installs (session.Dockerfile:
+;;                  @playwright/mcp at the version the host entry pinned, with the browsers it
+;;                  drives), so nothing is fetched as a session starts. chrome.json drives
+;;                  Playwright's Chromium, not Google Chrome: Chrome has no linux-arm64 build.
+;;                  chiasmus and betterstack are carried as they were.
+{"brian"
+ {:test-command {:project-command :ci}
+  :mcp-servers
+  {:playwright         {:type "stdio" :command "playwright-mcp" :env {}
+                        :args ["--config" "/nido/machine/playwright-mcp/chrome.json"]}
+   :playwright-firefox {:type "stdio" :command "playwright-mcp" :env {}
+                        :args ["--config" "/nido/machine/playwright-mcp/firefox.json"]}
+   :playwright-webkit  {:type "stdio" :command "playwright-mcp" :env {}
+                        :args ["--config" "/nido/machine/playwright-mcp/webkit.json"]}
+   :chiasmus           {:type "stdio" :command "npx" :args ["-y" "chiasmus"] :env {}}
+   :betterstack        {:type "http" :url "https://mcp.betterstack.com"}}}}

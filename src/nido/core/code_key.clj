@@ -29,7 +29,7 @@
    namespace, whatever the change reaches, and quoted data adds edges.
 
    Murmur's vocabulary takes the keys as :code (`nido.libraries.murmur.vocab`); a release records
-   them at install (`nido.core.release/install-release!`), for whoever checks a vocabulary out of
+   them as its image is built (`nido.core.release/record-release-facts!`), for whoever checks a vocabulary out of
    that release."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]

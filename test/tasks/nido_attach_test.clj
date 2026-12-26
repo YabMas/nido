@@ -124,7 +124,7 @@
               out (str/join "\n" (attach/skip-lines :brian id pos {:skip (#'attach/owed pos)}))]
           (is (str/includes? out "answer-blocker"))
           (is (str/includes? out "bb nido:ui"))
-          (is (not (str/includes? out "session:enter"))
+          (is (not (str/includes? out "nido shell"))
               "a decision is not a turn in the tree"))))))
 
 (deftest a-working-copy-stage-names-the-session-to-take-it-in
@@ -152,7 +152,7 @@
         (let [pos (pipeline/of :brian id)
               out (str/join "\n" (attach/skip-lines :brian id pos {:skip (#'attach/owed pos)}))]
           (is (str/includes? out "implement"))
-          (is (str/includes? out "bb nido:session:enter :project brian impl-1")))))))
+          (is (str/includes? out "nido shell :project brian impl-1")))))))
 
 (deftest a-moved-goal-names-every-record-the-amendment-owes
   ;; The position's next stage is only the first link; an author told only that

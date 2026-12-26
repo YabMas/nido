@@ -59,6 +59,10 @@
     "An uploaded image as an Image — its media type read from its bytes' signature, one of the four
      the agent accepts, at most 5 MB decoded — or a refusal naming why."
     {:signature [:=> [:catn [:upload :map]] :map]})
+  (Operation image-answer
+    "The answer that serves a kept image as the type its bytes are, one of the four an upload may
+     have, and runs nothing in a browser that opens it by itself; 404 for anything else, or none."
+    {:signature [:=> [:catn [:image [:maybe :map]] [:cache [:enum :public :private]]] :map]})
   (Operation staged?
     "Whether any image is staged on a host for its next message."
     {:signature [:=> [:catn [:host :map]] :boolean]})
@@ -73,7 +77,7 @@
      answer, and, for a panel whose view offers attaching, staging an image, unstaging one and
      an image's bytes by digest — or nil for any other, which is its caller's."
     {:signature [:=> [:catn [:host :map] [:req :map]] [:maybe :map]]
-     :delegates [changed-events parse-image part decode signals-patch chat/transcript chat/image chat/send! chat/cancel! chat/reset! chat/answer-permission!
+     :delegates [changed-events parse-image image-answer part decode signals-patch chat/transcript chat/image chat/send! chat/cancel! chat/reset! chat/answer-permission!
                  chat/subscribe!]})
   (Operation via
     "The function `k` of a conversation: its backend's, else `f`."

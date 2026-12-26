@@ -1,39 +1,8 @@
 (ns nido.bench.memory-test
   (:require
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is]]
-   [nido.bench.memory :as bench]
-   [nido.platform.admission :as admission]
-   [nido.platform.host :as host]
-   [nido.platform.lock :as lock]
-   [nido.session.engine :as engine]
-   [nido.session.lifecycle :as lifecycle]))
-
-(deftest a-boot-is-not-measured-on-a-runtime-another-session-is-on
-  ;; With a still on the workstream's runtime, b's down/up would only leave and rejoin a's JVM:
-  ;; the lever is refused before any deps file is patched or any session moved.
-  (let [tmp     (fs/create-temp-dir)
-        touched (atom [])]
-    (try
-      (with-redefs [lock/locks-dir                         (constantly (fs/path tmp "locks"))
-                    nido.session.lifecycle/resolve-project (constantly ["p" {}])
-                    nido.session.lifecycle/with-context
-                    (fn [_ _] {:project-name "p" :instance-id "p--ws-1" :on "p--ws-1"
-                               :runtime-key "ws-1" :wt-path (str tmp)})
-                    engine/sessions-on                     (fn [rt] (if (= "p--ws-1" rt) ["a" "b"] []))
-                    engine/sessions-backed-by              (fn [_ _] [])
-                    bench/backup-deps!                     (fn [& _] (swap! touched conj :patch))
-                    lifecycle/down!                        (fn [& _] (swap! touched conj :down))
-                    lifecycle/up!                          (fn [& _] (swap! touched conj :up))
-                    bench/wait-for-repl-pid                (constantly nil)]
-        (is (= :runtime-shared
-               (try (#'bench/run-boot-lever! {:project-name "p" :session-name "b"
-                                               :worktree-dir (str tmp) :runtime-key "ws-1"}
-                                              {:name :baseline})
-                    nil
-                    (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
-        (is (empty? @touched)))
-      (finally (fs/delete-tree tmp)))))
+   [clojure.test :refer [deftest is testing]]
+   [nido.bench.memory :as bench]))
 
 (deftest each-bench-runs-its-sample-as-a-job-of-its-kind
   ;; A fukan reading and an agent run are each a Job of their own, in a :job Enclosure, as nido
@@ -59,30 +28,24 @@
       (is (= :agent-run (:type agent)))
       (is (= "claude" (first (:argv agent))) "the agent itself, never an admission wrapper's argv"))))
 
-(deftest a-sample-counts-only-what-runs-under-its-own-lease
-  ;; A session start's briefing runs a fukan reading through an admission wrapper, under a lease
-  ;; of its own: neither the wrapper nor the reading it covers is in the session's cost.
-  (with-redefs [host/read-host     (constantly {:processes [{:pid 10 :ppid 1 :argv ["java" "repl"] :rss-bytes 7}
-                                                            {:pid 20 :ppid 1 :rss-bytes 100
-                                                             :argv ["bb" "-m" "tasks.nido-admission" "run"]}
-                                                            {:pid 21 :ppid 20 :argv ["java" "fukan"] :rss-bytes 1000}
-                                                            {:pid 22 :ppid 21 :argv ["child"] :rss-bytes 50}
-                                                            {:pid 11 :ppid 10 :argv ["sh"] :rss-bytes 3}]})
-                admission/status   (constantly {:leases [{:id "s" :kind :session-start :holder 1}
-                                                         {:id "f" :kind :fukan :holder 1 :container {:pid 21}}
-                                                         ;; The script a container's room is reserved for stays the session's.
-                                                         {:id "c" :kind :container :holder 1 :pool "containers"
-                                                          :container {:pid 11}}]})]
-    (is (= 10 (#'bench/tree-rss [10 20] #(= :session-start (:kind %)))))
-    (is (= 7 (with-redefs-fn {#'bench/*in-a-job?* #{11}} (fn [] (#'bench/tree-rss [10 20] #(= :session-start (:kind %))))))
-        "a Job started beneath the sample is another's, though its lease names no process")))
+(deftest an-explorer-is-measured-once-it-has-drawn
+  (let [asked (atom 0) stopped (atom 0)
+        run   #((get-in (#'bench/cost-benches "/tmp" {}) [:explorer :run]))]
+    (with-redefs [nido.design.explorer/start!    (fn [_ _ opts] {:opts opts :job {:enclosure (deliver (promise) "nido-ctr-0123456789abcdef")}})
+                  nido.design.explorer/address   (constantly {:status :serving :host "h" :port 1})
+                  nido.design.explorer/stop!     (fn [_] (swap! stopped inc) nil)
+                  babashka.http-client/get       (fn [_ _] (swap! asked inc) {:status 200})
+                  nido.platform.enclosure/sample (fn [_ _] {:usage {:mem-peak {:value (* 100 @asked)}}})]
+      (is (= 600 (:peak-bytes (run))) "its Enclosure's peak, read after its last drawing")
+      (is (= 1 @stopped) "and it is ended")
+      (testing "one that never serves is no measurement"
+        (with-redefs [nido.design.explorer/address (constantly {:status :failed :error "no canvas"})]
+          (is (thrown-with-msg? Exception #"no canvas" (run)))
+          (is (= 2 @stopped)))))))
 
 (deftest a-reading-not-taken-fails-the-bench-and-writes-nothing
-  ;; Where the host gives no process table (macOS) a sample is no measurement: a zero peak written
-  ;; over the table would make the gate refuse every start of every kind.
-  (with-redefs [host/read-host   (constantly {:processes nil})
-                admission/status (constantly {:leases []})]
-    (is (thrown-with-msg? Exception #"no process table" (#'bench/tree-rss [10] (constantly true)))))
+  ;; A sample whose container's memory was never read is no measurement: a zero peak written over
+  ;; the table would make the gate refuse every start of every kind.
   (let [tmp  (fs/create-temp-dir)
         file (fs/file tmp "resources" "nido" "admission" "costs.edn")
         old  "{:costs []}\n"]
@@ -95,17 +58,34 @@
       (is (= old (slurp file)) "the table it had is left as it was")
       (finally (fs/delete-tree tmp)))))
 
-(deftest a-session-is-measured-under-a-lease-of-its-own-or-not-at-all
-  ;; inside another start's allocation the session's start would run on that, taking no lease
-  (let [tasks (:tasks (clojure.edn/read-string {:default (fn [_ v] v)} (slurp "bb.edn")))]
-    (is (= [:light :light] (map #(get-in tasks [% :admission]) '[nido:bench:memory nido:bench:costs]))
-        "the verb itself is no start, or every session it starts would run on it"))
-  (let [touched (atom [])
-        reason  (fn [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))]
-    (with-redefs [admission/covered? (fn [kind] (= :session-start kind))
-                  lifecycle/up!      (fn [& _] (swap! touched conj :up))
-                  lifecycle/down!    (fn [& _] (swap! touched conj :down))]
-      (is (= :inside-allocation (reason #(bench/run-all! "p"))))
-      (is (= :inside-allocation
-             (reason (get-in (#'bench/cost-benches "/tmp" {:session-project "p" :session-name "s"}) [:session-start :run])))))
-    (is (empty? @touched))))
+(deftest a-session-start-is-measured-from-a-fresh-sessions-own-container
+  ;; review3 #11: the :session-start figure is a session container's own peak at the end of a
+  ;; fresh session's bring-up, measured by the bench, never written by hand
+  (is (nil? (:session-start (#'bench/cost-benches "/tmp" {}))) "only with a project whose sessions it starts")
+  (let [home  (fs/create-temp-dir)
+        calls (atom [])]
+    (try
+      (with-redefs [nido.platform.core/nido-home (constantly (str home))
+                    nido.session.lifecycle/up!   (fn [n o]
+                                                   (swap! calls conj [:up n (:project o)])
+                                                   (let [d (nido.session.state/instance-state-dir
+                                                            (nido.session.state/session-key (:project o) n))]
+                                                     (fs/create-dirs d)
+                                                     (future (Thread/sleep 50) (spit (fs/file d "memory-peak") "2385907712\n"))))
+                    nido.session.lifecycle/destroy! (fn [n o] (swap! calls conj [:destroy n (:delete-branch? o)]))]
+        (let [r ((get-in (#'bench/cost-benches "/tmp" {:project "brian"}) [:session-start :run]))
+              [[_ up-n p] [_ down-n del?]] @calls]
+          (is (= 2385907712 (:peak-bytes r)))
+          (is (= "brian" p))
+          (is (= up-n down-n) "the session it started is the one it destroys")
+          (is (true? del?))))
+      (testing "a bring-up whose container wrote no peak is no measurement, and the session is destroyed all the same"
+        (reset! calls [])
+        (with-redefs [nido.platform.core/nido-home (constantly (str home))
+                      nido.session.lifecycle/up!   (fn [n _] (swap! calls conj [:up n]))
+                      nido.session.lifecycle/destroy! (fn [n _] (swap! calls conj [:destroy n]))]
+          (with-bindings {#'bench/*peak-wait-ms* 100}
+            (is (thrown-with-msg? Exception #"wrote no memory peak"
+                                  ((get-in (#'bench/cost-benches "/tmp" {:project "brian"}) [:session-start :run])))))
+          (is (= [:up :destroy] (map first @calls)))))
+      (finally (fs/delete-tree home)))))

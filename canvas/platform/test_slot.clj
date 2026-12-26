@@ -44,6 +44,10 @@
      in arrival order for the slot, saying whom it waits behind as it waits — through `:on-wait`
      when given — and releasing it however `f` ends. `f` is called with the hold."
     {:signature [:=> [:catn [:who :map] [:opts :map] [:f fn?]] :any]})
+  (Operation own?
+    "Whether a hold `with-slot` handed this process is one it took, rather than the one its
+     environment names, which the process that started it holds."
+    {:signature [:=> [:catn [:hold SlotHold]] :boolean]})
   (Operation hold-env
     "The environment a holder gives a child so that a start the child makes runs under the
      holder's hold instead of waiting behind it."

@@ -31,6 +31,10 @@
    log by the migration, and into control once. Paths under the home are kept relative to it and
    read under the home that reads them. A store whose old
    database holds history the log does not is refused when opened, naming the migration."
+  (Operation relocation
+    "How a blob of the store in a core directory reads since an import carried it here: the moves
+     it applied, and a function relocating every string of a value by them; nil where none moved it."
+    {:signature [:=> [:catn [:dir :string]] [:maybe [:map [:moves [:map-of :string :string]] [:relocate fn?]]]]})
   (Operation open
     "Open the store for writing — its log, blobs and control store, created when absent — every
      stream replayed from the log; one writer holds it. Refused when the old store beside it holds
@@ -144,4 +148,9 @@
     {:signature [:=> [:catn [:store :map]] [:map-of :string :map]]})
   (Operation move-workstreams!
     "Refused: a project group's streams are not carried between logs yet, so a split refuses."
-    {:signature [:=> [:catn [:from :map] [:to :map] [:projects [:sequential :string]]] :map]}))
+    {:signature [:=> [:catn [:from :map] [:to :map] [:projects [:sequential :string]]] :map]})
+  (Operation relocate!
+    "Rewrite, in the stopped store under a core directory, every path the moves relocate — in the
+     log's keys and rows, each relocated key kept canonical, and in control's columns — answering
+     how many rows of each it rewrote."
+    {:signature [:=> [:catn [:dir :string] [:moves [:map-of :string :string]]] :map]}))

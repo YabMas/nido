@@ -6,7 +6,8 @@
    in memory; the slot asks whether another suite is running. The two share no record, directory,
    lock, environment variable or code.
 
-   Each start at the slot is a record under one directory, `/tmp/nido-test-slot` unless
+   Each start at the slot is a record under one directory, `<machine directory>/test-slot/slot` —
+   the host's ~/.nido for the harness on a host, the home volume in nido's runtime — unless
    `NIDO_TEST_SLOT_ROOT` names another: `<id>.edn` says who it is for and whether it waits or holds,
    and `<id>.lock` is held under an OS file lock by the start's process for as long as it waits or
    holds. A record whose lock can be taken belongs to a process that has gone. Any reader removes
@@ -39,10 +40,12 @@
    one machine oversubscribed by suites running together."
   1)
 
-(def ^:private host-root
+(defn- machine-root
   "The slot's directory: one for the whole machine, shared by every process on it whatever nido
-   home or clutch it runs for."
-  "/tmp/nido-test-slot")
+   home or clutch it runs for — under the machine directory, never /tmp, so it lives where the
+   machine's other gates do (in nido's runtime, the home volume)."
+  []
+  (str (io/file (str (clutch/machine-dir)) "test-slot" "slot")))
 
 (def ^:private root-env
   "The variable naming a slot of its own for the processes that see it, in place of the machine's:
@@ -64,7 +67,7 @@
    it (`hold-env`) names the same directory from whatever cwd it starts in. Tests rebind this."
   []
   (let [declared (*getenv* root-env)]
-    (.getAbsoluteFile (io/file (if (str/blank? declared) host-root declared)))))
+    (.getAbsoluteFile (io/file (if (str/blank? declared) (machine-root) declared)))))
 
 (defn- ^:dynamic *log-root*
   "Where the log of holds lives: under the machine directory, which a reboot keeps. Tests rebind
@@ -307,6 +310,14 @@
           (try (f hold)
                (finally (log-hold! hold :ended))))
         (finally (leave! (:id rec)))))))
+
+(defn ^{:malli/schema [:=> [:cat :SlotHold] :boolean]}
+  own?
+  "Whether `hold`, as `with-slot` handed it, is one this process took, rather than the one its
+   environment names (`hold-env`), which the process that started it holds. Its :pid does not say:
+   two containers' processes can carry the same one."
+  [hold]
+  (not= (:id hold) (*getenv* lease-env)))
 
 (defn ^{:malli/schema [:=> [:cat :SlotHold] [:map-of :string :string]]}
   hold-env

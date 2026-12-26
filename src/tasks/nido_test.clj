@@ -50,9 +50,11 @@
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as cws]
    [nido.core.client :as client]
+   [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.enclosure :as enclosure]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.launch :as launch]
    [nido.platform.io :as io]
    [nido.platform.config :as config]
@@ -317,27 +319,106 @@
 
 ;; ── The parent ──────────────────────────────────────────────────────────────
 
-(def ^:private turn-env
-  "What the core sets in the environment of a turn it runs, naming the turn's workstream or run, turn and
-   unit and the time it is ended at, and what its memory admission sets: the lease the turn runs under, the file that says
-   it waits, and the admission class its starts wait in. Code reads the workstream it serves from it, so a suite run inside a turn would find a
-   real one where a test expects none — and a test's own wrapped launch would mark the real run
-   waiting for memory. And the mark a landing's Job sets: the suite a landing runs is inside it, and
-   a test of `nido:land` would read itself already landing."
-  ["NIDO_CORE_WS" "NIDO_CORE_WORK" "NIDO_CORE_JOB" "NIDO_CORE_UNIT" "NIDO_CORE_DEADLINE" "NIDO_ADMISSION_LEASE" "NIDO_ADMISSION_WAIT_FILE"
-   "NIDO_ADMISSION_CLASS" "NIDO_LANDING_JOB"])
+(declare suite-job!)
+
+(def ^:private host-env
+  "What a child of the suite takes from the process that starts it, by name: where programs, their
+   configuration and their libraries are, the locale, the terminal, and the heap a capped Job's JVM
+   sizes itself to. Nothing else crosses — not the turn or landing the suite runs in, not the
+   variables that tell a process it is in nido's runtime, no credential, no signing — so a test
+   reads the same environment on a host and in a runtime container, and a variable either gains is
+   kept from it until it is named here."
+  ["PATH" "HOME" "USER" "LOGNAME" "SHELL" "LANG" "LC_ALL" "LC_CTYPE" "TZ" "TERM"
+   "JAVA_HOME" "JAVA_OPTS" "JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS"
+   "CLJ_CONFIG" "GITLIBS" "DEPS_CLJ_TOOLS_DIR"
+   ;; the directory the suite's own tests hold a child in (test/tasks/nido_test_hold.clj)
+   "NIDO_TEST_HOLD"])
+
+(def ^:private suite-identity
+  "Who the suite's commits are made by, git's and jj's, in the repositories its tests make: named
+   here, so no test needs an identity of the machine's own configuration."
+  (let [who "nido suite" email "suite@nido.invalid"]
+    {"GIT_AUTHOR_NAME" who "GIT_AUTHOR_EMAIL" email
+     "GIT_COMMITTER_NAME" who "GIT_COMMITTER_EMAIL" email
+     "JJ_USER" who "JJ_EMAIL" email}))
+
+(defn- allowed-only
+  "`argv` run with the variables named `ks` alone, each as the environment it is started in holds
+   it: an image sets variables of its own under any environment a container is given, so what a
+   child may not read is dropped by its command. Only names are in the argv, never a value."
+  [ks argv]
+  (let [ks (sort (distinct ks))]
+    (assert (every? #(re-matches #"[A-Za-z_][A-Za-z0-9_]*" %) ks))
+    (into ["sh" "-c" (str "exec env -i " (str/join " " (map #(str "${" % "+\"" % "=$" % "\"}") ks)) " \"$@\"") "sh"]
+          argv)))
+
+(def ^:private harness-driver
+  "The test harness's Enclosure driver (`nido.test.enclosure-driver`): nido runs in its runtime,
+   and outside it no driver of nido's encloses, so the suite — run on a host — registers its own,
+   in this process and, through the variable it names, in every process the suite starts."
+  'nido.test.enclosure-driver)
+
+(defn- register-harness-driver!
+  "Register the harness's Enclosure driver in this process, and name it in the environment every
+   process this one starts inherits."
+  []
+  ((requiring-resolve (symbol (str harness-driver) "register!"))))
 
 (defn- suite-env
-  "The whole environment a child of the suite in `machine` runs in: this process's, without the
-   turn's, with `env` over it — answered whole through test-slot's isolated-env, so it names no
-   hold and a slot of its own inside the child's machine directory, and nothing a test runs
-   reaches the machine's slot or this run's hold. It names the in-process core (`client/local-env`),
-   so no process the child or a test starts — a `bb nido:test` it runs included — speaks to a daemon."
+  "The whole environment a child of the suite in `machine` runs in: `host-env` as this process has
+   it, the suite's identity, the in-process core (`client/local-env`), so no process the child or a
+   test starts — a `bb nido:test` it runs included — speaks to a daemon, the harness's driver, and
+   `env` over them — answered whole through test-slot's isolated-env, so it names no hold and a slot
+   of its own inside the child's machine directory, and nothing a test runs reaches the machine's
+   slot or this run's hold."
   [machine env]
-  (test-slot/isolated-env (merge (apply dissoc (into {} (System/getenv)) turn-env)
+  (test-slot/isolated-env (merge (select-keys (into {} (System/getenv)) host-env)
+                                 suite-identity
                                  {client/local-env "1"}
+                                 @(requiring-resolve (symbol (str harness-driver) "env"))
                                  env)
                           (str (fs/path machine "test-slot"))))
+
+(defn- docker-calls-file
+  "Where the `docker` of the child in `machine` (`no-docker!`) records what it was asked."
+  [machine]
+  (str (fs/path machine "docker.calls")))
+
+(defn- no-docker!
+  "Make the `docker` the child in `machine` finds, and answer the directory it is in: it records its
+   arguments (`docker-calls-file`), says on stderr that a unit test asked Docker, and fails. The run
+   fails for it afterwards (`marked`), so a test that passes over the failure is seen all the same.
+   A test that puts a `docker` of its own before it on PATH never meets it."
+  [machine]
+  (let [bin (str (fs/create-dirs (fs/path machine "no-docker")))
+        f   (str (fs/path bin "docker"))]
+    (spit f (str "#!/bin/sh\n"
+                 "printf '%s\\n' \"docker $*\" >> '" (docker-calls-file machine) "'\n"
+                 "echo \"a unit test asked Docker: docker $*\" >&2\n"
+                 "exit 1\n"))
+    (fs/set-posix-file-permissions f "rwxr-xr-x")
+    bin))
+
+(defn- docker-calls
+  "What the child in `machine` asked Docker, a line each, oldest first; none where it asked nothing."
+  [machine]
+  (let [f (some-> machine docker-calls-file)]
+    (if (and f (fs/exists? f)) (str/split-lines (slurp f)) [])))
+
+(defn- first-on-path
+  "`argv` run with the directory `bin` first on the PATH it is started with, whatever that is: a
+   container's image has a PATH of its own, which no environment handed to it replaces."
+  [bin argv]
+  (into ["sh" "-c" "PATH=\"$1:$PATH\"; export PATH; shift; exec \"$@\"" "sh" bin] argv))
+
+(defn- suite-child!
+  "Start `argv` in `dir` as a child of the suite in `machine` (`suite-job!`): with `suite-env` over
+   `env`, and nothing but it, and the Enclosure id its Job's members carry, and a `docker` that only
+   records it was asked first on its PATH (`no-docker!`)."
+  [argv dir machine env out cpu]
+  (let [env (suite-env machine env)]
+    (suite-job! (allowed-only (conj (keys env) "NIDO_ENCLOSURE") (first-on-path (no-docker! machine) argv))
+                dir env out cpu)))
 
 (def ^:private narrowed-shards-max
   "The most bb processes a narrowed run splits its bb suite across when :shards does not say. It
@@ -626,16 +707,15 @@
         ff  (str (fs/path (:machine child) "failures.edn"))]
     (assoc child
            :out out :timings-file tf :failures-file ff :nses nses
-           :proc (suite-job! (cond-> ["bb" (str "-Djava.io.tmpdir=" (:tmp child))
-                                      "--config" (str (fs/path root "bb.edn")) "nido:test"
-                                      ":namespaces" (pr-str (vec nses))]
-                               (seq named)
-                               (conj ":tests" (pr-str (vec (mapcat (fn [[n ts]]
-                                                                     (if ts (map #(symbol (str n) %) ts) [n]))
-                                                                   named)))))
-                             root (suite-env (:machine child) (assoc (:env child) timings-out-env tf
-                                                                     failures-out-env ff))
-                             out bb-shard-cpu))))
+           :proc (suite-child! (cond-> ["bb" (str "-Djava.io.tmpdir=" (:tmp child))
+                                        "--config" (str (fs/path root "bb.edn")) "nido:test"
+                                        ":namespaces" (pr-str (vec nses))]
+                                 (seq named)
+                                 (conj ":tests" (pr-str (vec (mapcat (fn [[n ts]]
+                                                                       (if ts (map #(symbol (str n) %) ts) [n]))
+                                                                     named)))))
+                               root (:machine child) (assoc (:env child) timings-out-env tf failures-out-env ff)
+                               out bb-shard-cpu))))
 
 (defn- jvm-namespaces
   "What the JVM suite runs: nil for all of it (narrowed by `only` alone), the named namespaces it
@@ -680,9 +760,9 @@
   (let [out (str (fs/path (:machine child) "out.log"))]
     (assoc child
            :out out
-           :proc (suite-job! (into ["clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"]
-                                   (jvm-selection root only nses (or tests {})))
-                             root (suite-env (:machine child) (:env child)) out jvm-suite-cpu))))
+           :proc (suite-child! (into ["clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"]
+                                     (jvm-selection root only nses (or tests {})))
+                               root (:machine child) (:env child) out jvm-suite-cpu))))
 
 (defn- counts
   "The tests, assertions, failures and errors a child's output reports, summed over every
@@ -743,13 +823,15 @@
           (not (re-find #"Ran \d+ tests containing \d+ assertions\." (or text "")))))))
 
 (defn- marked
-  "Child `c`, its :exit known where it has one, with its output as :text and :cut-short? saying
-   whether it was (`cut-short?`): an exit of 0 from one cut short is no pass, and becomes 1."
-  [{:keys [out] :as c}]
-  (let [c   (assoc c :text (try (slurp out) (catch Exception _ "")))
-        cut (cut-short? c)]
-    (cond-> (assoc c :cut-short? cut)
-      (and cut (zero? (:exit c))) (assoc :exit 1))))
+  "Child `c`, its :exit known where it has one, with its output as :text, :cut-short? saying
+   whether it was (`cut-short?`) and :docker-calls what it asked Docker (`docker-calls`): an exit of
+   0 from one cut short, or from one that asked Docker, is no pass, and becomes 1."
+  [{:keys [out machine] :as c}]
+  (let [c     (assoc c :text (try (slurp out) (catch Exception _ "")))
+        cut   (cut-short? c)
+        asked (docker-calls machine)]
+    (cond-> (assoc c :cut-short? cut :docker-calls asked)
+      (and (or cut (seq asked)) (= 0 (:exit c))) (assoc :exit 1))))
 
 (defn- suite-report
   "The SuiteReport of a run whose children are `outputs` and whose exit code is `exit`: each child's
@@ -758,19 +840,20 @@
    failing whole, the JVM suite's from its output — with each child that exited non-zero while
    reporting no failing or erroring test marked an unnamed failure, a namespace it never ended
    being none it reported. One marked :cut-short? (`cut-short?`) is an unnamed failure whatever it
-   reported: running again the tests it named would leave out those it never came to."
+   reported: running again the tests it named would leave out those it never came to. So is one with
+   :docker-calls: no test it named need be the one that asked."
   [exit outputs]
-  (let [per (mapv (fn [{:keys [label exit failures-file text cut-short?]}]
+  (let [per (mapv (fn [{:keys [label exit failures-file text cut-short? docker-calls]}]
                     (let [{:keys [reported unended]} (if failures-file
                                                        (shard-failing failures-file)
                                                        {:reported (output-failing text) :unended []})]
                       {:child label :exit exit :reported reported :failing (into reported unended)
-                       :cut-short? cut-short?}))
+                       :unnamed? (or cut-short? (seq docker-calls))}))
                   outputs)]
     {:exit     exit
-     :children (mapv (fn [{:keys [child exit reported cut-short?]}]
+     :children (mapv (fn [{:keys [child exit reported unnamed?]}]
                        {:child child :exit exit
-                        :unnamed-failure (boolean (or cut-short? (and (not= 0 exit) (empty? reported))))})
+                        :unnamed-failure (boolean (or unnamed? (and (not= 0 exit) (empty? reported))))})
                      per)
      :failing  (vec (distinct (mapcat :failing per)))}))
 
@@ -966,9 +1049,11 @@
                             (when (seq failed)
                               (str ", nonzero exit: " (str/join ", " (map :label failed)))))
                           " · wall " (secs wall) " ══"))
-            (doseq [{:keys [label ms exit cut-short?]} outputs]
+            (doseq [{:keys [label ms exit cut-short? docker-calls]} outputs]
               (println (str "  " label " · " (secs ms) " · exit " exit
-                            (when cut-short? " · ended before it ran everything it was given"))))
+                            (when cut-short? " · ended before it ran everything it was given")
+                            (when (seq docker-calls) " · a unit test asked Docker, which none may:")))
+              (doseq [call docker-calls] (println (str "    " call))))
             (let [exit (worst-exit (map :exit outputs))]
               (reset! (:report h) (suite-report exit outputs))
               exit)))))))
@@ -1175,19 +1260,27 @@
    :command    command})
 
 (defn- holding
-  "Call `(f hold)` holding the machine's test slot for `w` (`who`), saying when it is held."
+  "Call `(f hold)` holding the machine's test slot for `w` (`who`), saying when it is held; while it
+   waits, its allocation stands aside (`admission/stand-aside`)."
   [w f]
-  (test-slot/with-slot w {}
-    (fn [hold]
-      (binding [*out* *err*]
-        (println (str "nido test slot: held for " (:command w) " in " (:worktree w)))
-        (flush))
-      (f hold))))
+  (admission/stand-aside
+   (fn [resume!]
+     (test-slot/with-slot w {}
+       (fn [hold]
+         (resume!)
+         (binding [*out* *err*]
+           (println (str "nido test slot: held for " (:command w) " in " (:worktree w)))
+           (flush))
+         (f hold))))))
 
 (defn- own-suite
   "nido's own suite of the loaded tree: narrowed by :only/:namespaces and run without the slot, or
    full and run holding it. Answers the exit code."
   [opts full?]
+  ;; nido's own suite alone runs its children in the harness's driver; a project's declared suite
+  ;; and a command run through the slot open real Jobs — a CI Job a container of its own, with
+  ;; the CI gate — wherever `nido test` runs, a unit's turn included (r3-sessions B2)
+  (register-harness-driver!)
   (reporting opts
              (fn [report]
                (if-let [n (shard-count opts full?)]
@@ -1239,6 +1332,14 @@
                  (:exit (session-run/run-command-in-session! project session (:project-command tc)
                                                              (test-slot/hold-env hold))))))))
 
+(defn- harness-outside-runtime!
+  "Outside nido's runtime no driver of nido's encloses a Job, so there a declared suite and a
+   command run through the slot run their Job in the harness's driver, as nido's own suite does —
+   what gates a landing made from a host before its cutover. In the runtime they open real Jobs:
+   a CI Job a container of its own, with the CI gate (r3-sessions B2)."
+  []
+  (when-not (container/runtime?) (register-harness-driver!)))
+
 (defn- dispatch
   "The run `args` ask for, in the module's order; its exit code."
   [args]
@@ -1247,7 +1348,8 @@
       (refuse "`--` names no command to run")
       (if-let [why (some-> (session-here) unbuildable)]
         (refuse why)
-        (run-argv (cwd) (vec after))))
+        (do (harness-outside-runtime!)
+            (run-argv (cwd) (vec after)))))
     (let [opts (second (task-args/split-args args))]
       (cond
         (some #(contains? opts %) [:only :namespaces :tests]) (own-suite opts false)
@@ -1261,11 +1363,13 @@
               (reporting opts (fn [_] (refuse why)))
               (refuse why))
             (if (and s (not= :own (:suite opts)))
-              (run-declared s)
+              (do (harness-outside-runtime!)
+                  (run-declared s))
               (own-suite (dissoc opts :suite) true))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run [& args]
   (if (System/getenv test-home-env)
-    (run-tests! (second (task-args/split-args args)))
+    (do (register-harness-driver!)
+        (run-tests! (second (task-args/split-args args))))
     (System/exit (dispatch args))))

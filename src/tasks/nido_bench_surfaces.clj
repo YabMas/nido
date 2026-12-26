@@ -3,7 +3,7 @@
    screens take to render, against a clone of the live store and against that clone enlarged
    with synthetic settled workstreams.
 
-   Never reads or writes the live store in place. `surfaces` APFS-clones ~/.nido (less the
+   Never reads or writes the live store in place. `surfaces` clones the home (less the
    per-session databases and checkouts, which no surface reads) into the homes of two clutches —
    the live store's and the enlarged one's — that a machine directory of the bench's own
    registers, each with a band reserved from the current clutch's, and runs every measurement in
@@ -26,6 +26,7 @@
    [nido.core.local :as local]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.launch :as launch]
    [nido.platform.process :as process]
    [nido.ui.server :as server]
@@ -33,9 +34,9 @@
 
 (def ^:private uncloned
   "Top-level store directories no surface reads, left out of the clone: per-session
-   PGDATA, shared and template clusters, test clusters, run checkouts and workspaces —
-   tens of gigabytes that would make the clone the slowest part of the bench."
-  #{"state" "shared" "templates" "test-pg" "run-checkouts" "workspaces"})
+   state, run checkouts and workspaces — gigabytes that would make the clone the slowest part
+   of the bench — and the temporary files live processes hand their Jobs, which go while it copies."
+  #{"state" "run-checkouts" "workspaces" "handed"})
 
 (defn- parse-opts [args]
   (let [vs (map #(try (edn/read-string %) (catch Exception _ %)) args)]
@@ -43,16 +44,30 @@
       (throw (ex-info "Options must be key/value pairs" {:args args})))
     (apply hash-map vs)))
 
+(defn- scratch-root
+  "Where the bench makes the clones: the temporary directory, and in nido's runtime the cache volume,
+   since a container's own /tmp shares no file system with the home."
+  []
+  (if (container/runtime?) "/nido/cache" "/tmp"))
+
+(defn- clone-argv
+  "The argv that copies `from` into directory `into` by cloning where the file system can — macOS's
+   clonefile, else a reflink — so little or no data is copied, and nothing written to the clone
+   reaches the original."
+  [from into]
+  (if (str/starts-with? (System/getProperty "os.name") "Mac")
+    ["cp" "-cR" from into]
+    ["cp" "-R" "--reflink=auto" from into]))
+
 (defn- clone-store!
-  "Clone the live store's surface-read directories into `dest` with `cp -c` (APFS
-   clonefile: no data is copied, and nothing written to the clone reaches the original)."
+  "Clone the live store's surface-read directories into `dest` (`clone-argv`)."
   [dest]
   (let [home (core/nido-home)]
     (fs/create-dirs dest)
     (doseq [f (fs/list-dir home)
             :when (not (contains? uncloned (str (fs/file-name f))))]
       (launch/sh! {:timeout-ms 14400000 :check? true :out :inherit :err :inherit}
-                  "cp" "-cR" (str f) (str dest "/")))))
+                  (clone-argv (str f) (str dest "/"))))))
 
 (defn- snapshot-path [home] (fs/path home "bench-core.edn"))
 
@@ -154,8 +169,8 @@
 
 (def ^:private bench-band-size
   "How many ports each measuring child's clutch is given, from the band of the clutch the bench
-   runs for."
-  200)
+   runs for: two of them fit in the 400 a clutch of the runtime has, less its dashboard's."
+  100)
 
 (defn- child-measure!
   "Measure in a fresh child process acting for clutch `c`, as register! answered it, against the
@@ -209,7 +224,7 @@
         opts    (update opts :project name)
         ;; The children's machine directory, and the homes of the two clutches it registers:
         ;; each written whole before it is registered, and removed with the machine directory, which holds them.
-        machine (str (fs/create-temp-dir {:dir "/tmp" :prefix "nb-"}))
+        machine (str (fs/create-temp-dir {:dir (scratch-root) :prefix "nb-"}))
         home    (clutch/home-of machine "live")
         bhome   (clutch/home-of machine "big")]
     (try
@@ -225,6 +240,10 @@
             big-c   (clutch/register! {:name "big" :band [mid hi]} machine)
             opts    (update opts :ws #(or % (->> (keys (client/value! (client/states (str (:project opts) "/")) :states))
                                                  (keep (comp second client/split-key)) sort last)))
+            _       (when (str/blank? (str (:ws opts)))
+                      (throw (ex-info (str "bench: project " (:project opts) " holds no workstream to time the detail of — "
+                                           "name another :project, or start one")
+                                      {:project (:project opts)})))
             n0      (workstream-count home (:project opts))
             live    (measure-store! live-c opts)
             n1      (workstream-count bhome (:project opts))

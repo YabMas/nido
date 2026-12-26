@@ -17,6 +17,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.boot.jobs :as jobs]
+            [nido.platform.admission :as admission]
             [nido.platform.clutch :as clutch]
             [nido.platform.jj :as jj]
             [nido.platform.project :as project]
@@ -186,11 +187,40 @@
 
 ;; ── its children ────────────────────────────────────────────────────────────
 
+(def ^:private job-stop-wait-ms
+  "How long an ended verification waits for the Job it was running to end."
+  20000)
+
+(defn- to-its-end
+  "What `run` answers, called on a thread of its own. When this process is ended meanwhile
+   (`on-shutdown!`), that thread is interrupted, which ends the Job its launch opened — cancelled
+   where it waits to be admitted, ended with every process of it where it runs — and waited for;
+   the caller is then thrown to, so it starts no other."
+  [run]
+  (let [answer   (promise)
+        stopped  (atom false)
+        t        (doto (Thread. ^Runnable (bound-fn* #(deliver answer (try {:value (run)} (catch Throwable e {:thrown e}))))
+                                "nido-verify-job")
+                   (.start))
+        disarm!  (on-shutdown! #(when-not (realized? answer)
+                                  (reset! stopped true)
+                                  (say "ending the Job it was running")
+                                  (.interrupt ^Thread t)
+                                  (when (nil? (deref answer job-stop-wait-ms nil))
+                                    (say "the Job it was running did not end in " (quot job-stop-wait-ms 1000)
+                                         "s: `bb nido:core:status` lists it"))))
+        {:keys [value thrown]} @answer]
+    (when @stopped (throw (ex-info "the verification was ended, and the Job it was running with it" {})))
+    (disarm!)
+    (when thrown (throw thrown))
+    value))
+
 (defn- run-job*
   "Run `argv` in `dir` with `env` added as a Job of JobType `type`, its output echoed: {:exit :out},
-   :exit nil, saying why, when its Job did not run to an exit."
+   :exit nil, saying why, when its Job did not run to an exit. The Job ends with this process
+   (`to-its-end`)."
   [type dir env argv]
-  (let [r ((jobs/command-runner type) (vec argv) {:dir (str dir) :env env :echo? true :timeout-ms budget-ms})]
+  (let [r (to-its-end #((jobs/command-runner type) (vec argv) {:dir (str dir) :env env :echo? true :timeout-ms budget-ms}))]
     (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
     {:out (str (:out r))
      :exit
@@ -493,6 +523,13 @@
         (cond-> {:refused (str "no commit could be resolved: " (or (ex-message e) (str (class e))))}
           @known (assoc :dir @known))))))
 
+(defn- with-slot
+  "Call `(f hold)` holding the machine's test slot for `who`; while it waits, its allocation stands
+   aside (`admission/stand-aside`), so the holder's suite never waits for room this one keeps."
+  [who f]
+  (admission/stand-aside
+   (fn [resume!] (test-slot/with-slot who {} (fn [hold] (resume!) (f hold))))))
+
 (defn- verify*
   "The verification of `rev` (main@origin when nil): its exit code."
   [rev]
@@ -501,10 +538,9 @@
       (do (say "REFUSED — " refused)
           ;; a refusal still cleans what an earlier verification left, when it knows the checkout
           (when dir
-            (try (test-slot/with-slot
+            (try (with-slot
                    {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree dir
                     :command "bb nido:verify (sweep)"}
-                   {}
                    (fn [_] (sweep! dir)))
                  (catch Throwable e
                    (binding [*out* *err*]
@@ -540,10 +576,9 @@
                              (catch Throwable e2 (disarm!) (or @kept (throw e2)))))
             held?     (atom false)
             v (try
-                (test-slot/with-slot
+                (with-slot
                   {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree dir
                    :command (str "bb nido:verify " (short-id commit))}
-                  {}
                   (fn [hold]
                     (reset! held? true)
                     (say "verifying " commit " · holding the test slot")
@@ -574,8 +609,11 @@
    undecided, saying why. When it is red and the suite named failing tests, bisect each over
    the commits after the newest green ancestor up to the verified one, running only its namespace
    at each in a workspace of its own, and record the first commit it fails at, or why it was not
-   bisected. Print the verdict, and exit 0 for green, 1 for red, 2 for undecided."
+   bisected. Print the verdict, and exit 0 for green, 1 for red, 2 for undecided. Outside nido's
+   runtime — a person's host checkout before cutover — its Jobs run under the harness's Enclosure
+   driver (`jobs/harness-outside-runtime!`), as `bb nido:test`'s do."
   [& args]
+  (jobs/harness-outside-runtime!)
   (let [[_ opts] (task-args/split-args args #{:rev})
         code (try (verify* (some-> (:rev opts) str))
                   (catch Throwable e

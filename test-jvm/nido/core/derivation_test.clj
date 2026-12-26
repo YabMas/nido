@@ -5,6 +5,7 @@
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [nido.core.answers :as answers]
+            [nido.core.aspects]
             [nido.core.code-key :as code-key]
             [nido.core.derivation :as derivation]
             [nido.core.derived :as derived]
@@ -183,7 +184,7 @@
           (binding [*err* (java.io.StringWriter.)] (.interrupt ^Thread @(:thread x)) (.join ^Thread @(:thread x)))))))
   (testing "one that throws is none"
     (with-redefs [derivation/start (fn [_] (throw (Error. "no engine")))]
-      (is (nil? (binding [*err* (java.io.StringWriter.)] (@#'release/start-derivation! (temp-home) {})))))))
+      (is (nil? (binding [*err* (java.io.StringWriter.)] (@#'release/start-derivation! {:home (temp-home)} {} "m1")))))))
 
 (deftest a-failure-stops-nothing-and-it-starts-again
   (with-core {}
@@ -218,6 +219,29 @@
       (is (= 0 (:from (derivation/status home))) "from the log's start")
       (is (= [] (disagreeing store @derivation)))
       (is (eventually #(not (.exists (io/file home "core" "readings" "groups-0.db")))) "a store of another format is gone"))))
+
+(deftest a-release-put-back-serves-and-makes-its-data-again-where-that-was-deleted
+  ;; an upgrade starts the release before it again whether or not that one's data still stands
+  (with-core {:flush-ms 50}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (let [dir    (io/file home "core" "readings")
+            stores #(set (filter (fn [n] (.endsWith ^String n ".db")) (.list dir)))]
+        (commits! submit! "a" 3)
+        (start!)
+        (is (eventually #(and (caught-up? c) (= (store/position store) (:flushed (derivation/status home))))))
+        (stop!)
+        (let [had (stores)]
+          (is (seq had))
+          (doseq [n had]
+            (release/forget-readings! {:core (str (io/file home "core")) :home home} (subs n 0 (- (count n) 3))))
+          (is (= #{} (stores)) "its data is gone")
+          (start!)
+          (commits! submit! "b" 1)
+          (is (= "g" (get-in (store/state store "nido/ws-b0") [:units "u" :goal])) "it serves what is asked meanwhile")
+          (is (eventually #(caught-up? c)))
+          (is (= [0 :running] ((juxt :from :state) (derivation/status home))) "from the log's start")
+          (is (= [] (disagreeing store @derivation)))
+          (is (eventually #(= had (stores))) "the same data stands again"))))))
 
 (deftest a-store-holding-a-group-that-does-not-read-back-is-made-again
   (with-core {:flush-ms 50}
@@ -604,6 +628,148 @@
                 (is (= 0 (:from (derivation/status there))))
                 (derivation/stop! x)))))))))
 
+(deftest what-an-import-moved-is-read-where-it-lies-now
+  ;; a blob is kept as written, in the blobs' directory by this release and in the log's own database
+  ;; by a later one: whoever reads it reads it through the moves (`store/relocation`)
+  (with-core {:flush-ms 50}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (let [old "/Users/p/Code/brian" new "/nido/code/brian"
+            blobs (io/file home "core" "blobs")
+            db    (str "jdbc:sqlite:" (io/file home "core" "murmur.db"))
+            question {:question (str "Keep " old "/asked?") :explored "Looked at it." :recommendation "Yes"
+                      :options [{:option "Yes" :consequence "It stays."} {:option "No" :consequence "It goes."}]}
+            named (fn [] (into {} (for [rel (keys (:derived vocab/declaration))
+                                        :let [t (pr-str (derivation/read-rel @derivation rel {}))
+                                              ps (set (re-seq #"/Users/p/Code/brian|/nido/code/brian" t))]
+                                        :when (seq ps)]
+                                    [rel ps])))
+            ;; an ask's content is a blob, which no import writes again: only its reading moves it
+            asked (fn [] (set (for [rel (keys (:derived vocab/declaration))
+                                    [_ p] (re-seq #"Keep (\S+)/asked" (pr-str (derivation/read-rel @derivation rel {})))]
+                                p)))]
+        (doseq [command [{:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-01T00:00:00Z"}}
+                         {:command :open-unit :unit "u" :project "nido" :goal "g"}
+                         {:command :append-entry :after 0 :row {:kind :blocker :at "2026-12-01T00:00:00Z" :ext "edn"}
+                          :content (pr-str {:format :blocker :summary "s" :needs (str "look in " old "/src?")
+                                            :after "It resumes once you answer." :owed-by :person})}
+                         {:command :record-provision-outcome :unit "u" :attempt "a" :want :up :outcome :done :cwd (str old "/src")}
+                         {:command :start-job :job "j1" :unit "u" :spec (assoc spec :cwd (str old "/src"))}
+                         {:command :record-outcome :job "j1" :attempt 1 :outcome :asked :call (assoc question :id "call-1")}
+                         {:command :raise-operator-ask :ask "a1" :binds #{"j1"} :content question}]
+                :let [o (submit! "nido/ws-a" command)]]
+          (when-not (:events o) (throw (ex-info (str "a command was not admitted: " o) {:command command}))))
+        (start!)
+        (is (eventually #(caught-up? c)))
+        (let [before (named)
+              names  (into (stores home "groups-") (stores home "parses-"))
+              ;; an import relocates a store nothing runs over
+              again! (fn []
+                       (start!)
+                       (is (eventually #(caught-up? c)))
+                       (is (= (set (keys before)) (set (keys (named)))))
+                       (is (= #{#{new}} (set (vals (named)))) "no relation names the old place")
+                       (is (= #{new} (asked)) "nor what a blob says"))]
+          (is (= #{#{old}} (set (vals before))))
+          (is (= #{old} (asked)))
+          (stop!)
+          (store/relocate! (str (io/file home "core")) {old new})
+          (testing "blobs in their directory"
+            (again!)
+            (is (= 0 (:from (derivation/status home))) "a store and parses made before the move are not gone on from")
+            (is (eventually #(not-any? names (into (stores home "groups-") (stores home "parses-"))))))
+          (stop!)
+          (testing "and blobs in the log's own database"
+            (with-open [conn (DriverManager/getConnection db)
+                        put (.prepareStatement conn "INSERT INTO murmur_blob (digest, bytes) VALUES (?, ?)")]
+              (doseq [^java.io.File b (file-seq blobs) :when (.isFile b)]
+                (.setString put 1 (#'blob/digest-of (Files/readAllBytes (.toPath b))))
+                (.setBytes put 2 (Files/readAllBytes (.toPath b)))
+                (.executeUpdate put)
+                (io/delete-file b)))
+            (fs/delete-tree (str (io/file home "core" "readings")))
+            (again!)
+            (is (= 0 (:from (derivation/status home))))))))))
+
+(deftest a-moved-path-is-read-the-same-by-the-store-and-by-the-readings
+  ;; the store resolves a reference to its home and then relocates; the readings relocate first. On a
+  ;; machine whose own list rebases paths too, neither order may see what the other does not.
+  (let [m    (.getCanonicalPath (io/file (temp-home)))
+        home (str m "/homes/c")
+        src  "/Users/p/.nido"
+        ;; as an import makes them (`moves-for`): the home, the machine's directory from before homes
+        ;; had names, the other homes kept as written, and a checkout
+        moves {(str src "/homes") (str src "/homes"), src home, (str src "/homes/c") home
+               "/Users/p/Code/brian" "/nido/code/brian"}
+        written {:home    (str src "/homes/c")
+                 :beneath (str src "/homes/c/chats/one")
+                 :unnamed (str src "/state/i")
+                 :other   (str src "/homes/z/state")
+                 :checkout "/Users/p/Code/brian/src"
+                 :ref     {:home-relative "core/job"}
+                 :ref-home {:home-relative ""}
+                 :split   (str m "/homes/a/kept")
+                 :prose   (str "look in " src "/homes/c/chats/one, then again")
+                 :data    (pr-str {:at (str src "/homes/c/x") :ref {:home-relative "y"}})}
+        read-as {:home home :beneath (str home "/chats/one") :unnamed (str home "/state/i")
+                 :other (str src "/homes/z/state") :checkout "/nido/code/brian/src"
+                 :ref (str home "/core/job") :ref-home home :split (str home "/kept")
+                 :prose (str "look in " home "/chats/one, then again")
+                 :data (pr-str {:at (str home "/x") :ref (str home "/y")})}
+        core (io/file home "core")]
+    (.mkdirs core)
+    (spit (io/file m "clutches.edn") (pr-str {:mothership "a" :clutches [{:name "a" :band [8800 8810]} {:name "c" :band [8811 8820]}]}))
+    (with-redefs [clutch/env (constantly {:machine m :home home})]
+      (is (= [(str m) (str m "/homes/a")] (:origins (clutch/rehoming))) "the machine's list rebases too")
+      (store/close (store/open (str (io/file core "core.db"))))
+      (store/relocate! (str core) moves)
+      (let [s   (store/open (str (io/file core "core.db")))
+            dig (blob/put! (:blobs s) (vocab/blob-bytes written))
+            under (#'derivation/made-under home (constantly @code))
+            seen (atom nil)
+            given @#'derivation/given]
+        (try
+          (is (= read-as ((#'store/fetcher s) dig)) "a blob, as the store reads it")
+          (with-redefs [derivation/given (fn [& args] (let [g (apply given args)] (reset! seen g) g))]
+            (let [x (derivation/start {:home home :code (constantly @code)})]
+              (try
+                (is (eventually #(= :running (:state (derivation/status home)))))
+                (let [fetch (get @seen #'fold/*fetch*) resolve-paths (get @seen #'nido.core.aspects/*resolve*)]
+                  (is (= read-as (resolve-paths (fetch dig))) "the same blob, as the readings read it")
+                  (is (= read-as ((get @seen (requiring-resolve vocab/entry-reader)) :note dig identity)) "and as they read an entry's content")
+                  ;; a row of the log is written again by the import, so it is only resolved
+                  (let [row ((:relocate under) written)]
+                    (is (= read-as (resolve-paths row) (clutch/resolve-home-refs home row (:rehome s))) "and an entry's row, by both")))
+                (finally (derivation/stop! x)))))
+          (finally (store/close s)))))))
+
+(deftest what-is-prepared-after-an-import-is-what-the-core-then-goes-on-from
+  ;; an import moves the stores' names: the first start folds the whole log unless the preparation
+  ;; made them under the same moves
+  (with-core {:batch 5 :flush-positions 10 :flush-ms 50}
+    (fn [{:keys [home submit! start! stop! derivation] :as c}]
+      (commits! submit! "a" 6)
+      (start!)
+      (is (eventually #(caught-up? c)))
+      (stop!)
+      (let [before (into (stores home "groups-") (stores home "parses-"))
+            _      (store/relocate! (str (io/file home "core")) {"/Users/p/Code/brian" "/nido/code/brian"})
+            {:keys [prepared groups]} (derivation/prepare! {:home home :code (constantly @code)})
+            folded (atom 0) step! engine/step!
+            at     #(get-in (engine/value %) [:state :pos])]
+        (is (= :made prepared))
+        (is (not (before groups)) "the store named before the move is not the one")
+        (with-redefs [engine/step! (fn [e & more]
+                                     (let [was (at e) r (apply step! e more)]
+                                       (swap! folded + (- (at e) was))
+                                       r))]
+          (start!)
+          (is (eventually #(caught-up? c)))
+          (is (= groups (:groups @(:names @derivation))) "the core names the store that was prepared")
+          (is (= 0 @folded) "and folds nothing of the log again")
+          (let [{:keys [from position making?]} (derivation/status home)]
+            (is (= [position false] [from making?]) "it went on from the log's end")
+            (is (pos? from))))))))
+
 (deftest a-store-of-other-definitions-is-made-again-from-the-log
   (with-core {:batch 5 :flush-positions 10 :flush-ms 3600000}
     (fn [{:keys [home store submit! start! stop! derivation] :as c}]
@@ -739,7 +905,7 @@
             (try
               (is (deref begun 60000 nil))
               (is (= {:prepared :stands :groups one} (deref (future (prepare! 1)) 30000 :waited)) "answered while another is made")
-              (let [held (release/with-upgrade-lock
+              (let [held (release/while-swapping
                           ps (fn []
                                (let [looked (release/readings-stand? ps one)]
                                  ;; the other release's making ends here, and deletes nothing an upgrade may go on from
@@ -752,7 +918,7 @@
                   making (future (with-redefs [derivation/drop-stores! (fn [& args] (deliver deleting true) @finish (apply drop! args))] (prepare! 3)))]
               (try
                 (is (deref deleting 60000 nil))
-                (let [looked (future (release/with-upgrade-lock ps #(derivation/stands? home one)))]
+                (let [looked (future (release/while-swapping ps #(derivation/stands? home one)))]
                   (is (= :waits (deref looked 300 :waits)))
                   (deliver finish true)
                   (is (false? (deref looked 60000 nil))))
@@ -760,7 +926,7 @@
 
 (deftest a-release-goes-on-from-what-was-made-out-of-its-commit-s-tree
   ;; the landings' preparation reads the tree main holds at a commit, written out beside links into the
-  ;; checkout; the core that starts reads the keys its release recorded when it was copied from the checkout
+  ;; checkout; the core that starts reads the keys its release recorded as its image was built
   (let [root (temp-home) repo (str root "/repo") ps (release/paths (str root "/clutch"))
         sh! (fn [& args] (let [{:keys [exit out err]} (apply jj/jj! repo args)]
                            (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {}))) out))]
@@ -771,7 +937,12 @@
     (sh! "--config" "user.name=t" "--config" "user.email=t@t" "commit" "-m" "one")
     (let [tree (jj/materialize-files! repo (sh! "log" "--no-graph" "-r" "@-" "-T" "commit_id")
                                       ["src" "resources" "libraries"] ["bb.edn" "deps.edn"])
-          installed #(release/release-code-keys (release/install-release! ps repo %))
+          installed (fn [rev]
+                      (let [dir (str (fs/path (:core ps) "releases" rev))]
+                        (doseq [d ["src" "resources" "libraries"]] (fs/create-dirs dir) (fs/copy-tree (fs/path repo d) (fs/path dir d)))
+                        (doseq [file ["bb.edn" "deps.edn"]] (fs/copy (fs/path repo file) (fs/path dir file)))
+                        (release/record-release-facts! dir)
+                        (release/release-code-keys dir)))
           keys (installed "r1")]
       (is (re-find #":local/root" (slurp (str tree "/bb.edn"))) "a library of its own is among what it depends on")
       (with-core {:batch 5 :flush-positions 10 :flush-ms 20}

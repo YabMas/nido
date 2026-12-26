@@ -68,6 +68,7 @@
     ;; Every wait takes all it is allowed: the census still ends within its wall clock.
     (with-redefs [bench/now-ms       (fn [] @clock)
                   bench/browser      (fn [_ ms & args] (spend (first args) ms) "")
+                  bench/browser-installed? (constantly true)
                   bench/census*      (fn [{:keys [budget-ms]} _] (spend :loads budget-ms) [])
                   server/page-routes (constantly {:pages [] :left-out []})]
       (with-out-str (bench/census))
@@ -88,3 +89,79 @@
       (when (vector? rows)
         (is (= :timed-out (:status (first (filter #(= "/p/:id" (:path %)) rows)))))
         (is (= 2 (count rows)) "no page is dropped")))))
+
+(deftest outside-the-runtime-with-no-browser-no-census
+  ;; with no browser and no runtime to run its image in, the census says so rather than failing a launch.
+  (let [exited (atom nil)]
+    (with-redefs [bench/browser-installed? (constantly false)
+                  nido.platform.enclosure.container/runtime? (constantly false)
+                  bench/browser            (fn [& _] (throw (ex-info "no browser may start" {})))]
+      (is (re-find #"agent-browser is not on PATH"
+                   (let [w (java.io.StringWriter.)]
+                     (binding [*err* w]
+                       (try (bench/census) (catch clojure.lang.ExceptionInfo e (reset! exited (ex-data e)))))
+                     (str w))))
+      (is (= {:babashka/exit 1} @exited)))))
+
+(deftest in-the-runtime-with-no-browser-the-census-runs-as-a-job-in-its-own-image
+  ;; review3 #8: the release carries no browser; the census's image, built FROM it by the core, does
+  (let [asked (atom []) ran (atom nil)]
+    (with-redefs [bench/browser-installed? (constantly false)
+                  nido.platform.enclosure.container/runtime? (constantly true)
+                  nido.core.client/runtime! (fn [verb arg & _]
+                                              (swap! asked conj verb)
+                                              (if (= 1 (count @asked)) {:building "nido-census:0123456789ab"}
+                                                  {:image "nido-census:0123456789ab"}))
+                  nido.boot.jobs/command-runner (fn [type]
+                                                  (fn [argv opts] (reset! ran {:type type :argv argv :opts opts})
+                                                    {:exit 0 :out "" :err ""}))
+                  bench/browser (fn [& _] (throw (ex-info "no browser may start here" {})))]
+      (with-out-str (with-redefs-fn {#'tasks.nido-bench/census-poll-ms 1} #(bench/census ":loads" "3")))
+      (is (= [:census-image :census-image] @asked) "asked until it is built")
+      (is (= :census (:type @ran)))
+      (is (= {:image "nido-census:0123456789ab"} (get-in @ran [:opts :caps])) "its Job runs in the census's image")
+      (is (= "1" (get-in @ran [:opts :env "NIDO_CENSUS_JOB"])) "the Job is the census, which does not delegate again")))
+  (is (= ["bb" "--config" "/opt/nido/src/bb.edn" "nido:census" ":loads" "3" ":host" "nido-b-dashboard" ":port" "8800"]
+         (bench/census-job-argv [":loads" "3"] "b")))
+  (is (= ["bb" "--config" "/opt/nido/src/bb.edn" "nido:census" ":host" "x" ":port" "1"]
+         (bench/census-job-argv [":host" "x" ":port" "1"] "b"))))
+
+(deftest an-instance-that-could-not-be-sought-is-a-failure-not-an-absence
+  (with-redefs [server/page-routes (constantly {:pages [{:path "/p/:id" :instance (fn [_] (throw (ex-info "the core does not answer" {})))}
+                                                        {:path "/q/:id" :instance (constantly nil)}]
+                                                :left-out []})]
+    (let [[lost none] (bench/census* {:base "http://h" :loads 3 :project "nido" :deadline-ms 1000 :budget-ms 60000}
+                                     (fn [& _] {:ms 1}))]
+      (is (= :failed (:status lost)))
+      (is (re-find #"the core does not answer" (first (:errors lost))) "it says why")
+      (is (= :no-instance (:status none)) "a project that has none is still told apart"))))
+
+(deftest a-census-file-goes-where-its-caller-can-read-it
+  (is (= [":loads" "3" ":out" "/nido/code/nido/x/c.edn"]
+         (bench/shared-out [":loads" "3" ":out" "x/c.edn"] "/nido/code/nido"))
+      "a relative path is the caller's, not the Job's")
+  (is (= [":out" "/nido/machine/c.edn"] (bench/shared-out [":out" "/nido/machine/c.edn"] "/opt/nido/src")))
+  (is (= [":loads" "3"] (bench/shared-out [":loads" "3"] "/opt/nido/src")))
+  (doseq [[out cwd] [["c.edn" "/opt/nido/src"] ["/tmp/c.edn" "/nido/code/x"] ["../../../tmp/c.edn" "/nido/code/x"]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"lies on no volume" (bench/shared-out [":out" out] cwd)) out)))
+
+(deftest a-census-whose-pages-did-not-load-exits-non-zero
+  (let [row  (fn [path status] {:path path :status status :samples [] :errors []})
+        run  (fn [load]
+               (let [ex (atom nil)
+                     out (with-out-str
+                           (with-redefs [server/page-routes       (constantly pages)
+                                         bench/browser-installed? (constantly true)
+                                         bench/browser            (constantly "")
+                                         bench/load-once          load]
+                             (try (bench/census) (catch clojure.lang.ExceptionInfo e (reset! ex (ex-data e))))))]
+                 [(:babashka/exit @ex) out]))]
+    (testing "one that failed or timed out is named; none loaded is a failure whatever the reason"
+      (is (= "1 of 2 pages did not load: /b" (bench/census-failure [(row "/a" :ok) (row "/b" :timed-out)])))
+      (is (= "none of 1 pages loaded" (bench/census-failure [(row "/a" :not-measured)])))
+      (is (nil? (bench/census-failure [(row "/a" :ok) (row "/p/:id" :no-instance) (row "/b" :not-measured)]))))
+    (testing "the verb exits by it, its overview printed first"
+      (let [[exit out] (run (fn [_ _ _] {:error "HTTP 500"}))]
+        (is (= 1 exit))
+        (is (re-find #"(?s)HTTP 500.*census FAILED" out)))
+      (is (nil? (first (run (fn [_ _ _] {:ms 5}))))))))

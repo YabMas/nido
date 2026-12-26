@@ -3,7 +3,7 @@
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [nido.acp.client :as acp]
-            [nido.platform.clutch :as clutch])
+            [nido.platform.chat-relay :as relay])
   (:import (java.io PipedInputStream PipedOutputStream)))
 
 (defn- fake-agent
@@ -46,7 +46,7 @@
   (let [{:keys [streams seen]} (fake-agent #(remove string? (agent-responder %)))
         got (atom [])]
     (with-redefs [acp/open-process (fn [_] streams)]
-      (let [conn (acp/connect! {:command ["x"] :on-message #(swap! got conj %)})]
+      (let [conn (acp/connect! {:agent {} :on-message #(swap! got conj %)})]
         (testing "a session is created and its id returned"
           (is (= "s-1" (acp/new-session! conn {:cwd "/w" :meta {:claudeCode {:options {}}}})))
           (is (= {:claudeCode {:options {}}}
@@ -73,7 +73,7 @@
   (let [{:keys [streams seen out!]} (fake-agent #(remove string? (agent-responder %)))
         got (promise)]
     (with-redefs [acp/open-process (fn [_] streams)]
-      (let [conn (acp/connect! {:command ["x"]
+      (let [conn (acp/connect! {:agent {}
                                 :on-message #(when (= "session/request_permission" (:method %))
                                                (deliver got %))})]
         (out! {:jsonrpc "2.0" :id 77 :method "session/request_permission"
@@ -89,7 +89,7 @@
                                                 [{:jsonrpc "2.0" :id (:id m) :result {}}])))
         exited (promise)]
     (with-redefs [acp/open-process (fn [_] streams)]
-      (let [conn (acp/connect! {:command ["x"]
+      (let [conn (acp/connect! {:agent {}
                                 :on-message #(when (= "_nido/exited" (:method %)) (deliver exited true))})
             turn (acp/prompt! conn "s-1" [{:type "text" :text "go"}])]
         (Thread/sleep 100)
@@ -104,7 +104,7 @@
         answered (promise)]
     (with-redefs [acp/request-timeout-ms 300
                   acp/open-process       (fn [_] streams)]
-      (future (deliver answered (try (acp/connect! {:command ["x"] :held? #(deref waiting)})
+      (future (deliver answered (try (acp/connect! {:agent {} :held? #(deref waiting)})
                                      (catch Throwable e e))))
       (Thread/sleep 2500)
       (is (not (realized? answered)) "held past its timeout, initialize is still waiting")
@@ -151,7 +151,7 @@
                   acp/open-process       (fn [_] streams)]
       (let [slack (timer-slack-ms)
             t0 (System/nanoTime)
-            e  (try (acp/connect! {:command ["x"]}) nil (catch clojure.lang.ExceptionInfo e e))
+            e  (try (acp/connect! {:agent {}}) nil (catch clojure.lang.ExceptionInfo e e))
             ms (/ (- (System/nanoTime) t0) 1e6)]
         (is (re-find #"initialize timed out" (str (ex-message e))))
         (is (<= 200 ms (max 700 (+ 300 slack))) (str "a 200ms request threw after " ms "ms (host timer slack " slack "ms)"))))))
@@ -163,23 +163,50 @@
                   acp/open-process       (fn [_] (assoc streams :destroy #(do ((:destroy streams))
                                                                               (deliver destroyed true))))]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"initialize timed out"
-                            (acp/connect! {:command ["x"]})))
+                            (acp/connect! {:agent {}})))
       (is (true? (deref destroyed 1000 false)) "the process it started is not left waiting"))))
 
-(deftest an-agent-acts-for-its-clutch-and-records-its-pid-while-it-runs
-  (let [tmp (str (java.nio.file.Files/createTempDirectory "acp" (make-array java.nio.file.attribute.FileAttribute 0)))
-        pid (str tmp "/chat/conversation.edn.pid")]
-    ;; The clutch it acts for, as its environment names it; the launcher's own records stay where
-    ;; this process keeps them.
-    (with-redefs [clutch/child-env (constantly {"NIDO_HOME" "/m-x" "NIDO_MACHINE" "/m"})]
-      (let [{:keys [destroy]} (#'acp/open-process {:command ["sh" "-c" (str "echo \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt; sleep 2")]
-                                                   :dir tmp :pid-file pid})]
-        ;; until it has written, however long a loaded machine takes to start it
-        (loop [n 0]
-          (when (and (< n 500) (not (and (pos? (.length (io/file tmp "env.txt"))) (.exists (io/file pid)))))
-            (Thread/sleep 20) (recur (inc n))))
-        (is (= "/m-x /m" (clojure.string/trim (slurp (str tmp "/env.txt")))) "it acts for the clutch")
-        (is (pos? (parse-long (slurp pid))) "its pid is recorded while it runs")
-        (destroy)
-        (loop [n 0] (when (and (< n 500) (.exists (io/file pid))) (Thread/sleep 20) (recur (inc n))))
-        (is (not (.exists (io/file pid))) "and the record goes once it exits")))))
+(defn- relayed
+  "A relay on a free loopback port whose agent is `respond`'s (`fake-agent`), and what its agent was
+   sent: {:relay :agent :seen :out!}, :agent as the core answers it."
+  [respond]
+  (let [{:keys [streams seen out!]} (fake-agent respond)
+        r (relay/serve! {:port 0 :bind "127.0.0.1" :key "k1" :tick-ms 20
+                         :agent! (fn [] {:in (:in streams) :out (:out streams) :end! (:destroy streams)})})]
+    {:relay r :agent {:host "127.0.0.1" :port (:port r) :key "k1"} :seen seen :out! out!}))
+
+(deftest a-conversation-over-a-containers-relay
+  (let [{:keys [relay agent]} (relayed #(remove string? (agent-responder %)))
+        exited (promise)
+        conn (acp/connect! {:agent agent :on-message #(when (= "_nido/exited" (:method %)) (deliver exited true))})]
+    (is (nil? (:took-over conn)) "the agent was started for it")
+    (is (= "s-1" (acp/new-session! conn {:cwd "/w"})))
+    (is (= "end_turn" (:stopReason (deref (acp/prompt! conn "s-1" [{:type "text" :text "go"}]) 5000 nil))))
+    (acp/close! conn)
+    (is (true? (deref (:over relay) 5000 false)) "closing it ends the agent and its relay")
+    (is (true? (deref exited 5000 false)))))
+
+(deftest a-second-connection-is-told-what-it-found
+  (let [silent #(when-not (= "session/prompt" (:method %)) (remove string? (agent-responder %)))
+        {:keys [relay agent seen out!]} (relayed silent)
+        first-conn (acp/connect! {:agent agent})
+        turn  (acp/prompt! first-conn "s-1" [{:type "text" :text "go"}])
+        got   (atom [])]
+    (while (not-any? #(= "session/prompt" (:method %)) @seen) (Thread/sleep 5))
+    (let [c2 (acp/connect! {:agent agent :on-message #(swap! got conj (:method %))})]
+      (is (= :turn (:took-over c2)))
+      (is (thrown? Exception (deref turn 5000 nil)) "the one it replaced is closed")
+      (is (= 1 (count (filter #(= "initialize" (:method %)) @seen))) "the agent is initialized once")
+      (out! {:jsonrpc "2.0" :id (:id (first (filter #(= "session/prompt" (:method %)) @seen))) :result {:stopReason "end_turn"}})
+      (is (true? (deref (:over relay) 5000 false)))
+      (loop [n 0] (when (and (< n 500) (not (some #{"_nido/exited"} @got))) (Thread/sleep 10) (recur (inc n))))
+      (is (= ["_nido/turn-ended" "_nido/exited"] @got)))))
+
+(deftest a-container-that-never-answers-fails-the-start
+  (with-redefs [acp/reach-ms 300]
+    (let [{:keys [relay agent]} (relayed (constantly nil))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"did not answer: it did not take the key"
+                            (acp/connect! {:agent (assoc agent :key "another's")})))
+      ((:stop! relay))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"did not answer"
+                            (acp/connect! {:agent agent}))))))

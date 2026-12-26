@@ -2,36 +2,28 @@
   (:require
    [cheshire.core]
    [clojure.test :refer [deftest is]]
+   [babashka.fs]
    [nido.notion.client :as notion]
+   [nido.platform.core]
    [nido.platform.secrets :as secrets]))
 
-(defn- stub-sh [result]
-  (fn [_args] result))
+(defn- in-a-home [f]
+  (let [home (str (babashka.fs/create-temp-dir))]
+    (try (with-redefs [nido.platform.core/nido-root (constantly home)] (f))
+         (finally (babashka.fs/delete-tree home)))))
 
-(deftest keychain-token-returns-trimmed-secret-on-success
-  (with-redefs [secrets/keychain? (constantly true)
-                secrets/sh! (stub-sh {:exit 0 :out "secret_token\n" :err ""})]
-    (is (= "secret_token" (notion/keychain-token)))))
+(deftest keychain-token-reads-the-clutchs-stored-token-trimmed
+  (in-a-home
+   #(do (secrets/store-secret! "nido-notion" "secret_token\n")
+        (is (= "secret_token" (notion/keychain-token))))))
 
-(deftest keychain-token-returns-nil-on-non-zero-exit
-  (with-redefs [secrets/keychain? (constantly true)
-                secrets/sh! (stub-sh {:exit 44 :out "" :err "not found"})]
-    (is (nil? (notion/keychain-token)))))
+(deftest keychain-token-is-nil-where-none-is-stored
+  (in-a-home #(is (nil? (notion/keychain-token)))))
 
-(deftest keychain-set-shells-security-add-with--U-and--w
-  (let [calls (atom [])]
-    (with-redefs [secrets/keychain? (constantly true)
-                secrets/sh! (fn [args] (swap! calls conj args)
-                                        {:exit 0 :out "" :err ""})]
-      (notion/keychain-set! "my-token")
-      (let [[args] @calls]
-        (is (= "security"             (nth args 0)))
-        (is (= "add-generic-password" (nth args 1)))
-        (is (some #{"-U"} args))
-        (is (some #{"-w"} args))
-        ;; -s names the nido-notion item of the clutch the test runs as
-        (is (some (fn [[a b]] (and (= a "-s") (= b (#'secrets/item-name "nido-notion"))))
-                  (partition 2 1 args)))))))
+(deftest keychain-set-stores-the-token-as-the-clutchs-nido-notion
+  (in-a-home
+   #(do (notion/keychain-set! "my-token")
+        (is (= "my-token" (secrets/read-secret "nido-notion"))))))
 
 (deftest data-source-query-posts-filter-body
   (let [captured (atom nil)]

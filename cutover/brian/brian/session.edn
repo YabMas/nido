@@ -1,0 +1,270 @@
+;; nido session config for brian — in nido's runtime (step C of "nido in the runtime").
+;;
+;; Every service brian runs is declared here; nido knows none of them by name.
+;;
+;;   :pg               one PostgreSQL 18 container per clutch (pgvector), `pg.brian` on the
+;;                     clutch's network. Each session gets its own database, cloned from the
+;;                     template `brian` with STRATEGY FILE_COPY and file_copy_method=clone (a
+;;                     reflink where the volume's filesystem has one, a plain copy elsewhere),
+;;                     and its own test database `<id>_test`, cloned from `brian_test_template`
+;;                     in the SAME cluster — no second cluster. Both are owned by a role of the
+;;                     session's own, LOGIN with CREATEDB (brian's db_test clones databases) and
+;;                     REPLICATION (its change-capture tests open logical slots), without
+;;                     CREATEROLE or SUPERUSER. The templates' objects are owned by `brian_app`
+;;                     (NOLOGIN), reassigned to the session's role inside each clone.
+;;
+;;                     ISOLATION IS AGAINST ACCIDENT, NOT AGAINST ANOTHER SESSION. CONNECT is
+;;                     revoked from PUBLIC, so a session's app or tests cannot open another
+;;                     session's database by a wrong name. But every role's password is
+;;                     `password`, role names are derived from session names, the superuser
+;;                     `user`/`password` is admitted from the whole clutch network (the image's
+;;                     pg_hba), and every session's nREPL listens unauthenticated on the clutch
+;;                     network (a unit's turn, in a Job container, evaluates on it there). Any
+;;                     session or turn of the clutch can therefore reach any other's data and JVM
+;;                     on purpose. That is as it was on the host, where every session shared one
+;;                     machine; what keeps clutches apart is the network, not this declaration.
+;;   :document-service one container per clutch, built from document-service at the pinned commit
+;;                     (formerly document-service.pin + document-service.sh ensure). Advancing the
+;;                     pin: edit :commit, then `bb nido:service:advance :project brian document-service`.
+;;   :repl             the session's nREPL, a process in the session container, on 7888.
+;;   :app              brian's HTTP server, started on the REPL; the dashboard serves it at
+;;                     http://<session>.brian.localhost:<dashboard port>.
+;;
+;; The session image (session.Dockerfile, beside this file) adds brian's toolchain to the release:
+;; JDK 25, node 24, cljfmt, yt-dlp, and a Clojure config whose Maven repository and git libs are the
+;; clutch's cache volume.
+
+{:image {:dockerfile "session.Dockerfile"}
+
+ :worktrees-dir ".worktrees"
+
+ :setup
+ [;; `jj fix` formats Clojure with cljfmt (jj runs no git hooks). Idempotent; a git checkout
+  ;; (no .jj) skips it.
+  {:name "jj-fix-cljfmt"
+   :command "test -d .jj || exit 0; jj config set --repo fix.tools.cljfmt.command '[\"cljfmt\", \"fix\", \"--config\", \"$root/.cljfmt.edn\", \"-\"]' && jj config set --repo fix.tools.cljfmt.patterns '[\"glob:**/*.clj\", \"glob:**/*.cljc\", \"glob:**/*.cljs\", \"glob:**/*.cljx\"]'"}
+  ;; brian's own git hooks, installed as its `bb doctor` does: copied from hooks/git into the
+  ;; repository's hooks directory, executable. nido's checkout is a fresh clone and has none, and the
+  ;; commit-msg one is what nido's commit gate holds a push and a PR title to. Each is replaced
+  ;; whole, and only where it differs, since every session of the clutch shares the repository.
+  {:name "git-hooks"
+   :required? true
+   :command "[ -d hooks/git ] || exit 0; g=$(jj git root 2>/dev/null || git rev-parse --absolute-git-dir) && h=$(git --git-dir=\"$g\" rev-parse --path-format=absolute --git-path hooks) && mkdir -p \"$h\" || exit 1; for n in pre-commit commit-msg; do [ -f hooks/git/$n ] || continue; [ -x \"$h/$n\" ] && cmp -s hooks/git/$n \"$h/$n\" && continue; cp hooks/git/$n \"$h/.$n.$$\" && chmod 755 \"$h/.$n.$$\" && mv \"$h/.$n.$$\" \"$h/$n\" || exit 1; done"}
+  ;; Frontend assets: tailwind, esbuild bundles, vendor copies, manifest (the sentinel).
+  ;; brian's :rad-dev alias reads its RAD libraries from .local-repos at the checkout's root; a
+  ;; worktree reaches the project checkout's (formerly nido's worktree-links). Idempotent; a link
+  ;; carried from the host, which names a host path and so resolves nowhere here, is replaced.
+  {:name "local-repos-link"
+   :command "[ -e .local-repos ] || [ ! -d /nido/code/brian/.local-repos ] || ln -sfn /nido/code/brian/.local-repos .local-repos"}
+  {:name "frontend-build"
+   :command "npm ci --no-audit --no-fund && npm run build"
+   :skip-if-exists "resources/public/dist/manifest.json"
+   :timeout-ms 1800000}]
+
+ ;; Run with `nido run :project brian <session> <name>`, in the session's worktree. brian's CI builds
+ ;; and runs Docker images: a session reaches the clutch's CI gate (DOCKER_HOST, decision 4), which
+ ;; runs only ci-* containers and binds only under the asker's own worktree and the temporary
+ ;; directory it is given. :ci is `bb ci`, one at a time on the machine; :ci-light the remote
+ ;; "CI Checks" job alone (ci/checks.sh).
+ ;;
+ ;; Both are declared `:ci-gate true`: wherever they are asked for — the session, a unit's turn,
+ ;; `nido test` (brian's :test-command is {:project-command :ci}, in its projects.edn entry) — each
+ ;; runs as a CI Job, a container of its own in this session image, working in the session's
+ ;; worktree, on the CI gate's network with the gate as DOCKER_HOST (design §7: only sessions and
+ ;; CI Jobs reach the CI gate).
+ ;;
+ ;; Both run on a committed checkout (`:checkout :committed`), not the worktree, as on the host:
+ ;; brian builds the CI image context from `git ls-files` and refuses a checkout that is not the
+ ;; top of its own git work tree (brian PR #5813), and a session worktree is a jj workspace whose
+ ;; git index is not the session's committed tip. nido makes a detached `git worktree` of the
+ ;; session's jj `@` — in the runtime in the CI gate's temporary directory for this worktree, the
+ ;; one place besides the worktree the gate binds from — runs the command there as
+ ;; {{session.checkout}}, and removes it afterwards. A dirty working copy is refused first: the
+ ;; checkout would drop uncommitted changes. brian writes its test reports under the checkout
+ ;; (e2e-results/, integ-results/, lti-results/, all gitignored); :keep copies them back.
+ ;;
+ ;; CI_SUFFIX is pinned to the hash brian would compute from the SESSION worktree path (ci/lib.sh:
+ ;; sha256 of the checkout path, first 8 hex): it keys the run artifacts and the Docker project
+ ;; names, which must stay per-session and stable across runs rather than follow each run's
+ ;; throwaway checkout path.
+ ;;
+ ;; BRIAN_CI_LAB_BAND=1 is brian's own mode for a run something outside it manages: `bb ci` then starts
+ ;; its steps itself instead of under `systemd-run --user`, which no container has, and takes no lock and
+ ;; keeps no owner record. nido is what manages it here: :lock and the test slot let one run at a time,
+ ;; the Job's container ends every process it started, and the core removes the ci-* containers, networks
+ ;; and volumes a killed run leaves (docs/reference/runtime.md, *nido's Docker gate*).
+ ;;
+ ;; BRIAN_CI_RUNS_DIR keeps each run's record — brian's log of every job — on the code volume, in this
+ ;; worktree's own temporary directory beside the checkout: brian's default is the home of the container
+ ;; it runs in, which ends with the run.
+ ;;
+ ;; :cap is the most memory one of brian's CI containers may take: its Checks container was measured
+ ;; at 16.6 GiB on the devbox, and under 16 the kernel killed its Format and Design steps. The CI gate
+ ;; holds every container of the run to it, in place of the 12 GiB a project that declares none gets. It
+ ;; is never lowered: a runtime that cannot hold it beside the 4 GiB admission keeps free and the clutch's
+ ;; always-on containers refuses the run at once, with the figures.
+ ;; :each is what an ordinary one of brian's jobs takes: a third of the cores is brian's own rule,
+ ;; 9 GiB about what the unit container was measured at (9.1). brian reads the cores alone, and four
+ ;; jobs at once ran a 23.5 GiB runtime out of memory; nido says in NIDO_AT_ONCE how many the runtime
+ ;; holds, one of :cap and the rest of :each, and asks the machine for that much before the run starts.
+ ;;
+ ;; Private-dep credentials: the CI image fetches brian-study/babel during deps resolution;
+ ;; build_brian_ci prefers a token file (DOCKER_GIT_TOKEN_FILE). The session has the clutch's
+ ;; GitHub token by env (NIDO_GITHUB_TOKEN, handed by name, never written in an argv); it is
+ ;; written to a 0600 temp file for the build and removed on exit.
+ ;;
+ ;; :db/get-dump and :db/restore-into-template are not declared: a staging dump needs staging
+ ;; credentials no container of the clutch but the core holds. A staging restore is the :refresh
+ ;; comment below, run by a person.
+ :project-commands
+ {:ci       {:lock "brian-ci" :timeout-ms 14400000 :ci-gate true
+             :cap "20g" :each {:cores 3 :memory "9g"}
+             :checkout :committed
+             :keep ["e2e-results" "integ-results" "lti-results"]
+             :cwd "{{session.checkout}}"
+             :cmd "export CI_SUFFIX=$(printf %s '{{session.worktree}}' | sha256sum | cut -c1-8); GIT_TOKEN_FILE=$(mktemp); trap 'rm -f \"$GIT_TOKEN_FILE\"' EXIT; if [ -n \"$NIDO_GITHUB_TOKEN\" ]; then printf %s \"$NIDO_GITHUB_TOKEN\" > \"$GIT_TOKEN_FILE\"; export DOCKER_GIT_TOKEN_FILE=\"$GIT_TOKEN_FILE\"; fi; export BRIAN_CI_LAB_BAND=1; export BRIAN_CI_RUNS_DIR=\"$(realpath -m '{{session.checkout}}/../../../ci-runs')\"; bb ci --all-failures --max-parallel \"$NIDO_AT_ONCE\""}
+  :ci-light {:timeout-ms 3600000 :ci-gate true :cap "20g"
+             :checkout :committed
+             :keep ["e2e-results" "integ-results" "lti-results"]
+             :cwd "{{session.checkout}}"
+             :cmd "export CI_SUFFIX=$(printf %s '{{session.worktree}}' | sha256sum | cut -c1-8); GIT_TOKEN_FILE=$(mktemp); trap 'rm -f \"$GIT_TOKEN_FILE\"' EXIT; if [ -n \"$NIDO_GITHUB_TOKEN\" ]; then printf %s \"$NIDO_GITHUB_TOKEN\" > \"$GIT_TOKEN_FILE\"; export DOCKER_GIT_TOKEN_FILE=\"$GIT_TOKEN_FILE\"; fi; bash ci/checks.sh"}}
+
+ :services
+ [{:name    :pg
+   :scope   :project
+   :image   "pgvector/pgvector:0.8.7-pg18"
+   :env     {"POSTGRES_USER" "user" "POSTGRES_PASSWORD" "password" "POSTGRES_DB" "brian"}
+   ;; What brian's CI Postgres runs with: logical decoding for change-capture tests,
+   ;; synchronous_commit on (a slot reads only flushed WAL).
+   :command ["postgres" "-c" "file_copy_method=clone" "-c" "max_connections=1000"
+             "-c" "wal_level=logical" "-c" "max_wal_senders=16" "-c" "max_replication_slots=64"
+             "-c" "synchronous_commit=on"]
+   :data    "/var/lib/postgresql"
+   :memory  "8g"
+   :port    5432
+   ;; Over TCP: the image's first start runs its init on a temporary server that listens on the
+   ;; socket alone, then stops it — a socket check passes on that one and the steps after it die
+   ;; with it ("terminating connection due to administrator command").
+   :health  {:exec ["pg_isready" "-h" "127.0.0.1" "-U" "user" "-d" "postgres"]}
+   ;; Run on every up, each idempotent: the owner role of the templates' objects, the vector
+   ;; extension in each template, and the test template.
+   :init    [["psql" "-U" "user" "-d" "postgres" "-v" "ON_ERROR_STOP=1" "-c"
+              "DO $$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='brian_app') THEN CREATE ROLE brian_app NOLOGIN; END IF; END$$"]
+             ["sh" "-c" "psql -U user -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname='brian_test_template'\" | grep -q 1 || psql -U user -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE brian_test_template'"]
+             ["psql" "-U" "user" "-d" "brian" "-v" "ON_ERROR_STOP=1" "-c" "CREATE EXTENSION IF NOT EXISTS vector"]
+             ["psql" "-U" "user" "-d" "brian_test_template" "-v" "ON_ERROR_STOP=1" "-c" "CREATE EXTENSION IF NOT EXISTS vector"]]
+   :session {:provision
+             [["psql" "-U" "user" "-d" "postgres" "-v" "ON_ERROR_STOP=1" "-c"
+               "DO $$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{{session.id}}') THEN CREATE ROLE \"{{session.id}}\" LOGIN PASSWORD 'password' NOSUPERUSER CREATEDB REPLICATION NOCREATEROLE; ELSE ALTER ROLE \"{{session.id}}\" CREATEDB REPLICATION; END IF; END$$"]
+              ;; A template is copied only while nobody is connected to it (Postgres refuses with
+              ;; "source database … is being accessed by other users"). Another session's up connects
+              ;; to it for a moment (its :init's CREATE EXTENSION, outside this provision's lock), so
+              ;; the copy is tried again for up to ten seconds; where someone stays connected, the
+              ;; up's error names who — a person's psql, a :refresh under way — so they can be asked
+              ;; to leave.
+              ["sh" "-c" "for i in 1 2 3 4 5 6 7 8 9 10; do psql -U user -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE \"{{session.id}}\" TEMPLATE brian STRATEGY FILE_COPY OWNER \"{{session.id}}\"' 2>/tmp/cdb-{{session.id}}.err && exit 0; grep -q 'being accessed by other users' /tmp/cdb-{{session.id}}.err || break; sleep 1; done; cat /tmp/cdb-{{session.id}}.err >&2; { echo 'connected to the template brian:' >&2; psql -U user -d postgres -tAc \"select usename || ' from ' || coalesce(client_addr::text, 'the pg container') || coalesce(' (' || nullif(application_name, '') || ')', '') || ' since ' || backend_start from pg_stat_activity where datname = 'brian'\" >&2; exit 1; }"]
+              ["sh" "-c" "for i in 1 2 3 4 5 6 7 8 9 10; do psql -U user -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE \"{{session.id}}_test\" TEMPLATE brian_test_template STRATEGY FILE_COPY OWNER \"{{session.id}}\"' 2>/tmp/cdb-{{session.id}}.err && exit 0; grep -q 'being accessed by other users' /tmp/cdb-{{session.id}}.err || break; sleep 1; done; cat /tmp/cdb-{{session.id}}.err >&2; { echo 'connected to the template brian_test_template:' >&2; psql -U user -d postgres -tAc \"select usename || ' from ' || coalesce(client_addr::text, 'the pg container') || coalesce(' (' || nullif(application_name, '') || ')', '') || ' since ' || backend_start from pg_stat_activity where datname = 'brian_test_template'\" >&2; exit 1; }"]
+              ["psql" "-U" "user" "-d" "{{session.id}}" "-v" "ON_ERROR_STOP=1" "-c" "REASSIGN OWNED BY brian_app TO \"{{session.id}}\""]
+              ["psql" "-U" "user" "-d" "{{session.id}}_test" "-v" "ON_ERROR_STOP=1" "-c" "REASSIGN OWNED BY brian_app TO \"{{session.id}}\""]
+              ["psql" "-U" "user" "-d" "postgres" "-v" "ON_ERROR_STOP=1" "-c"
+               "REVOKE CONNECT, TEMPORARY ON DATABASE \"{{session.id}}\" FROM PUBLIC; REVOKE CONNECT, TEMPORARY ON DATABASE \"{{session.id}}_test\" FROM PUBLIC"]
+              ;; a database's settings are not copied with it
+              ["psql" "-U" "user" "-d" "postgres" "-v" "ON_ERROR_STOP=1" "-c"
+               "ALTER DATABASE \"{{session.id}}\" SET search_path TO brian, public; ALTER DATABASE \"{{session.id}}_test\" SET search_path TO brian, public"]]
+             :release
+             [["psql" "-U" "user" "-d" "postgres" "-c" "DROP DATABASE IF EXISTS \"{{session.id}}\" WITH (FORCE)"]
+              ["psql" "-U" "user" "-d" "postgres" "-c" "DROP DATABASE IF EXISTS \"{{session.id}}_test\" WITH (FORCE)"]
+              ;; Every database the role still owns (brian's db_test makes `selfheal-…` ones it drops
+              ;; only in a finally, so a killed test JVM leaves them), then what it holds in postgres,
+              ;; then the role — DROP ROLE refuses while anything depends on it.
+              ["sh" "-c" "psql -U user -d postgres -v ON_ERROR_STOP=1 -tAc \"SELECT d.datname FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '{{session.id}}'\" > /tmp/owned-{{session.id}} || exit 1; while IFS= read -r d; do [ -z \"$d\" ] || psql -U user -d postgres -v ON_ERROR_STOP=1 -c \"DROP DATABASE IF EXISTS \\\"$d\\\" WITH (FORCE)\" || exit 1; done < /tmp/owned-{{session.id}}; rm -f /tmp/owned-{{session.id}}"]
+              ["sh" "-c" "psql -U user -d postgres -tAc \"SELECT 1 FROM pg_roles WHERE rolname = '{{session.id}}'\" | grep -q 1 || exit 0; psql -U user -d postgres -v ON_ERROR_STOP=1 -c 'DROP OWNED BY \"{{session.id}}\"' -c 'DROP ROLE \"{{session.id}}\"'"]]
+             :exports {:host "{{service.host}}" :port "5432"
+                       :db "{{session.id}}" :test-db "{{session.id}}_test"
+                       :user "{{session.id}}" :password "password"}}
+;; Seed both templates afresh (`bb nido:service:refresh :project brian pg [:dump <path>]`), run in
+   ;; the session image in the project's checkout. Each is recreated. `brian` is then restored from a
+   ;; staging dump where one is named — `:dump`, a path in the runtime (a file the person copied onto
+   ;; the clutch's code volume, under /nido/code), in two passes: its schemas and extensions first, as
+   ;; the superuser (pgvector lives in the dump's own schema, brian, so the first step's extension is
+   ;; dropped), each schema then given to brian_app; then the rest as brian_app, so brian_app owns
+   ;; every object and a clone's REASSIGN gives them to the session's role. The dump carries
+   ;; Flyway's history.
+   ;; Without one, and always for brian_test_template, brian's V1 baseline is loaded as brian_app (its
+   ;; `OWNER TO "user"` lines dropped) and recorded in Flyway's history, as nido's host :baseline did;
+   ;; Flyway runs the rest at the app's boot, in each session's own database. A V1 baseline is needed
+   ;; because Flyway creates the schema V1 then creates again. No session may hold a template open
+   ;; meanwhile.
+   :refresh
+   ["for db in brian brian_test_template; do PGPASSWORD=password psql -h {{service.host}} -U user -d postgres -v ON_ERROR_STOP=1 -c \"DROP DATABASE IF EXISTS $db WITH (FORCE)\" -c \"CREATE DATABASE $db\" -c \"GRANT CREATE ON DATABASE $db TO brian_app\" && PGPASSWORD=password psql -h {{service.host}} -U user -d $db -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector' || exit 1; done"
+    "d='{{refresh.dump}}'; [ -n \"$d\" ] || exit 0; [ -r \"$d\" ] || { echo \"no readable dump at $d\" >&2; exit 1; }; export PGPASSWORD=password; h={{service.host}}; t=$(mktemp -d); trap 'rm -rf \"$t\"' EXIT; pg_restore -l \"$d\" > \"$t/all\" || exit 1; grep -E ' (SCHEMA|EXTENSION) - ' \"$t/all\" | grep -v ' SCHEMA - public ' > \"$t/first\"; grep -v -E ' (SCHEMA|EXTENSION) - | COMMENT - EXTENSION | COMMENT - SCHEMA public ' \"$t/all\" > \"$t/rest\"; psql -h $h -U user -d brian -v ON_ERROR_STOP=1 -q -c 'DROP EXTENSION IF EXISTS vector' && pg_restore -h $h -U user -d brian --no-owner --no-acl -L \"$t/first\" \"$d\" && for s in $(sed -n 's/.* SCHEMA - \\([^ ]*\\) .*/\\1/p' \"$t/first\"); do psql -h $h -U user -d brian -v ON_ERROR_STOP=1 -q -c \"ALTER SCHEMA \\\"$s\\\" OWNER TO brian_app\" || exit 1; done && pg_restore -h $h -U user -d brian --no-owner --no-acl --role=brian_app -L \"$t/rest\" \"$d\""
+    "dbs='brian brian_test_template'; [ -z '{{refresh.dump}}' ] || dbs=brian_test_template; for db in $dbs; do { echo 'SET ROLE brian_app;'; sed '/OWNER TO/d' resources/db/migrations/V1__baseline.sql; } | PGPASSWORD=password psql -h {{service.host}} -U user -d $db -v ON_ERROR_STOP=1 -q || exit 1; done"
+    "dbs='brian brian_test_template'; [ -z '{{refresh.dump}}' ] || dbs=brian_test_template; c=$(bb -e '(let [c (java.util.zip.CRC32.)] (doseq [l (clojure.string/split-lines (slurp \"resources/db/migrations/V1__baseline.sql\"))] (let [b (.getBytes l \"UTF-8\")] (.update c b 0 (alength b)))) (println (unchecked-int (.getValue c))))') && for db in $dbs; do PGPASSWORD=password psql -h {{service.host}} -U user -d $db -v ON_ERROR_STOP=1 -c \"SET ROLE brian_app; INSERT INTO brian.flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) VALUES (1, '1', 'baseline', 'SQL', 'V1__baseline.sql', $c, 'user', 0, true)\" || exit 1; done"]}
+
+  {:name    :document-service
+   :scope   :project
+   :build   {:repo "/nido/code/document-service"
+             :commit "ceb23b454819155d1dfe2b74aaddc6d126f42eae"
+             :steps [["clojure" "-T:build" "uberjar"]]}
+   :image   "document-service:{{build.commit}}"
+   :env     {"HTML_CONVERTER" "pandoc"}
+   :memory  "6g"
+   :port    8080
+   :health  {:http "/api/health"}
+   :ready-timeout-ms 180000
+   :session {:exports {:url "http://{{service.host}}:8080"}}}
+
+  ;; The session's nREPL: brian's :cider/nrepl middleware without its `--bind localhost`, on all
+  ;; interfaces, so a unit's turn in a Job container reaches it as <session container>:7888.
+  {:name    :repl
+   :scope   :session
+   :port    7888
+   :command "clojure -J-Xmx2g -Sdeps '{:aliases {:nido/repl {:main-opts [\"-m\" \"nrepl.cmdline\" \"--middleware\" \"[refactor-nrepl.middleware/wrap-refactor,cider.nrepl/cider-middleware]\" \"--bind\" \"0.0.0.0\" \"--port\" \"7888\"]}}}' -M:dev:test:cider/nrepl:nido/repl"
+   ;; 30 minutes: the first session on a clutch's fresh cache volume — the first after cutover,
+   ;; which carries no Maven or git cache — resolves every jar and clones brian's private git deps
+   ;; before the REPL listens; measured 2026-12-19 at over 15 minutes on both machines (a slow
+   ;; clone of brian-study/babel). A warm cache starts it in a minute or two.
+   :ready-timeout-ms 1800000}
+
+  ;; brian's HTTP server, started on the REPL (the same start form as on the host, with the port
+  ;; fixed: each session has a container, and so a port space, of its own).
+  {:name    :app
+   :scope   :session
+   :port    8000
+   :route   true
+   :health  {:http "/"}
+   :ready-timeout-ms 600000
+   :eval    {:repl :repl
+             :form "(do (when-let [n (find-ns 'development)] (let [live? (fn [x] (identical? x (find-ns (ns-name x))))] (doseq [[a x] (ns-aliases n)] (when-not (live? x) (ns-unalias n a))) (doseq [[s v] (ns-refers n)] (when-not (live? (.ns ^clojure.lang.Var v)) (ns-unmap n s))))) (require 'development :reload) (require '[mount.core :as mount]) (mount/with-args {:firebase-optional? true :datastar/port 8000}) (mount/start) (when-let [f (or (ns-resolve 'fixtures 'upsert-baseline-db-fixtures) (ns-resolve 'brian.fixtures 'upsert-baseline-db-fixtures))] (f)) (when-let [f (ns-resolve 'development 'start-watcher!)] (f)) (when-let [f (ns-resolve 'development 'start-po-watcher!)] (f)) :started)"}}]
+
+ ;; A value is written as the type it has here: a template renders to a string, so a number brian
+ ;; reads as one is written as one (each service listens on its own container's fixed port).
+ :config
+ {"local.edn"
+  {:org.httpkit.server/config {:port 8000}
+   ;; Dev sessions never post to Slack.
+   :slack/config {:token nil
+                  :channels {:ai-content nil :ai-tutor nil :teaching-assistant nil
+                             :error-reports nil :allgemein nil :bug-reports nil
+                             :product-alerts nil}}
+   :file-conversion {:service-url "{{services.document-service.url}}/api/convert" :timeout-ms 30000}
+   ;; the same service cuts figures out of a PDF; a batch of up to 16 regions in one answer
+   :figure-render {:service-url "{{services.document-service.url}}/api/pdf/render-regions" :timeout-ms 150000}
+   :brian.test/database {:host "{{services.pg.host}}" :port 5432
+                         :db-name "{{services.pg.test-db}}"
+                         :user "{{services.pg.user}}" :password "{{services.pg.password}}"}
+   :postgres/connection {:jdbcUrl "jdbc:postgresql://{{services.pg.host}}:{{services.pg.port}}/{{services.pg.db}}"
+                         :username "{{services.pg.user}}" :password "{{services.pg.password}}"}
+   :postgres/config {:jdbcUrl "jdbc:postgresql://{{services.pg.host}}:{{services.pg.port}}/{{services.pg.db}}"
+                     :username "{{services.pg.user}}" :password "{{services.pg.password}}"
+                     :minimumIdle 1 :maximumPoolSize 10}
+   :postgres/locks-config {:minimumIdle 1}
+   :pg2/config {:host "{{services.pg.host}}" :port 5432 :database "{{services.pg.db}}"
+                :user "{{services.pg.user}}" :password "{{services.pg.password}}" :pool-min-size 1}
+   :com.fulcrologic.rad.database-adapters.sql/databases
+   {:main {:flyway/migrate? true
+           :hikaricp/config {"jdbcUrl" "jdbc:postgresql://{{services.pg.host}}:{{services.pg.port}}/{{services.pg.db}}"
+                             "dataSource.user" "{{services.pg.user}}"
+                             "dataSource.password" "{{services.pg.password}}"
+                             "driverClassName" "org.postgresql.Driver"
+                             "minimumIdle" "1" "maximumPoolSize" "10" "idleTimeout" "30000"}}}}}}

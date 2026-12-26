@@ -1,0 +1,11 @@
+# jj's configuration in every container of nido's runtime that commits (JJ_CONFIG): each commit of the
+# clutch's own is signed through its signer. nido's own calls carry the same settings on their command
+# line (nido.platform.vcs-guard).
+[signing]
+behavior = "own"
+backend = "ssh"
+key = "/nido/signer/key.pub"
+
+[signing.backends.ssh]
+program = "/usr/local/bin/nido-sign"
+allowed-signers = "/nido/signer/allowed_signers"

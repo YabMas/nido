@@ -15,7 +15,6 @@
    [clojure.set :as set]
    [clojure.string :as str]
    [nido.coordinator.view.landings :as landings]
-   [nido.coordinator.control.release :as control-release]
    [nido.core.landing :as landing]
    [nido.core.policy :as policy]
    [nido.coordinator.record.phase :as phase]
@@ -24,19 +23,21 @@
    [nido.coordinator.record.standing :as standing]
    [nido.design.check :as design]
    [nido.design.footprint :as footprint]
-   [tasks.nido-core :as nido-core]
+   [tasks.nido-container :as nido-container]
    [tasks.nido-design :as nido-design]
    [tasks.nido-envision :as nido-envision]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.workstream :as cws]
-   [nido.coordinator.daemon.supervisor :as sup]
+   [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
+   [nido.platform.enclosure.container :as container]
    [nido.boot.jobs :as jobs]
    [nido.platform.config :as config]
-   [nido.platform.launch :as launch]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
    [nido.platform.project :as project]
+   [nido.platform.runtime :as runtime]
+   [nido.platform.shared-tmp :as shared-tmp]
    [nido.platform.test-slot :as test-slot]
    [nido.review.envision :as envision]
    [nido.review.implementation :as impl]
@@ -50,6 +51,8 @@
    [nido.core.client :as client]
    [nido.core.release :as release]
    [nido.platform.jj :as jj]
+   [nido.platform.launch :as launch]
+   [nido.platform.vcs-guard :as vcs-guard]
    [nido.coordinator.work :as work]))
 
 (defn- way-out
@@ -867,12 +870,57 @@
             answers (conj answers (asked #(claims-check %1 %2 (and ask? (every? #{0} answers))) files ws))]
         (apply max (unasked-refusal answers) (filter int? answers))))))
 
+(defn- landing-env
+  "The landing mark this process inherited (NIDO_LANDING_JOB), or nil."
+  []
+  (System/getenv "NIDO_LANDING_JOB"))
+
+(def ^:private pre-runtime-landing-refusal
+  (str "land:check REFUSED · a nido that predates its runtime is landing this tree — the host's `nido` "
+       "wrapper runs ~/Code/nido's bb nido:land, which after its push rebases ~/Code/nido onto this main "
+       "and upgrades the host's services from it, and the cutover's sitting leaves every host checkout of "
+       "nido where it is until the retire"))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :keyword :any]] [:maybe :string]]}
+  pre-runtime-landing
+  "Why this check, run with options `opts`, must refuse before it reads anything: outside nido's
+   runtime, inside a landing (NIDO_LANDING_JOB, which every landing's processes inherit, or a
+   `:report` to write, which only a landing or its queue's preparation asks for) that did not mark
+   the check as its own (`:runtime-landing`, which this tree's landing passes) — the landing of a nido that predates its runtime, whose step after the push rebases ~/Code/nido onto
+   the runtime's main and restarts the host's services from it. nil otherwise."
+  [opts]
+  (when (and (not (container/runtime?))
+             (or (some? (landing-env)) (some? (:report opts)))
+             (not= "true" (str (:runtime-landing opts))))
+    pre-runtime-landing-refusal))
+
+(defn- report-pre-runtime!
+  "Write refusal `why` to the report `opts` asks for, where it asks for one, as a question nobody
+   could answer (2): a queue of main's from before the runtime then reads it as an attempt cut off,
+   tried again and after five the person's to answer, in these words — never as work the change's
+   own agent owes."
+  [opts why]
+  (when-let [file (some-> (:report opts) str)]
+    (io/write-edn! file {:checks [{:check :runtime :code 2}] :words why})))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   cmd
   "bb entry point: exits non-zero on a refusal, so a recipe that runs it before
    the push stops there without anyone having to read the output. A core restarting under it is
-   waited out: another landing's upgrade is no refusal of this one."
+   waited out: another landing's upgrade is no refusal of this one. Outside nido's runtime its
+   fukan readings run as Jobs under the harness's Enclosure driver (`jobs/harness-outside-runtime!`),
+   and a landing of a nido that predates its runtime is refused before anything is read
+   (`pre-runtime-landing`): its push would be followed by a rebase of ~/Code/nido."
   [& args]
+  (let [[_ opts] (task-args/split-args args)]
+    (when-let [why (pre-runtime-landing opts)]
+      (report-pre-runtime! opts why)
+      (println why)
+      (println (str "\nHow to clear it:\n  land this tree with `bb nido:land` in its worktree (this tree's "
+                    "own verb, which leaves ~/Code/nido and the host's services as they are), never "
+                    "`nido land`"))
+      (System/exit 1)))
+  (jobs/harness-outside-runtime!)
   (let [code (records/awaiting-core-restart #(apply check args))]
     (when-not (zero? code) (System/exit code))))
 
@@ -1363,7 +1411,7 @@
   "Call `f` with the path of a file a child may write its report to; `f`'s answer with :report, the
    data read from it, or none when nothing readable was written."
   [f]
-  (let [dir  (fs/create-temp-dir {:prefix "nido-land-report-"})
+  (let [dir  (shared-tmp/create-dir! "nido-land-report-") ; read here, written in the child's container
         file (str (fs/path dir "report.edn"))]
     (try (let [r (f file)
                d (try (when (fs/exists? file) (edn/read-string (slurp file))) (catch Exception _ nil))]
@@ -1375,7 +1423,7 @@
   "bb nido:test in `dir`, as a :test-suite Job, over `selection` — :all, :skip-fukan for all but the
    tests that start a real fukan, a vector of test namespaces, or {:tests [symbol …]} for those
    alone — acting for this process's clutch (`dir`
-   lies outside its home, so it would resolve none from its cwd), under the landing's hold of the
+   need not lie under its home, so its cwd names none), under the landing's hold of the
    test slot: `run-job!`'s answer with the run's own :report."
   [dir selection]
   (reporting
@@ -1389,12 +1437,15 @@
 (defn- run-check
   "bb nido:land:check over `dir`'s files, held to `ws-cwd`'s workstream: `run-job!`'s answer with
    what each question answered as :report. It runs the code `dir` holds, as `run-tests` does, and
-   acts for this process's clutch. Unless `ask?`, it asks no judge anything."
+   acts for this process's clutch. Unless `ask?`, it asks no judge anything. :runtime-landing marks
+   it as this landing's own: a landing of a nido that predates its runtime checks a tree the same
+   way, and is refused there (`pre-runtime-landing`)."
   [dir ws-cwd ask?]
   (reporting
    (fn [file]
      (run-job! :fukan-check dir (clutch/child-env)
-               (cond-> ["bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" (str ws-cwd) ":report" file]
+               (cond-> ["bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" (str ws-cwd) ":report" file
+                        ":runtime-landing" "true"]
                  (not ask?) (into [":ask" "false"]))))))
 
 ;; ── reading what a child answered ────────────────────────────────────────────
@@ -1537,9 +1588,10 @@
 
 (def ^:private fukan-paths
   "What the tests that start a real fukan exercise: the review verbs, the design checks they read
-   fukan through, the fabric ledger, those tests themselves, and the files that name the
+   fukan through, the fabric ledger, what starts the fukan and hands it its files as a Job of its own,
+   those tests themselves, and the files that name the
    dependencies. A change to anything else lands without them, and the nightly suite runs them."
-  #"^(src/nido/(review|design)/|src/nido/coordinator/(record/(fabric|standing)|reading/)|test/nido/review/|canvas/vocab/|(deps|bb)\.edn$)")
+  #"^(src/nido/(review|design)/|src/nido/coordinator/(record/(fabric|standing)|reading/|agent\.clj$)|src/nido/platform/(enclosure|launch|shared_tmp)(/|\.clj$)|test/nido/review/|canvas/vocab/|(deps|bb)\.edn$)")
 
 (defn- needs-fukan?
   "Whether an arc changing `paths` is tested with a real fukan: it changes one of `fukan-paths`, or
@@ -1562,7 +1614,7 @@
   "A jj workspace of `cwd`'s repository at origin's main, in a directory of its own: {:name :dir},
    or nil when jj would not make one."
   [cwd]
-  (let [dir  (str (fs/path (fs/create-temp-dir {:prefix "nido-land-"}) "tree"))
+  (let [dir  (str (fs/path (shared-tmp/create-dir! "nido-land-") "tree"))
         name (str "nido-land-" (subs (str (random-uuid)) 0 8))
         {:keys [exit]} (jj/jj! cwd "workspace" "add" "--name" name "-r" "main@origin" dir)]
     (when (zero? exit) {:name name :dir dir})))
@@ -1611,10 +1663,58 @@
       (println (str "land · the worktree is not cleanly on main: " paths)))
     (catch Throwable e (println (str "land · the worktree was not brought onto main: " (ex-message e))))))
 
+(defn- unsignable
+  "In nido's runtime, how an attempt ends while the clutch's signer signs nothing, in the words of its
+   signing program (`nido-sign --check`), or nil where it signs; nil on a host, where the person's own configuration
+   says how a commit is signed."
+  []
+  (when (vcs-guard/active?)
+    (let [r (launch/call! [vcs-guard/sign-program "--check"] {:timeout-ms 30000})]
+      (when-not (= 0 (:exit r))
+        (interrupted :unreadable "nothing can be signed, and nothing lands unsigned: "
+                     (or (not-empty (str/trim (str (:out r)))) (:message r) (str/trim (str (:err r)))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe [:vector :string]]]}
+  unsigned-of
+  "The commits among `text` — one line each, `<commit> <the status jj gives its signature, or none>
+   <title>` — whose signature is not good, as `<commit> \"<title>\" (<status>)`; nil where `text` is.
+   Pure."
+  [text]
+  (when text
+    (vec (for [l (lines text)
+               :let [[_ id status title] (re-matches #"(\S+) (\S+) ?(.*)" (str/trim l))]
+               :when (not= "good" status)]
+           (str id " " (pr-str (str title)) " (" (if (= "none" status) "unsigned" (str "signature " status)) ")")))))
+
+(defn- unsigned-in
+  "The commits of `revset` in `dir` that carry no good signature (`unsigned-of`); nil where jj could
+   not say."
+  [dir revset]
+  (unsigned-of (jj-out dir "log" "--no-graph" "-r" revset "-T"
+                       (str "commit_id.short() ++ \" \" ++ if(signature, signature.status(), \"none\")"
+                            " ++ \" \" ++ description.first_line() ++ \"\\n\""))))
+
+(defn- sign-refusal
+  "In nido's runtime, sign every copy of `revset` in `dir` that carries no good signature — one of
+   another author's, which jj's own rewrite leaves unsigned, among them — and answer why the arc
+   may not be pushed where one still carries none, as how the attempt ends; nil where all do, and on a host."
+  [dir revset]
+  (when (vcs-guard/active?)
+    (when-let [bad (let [u (unsigned-in dir revset)] (when-not (= [] u) (or u [])))]
+      (let [{:keys [exit err]} (when (seq bad) (jj/jj! dir "sign" "-r" revset))
+            left (unsigned-in dir revset)]
+        (when-not (= [] left)
+          (interrupted :unreadable
+                       (if left
+                         (str "unsigned, and nothing unsigned is pushed: " (str/join "; " left)
+                              (when-not (= 0 exit) (str " — " (str/trim (str err)))))
+                         "jj could not say whether the change's commits are signed, and nothing unsigned is pushed")
+                       " — check the clutch's signer (" vcs-guard/sign-program " --check)"))))))
+
 (defn- settle-copies
   "The copies `copies` as one tree in `dir` to check, test and push: {:tip <commit>}, with each copy
-   main's content empties dropped, or how that ends the attempt. Leaves them for its caller to
-   abandon."
+   main's content empties dropped and each signed (`sign-refusal`), or how that ends the attempt.
+   Leaves them for its caller to abandon."
   [dir copies]
   (let [;; present(): a copy abandoned as empty no longer resolves.
         set*      (str/join "|" (map #(str "present(" % ")") copies))
@@ -1632,11 +1732,14 @@
       conflicts     (needs-work :conflict "the change conflicts with origin's main: " conflicts)
       (and (seq emptied) (not (zero? (:exit (jj/jj! dir "abandon" (str/join "|" emptied)))))) unreadable
       :else
-      (let [tips (copy-ids (str "heads(" set* ")"))
+      ;; signed before the tip is read: signing rewrites the copies
+      (let [unsigned (sign-refusal dir set*)
+            tips (copy-ids (str "heads(" set* ")"))
             tip  (change/one-commit dir (str "heads(" set* ")"))
             l    (when (and tip (zero? (:exit (jj/jj! dir "new" tip))))
                    (jj-out dir "log" "--no-graph" "-r" "@-" "-T" "commit_id"))]
         (cond
+          unsigned unsigned
           (and (seq tips) (not= 1 (count tips)))
           (needs-work :gate-failed "the change has " (count tips) " heads, not one, so it cannot land as one")
           (or (nil? l) (not= l tip))
@@ -1759,8 +1862,10 @@
   []
   (let [[tag c] (clutch/current)]
     (case tag
-      :legacy  nil
+      :legacy  (when (container/runtime?)
+                 (str "this clutch's home " c " is registered in no clutches.edn of nido's runtime, so it is not the mothership"))
       :refused (:why c)
+
       (when-not (:mothership? c)
         (str "nido lands only from the mothership, and this is clutch " (:name c))))))
 
@@ -1796,6 +1901,13 @@
       (not= 1 (count (lines out)))
       (str/includes? (str err) "doesn't exist"))))
 
+(defn- aside
+  "Call `f` while the allocation this process runs in stands aside (`admission/stand-aside`): what a
+   preparation does is wait for the Jobs it opens, and several run beside a landing, so none may keep
+   room another's Job needs."
+  [f]
+  (admission/stand-aside (fn [_] (f))))
+
 (defn ^{:malli/schema [:=> [:cat :string [:? :string]] :map]}
   prepare!
   "Make a change ready to land, outside the merge lane: the arc up to `rev`, else up to the
@@ -1806,110 +1918,119 @@
    no agent is started here. A refusal the first check reported ends the attempt :needs-work however the
    judging and the second check go. Answers
    {:ready true :onto <main> :tip <the arc's tip> :review :left :ms}, plus :named? when `rev` named it, or
-   the LandingOutcome that ended it. It takes no test slot, pushes nothing and leaves every commit
-   where it was."
+   the LandingOutcome that ended it. It takes no test slot, stands aside at the machine's gate while
+   its Jobs run (`aside`), pushes nothing and leaves every commit where it was."
   ([cwd] (prepare! cwd nil))
   ([cwd rev]
    (attempt
     :prepare nil
     (fn []
-      (or
-       (not-the-mothership)
-       ;; The target is read before anything is waited for, so nothing written after reaches the arc.
-       (let [target (change/one-commit cwd (or rev (change/tip-of "@")))
-             about  (delay (jj-out cwd "log" "-r" target "--no-graph" "-T" "description"))]
-         (or
-          (fetch! cwd)
-          (cond
-            (nil? target)
+     (aside
+      (fn []
+        (or
+         (not-the-mothership)
+         (unsignable)
+         ;; The target is read before anything is waited for, so nothing written after reaches the arc.
+         (let [target (change/one-commit cwd (or rev (change/tip-of "@")))
+               about  (delay (jj-out cwd "log" "-r" target "--no-graph" "-T" "description"))]
+           (or
+            (fetch! cwd)
             (cond
-              (nil? rev)                     (interrupted :unreadable "the worktree's tip could not be read")
-              (names-no-one-commit? cwd rev) (needs-work :gate-failed "the revision to land names no one commit: " rev)
-              :else                          (interrupted :unreadable "jj could not read the revision to land: " rev))
+              (nil? target)
+              (cond
+                (nil? rev)                     (interrupted :unreadable "the worktree's tip could not be read")
+                (names-no-one-commit? cwd rev) (needs-work :gate-failed "the revision to land names no one commit: " rev)
+                :else                          (interrupted :unreadable "jj could not read the revision to land: " rev))
 
-            (on-main? cwd target)
-            (needs-work :nothing-to-land "origin's main already holds the change, so there is nothing to land")
+              (on-main? cwd target)
+              (needs-work :nothing-to-land "origin's main already holds the change, so there is nothing to land")
 
-            (nil? @about)
-            (interrupted :unreadable "jj could not read the change's description")
+              (nil? @about)
+              (interrupted :unreadable "jj could not read the change's description")
 
-            (str/blank? @about)
-            (needs-work :gate-failed "the change has no description, so it would land unnamed: "
-                        "jj describe -r <change> -m '<what it does>'")
+              (str/blank? @about)
+              (needs-work :gate-failed "the change has no description, so it would land unnamed: "
+                          "jj describe -r <change> -m '<what it does>'")
 
-            :else
-            (on-a-copy
-             cwd target
-             (fn [{:keys [dir onto] :as copy}]
-               (let [ready  (fn [{:keys [review left]}]
-                              (cond-> {:ready true :onto onto :tip target :review review}
-                                left (assoc :left left)
-                                rev  (assoc :named? true)))
-                     answer (read-check cwd copy :checks true)]
-                 (cond
-                   (:clear answer)           (ready answer)
-                   (not (:unjudged? answer)) (as-outcome answer)
+              :else
+              (on-a-copy
+               cwd target
+               (fn [{:keys [dir onto] :as copy}]
+                 (let [ready  (fn [{:keys [review left]}]
+                                (cond-> {:ready true :onto onto :tip target :review review}
+                                  left (assoc :left left)
+                                  rev  (assoc :named? true)))
+                       answer (read-check cwd copy :checks true)]
+                   (cond
+                     (:clear answer)           (ready answer)
+                     (not (:unjudged? answer)) (as-outcome answer)
 
-                   ;; Refused already: the judging only spares the next attempt the wait, and
-                   ;; nothing that becomes of it takes the refusal back.
-                   (= :needs-work (:outcome answer))
-                   (let [_     (step "having the claims this main left unjudged judged once")
-                         again (try (timed :judging #(rejudge-copy! dir cwd))
-                                    (read-check cwd copy :checks true)
-                                    (catch Throwable e
-                                      (step "the claims left unjudged could not be judged: " (or (ex-message e) (str e)))
-                                      nil))]
-                     (as-outcome (if (= :needs-work (:outcome again)) again answer)))
+                     ;; Refused already: the judging only spares the next attempt the wait, and
+                     ;; nothing that becomes of it takes the refusal back.
+                     (= :needs-work (:outcome answer))
+                     (let [_     (step "having the claims this main left unjudged judged once")
+                           again (try (timed :judging #(rejudge-copy! dir cwd))
+                                      (read-check cwd copy :checks true)
+                                      (catch Throwable e
+                                        (step "the claims left unjudged could not be judged: " (or (ex-message e) (str e)))
+                                        nil))]
+                       (as-outcome (if (= :needs-work (:outcome again)) again answer)))
 
-                   :else
-                   (let [_      (step "having the claims this main left unjudged judged once")
-                         judged (timed :judging #(rejudge-copy! dir cwd))
-                         again  (read-check cwd copy :checks true)]
-                     (cond
-                       (:clear again)          (ready again)
-                       ;; a claim the judge refuted that holds the change is this answer's; one it
-                       ;; leaves out fails on main already, and refuses nothing
-                       (not (:unjudged again)) (as-outcome again)
-                       (not (:ran? judged))    (interrupted :unreadable "the judge could not be asked: "
-                                                            (or (:error judged) (:words again)))
-                       (seq (:unanswered judged))
-                       (interrupted :unreadable "the judge gave no verdict on "
-                                    (str/join ", " (:unanswered judged)) "\n" (:words again))
-                       ;; a verdict given here can bring out a claim due behind it, which no judge
-                       ;; was asked about yet: the next attempt asks, and nothing refused the change
-                       :else                   (interrupted :unreadable "the judge answered all it was asked, and claims"
-                                                            " are unjudged still\n" (:words again))))))))))))))))
+                     :else
+                     (let [_      (step "having the claims this main left unjudged judged once")
+                           judged (timed :judging #(rejudge-copy! dir cwd))
+                           again  (read-check cwd copy :checks true)]
+                       (cond
+                         (:clear again)          (ready again)
+                         ;; a claim the judge refuted that holds the change is this answer's; one it
+                         ;; leaves out fails on main already, and refuses nothing
+                         (not (:unjudged again)) (as-outcome again)
+                         (not (:ran? judged))    (interrupted :unreadable "the judge could not be asked: "
+                                                              (or (:error judged) (:words again)))
+                         (seq (:unanswered judged))
+                         (interrupted :unreadable "the judge gave no verdict on "
+                                      (str/join ", " (:unanswered judged)) "\n" (:words again))
+                         ;; a verdict given here can bring out a claim due behind it, which no judge
+                         ;; was asked about yet: the next attempt asks, and nothing refused the change
+                         :else                   (interrupted :unreadable "the judge answered all it was asked, and claims"
+                                                              " are unjudged still\n" (:words again))))))))))))))))))
 
 (defn- holding-slot
   "Call `f` holding the machine's test slot for a landing from `cwd`, saying `land · queued for the
    test slot …`, and behind whom, while it waits, with the hold handed to the landing's inner test
-   run (`*hold-env*`). The slot is released when `f` returns or throws.
+   run (`*hold-env*`). While it waits its allocation stands aside
+   (`admission/stand-aside`), so the holder's suite never waits for room this landing keeps. The slot
+   is released when `f` returns or throws.
 
    The hold is always this process's own. Started under another process's hold (`bb nido:test --
    bb nido:land`), a landing cannot vouch for the slot: that hold may end before the push is
    answered, or cover a second landing beside this one. Waiting for a hold of its own would be
    waiting for the process that waits for it. So `f` is not called and the attempt ends here."
   [cwd f]
-  (let [asked (System/nanoTime)]
-    (test-slot/with-slot
-      {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree (str cwd) :command "bb nido:land"}
-      {:on-wait (fn [{:keys [ahead place waited-ms]}]
-                  (step "queued for the test slot"
-                        (when ahead
-                          (str " behind " (:command ahead) " in " (:worktree ahead)
-                               (when-let [w (:workstream ahead)] (str " (" w ")"))
-                               " since " (java.time.Instant/ofEpochMilli (:since ahead))))
-                        " · place " place " · waited " (quot waited-ms 1000) "s"))}
-      (fn [hold]
-        (if (not= (:pid hold) (.pid (java.lang.ProcessHandle/current)))
-          (interrupted :not-started "this landing was started under another run's hold of the test slot ("
-                       (:command hold) " in " (:worktree hold) ", pid " (:pid hold)
-                       "), and a landing lands only under a hold of its own: start it outside that run")
-          (do
-            (when *ms* (swap! *ms* assoc :slot (quot (- (System/nanoTime) asked) 1000000)))
-            (step "holding the test slot")
-            (binding [*hold-env* (test-slot/hold-env hold)]
-              (f))))))))
+  (admission/stand-aside
+   (fn [resume!]
+     (let [asked (System/nanoTime)]
+       (test-slot/with-slot
+         {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree (str cwd) :command "bb nido:land"}
+         {:on-wait (fn [{:keys [ahead place waited-ms]}]
+                     (step "queued for the test slot"
+                           (when ahead
+                             (str " behind " (:command ahead) " in " (:worktree ahead)
+                                  (when-let [w (:workstream ahead)] (str " (" w ")"))
+                                  " since " (java.time.Instant/ofEpochMilli (:since ahead))))
+                           " · place " place " · waited " (quot waited-ms 1000) "s"))}
+         (fn [hold]
+           ;; never told by the hold's pid: two containers' processes can carry the same one
+           (if-not (test-slot/own? hold)
+             (interrupted :not-started "this landing was started under another run's hold of the test slot ("
+                          (:command hold) " in " (:worktree hold) ", pid " (:pid hold)
+                          "), and a landing lands only under a hold of its own: start it outside that run")
+             (do
+               (resume!)
+               (when *ms* (swap! *ms* assoc :slot (quot (- (System/nanoTime) asked) 1000000)))
+               (step "holding the test slot")
+               (binding [*hold-env* (test-slot/hold-env hold)]
+                 (f))))))))))
 
 (defn- point-main!
   "Point the local main bookmark at `commit` in `dir`, ready to be pushed: {:was} the commit it
@@ -2091,7 +2212,9 @@
    preparation leaves claims unjudged. `prepared` is prepare!'s answer —
    its :onto and :tip at least; without its :review the check is read again before the push — plus:
      :admit!     (fn [commit]) having the core admit a push: nil, or the outcome that stops it;
-                 a landing a person started has its own by default
+                 a landing a person started has its own by default, and outside nido's runtime
+                 none: a core there is one of a home not yet cut over, which would take its services
+                 onto a main that runs in the runtime alone
      :keep!      (fn [{:pushing :flaky :surface-only?}]) told, before the admission is asked for, the
                  commit to be pushed, the tests that passed only when rerun and whether the arc is
                  Surface-only
@@ -2112,14 +2235,18 @@
    commit where it was. Whatever is thrown inside it is :interrupted."
   [cwd {:keys [tip pushing named? ms] :as prepared}]
   (let [kept     (atom nil)
-        prepared (-> (merge {:admit! #(admit-by-hand! (stream-of cwd) % @kept) :keep! (constantly nil)
-                             :unpushed! #(tell-unpushed-by-hand! (stream-of cwd) %)} prepared)
+        told?    (container/runtime?)
+        prepared (-> (merge {:admit!    (if told? #(admit-by-hand! (stream-of cwd) % @kept) (constantly nil))
+                             :keep!     (constantly nil)
+                             :unpushed! (if told? #(tell-unpushed-by-hand! (stream-of cwd) %) (constantly nil))}
+                            prepared)
                      (update :keep! (fn [keep!] (fn [m] (reset! kept m) (keep! m)))))
         answer   (attempt
                   :lane ms
                   (fn []
                     (or (not-the-mothership)
                         (when pushing (cut-off-push cwd prepared))
+                        (unsignable)
                         (holding-slot cwd
                                       (fn []
                                         (or (fetch! cwd)
@@ -2128,153 +2255,147 @@
       (rejoin-worktree! cwd))
     answer))
 
+(defn- outside-runtime-skip
+  "Outside nido's runtime, the step after a push skipped, saying so: no clutch runs there to be
+   upgraded, and the host's own services (a home not yet cut over) keep the release they run until
+   the person moves them — so nothing is asked of any core, and no lock of the host's home taken.
+   nil in the runtime."
+  []
+  (when-not (container/runtime?)
+    {:skipped (str "this landing ran outside nido's runtime, where no clutch runs, so nothing was upgraded; "
+                   "~/Code/nido and the host's services were left as they are")
+     :way-out (str "do not rebase ~/Code/nido or run core:upgrade on the host: the cutover's sitting has "
+                   "begun, and the host's services keep their release until its retire "
+                   "(docs/reference/cutover.md, The sitting)")}))
+
 (defn- mothership-checkout
   "The checkout the mothership's projects registry names as the nido project's :directory — the one
-   its core's releases are installed from — or nil when it names none."
+   main is read in for a push nobody answered for — or nil when it names none."
   []
   (some-> (get (config/read-projects) "nido") :directory str))
 
-(def ^:private restart-by-hand
-  "jj rebase -b @ -d main@origin in the nido project's checkout, then bb nido:core:upgrade there")
-
-(defn- rebase-checkout!
-  "Rebase `checkout` onto `landed`, a commit of origin's main and not always its newest, through
-   `jj/rebase-onto-main!`: nil once it holds it
-   cleanly, else {:failed :way-out} with the rebase undone, or its why saying it was NOT undone,
-   so nothing is upgraded."
-  [checkout landed]
-  (when-let [why (:failed (jj/rebase-onto-main! checkout landed landed))]
-    {:failed  (str why ", so nothing is upgraded")
-     :way-out (str "resolve it by hand: " restart-by-hand)}))
+(def ^:private upgrade-by-hand
+  "nido core:upgrade from the cli (`nido core:upgrade` on the host)")
 
 (defn- not-upgradable
-  "nil when the mothership's core can be put onto a landing from `checkout`, else why not as
-   {:skipped :way-out}: this process acts for another clutch, whose services a landing never
-   touches, the registry names no checkout, or the core is not installed under a supervisor."
-  [checkout]
-  (cond
-    (another-clutch)
-    {:skipped (str (another-clutch) ", so nothing was upgraded")
-     :way-out "bb nido:core:upgrade in this clutch puts its own services onto a new release"}
-
-    (nil? checkout)
-    {:skipped "the mothership's registry names no checkout for the nido project, so nothing was upgraded"
-     :way-out "bb nido:project:add nido <checkout> in the mothership"}
-
-    (not (:installed? (sup/with-service :core sup/status)))
-    {:skipped "the mothership's core is not installed under a supervisor, so nothing was upgraded"
-     :way-out (str "bb nido:core:install in " checkout)}))
-
-(defn- standing
-  "Where the services an upgrade for the landing of `landed` moves stand to it: {:already landed} where
-   every one runs a release that holds it, whoever put them there; else {:onto <commit>}, what they are
-   moved onto: `landed`, or, where one of them is past it, the commit that one is on, so that it is not
-   taken back — a landing whose push was recorded late may follow the dashboard's own move onto a later
-   one. {:failed :way-out} where that could not be read, origin fetched. The answer stands while the
-   upgrade lock is held."
-  [checkout landed dashboard-only?]
-  (let [ask (fn []
-              (let [bases (vals (control-release/services-at landed (if dashboard-only? [:dashboard] [:core :dashboard]) (constantly checkout)))]
-                (if (every? some? bases) {:already landed} {:onto (or (some identity bases) landed)})))]
-    (try (ask)
-         (catch Exception _
-           ;; a release put there from another clone may hold a main this checkout has not fetched
-           (try (if-let [unseen (fetch! checkout)] (throw (ex-info (:words unseen) {})) (ask))
-                (catch Exception e
-                  {:failed  (str "whether the services run it already could not be read: " (ex-message e))
-                   :way-out restart-by-hand}))))))
+  "nil when a landing may be put onto the services from here, else why not as {:skipped :way-out}:
+   no clutch runs here (`outside-runtime-skip`), or this process acts for another clutch, whose
+   services a landing never touches."
+  []
+  (or (outside-runtime-skip)
+      (when-let [why (another-clutch)]
+        {:skipped (str why ", so nothing was upgraded")
+         :way-out "nido core:upgrade in this clutch puts its own services onto a new release"})))
 
 (defn- lock-refusal
   "`r`, what a step run under the clutch's upgrade lock answered — or, when the lock refused it
-   because another process holds it, the step's failure: it rebased and upgraded nothing, and says
-   which process holds the lock."
+   because another process holds it, the step's failure: it asked for nothing, and says which
+   process holds the lock."
   [r]
   (if (and (map? r) (contains? r :held-by) (:refused r))
-    {:stays-owed? true
-     :failed  (str (:refused r) ", so the checkout was not rebased and nothing was upgraded")
-     :way-out (str "once it has finished: " restart-by-hand)}
+    {:held? true :another? true
+     :failed  (str (:refused r) ", so nothing was asked of the core")
+     :way-out (str "once it has finished: " upgrade-by-hand)}
+
     r))
+
+(defn- upgrade-file [id ext] (str (fs/path (:core (release/paths)) "upgrades" (str id "." ext))))
+
+(defn- through-core!
+  "Ask the core to put the clutch onto commit `landed` — the one move of a release any container of
+   the clutch may ask for, which only the mothership grants (`nido.platform.runtime/start-landing!`;
+   a clutch that follows release tags refuses it): with :prepare?, to make what it goes onto and
+   nothing else — the release image of a clean export of that commit, fetched from the URL its image
+   carries into the origin store on the control volume, never a checkout, and the data its readings go
+   on from; with :surface-only?, to move the dashboard alone onto it; else to put the whole clutch —
+   core, intake, dashboard and cli; never the gates — onto the image made so. Follows what it says,
+   printing it, until it is done. {:prepared landed :onto :image :release :groups :stood?},
+   {:dashboard-moved landed}, {:upgraded landed}, {:already landed} where it runs already,
+   {:failed why :way-out}, with :unprepared? where nothing made for it stands, with
+   :held? where nothing was tried, or what was tried was cut off before its verdict and
+   before its own limit (`runtime/upgrade-limit-ms`, `runtime/make-limit-ms`), so nothing is known of how it goes, and with :another? too where it was not because another upgrade
+   of the clutch runs."
+  [landed {:keys [surface-only? prepare?]}]
+  (let [r (client/runtime! :land-upgrade (cond-> {:commit landed :surface-only? (true? surface-only?)} prepare? (assoc :prepare? true)))
+        [limit wait] (if prepare? [runtime/make-limit-ms runtime/make-wait-ms] [runtime/upgrade-limit-ms runtime/upgrade-wait-ms])]
+    (cond
+      (:already r) {:already (:already r)}
+      (not (:started r))
+      ;; nothing was tried: another upgrade runs, or the core did not answer — so it stays owed
+      (cond-> {:held?   true
+               :another? (boolean (:running r))
+               :failed  (str "the core did not start putting the landing in: "
+                             (or (:refused r) (:error r) (get-in r [:unavailable :message]) (pr-str r)))
+               :way-out upgrade-by-hand}
+        (:unprepared? r) (assoc :unprepared? true))
+      :else
+      (let [id (:id r) log (upgrade-file id "log") ex (upgrade-file id "exit") res (upgrade-file id "edn")
+            started (System/currentTimeMillis)
+            end (+ started wait)]
+        (loop [printed 0]
+          (let [text (if (fs/exists? log) (slurp log) "")]
+            (when (> (count text) printed) (print (subs text printed)) (flush))
+            (cond
+              (fs/exists? ex)
+              (do (spit (upgrade-file id "seen") "")
+                  (let [v (try (edn/read-string (slurp res)) (catch Exception _ nil))]
+                    (cond
+                      (or (:dashboard-moved v) (:upgraded v) (:prepared v) (:already v)) v
+                      :else (cond-> {:failed  (or (:failed v) (str "the upgrade " id " ended without saying what became of it; read " log))
+                                     ;; no verdict: it was cut off, so nothing says the landing is at fault —
+                                     ;; but for one that ran to its limit, which would again
+                                     :held?   (if v (boolean (:held? v))
+                                                  (or (boolean prepare?) (< (- (System/currentTimeMillis) started) limit)))
+                                     :way-out "nido core:status from the cli says what serves; fix the cause, then nido core:upgrade there"}
+                              (:unprepared? v) (assoc :unprepared? true)))))
+              (nido-container/making-lost? id)
+              {:failed "its maker ended without a word" :held? true :way-out upgrade-by-hand}
+              (> (System/currentTimeMillis) end)
+              (cond-> {:failed (str "no verdict within " (quot wait 60000) " minutes; read " log)
+                       :way-out "nido core:status from the cli"}
+                prepare? (assoc :held? true))
+              :else (do (Thread/sleep 500) (recur (count text))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   restart-daemon!
-  "Put the mothership's core, intake host and dashboard on the code that landed at `landed`: rebase
-   the checkout the mothership's projects registry names as the nido project's :directory onto
-   that commit, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
-   whose NIDO_HOME is the mothership's home), which restarts the other two once the new release
-   serves. Where they run a release that holds `landed` already, nothing is rebased, installed or
-   restarted, and where one is past it, all go onto what that one is on (`standing`). It makes nothing
-   the release's readings go on from: the child is told the store made for `landed` before
-   (`prepare-owed!`), and where that stands no longer, or was made for another commit than they go onto,
-   nothing is moved and the upgrade stays owed (:stays-owed?), until it was made again. The upgrade points the dashboard's own release link at the new release with current,
-   so it also brings back onto one release a dashboard an earlier Surface-only landing moved alone
-   (`move-dashboard!`). No other clutch's unit is touched: each takes a new release only when its
-   own nido:core:upgrade is run. Returns {:upgraded <commit>}, {:already <commit>}, {:skipped <why>} or {:failed <why>},
-   each with the way out when there is one.
+  "Put the mothership's core, intake host, dashboard and cli — never the gates — on the code that
+   landed at `landed`, by asking its core (`through-core!`): the core's upgrader puts the clutch onto the
+   release image that commit was built into when what its readings go on from was made
+   (`prepare-owed!`), and replaces the others once the new core serves and says it goes on from that. It
+   makes nothing of it itself: where that stands no longer, or was made for another commit than they go
+   onto now, nothing is moved and the upgrade stays owed (:stays-owed?), until it was made again. Where
+   they run a release that holds `landed` already, nothing is moved. No other
+   clutch is touched: one that follows release tags takes the landing only once `bb nido:release`
+   cuts a tag that holds it, at its own `nido core:upgrade`. Returns {:upgraded <commit>}, {:already <commit>},
+   {:skipped <why>} or {:failed <why>}, each with the way out when there is one. A main that does not
+   hold the landing upgrades nothing. A turn the core runs survives the upgrade.
 
-   A rebase that fails, conflicts or leaves the checkout without the landing is undone (or said not
-   to be) and upgrades nothing — a release copied from a conflicted tree carries conflict markers. The restart ends every turn the
-   core runs: the new release records each one's outcome at start.
-
-   It holds the clutch's upgrade lock from before the rebase through the upgrade, which runs under
-   the hold handed down to it; while another process holds the lock — a person's update, a
-   hand-run upgrade — it rebases and upgrades nothing and says which process holds it."
+   It holds the clutch's upgrade lock while it asks; while another process holds it — a person's
+   update, a hand-run upgrade — it asks nothing and says which process holds it."
   [landed]
-  (let [checkout (mothership-checkout)]
-    (or (not-upgradable checkout)
-        (lock-refusal
-         (release/with-upgrade-lock
-          (release/paths)
-          #(let [{:keys [onto] :as at} (standing checkout landed false)
-                 {:keys [groups] :as prepared} (release/readings-prepared (release/paths) landed)]
-             (cond
-               (nil? onto) at
-
-               (not (and groups (= onto (:onto prepared))))
-               (do (when prepared (release/readings-prepared! (release/paths) nil))
-                   {:stays-owed? true
-                    :failed  "the board's data for it does not stand, so nothing was moved"
-                    :way-out "the core has it made, and then upgrades"})
-
-               :else
-               (or (rebase-checkout! checkout onto)
-                   (let [{:keys [exit out err]} (launch/sh! {:dir checkout :env (clutch/child-env)
-                                                             :timeout-ms (nido-core/upgrade-ms)}
-                                                            "bb" "--config" (str checkout "/bb.edn")
-                                                            "nido:core:upgrade" ":readings" groups ":made-of" onto)]
-                     (if (zero? exit)
-                       {:upgraded onto}
-                       {:failed (str "the core upgrade refused: " (str/trim (str out err)))
-                        :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"}))))))))))
+  (or (not-upgradable)
+      (let [ps (release/paths)
+            r  (lock-refusal (release/with-upgrade-lock ps #(through-core! landed {})))]
+        (if-not (:unprepared? r)
+          r
+          ;; one that stands is of another commit than they go onto now, or its image is gone
+          (do (when (release/readings-prepared? ps landed) (release/readings-prepared! ps nil))
+              {:stays-owed? true
+               :failed  "the board's data for it does not stand, so nothing was moved"
+               :way-out "the core has it made, and then upgrades"})))))
 
 (defn- move-dashboard!
-  "The step after a pushed Surface-only landing: rebase the checkout the mothership's projects
-   registry names as the nido project's :directory onto the landed commit, as `restart-daemon!` does,
-   then move the mothership's dashboard alone onto the landed tree from it (`nido:core:upgrade
-   :only dashboard`, run as a child whose NIDO_HOME is the mothership's home): it installs that
-   commit alone as a new release, points the dashboard's own link at it and restarts the dashboard
-   alone, keeping it there only once it serves and otherwise putting it back on the release it
-   ran. The core and the intake host keep running on core/current, which is left as it was.
-   Where the dashboard runs a release that holds `landed` already, nothing is moved (`standing`).
-   Returns {:dashboard-moved <commit>}, {:already <commit>}, {:skipped <why>} or {:failed <why>}, each with the way out
-   when there is one. Holds the clutch's upgrade lock from before the rebase through the move, as
-   `restart-daemon!` does."
+  "The step after a pushed Surface-only landing: ask the core (`through-core!`) to move the
+   mothership's dashboard alone onto a release built from a clean export of `landed`, keeping it only
+   once it serves and otherwise putting back the one it ran; the core, intake and the cli keep running
+   on their release. Where that release differs from the running core's outside the dashboard, the
+   upgrader refuses the move and names the difference, whatever the landing's paths said. Where the
+   dashboard runs a release that holds `landed` already, nothing is moved. Holds the clutch's upgrade
+   lock while it asks, as `restart-daemon!` does. {:dashboard-moved <commit>}, {:already <commit>},
+   {:skipped :way-out} or {:failed :way-out}."
   [landed]
-  (let [checkout (mothership-checkout)]
-    (or (not-upgradable checkout)
-        (lock-refusal
-         (release/with-upgrade-lock
-          (release/paths)
-          #(or (let [at (standing checkout landed true)] (when-not (:onto at) at))
-               (rebase-checkout! checkout landed)
-               (let [{:keys [exit out err]} (launch/sh! {:dir checkout :env (clutch/child-env)
-                                                         :timeout-ms (nido-core/upgrade-ms)}
-                                                        "bb" "--config" (str checkout "/bb.edn")
-                                                        "nido:core:upgrade" ":only" "dashboard" ":made-of" landed)]
-                 (if (zero? exit)
-                   {:dashboard-moved landed}
-                   {:failed  (str "the dashboard was not moved: " (str/trim (str out err)))
-                    :way-out (str "the core still serves; fix the cause, then bb nido:core:upgrade :only dashboard in "
-                                  checkout)}))))))))
+  (or (not-upgradable)
+      (lock-refusal (release/with-upgrade-lock (release/paths) #(through-core! landed {:surface-only? true})))))
 
 (defn- report-restart!
   "Print the one `land · ` line about what an owed upgrade did and return the exit code it adds:
@@ -2310,17 +2431,18 @@
 (defn- copy-code!
   "A copy, in a directory of its own, of the nido tree this process loaded its code from: its
    directory. A landing a person starts takes it before anything else, its review included, since
-   the worktree it was started in may be edited from then on."
+   the worktree it was started in may be edited from then on. Its test/ comes with it: outside
+   nido's runtime the gate's Job loads the harness's Enclosure driver from there
+   (`jobs/harness-outside-runtime!`)."
   []
   (let [from (core/loaded-root)
-        dir  (str (fs/create-temp-dir {:prefix "nido-land-code-"}))]
-    (doseq [part ["bb.edn" "deps.edn" "src" "resources" "libraries"]
+        dir  (str (shared-tmp/create-dir! "nido-land-code-"))]
+    (doseq [part ["bb.edn" "deps.edn" "src" "resources" "libraries" "test"]
             :let [src (fs/path from part)]
             :when (fs/exists? src)]
       (if (fs/directory? src)
         (fs/copy-tree src (fs/path dir part))
         (fs/copy src (fs/path dir part))))
-    (core/mark-source! dir (core/nido-source-dir))
     dir))
 
 (def ^:private ^:dynamic *code*
@@ -2347,7 +2469,7 @@
    unless origin's main holds the commit it was admitted to push: then it landed, and the worktree
    of a landing that named no revision is brought onto main here, as the gate would have."
   [cwd prepared]
-  (let [dir  (fs/create-temp-dir {:prefix "nido-land-gate-"})
+  (let [dir  (shared-tmp/create-dir! "nido-land-gate-")
         file (str (fs/path dir "prepared.edn"))
         cfg  (if *code* (str (fs/path *code* "bb.edn")) (System/getProperty "babashka.config"))]
     (try
@@ -2424,7 +2546,7 @@
    merge lane with every landing the queue starts; prepare it again when main moved and the check no
    longer clears. Says how it ended, keeps that on the worktree's workstream — its clutch's operator
    when no workstream owns it — and records what main took (`record`). The services' upgrade is left
-   owed: the core starts it. Returns an exit code, non-zero, naming why, whenever nothing was pushed
+   owed: the core starts it. Outside nido's runtime neither is asked of any core (`outside-runtime-skip`). Returns an exit code, non-zero, naming why, whenever nothing was pushed
    or a pushed landing could not be recorded."
   [& args]
   ;; :rev verbatim: EDN reads a hex commit id such as 59e79580 as a number (Infinity)
@@ -2437,7 +2559,7 @@
         (gate-here! cwd file)
         (do (println "land REFUSED · :gate is the landing Job's own; run bb nido:land") 1))
       (let [[during answer dashboard-only?] (prepare-and-gate! cwd rev)]
-        (keep-hand-landing! cwd during answer dashboard-only?)
+        (when (container/runtime?) (keep-hand-landing! cwd during answer dashboard-only?))
         (if (not= :landed (:outcome answer))
           (do (println (str "land " (if (= :needs-work (:outcome answer)) "REFUSED" "INTERRUPTED") " · "
                             (name (:cause answer)) " · " (:words answer)))
@@ -2445,7 +2567,9 @@
           (let [landed (:commit answer)]
             (when (seq (:flaky answer))
               (println (str "land · passed only when run again: " (named-list (:flaky answer)))))
-            (println "land · the services' upgrade onto it is owed; the core starts it")
+            (if-let [r (outside-runtime-skip)]
+              (report-restart! r)
+              (println "land · the services' upgrade onto it is owed; the core starts it"))
             ;; an owner that could not be read is `record`'s to refuse, not a worktree none owns
             (if (and (nil? (second (rcwd/project+ws-from-cwd cwd))) (nil? (owner-unread cwd)))
               (do (println (str "land ok · " (short-id landed) " is on origin's main · no workstream owns "
@@ -2501,8 +2625,12 @@
   land-cmd
   "bb entry point for `land`: the worktree's change is reviewed as it is first (`unreviewed`), before
    it is prepared or takes a place in the merge lane; then the revision it started with lands,
-   waiting out a core restart an upgrade makes under it."
+   waiting out a core restart an upgrade makes under it. Outside nido's runtime its Jobs — the
+   landing's own, its check's readings, its suite — run under the harness's Enclosure driver, as
+   `bb nido:test`'s do (`jobs/harness-outside-runtime!`), and no core is told of the push
+   (`outside-runtime-skip`): how nido lands from a host checkout."
   [& args]
+  (jobs/harness-outside-runtime!)
   (let [code (records/awaiting-core-restart #(landing-code args))]
     (when-not (zero? code) (System/exit code))))
 
@@ -2669,7 +2797,7 @@
   [{:keys [cwd] :as at} q]
   (when-not (or (:tip q) (kept-tip at q) (not-the-mothership))
     (attempt :prepare nil
-             #(if-let [{:keys [refused way-out unanswered?]} (timed :review (fn [] (nido-envision/review-first! cwd)))]
+             #(if-let [{:keys [refused way-out unanswered?]} (timed :review (fn [] (aside (fn [] (nido-envision/review-first! cwd)))))]
                 (if unanswered?
                   (interrupted :unreadable refused " — " way-out)
                   (needs-work :check-refused refused " — " way-out))
@@ -2805,22 +2933,32 @@
                          (pr-str (or (:refused a) (:error a) :unavailable))) 1)
                0))))))))
 
+(defn- not-paid
+  "What the streams of an upgrade `owed` are told of a try of it that paid nothing, `r`: that another
+   upgrade ran, which is no try; that nothing was tried or it was cut off, one more in a row; else that
+   it failed — each with why."
+  [owed {:keys [failed skipped held? another?]}]
+  (cond-> {:paid? false :words (or failed skipped)}
+    another?                  (assoc :behind? true)
+    (and held? (not another?)) (assoc :tries (inc (:tries owed 0)))))
+
 (defn- tell-upgrade!
-  "Tell every stream of `states` with a landing an upgrade onto `commit` stands for whether it was paid."
-  [states commit paid?]
+  "Tell every stream of `states` with a landing an upgrade onto `commit` stands for how it went:
+   `told`, {:paid? true}, or what `not-paid` says of it."
+  [states commit told]
   (let [paying (landing/stands-for states commit)]
     (doseq [[k st] states
             :let [commits (filterv paying (map :commit (:unpaid-landings st)))]
             :when (seq commits)]
       (let [a (client/command! k (str "landing-upgrade/" (random-uuid))
-                               {:command :answer-upgrade :commits commits :paid? paid?})]
+                               (assoc told :command :answer-upgrade :commits commits))]
         (when (or (client/unavailable? a) (:refused a) (:error a))
           (println (str "land · the core did not take how the upgrade went on " k ": "
                         (pr-str (or (:refused a) (:error a) :unavailable)))))))))
 
 (defn- say-pays!
   "Name the landings of `states` the upgrade `owed` stands for: what a kept output is read by for one
-   landing (`control-release/landing-upgrade`)."
+   landing (`nido.coordinator.control.release/landing-upgrade`)."
   [states {:keys [commit dashboard-only]}]
   (step "pays " (when dashboard-only "the dashboard alone · ")
         (str/join " " (filter (landing/stands-for states commit)
@@ -2829,9 +2967,13 @@
 (defn- pay-owed!
   "Put the services onto what the landings owe, read now that this Job holds the merge lane, up to the
    newest whose release has what it goes on from, and tell the streams of the landings it stands for
-   whether they were paid; one the services run already is. Where none has, the landings owed are named and
-   nothing is moved: it is made outside the lane first. Nothing is told where the upgrade stays owed — another process held the
-   upgrade lock, or what it goes on from was deleted meanwhile — and the core tries it again. Returns an
+   whether they were paid; one the services run already is. Where it was not tried, or was cut off — the
+   core did not answer, an earlier one was put back first — each is told that and
+   why, as one more try of the upgrade owed: it stays owed and is tried again after a growing wait,
+   until the core has counted as many as it allows. Another upgrade under way is no such try: each is
+   told only that, and the core looks again once it has ended. Nothing is told where what it goes on from
+   was deleted meanwhile: the core has it made again. Where none has it, the landings owed are named and
+   nothing is moved: it is made outside the lane first. Returns an
    exit code: 0 when the upgrade it was run for paid, or none was owed. A landing newer than that one
    stays owed all the same, until the data of its own release is made."
   []
@@ -2845,7 +2987,8 @@
             _ (step "putting " (if dashboard-only "the dashboard alone" "the services") " onto " (short-id commit))
             r (if dashboard-only (move-dashboard! commit) (restart-daemon! commit))
             paid? (boolean (or (:upgraded r) (:dashboard-moved r) (:already r)))]
-        (when-not (:stays-owed? r) (tell-upgrade! states commit paid?))
+        (when-not (:stays-owed? r)
+          (tell-upgrade! states commit (if paid? {:paid? true} (not-paid owed r))))
         (report-restart! r))
 
       (landing/upgrade-owed states)
@@ -2854,52 +2997,50 @@
 
       failed
       (do (step "the upgrade onto " (short-id (:commit failed)) " failed, and is tried again only with a newer landing\n  "
-                restart-by-hand) 1)
+                upgrade-by-hand) 1)
 
       :else
       (do (step "no upgrade is owed") 0))))
 
 (defn- prepare-owed!
-  "Make what the readings of the release an upgrade owed would start go on from, out of the tree main
-   holds at the commit it goes onto (`standing`), while the core and the landings go on, and say that it
-   stands. One made twice for a commit and deleted each time before its upgrade began is not made again:
-   the upgrade failed, as where it could not be made. While it stands, asking again fails nothing.
+  "Have what the readings of the release an upgrade owed would start go on from made, of the commit it
+   goes onto, while the core and the landings go on, and say that it stands: the core is asked
+   (`through-core!`), whose maker builds that release and makes it in a container of its image. One made twice for a commit and deleted each time before its upgrade began is not made again:
+   the upgrade failed, as where the release is at fault that it could not be made. Where the making
+   itself was not tried or was cut off — it did not start, was killed or ran past its time — that is one more
+   try of the upgrade owed, in words that name the making, made again after a growing wait until the
+   core has counted as many as it allows. While it stands, asking again fails nothing.
    Where there is nothing to upgrade it stands too, so the upgrade is not held back. Where the services hold the
-   landing already, asked before anything is made and again where the making failed, it stands as well, and `pay-owed!` finds
-   that out for itself under the upgrade lock and answers the landings as paid. Where it could not be
-   made, or what the services run could not be read, the upgrade failed, and is owed again with a newer
-   landing. Returns an exit code."
+   landing already it stands as well, and `pay-owed!` finds
+   that out for itself under the upgrade lock and answers the landings as paid. Returns an exit code."
   []
   (let [states (owing-streams)
         {:keys [commit dashboard-only] :as owed} (landing/upgrade-owed states)
-        checkout (mothership-checkout)
-        ps       (release/paths)]
+        ps     (release/paths)]
     (cond
       (or (nil? commit) dashboard-only) (do (step "no upgrade is owed that needs its data made first") 0)
-      (not-upgradable checkout) (do (release/readings-prepared! ps commit) 0)
+      (not-upgradable) (do (release/readings-prepared! ps commit) 0)
       :else
-      (let [{:keys [onto] :as at} (standing checkout commit false)
-            {:keys [ready failed stood?]} (cond
-                                            (nil? onto) at
-                                            ;; read in this order: another Job may say its second making stands meanwhile
-                                            (or (< (release/readings-made ps commit) 2) (release/readings-prepared? ps commit))
-                                            (nido-core/prepare-readings-of! checkout onto step)
-                                            :else
-                                            {:failed "it was made twice, and deleted each time before the upgrade began"})]
+      (let [r (if (or (< (release/readings-made ps commit) 2) (release/readings-prepared? ps commit))
+                (through-core! commit {:prepare? true})
+                {:failed "it was made twice, and deleted each time before the upgrade began"})]
         (cond
-          ;; a person may have put the services onto it while its data was being made
-          (or (:already at) (and failed onto (:already (standing checkout commit false))))
+          (:already r)
           (do (release/readings-prepared! ps commit)
               (step "the services already run " (short-id commit) " or newer · no data is made for it") 0)
 
-          failed
-          (do (tell-upgrade! states commit false)
-              (say-pays! states owed)
-              (step "core not upgraded · the board's data could not be prepared: " failed) 1)
+          (:prepared r)
+          (do (release/readings-prepared! (assoc ps :readings (:groups r) :onto (:onto r) :image (:image r)
+                                                 :release (:release r) :stood? (:stood? r))
+                                          commit)
+              (step "the board's data for " (short-id commit) " is ready") 0)
 
           :else
-          (do (release/readings-prepared! (assoc ps :readings ready :onto onto :stood? stood?) commit)
-              (step "the board's data for " (short-id commit) " is ready") 0))))))
+          (let [why (str "the board's data could not be prepared: "
+                         (str/replace-first (str (:failed r)) "the board's data could not be prepared: " ""))]
+            (tell-upgrade! states commit (not-paid owed (assoc r :failed why)))
+            (say-pays! states owed)
+            (step "core not upgraded · " why) 1))))))
 
 (defn- upgrade-here!
   "The Job's own side of the upgrade verb for `run`: :prepare makes what the upgrade owed goes on from.
@@ -2934,10 +3075,10 @@
                              (-> ["bb"] (into (when cfg ["--config" cfg])) (conj "nido:land:upgrade")
                                  (into (case run :settle [":settle" "true"] :prepare [":prepare" "true"] nil)))
                              {:dir (System/getProperty "user.dir") :env {"NIDO_UPGRADE_JOB" "1"} :echo? true
-                              :timeout-ms (if (= :prepare run)
-                                            (release/readings-ms)
-                                            ;; the verb it runs as a child, and the checkout's rebase before it
-                                            (+ (nido-core/upgrade-ms) (policy/of [:rebase :budget-ms])))})]
+                              ;; the making takes its memory in a container of its own: this only follows it
+                              :memory (when (= :prepare run) (* 1024 1024 1024))
+                              ;; what it follows, and a little before the container this runs in is ended
+                              :timeout-ms (- (runtime/landing-run-ms run) 120000)})]
                     (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
                     (or (:exit r) (do (println (str "land · the upgrade did not run: "
                                                     (or (:message r) "it ran out of its budget")))

@@ -159,8 +159,8 @@
             (is (re-find #"Owed now: clear the refused landing" b))
             (is (re-find #"without asking the person, the unit whose working copy holds the change" b))
             (is (re-find #"main@origin" b))
-            (is (re-find #"`bb nido:test` and `bb nido:land:check`" b))
-            (is (re-find #"nido:workstream:pr:land` again" b))
+            (is (re-find #"`nido test` and `nido land:check`" b))
+            (is (re-find #"`nido workstream:pr:land` again" b))
             (is (re-find #"only when it can name, by id, the intent's done-when condition or the design claim" b))))
         (testing "at the third refusal in a row the move is the person's, and no unit is directed"
           (refuse! id "two") (refuse! id "three")
@@ -435,8 +435,8 @@
           (is (= :review-not-passed (:decision (work/resolve-gate! :brian id :land nil))))
           (let [b (brief-of id)]
             (is (re-find #"Owed now: the implementation review — at landing-refused" b))
-            (is (re-find #"nido:review:loop" b))
-            (is (not (re-find #"nido:workstream:pr:land" b)))))))))
+            (is (re-find #"`nido review:loop`" b))
+            (is (not (re-find #"nido[ :]workstream:pr:land" b)))))))))
 
 (deftest a-land-already-given-stands-through-a-fix-made-while-landing
   (with-board
@@ -522,7 +522,7 @@
             (is (empty? (turns)))
             (is (= {:step :waiting :position 1 :of 1}
                    (select-keys (:queued-landing (row id)) [:step :position :of])) "its row says where it stands")
-            (is (not (re-find #"nido:workstream:pr:land" (brief-of id)))))
+            (is (not (re-find #"nido[ :]workstream:pr:land" (brief-of id)))))
           (testing "its preparation conflicts over eight files: recorded in those words, the Land still held"
             (act {:command :start-job :job "p1" :unit "u" :landing :prepare
                   :spec {:executor :command :argv ["bb"] :cwd "/wt/u" :job-type :landing-prepare}})
@@ -538,8 +538,8 @@
               (is (re-find #"Owed now: clear the refused landing" b))
               (is (re-find #"rebase onto main@origin" b))
               (is (re-find #"resolve the conflicts" b))
-              (is (re-find #"`bb nido:test` and `bb nido:land:check`" b))
-              (is (re-find #"nido:workstream:pr:land` again" b))
+              (is (re-find #"`nido test` and `nido land:check`" b))
+              (is (re-find #"`nido workstream:pr:land` again" b))
               (is (re-find #"the change conflicts with origin's main: src/nido/coordinator/work\.clj" b)
                   "quoting the refusal's words")
               (is (not (re-find #"(?i)ready to land" b)))

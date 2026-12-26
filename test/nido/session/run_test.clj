@@ -127,6 +127,9 @@
       (let [seen (atom nil)
             res  (run/with-committed-checkout* "p" "feat" wt []
                    (fn [dir]
+                     (is (nido.platform.lock/holder (nido.platform.enclosure.container/checkout-lock
+                                                     (str (fs/file-name (fs/parent dir)))))
+                         "held while it is read, so no CI Job's end removes it")
                      (reset! seen {:dir      dir
                                    :toplevel (str/trim (:out (sh dir "git" "rev-parse" "--show-toplevel")))
                                    :files    (set (str/split-lines (:out (sh dir "git" "ls-files"))))})
@@ -212,6 +215,43 @@
           (is (= 1 (count @seen)) "any other command as it always did")))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-ci-command-runs-as-a-ci-job-in-the-sessions-worktree
+  ;; r3-sessions B2: a CI Job was opened with no caps, so it never reached the CI gate, and — its
+  ;; directory a committed checkout outside the worktree — ran in the release image, not the session's
+  (testing "the argv and options a CI command's Job is opened with"
+    (let [[argv opts] (run/ci-job ["brian" :ci] "/nido/code/brian/.worktrees/s" ["bash" "-lc" "bb ci"]
+                                  {:dir "/nido/code/.ci-tmp/k/s" :echo? true :caps {:memory 1}})]
+      (is (= "/nido/code/brian/.worktrees/s" (:dir opts)) "it works in the worktree: the session's image, the gate's scope")
+      (is (= {:memory 1 :ci true :ci-command ["brian" :ci]} (:caps opts)) "opened with :ci caps, naming its command")
+      (is (true? (:echo? opts)))
+      (is (= ["bash" "-lc" "bb ci"] (take-last 3 argv))))
+    (let [[argv _] (run/ci-job ["brian" :ci] "/nido/code/w" ["pwd"] {:dir "/"})]
+      (is (= "/" (str/trim (:out (apply babashka.process/shell {:out :string :dir "/tmp"} argv))))
+          "it changes into the command's own directory as it starts")))
+  (let [tmp  (fs/create-temp-dir)
+        pdir (str (fs/path tmp "proj"))
+        wt   (str (fs/path tmp "wt" "feat"))
+        seen (atom [])]
+    (fs/create-dirs pdir)
+    (fs/create-dirs wt)
+    (try
+      (with-redefs [config/read-projects   (constantly {"p" {:directory pdir :test-command {:project-command :ci}}})
+                    lifecycle/worktree-path (constantly wt)
+                    engine/load-session-edn (constantly {:project-commands {:ci {:cmd "true" :ci-gate true}
+                                                                            :ci-light {:cmd "true" :ci-gate true :cwd "/"}
+                                                                            :other {:cmd "true"}}})]
+        (binding [service-job/*port* {:runner (fn [t] (fn [argv opts] (swap! seen conj [t (:caps opts) (:dir opts) (nth argv 4)])
+                                                       {:exit 0 :out "" :err ""}))}]
+          (is (zero? (:exit (run/run-command-in-session! "p" "feat" :ci))))
+          (is (= [:test-suite {:ci true :ci-command ["p" :ci]} wt wt] (first @seen))
+              "`nido test` of a project whose :test-command is its CI runs a CI Job")
+          (is (zero? (:exit (run/run-command-in-session! "p" "feat" :ci-light))))
+          (is (= [:test-suite {:ci true :ci-command ["p" :ci-light]} wt "/"] (second @seen))
+              "any command declared :ci-gate runs as a CI Job, changing into its own directory")
+          (is (zero? (:exit (run/run-command-in-session! "p" "feat" :other))))
+          (is (= 2 (count @seen)) "any other command as it always did")))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-command-with-memory-of-its-own-starts-once-it-is-reserved
   (let [tmp (fs/create-temp-dir)
         wt  (str (fs/path tmp "wt"))
@@ -223,6 +263,7 @@
                     engine/load-session-edn (constantly
                                              {:project-commands
                                               {:tests {:cwd "{{session.worktree}}" :memory "8g" :cmd "touch ran"}
+                                               :ci    {:cwd "{{session.worktree}}" :memory "8g" :cmd "true" :ci-gate true}
                                                :plain {:cwd "{{session.worktree}}" :cmd "true"}
                                                :bad   {:cwd "{{session.worktree}}" :memory "lots" :cmd "touch bad"}}})
                     admission/reserve-container!
@@ -230,8 +271,15 @@
         (is (zero? (:exit (run/run-command-in-session! "p" "s" :plain))))
         (is (= [] @asked) "one that declares no memory waits for none")
         (is (zero? (:exit (run/run-command-in-session! "p" "s" :tests))))
-        (is (= [{:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes (* 8 1073741824) :ran? false}] @asked)
-            "held by this process, before the command runs")
+        (is (= [{:memory-bytes (* 8 1073741824) :ran? false}] @asked) "before the command runs")
+        (testing "a project's CI: its Job requests that memory, once, and nothing waits for it a second time"
+          (reset! asked [])
+          (let [jobs (atom [])]
+            (binding [service-job/*port* {:runner (fn [t] (fn [_ opts] (swap! jobs conj [t (:memory opts) (:ci (:caps opts))])
+                                                            {:exit 0 :out "" :err ""}))}]
+              (is (zero? (:exit (run/run-command-in-session! "p" "s" :ci)))))
+            (is (= [[:test-suite (* 8 1073741824) true]] @jobs))
+            (is (= [] @asked))))
         (is (fs/exists? (fs/path wt "ran")))
         (is (thrown-with-msg? Exception #"is no size" (run/run-command-in-session! "p" "s" :bad)))
         (is (not (fs/exists? (fs/path wt "bad"))) "a size it cannot read starts nothing"))

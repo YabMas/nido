@@ -2,6 +2,7 @@
   (:require
    [babashka.fs :as fs]
    [babashka.process]
+   [nido.platform.admission :as admission]
    [nido.platform.lock]
    [nido.platform.process]
    [clojure.test :refer [deftest is testing]]
@@ -125,6 +126,69 @@
           (commands/run-command! cmd :probe {} {:out :string :err :string}))
         (is (zero? (calls (:calls fx)))))
       (finally (fs/delete-tree dir)))))
+
+(deftest a-command-that-starts-something-in-the-background-returns-when-its-shell-exits
+  ;; A project command that starts a daemon with its output sent to a log (`nohup x >log 2>&1 &`,
+  ;; a dev server, a pg_ctl-style start) answers as its shell exits — whether its output is read
+  ;; or passed through — and what it started runs on: nothing it left holds the call's own pipe.
+  (doseq [opts [{:out :string :err :string} {}]]
+    (let [dir (str (fs/create-temp-dir {:prefix "bg-command"}))
+          t0  (System/currentTimeMillis)
+          r   (commands/run-command! {:probe {:cmd (str "nohup sleep 20 > " dir "/log 2>&1 & echo $! > " dir "/pid")
+                                              :timeout-ms 8000}}
+                                     :probe {} opts)
+          pid (parse-long (clojure.string/trim (slurp (str dir "/pid"))))]
+      (try
+        (is (= 0 (:exit r)) (pr-str opts))
+        (is (< (- (System/currentTimeMillis) t0) 6000) (str "answered as its shell exited, not at its deadline " (pr-str opts)))
+        (is (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive) "what it started runs on")
+        (finally (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .destroyForcibly)
+                 (fs/delete-tree dir))))))
+
+(deftest a-command-that-says-what-its-parts-take-is-told-how-many-fit
+  (let [gib 1073741824
+        run (fn [host decl]
+              (with-redefs-fn {#'admission/*read-host* (constantly host) #'admission/*headroom-override* (constantly nil)
+                               #'admission/read-records (constantly [])}
+                #(let [out (java.io.StringWriter.) asked (atom nil)
+                       runner (fn [_ {:keys [env memory]}] (reset! asked memory) {:exit 0 :out (get env "NIDO_AT_ONCE" "none")})
+                       r (binding [*out* out]
+                           (commands/run-command! {:ci (merge {:cmd "true"} decl)} :ci {} {:out :string :err :string :runner runner :memory-reserved? true}))]
+                   [(:out r) (some-> @asked (/ gib) double) (str out)])))
+        brian {:ci-gate true :cap "20g" :each {:cores 3 :memory "9g"}}
+        sized (fn [cores total free] {:cores cores :total-bytes (long (* total gib)) :available-bytes (some-> free (* gib) long)})]
+    (testing "decision 28: the largest at its cap and as many ordinary ones as fit beside it, and the
+              Job asks the machine for all of them"
+      (let [[n asked line] (run (sized 14 23.5 nil) brian)]
+        (is (= ["1" 20.0] [n asked]) "the cap is never lowered to fit: the gate refuses it")
+        (is (re-find #"do not hold one of 20.0 GiB" line)))
+      (is (= ["2" 29.0] (take 2 (run (sized 14 40 nil) brian))))
+      (is (= ["7" 74.0] (take 2 (run (sized 24 89 84) brian))))
+      (is (re-find #"NIDO_AT_ONCE=2 for :ci: 14 cores hold 4 of 3, 40.0 GiB less 4.0 GiB held back hold one of 20.0 GiB and 1 of 9.0 GiB"
+                   (last (run (sized 14 40 nil) brian)))))
+    (testing "what is told to run is admitted as it is asked for: by what is free now, not the whole memory"
+      (doseq [free [84 60 45 30]
+              :let [[n asked] (run (sized 24 89 free) brian)]]
+        (is (or (= "1" n) (<= (+ asked 4) free)) (str free " GiB free: " n " at " asked)))
+      (is (= ["1" 20.0] (take 2 (run (sized 24 89 10) brian))) "never none: it waits for the largest's room"))
+    (testing "a CI that declares no cap is asked for by the gate's own, 12 GiB"
+      (is (= ["1" 12.0] (take 2 (run (sized 2 89 84) (dissoc (assoc-in brian [:each :cores] 3) :cap)))))
+      (is (= ["none" 12.0] (take 2 (run (sized 24 89 84) {:ci-gate true}))) "and one that names no parts is told nothing"))
+    (testing "a CI that declares the most its containers take together asks for that, whatever its caps come to"
+      (is (= ["7" 30.0] (take 2 (run (sized 24 89 84) (assoc brian :memory "30g")))))
+      (let [[n asked line] (run (sized 24 89 84) {:ci-gate true :memory "8g"})]
+        (is (= ["none" 8.0] [n asked]))
+        (is (re-find #"asks the machine for the 8g it declares" line)))
+      (is (thrown-with-msg? Exception #"is no size" (run (sized 24 89 84) {:ci-gate true :memory "lots"}))))
+    (testing "a command that is no CI asks for nothing beyond its Job"
+      (is (= ["none" nil] (take 2 (run (sized 14 40 nil) {:memory "8g"}))) "its own :memory is its caller's to reserve")
+      (is (= ["4" nil] (take 2 (run (sized 14 40 nil) {:each {:cores 3 :memory "8g"}}))))
+      (is (= ["none" nil] (take 2 (run (sized 14 40 nil) {})))))
+    (testing "never none"
+      (is (= "1" (first (run (sized 2 8 nil) brian))))
+      (is (= "1" (first (run {:cores 32} brian))) "a memory that cannot be read"))
+    (is (thrown-with-msg? Exception #":each is" (run (sized 2 8 nil) {:each {:memory "lots"}})))
+    (is (thrown-with-msg? Exception #":cap is" (run (sized 2 8 nil) {:ci-gate true :cap "20"})))))
 
 (deftest a-command-s-memory-is-read-or-refused
   (is (nil? (commands/memory-bytes :t {:cmd "x"})) "one that declares none needs none")

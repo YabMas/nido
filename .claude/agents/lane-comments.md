@@ -7,7 +7,7 @@ applicability:
 
 # Lane: lane-comments
 
-Doctrine: `~/Code/nido/docs/reference/comments.md` (after Ousterhout, *A
+Doctrine: `/opt/nido/src/docs/reference/comments.md` (after Ousterhout, *A
 Philosophy of Software Design*, ch. 12–16). Read it before reviewing — every
 finding below cites a section of it, and a finding you cannot anchor to one is
 taste.

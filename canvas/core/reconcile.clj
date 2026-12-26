@@ -21,8 +21,8 @@
    And the reaper: each pass terminates every Job whose live Attempt is bound to a Launcher that
    no longer runs on its host, ends each session service Job as service-launch-unawaited states —
    reading its process from the members of its own Enclosure and how it ended from the exit its
-   wrapper kept — ends Enclosures whose Owner is terminal or gone and each chat Enclosure no
-   Session holds any more, and, through a removal port the composition root supplies,
+   wrapper kept — ends Enclosures whose Owner is terminal or gone and the chat Enclosure of a
+   Session whose down is committed, and, through a removal port the composition root supplies,
    removes the sessions an ended workstream or UnitOfWork held — their worktrees, session homes
    and database clones — once every Job of it has ended and every Enclosure its Attempts ran in
    is confirmed not live, recording each removal as a provisioning attempt and its outcome so one
@@ -38,8 +38,19 @@
    made it, and one that failed is unavailable, never read as absent or empty."
   (Operation launcher-alive?
     "Whether the Launcher an Attempt's record binds it to still runs: on this host, its pid alive
-     and started when the record says; nil where it cannot tell — another host's."
+     and started when the record says; nil where it cannot tell — another host's, but in nido's
+     runtime false where the runtime says that host's container is gone, stopped or started again
+     since the Launcher started, and where that container runs on, false where its own /proc holds no
+     such process started then."
     {:signature [:=> [:catn [:launcher :map]] [:maybe :boolean]]})
+  (Operation proc-start-ms
+    "When a process started, epoch ms, from the btime, starttime and clock ticks a container
+     printed of it; nil where it printed none. Pure."
+    {:signature [:=> [:catn [:out :string]] [:maybe :int]]})
+  (Operation gone-when-retired
+    "A port call over one Enclosure id answering a given gone value for an id a retired driver made,
+     so a store kept from before the runtime never stops a pass."
+    {:signature [:=> [:catn [:f ifn?] [:gone :any]] ifn?]})
   (Operation reap!
     "One reaper pass over committed state: cancel the client Jobs whose opener is gone before any
      Attempt of theirs is recorded, terminate the Jobs whose Launcher is gone — classified as
@@ -47,15 +58,17 @@
      metered from the usage kept there where no pass sampled them — end the session service Jobs a down of whose Session is committed since they were opened (:succeeded,
      once end! confirms their Enclosure ended) or, while none is, whose Enclosure a members reading
      answers empty (:failed), cancel one whose Attempt was never recorded once such a down is
-     committed, end the Enclosures whose Owner is terminal or gone and each chat
-     Enclosure no Session holds any more, let go of the ports kept for a chat that has ended, and, through the removal port it is handed, remove the sessions of
+     committed, end the Enclosures whose Owner is terminal or gone and a downed
+     Session's chat Enclosure, and, through the removal port it is handed, remove the sessions of
      an ended workstream or UnitOfWork once every Job of it has ended and its Enclosures are
-     confirmed not live; each end and each removal submitted as a command. It returns only once the pass has completed as
-     reap-converges states."
+     confirmed not live; each end and each removal submitted as a command. A Job whose Launcher is
+     gone but whose Attempt the adopt port it is handed takes back is not failed; a Job's container
+     the runtime still keeps past its end is removed once its Job's outcome is recorded, through the
+     ports it is handed. It returns only once the pass has completed as reap-converges states."
     {:signature [:=> [:catn [:opts :map]] :nil]
      :delegates [enclosure/live enclosure/members enclosure/end! enclosure/sample launch/exit-of
-                 launch/kept-record launch/call! turn/classify-exhaustion
-                 process/chat-ports process/release-ports!]})
+                 launch/kept-record launch/call! turn/classify-exhaustion turn/launcher-gone-outcome
+                 process/release-ports!]})
   (Operation pay-upgrade!
     "Start the upgrade the landings owe, when core-landing says one is due and none runs: the
      upgrade verb, through the kept-run port the composition root supplies, so it outlives the

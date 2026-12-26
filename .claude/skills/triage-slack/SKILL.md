@@ -7,7 +7,7 @@ description: Read an owled Slack thread, investigate it against the running bria
 
 > **Harness-side skill, owned by nido.** It lives at `nido/.claude/skills/triage-slack/` and is injected as a native harness skill into every spawned session's composed `.claude/skills/` (see `nido.session.launcher/compose-claude-dir!`), so claude resolves `/triage-slack` independent of the target project's checked-out branch.
 >
-> **State and the verdict live in the nido ticket record**, keyed by the thread's Slack id. This skill reads the thread, investigates, writes ONE `:proposed-tickets` verdict — one or more tickets, each carrying two texts for two readers, or a doubt about the whole thread — and hands it to `bb nido:ticket:conclude`, which does every outward write deterministically. The skill itself contains no `notion` CLI call and no direct Slack API call — only the `bb nido:*` verbs below.
+> **State and the verdict live in the nido ticket record**, keyed by the thread's Slack id. This skill reads the thread, investigates, writes ONE `:proposed-tickets` verdict — one or more tickets, each carrying two texts for two readers, or a doubt about the whole thread — and hands it to `nido ticket:conclude`, which does every outward write deterministically. The skill itself contains no `notion` CLI call and no direct Slack API call — only the `nido *` verbs below.
 
 ## What happens to a report
 
@@ -20,7 +20,7 @@ description: Read an owled Slack thread, investigate it against the running bria
    - **Dismiss** — nido closes that ticket's workstream.
    - A **doubt** parks on the thread's workstream instead, where **Reply** resumes you with feedback (see "Resume behaviour") — that is how a doubt is overridden. Apply on a doubt is refused.
 
-Nothing implements a ticket before Jaap accepts its analysis: filing holds each ticket so the Notion-side `/triage-bug` and `bb nido:pickup` both stand down until then.
+Nothing implements a ticket before Jaap accepts its analysis: filing holds each ticket so the Notion-side `/triage-bug` and `nido pickup` both stand down until then.
 
 ## When this fires
 
@@ -33,7 +33,7 @@ There is no Notion page yet — do not attempt to fetch one.
 
 The session is a **`:full` session**: the brian REPL and app are running, so you can investigate GROUNDED against live behavior (read-only — reproduce and locate root cause, but do not edit files, run migrations, or mutate data).
 
-The Run record lives at `./run-link/` (symlink to `~/.nido/coordinator/runs/<run-id>/`); `./run-link/run.edn` `:event-payload` carries `:channel`, `:ts` (the root) and `:reacted-ts` (the owled message).
+The Run record lives at `./run-link/` (symlink to `$NIDO_HOME/coordinator/runs/<run-id>/`); `./run-link/run.edn` `:event-payload` carries `:channel`, `:ts` (the root) and `:reacted-ts` (the owled message).
 
 ## Lifecycle: ticket status
 
@@ -46,7 +46,7 @@ You never set a status. nido derives it from what this run and the ticket's ledg
 | `:investigating` | this run is open and no proposal waits | Investigating, drafting the proposal |
 | `:awaiting-input` | a verdict you appended waits for a person | Verdict concluded and appended. Parked for Jaap in the gate. |
 
-`bb nido:ticket:open` **creates the record**, and `conclude` needs that record — so Step 1's open must come before Step 3.
+`nido ticket:open` **creates the record**, and `conclude` needs that record — so Step 1's open must come before Step 3.
 
 ## Step 1 — Acknowledge, then investigate (autonomous)
 
@@ -54,8 +54,8 @@ You never set a status. nido derives it from what this run and the ticket's ledg
 2. **Acknowledge and record** — your first two actions:
 
    ```bash
-   bb nido:slack:react :channel <channel> :ts <reacted-ts> :name eyes
-   bb nido:ticket:open :project brian :br <slack-id> :url <url> :title "<first line of the root message>" :opened-by <trigger-name>
+   nido slack:react :channel <channel> :ts <reacted-ts> :name eyes
+   nido ticket:open :project brian :br <slack-id> :url <url> :title "<first line of the root message>" :opened-by <trigger-name>
    ```
 
    `<channel>` and `<reacted-ts>` come from `./run-link/run.edn` `:event-payload`. `react` tolerates `already_reacted`; if it fails otherwise, carry on — the ack is a courtesy, not the work.
@@ -215,11 +215,11 @@ Both schemas are closed. A verdict holds exactly one of `:tickets` (non-empty, k
 ## Step 3 — Append, conclude, park
 
 ```bash
-bb nido:ticket:append   :project brian :br <slack-id> :kind proposed-tickets :session <session-id> :run-id <run-id> :file <temp.edn>
-bb nido:ticket:conclude :project brian :br <slack-id>
+nido ticket:append   :project brian :br <slack-id> :kind proposed-tickets :session <session-id> :run-id <run-id> :file <temp.edn>
+nido ticket:conclude :project brian :br <slack-id>
 ```
 
-(Derive `<session-id>` from the cwd / session name and `<run-id>` from the `./run-link/` symlink — it points at `~/.nido/coordinator/runs/<run-id>/`.)
+(Derive `<session-id>` from the cwd / session name and `<run-id>` from the `./run-link/` symlink — it points at `$NIDO_HOME/coordinator/runs/<run-id>/`.)
 
 `conclude` prints what it did — `fanned-out` and then one line per ticket key (`filed <url>`, `already-filed`, or an error, with the ticket's workstream id), or `doubted`. If it exits non-zero, **still park** (exit with the verdict appended) and say why in your final message; each failed ticket's own gate retries its filing on Apply, and nido never files twice:
 
@@ -240,7 +240,7 @@ A doubt overridden ("it's real, file it") — conclude with `:tickets`; `conclud
 If you need to confirm what you last concluded:
 
 ```bash
-bb nido:workstream:show :project brian :ref <slack-id>
+nido workstream:show :project brian :ref <slack-id>
 ```
 
 If the reply is `drop`/`dismiss`/`cancel` — do nothing. Those are gate actions nido handles directly; you should not normally be resumed for them.

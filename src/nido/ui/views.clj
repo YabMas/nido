@@ -8,6 +8,7 @@
             [nido.coordinator.view.workstreams :as wsv]
             [nido.coordinator.control :as control]
             [nido.platform.process :as process]
+            [nido.ui.person-key :as person-key]
             [nido.ui.markdown :as md]
             [nido.libraries.dock.frame :as frame]
             [nido.libraries.ui.wire :as wire]
@@ -20,6 +21,7 @@
             [nido.ui.components.domain :as domain]
             [nido.ui.components.drain :as drain]
             [nido.ui.components.finding :as finding]
+            [nido.ui.components.notice :as notice]
             [nido.coordinator.work :as work]
             [nido.ui.forms :as forms]
             [nido.ui.live :as live]))
@@ -182,7 +184,7 @@
    person's stored choice, and with none stored the sidebar starts collapsed. The `_live` signals
    are the tab's stream's (`live/signals`). <body> is never patched, so __ifmissing only seeds it
    on a full page load."
-  (str "{opsOpen: false, sideOpen: localStorage.getItem('" side-open-storage-key "')==='true', "
+  (str "{opsOpen: false, sideOpen: localStorage.getItem('" side-open-storage-key "')==='true', _actRefused: false, "
        live/signal-init "}"))
 
 (defn- sidebar
@@ -260,12 +262,11 @@
   "Fleet memory: what every live session costs together, and what is idle enough
    to reclaim.
 
-   Deliberately carries NO per-session memory column. `work/machine-facts`
-   already owns that number and already renders it on the workstream pane and
-   the winding-down band; a third copy here would drift from the two already on
-   the board. What this card knows that the board cannot is the AGGREGATE — the
-   machine total every session adds up against — and which sessions nothing is
-   driving. That is the question the board has no way to ask.
+   Deliberately carries NO per-session memory column. What this card knows that
+   the board cannot is the AGGREGATE — the machine total every session adds up
+   against — and which sessions nothing is driving. That is the question the
+   board has no way to ask. Only those sessions carry a size, the reason they
+   are listed.
 
    This is where the 2026-07-21 dissolve-system design put it: `/system` was the
    only surface that revealed the RAM-eater, and its global, not-per-workstream
@@ -409,6 +410,22 @@
                                            "/" (clojure.core/name name)))}
                      "fire")]))]])))
 
+(defn- refused-act
+  "The notice of a click the server refused for want of the dashboard's key, hidden until one is: an
+   action's 403 is told to the page only as an event of Datastar's. One of a post the page makes by
+   itself says nothing: those are made by a hidden span, which nobody clicks. `acting` is {:command str}, the
+   command that hands a browser the key, or {:command nil} in a preview, which has none; nil, and
+   nothing drawn, where the dashboard asks for no key."
+  [acting]
+  (when acting
+    [:div.act-refused-at
+     {:hidden true
+      "data-attr:hidden" "!$_actRefused"
+      "data-on:datastar-fetch" (str "evt.detail.type === 'error' && evt.detail.argsRaw.status === '403' && "
+                                    "!evt.detail.el.matches('span[hidden]') && "
+                                    "($_actRefused = true)")}
+     (notice/refused-act (:command acting) "$_actRefused = false")]))
+
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   shell
   "Page chrome: top bar, sidebar, content area. `ctx` carries
@@ -417,7 +434,8 @@
    project and kind, as the server counted it for the request, :rail-polled? true on a page whose
    own list poll patches the top bar's counts, and :bleed?, true for a page
    that fills the content area edge to edge and scrolls within itself, and :side-chat, the chat's
-   side panel (hiccup) when the page carries one — the grid gives it a column; `content` is hiccup.
+   side panel (hiccup) when the page carries one — the grid gives it a column, and :acting, what a
+   click refused for want of the dashboard's key says (`refused-act`); `content` is hiccup.
    The top bar's counts are the focused project's, so the ops poll that patches them carries its
    scope."
   [{:keys [title bleed? side-chat] :as ctx} & content]
@@ -429,6 +447,7 @@
       [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
       [:link {:rel "icon" :type "image/png" :href "/favicon.png"}]
       [:title (or title "nido") " — nido"]
+      (person-key/script)
       (wire/script)
       [:style (h/raw (registry/assembled-stylesheet))]]
      [:body {:data-signals__ifmissing chrome-signals-init}
@@ -436,6 +455,7 @@
       (sidebar ctx)
       (into [:main {:class (str "content" (when bleed? " bleed"))}] content)
       side-chat
+      (refused-act (:acting ctx))
       [:div.live live/opener]
       [:div.ops-wrap {:data-show "$opsOpen"
                       :data-on-interval__duration.5s (when-visible (str "$opsOpen && @get('/_fragment/ops?scope=" (:scope ctx) "')"))}
@@ -489,8 +509,9 @@
            [:div.structure-wrap
             [:div (structure-tabs scope :explore) (explore-start scope)]
             [:iframe.structure-frame
-             {:src   (str "/structure/explorer/" (java.net.URLEncoder/encode (str scope) "UTF-8")
-                          "/?" view)
+             {:src   (person-key/frame-address
+                      (str "/structure/explorer/" (java.net.URLEncoder/encode (str scope) "UTF-8")
+                           "/?" view))
               :title (str scope "'s declared design")}]])
     (shell (assoc ctx :active :structure :title "Structure")
            (structure-tabs scope :explore)
@@ -520,7 +541,8 @@
        [:h3.domain-reading-h "The drawing"]
        (if drawing
          [:iframe.domain-frame
-          {:src   (str "/domain/explorer/" (java.net.URLEncoder/encode (str scope) "UTF-8") "/?" view)
+          {:src   (person-key/frame-address
+                   (str "/domain/explorer/" (java.net.URLEncoder/encode (str scope) "UTF-8") "/?" view))
            :title (str scope "'s vocabulary, drawn")}]
          [:p.meta (str scope " declares no design for fukan's explorer to draw the vocabulary on.")])])
 
@@ -551,7 +573,7 @@
   [{:keys [scope] :as ctx} {:keys [src why]}]
   (if src
     (shell (assoc ctx :active :presentation :title "Presentation" :bleed? true)
-           [:iframe.presentation-frame {:src src :title (str scope "'s component catalog")}])
+           [:iframe.presentation-frame {:src (person-key/frame-address src) :title (str scope "'s component catalog")}])
     (shell (assoc ctx :active :presentation :title "Presentation")
            [:h1 "Presentation"]
            [:p.meta why])))
@@ -1858,10 +1880,11 @@
    environment block, driven by the session's derived dev-resource state. Actions
    POST to the per-session lifecycle route; the session name is URL-encoded so a
    slash-namespaced name (feat/foo) stays a single path segment."
-  [project ws-id session {:keys [state url error-msg]}]
+  [project ws-id session {:keys [state url error-msg warning]}]
   (let [enc (java.net.URLEncoder/encode (str session) "UTF-8")
         act (fn [a] (str "@post('/workstreams/" project "/" ws-id
-                         "/sessions/" enc "/dev/" a "')"))]
+                         "/sessions/" enc "/dev/" a "')"))
+        control
     (case state
       :running
       [:div.actions
@@ -1874,7 +1897,8 @@
        (c/button {:emphasis :primary "data-on:click" (act "start")} "retry")
        (when error-msg [:div.error-msg error-msg])]
       ;; :down or nil
-      (c/button {:emphasis :primary "data-on:click" (act "start")} "start"))))
+      (c/button {:emphasis :primary "data-on:click" (act "start")} "start"))]
+    (if warning [:div control [:div.error-msg "⚠ " warning]] control)))
 
 (defn- day [at] (when at (let [s (str at)] (subs s 0 (min 10 (count s))))))
 
@@ -2322,28 +2346,23 @@
          [:h2 "Environment"]
          (if-let [env-name (:name environment)]
            (let [dev (get session-dev-states env-name)
-                 {:keys [pg-port nrepl-port app-port repl-rss pg-rss heap-max]}
-                 (get machine-facts env-name)]
+                 {:keys [container]} (get machine-facts env-name)]
              [:div.card.env
               [:div.env-head [:strong env-name] " " (session-dev-cell project ws-id env-name dev)]
               (when-let [url (:url dev)]
                 [:div [:a {:href url :target "_blank"} url]])
-              [:div.mono (str/join " · " (keep (fn [[l p]] (when p (str l " " p)))
-                                               [["pg" pg-port] ["repl" nrepl-port] ["app" app-port]]))]
-              [:div.meta (list (when repl-rss (str "jvm " (process/human-bytes repl-rss) " "))
-                               (when pg-rss (str "pg " (process/human-bytes pg-rss) " "))
-                               (when heap-max (str "max " heap-max)))]])
+              (when container [:div.mono container])])
            [:p.empty "no runnable version yet"]))})))
 
 (defn ^{:malli/schema [:=> [:cat :map [:? :any]] :any]}
   workstream-pane
   "Read-only ledger pane: header · stage · ledger summary · report · the one
    ENVIRONMENT block (the workstream's `:environment` session — dev-env controls,
-   URL, ports, mem/heap facts), or 'no runnable version yet'. A label-less ws
+   URL, its container), or 'no runnable version yet'. A label-less ws
    renders the empty placeholder. `session-dev-states`
    is a map of session-name → {:state … :url :error-msg} (the view does no IO).
-   `machine-facts` is a map of session-name → {:pg-port :nrepl-port :app-port
-   :repl-rss :pg-rss :heap-max} (also no IO — a projection the caller injects).
+   `machine-facts` is a map of session-name → {:live? :url :runtime :container} (also no IO — a
+   projection the caller injects).
    A ws carrying `:gate` (it waits on the person) renders its question card after the
    status section and before History, and the card is then the pane's only control — drawn by
    `pane-ask`; on the workstream's own page the dock draws it (`workstream-page`). `:pending?` marks an action
@@ -2702,6 +2721,11 @@
   (str/join " · " (remove nil? [(when available-bytes (str (process/human-bytes available-bytes) " available"))
                                 (when pressure (format "memory pressure %.1f%%" (double pressure)))])))
 
+(defn- waits-because
+  "Why a waiter of the gate waits, with the sessions in its way where only sessions keep it out."
+  [{:keys [why sessions]}]
+  (when why (str why (when (seq sessions) (str " — up now: " (str/join ", " sessions))))))
+
 (defn- gate-section
   "The gate on the Machine page: whether it measured, naming each reading it could not take, the
    readings it took, then each lease and each waiter, the waiters in the order they will be
@@ -2729,9 +2753,10 @@
           (list
            [:div.meta "Waiting, in the order they will start:"]
            [:table
-            [:tr [:th "kind"] [:th "class"] [:th "pid"] [:th "nested in"]]
-            (for [{:keys [kind class holder nested-in]} (:waiters gate)]
-              [:tr [:td (name kind)] [:td (some-> class name)] [:td holder] [:td.mono (or nested-in "—")]])])))))))
+            [:tr [:th "kind"] [:th "class"] [:th "pid"] [:th "nested in"] [:th "waits because"]]
+            (for [{:keys [kind class holder nested-in] :as w} (:waiters gate)]
+              [:tr [:td (name kind)] [:td (some-> class name)] [:td holder] [:td.mono (or nested-in "—")]
+               [:td (or (waits-because w) "—")]])])))))))
 
 (defn- host-figures
   "The host's figures as lines, shared by the card and its page so the two cannot disagree. A
@@ -2774,21 +2799,12 @@
     :tone     (:tone need)
     :lines    (when-not (or (nil? host) unreadable) (host-figures host))}))
 
-(defn- notice-card
-  "An operational notice: something to know that asks no move on any workstream. Not a link —
-   it has no page of its own; its lines say what to do, or link to the workstream it is about."
-  [{:keys [title headline lines]}]
-  [:div.ops-card
-   [:div.ops-card-title title]
-   [:div.ops-card-num headline]
-   (for [l lines :when l] [:div.meta l])])
-
 (defn- casualties-notice
   "The workstreams that died with the host, and the command that brings them back. A command and no
    button: reviving opens terminal tabs, which only a process in the person's terminal session
    can do, and the dashboard runs inside the daemon."
   [casualties]
-  (notice-card
+  (notice/ops-notice
    {:title    "Host casualties"
     :headline (str (count casualties) (if (= 1 (count casualties)) " session" " sessions") " to revive")
     :lines    [(list "run " [:code "nido session:revive"] " in a terminal — "
@@ -2801,7 +2817,7 @@
    message also names the way to remove the work all the same; the card leaves that out, so one
    recorded with no reason of its own shows none. Nothing retries them, so this is where a person learns of one. `refused` is nil when it could not be read, which is said."
   [refused]
-  (notice-card
+  (notice/ops-notice
    {:title    "Refused destroys"
     :headline (if (nil? refused)
                 "could not be read"
@@ -2817,7 +2833,7 @@
    one place a person learns of them. Each names the landings it was seen on. `flaky` is nil when it
    could not be read, which is said."
   [flaky]
-  (notice-card
+  (notice/ops-notice
    {:title    "Flaky tests"
     :headline (if (nil? flaky)
                 "could not be read"
@@ -2929,11 +2945,12 @@
    A value that could not be read (nil) is said on its card rather than shown as
    zero, since zero is the reading that nothing needs anyone.
 
-   `notices` — {:casualties [..] :refused [..] :flaky [..]} — are what nido wants a person to know that is no
+   `notices` — {:casualties [..] :refused [..] :flaky [..] :upgrade {..}} — are what nido wants a person to know that is no
    workstream's question, so they are here and never in the needs-you list. Shown only when there
    is one: a notice of nothing is noise. `:refused` is nil when it could not be read, which its
    notice says rather than showing none; `:flaky`, the tests that passed only on a landing's rerun,
-   reads the same way.
+   reads the same way; `:upgrade` is the one the landings owed that failed, :unreadable when that
+   could not be read.
 
    `host` is `nido.coordinator.view.host/host-model`'s answer, `{:unreadable :host}` included.
    `release` is the clutch's ReleaseStanding (`nido.coordinator.control.release/standing`), nil
@@ -2987,7 +3004,9 @@
      (let [refused (:refused notices [])]
        (when (or (nil? refused) (seq refused)) (refused-notice refused)))
      (let [flaky (:flaky notices [])]
-       (when (or (nil? flaky) (seq flaky)) (flaky-notice flaky)))]))
+       (when (or (nil? flaky) (seq flaky)) (flaky-notice flaky)))
+     (when-let [upgrade (:upgrade notices)] (notice/failed-upgrade upgrade))
+     (when-let [cut-off (:cut-off notices)] (notice/cut-off-upgrade cut-off))]))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :any]] :string]}
   operations-home-fragment
@@ -3015,22 +3034,21 @@
   [:div.ops-crumb [:a {:href "/operations"} "Operations"] " / " title])
 
 (defn- update-outcome-line
-  "How the newest update went, in a line."
-  [{:keys [outcome release why checkout-back]}]
-  (let [back (if checkout-back "the checkout was put back" "the checkout was NOT put back")]
-    (case outcome
-      :running    "An update is running. The dashboard restarts when the upgrade swaps its release; this page comes back on its own."
-      :upgraded   (str "Updated: release " release " is live.")
-      :restored   (str "The upgrade did not keep the new release; " release " serves again (" why "); " back ".")
-      :kept       (str "The upgrade did not start: " why ". Release " release " goes on; " back ".")
-      :unrestored (str "The upgrade failed and the previous release " (or release "—") " could not be brought back to serving ("
-                       why "); " back ". Run bb nido:core:status in a terminal.")
-      :refused    (if checkout-back
-                    (str "The update changed nothing: " why ".")
-                    (str "The update was refused and left its checkout changed — its rebase could not be undone: "
-                         why ". Repair the checkout in a terminal."))
-      :unknown    (str "How the update ended is not known: " why ".")
-      nil)))
+  "How the newest upgrade went, in a line. An upgrade moves no checkout, so none is said put back."
+  [{:keys [outcome release why] :as o}]
+  (case outcome
+    :running    "An upgrade is running. The dashboard is replaced when the upgrade swaps its release; this page comes back on its own."
+    :upgraded   (str "Updated: release " release " is live.")
+    :dashboard-moved (str "The dashboard alone moved onto release " release "; the core and the intake host still run "
+                          (:core o) ".")
+    :restored   (str "The upgrade did not keep the new release; " release " serves again (" why ").")
+    :mixed      (str "The core moved onto release " release " and stays there; intake and the dashboard are back on "
+                     (:others o) " (" why "). Repair the release and upgrade again.")
+    :unrestored (str "The upgrade failed and the previous release " (or release "—") " could not be brought back to serving ("
+                     why "). Run nido core:status in a terminal.")
+    :refused    (str "The update changed nothing: " why ".")
+    :unknown    (str "How the upgrade ended is not known: " why ".")
+    nil))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :ReleaseStanding] [:maybe :UpdateOutcome] [:? [:maybe :Taken]]] :string]}
   release-fragment
@@ -3069,7 +3087,7 @@
              [:tr [:th (str "follows " target)] [:td.mono (short main)]])
            [:tr [:th "origin's main"] [:td.mono (or (short origin-main) "could not be read")]]
            [:tr [:th "origin fetched"] [:td (fetched-words fetched-at)]]
-           [:tr [:th "checkout"] [:td.mono source]]]))
+           [:tr [:th "origin store"] [:td.mono source]]]))
        (when last-update
          (list [:h3.rec-title "Last update"]
                [:p.meta (update-outcome-line last-update)]
@@ -3079,9 +3097,10 @@
           (c/button {:emphasis :primary "data-on:click" "@post('/operations/release/update')"}
                     (str "Update to " (target-words target) " (" behind " behind)"))])
        (when (and (= :read reading) (pos? behind) (not running?))
-         [:p.meta (str "Brings this clutch's nido checkout onto "
+         [:p.meta (str "Runs the gated core upgrade onto the release image built from "
                        (if (= "main" (target-words target)) "origin's main" (str "the release " target))
-                       " and runs the gated core upgrade from it; a release that does not serve is rolled back and the checkout put back.")])]))))
+                       " as fetched into " (or source "the origin store")
+                       " — a release that does not serve is rolled back.")])]))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :ReleaseStanding] [:maybe :UpdateOutcome] [:? [:maybe :Taken]]] :any]}
   release-page
@@ -3260,18 +3279,16 @@
    [:table
     [:tr [:th "owner"] [:th "workstream"] [:th "memory now"] [:th "peak"] [:th "mean memory in window"]
      [:th "CPU in window"] [:th "CPU lifetime"] [:th "read in window"] [:th "written in window"]
-     [:th "read"] [:th "written"] [:th "connections"]]
+     [:th "read"] [:th "written"]]
     (for [{:keys [unit owner workstream mem-now mem-peak mem-mean-window cpu-seconds-window cpu-seconds
-                  io-read-window io-write-window io-read io-write] :as row}
+                  io-read-window io-write-window io-read io-write]}
           (take top-consumers owners)]
       [:tr [:td {:title unit} (owner-label owner)]
        [:td.mono (when workstream (str/join "/" workstream))]
        [:td (fig mem-now fmt-bytes)] [:td (fig mem-peak fmt-bytes)] [:td (fig mem-mean-window fmt-bytes)]
        [:td (fig cpu-seconds-window fmt-secs)] [:td (fig cpu-seconds fmt-secs)]
        [:td (fig io-read-window fmt-bytes)] [:td (fig io-write-window fmt-bytes)]
-       [:td (fig io-read fmt-bytes)] [:td (fig io-write fmt-bytes)]
-       [:td (when (contains? row :connections)
-              (list (fig (:connections row) str) " of " (fig (:max-connections row) str)))]])]))
+       [:td (fig io-read fmt-bytes)] [:td (fig io-write fmt-bytes)]])]))
 
 (defn- rollup-table [label rows key-label]
   [:table
@@ -3293,7 +3310,7 @@
    [:h3 "By stage"]
    (section-of (:stages rollups) #(rollup-table "stage" % (comp name :key)))))
 
-(defn- members-section [{:keys [jvms databases]}]
+(defn- members-section [{:keys [jvms]}]
   (list
    [:h3 "JVMs"]
    (if (empty? jvms)
@@ -3305,15 +3322,7 @@
         [:tr [:td {:title unit} (owner-label owner)] [:td label]
          [:td (fig (:heap-used figures) fmt-bytes)] [:td (fig (:heap-capacity figures) fmt-bytes)]
          [:td (fig (:gc-seconds figures) fmt-secs)] [:td (fig (:threads figures) str)]
-         [:td (fig (:metaspace-used figures) fmt-bytes)] [:td (fig (:mem-now figures) fmt-bytes)]])])
-   [:h3 "Databases"]
-   (if (empty? databases)
-     [:p.ops-empty "No database is running."]
-     [:table
-      [:tr [:th "cluster"] [:th "database"] [:th "size"] [:th "memory"]]
-      (for [{:keys [unit owner label figures]} databases]
-        [:tr [:td {:title unit} (owner-label owner)] [:td label]
-         [:td (fig (:size figures) fmt-bytes)] [:td (fig (:mem-now figures) fmt-bytes)]])])))
+         [:td (fig (:metaspace-used figures) fmt-bytes)] [:td (fig (:mem-now figures) fmt-bytes)]])])))
 
 (defn- landed-section [{:keys [landed]}]
   (list
@@ -3395,8 +3404,8 @@
 (defn ^{:malli/schema [:=> [:cat [:maybe :MachineModel] [:? [:maybe :Taken]]] :string]}
   machine-fragment
   "The Machine page's body for one window, patched under #machine by its poll: the host now, its
-   trends with spikes and the events beside them, the top consumers by owner, the rollups, JVMs
-   and databases, the cost of each landed change, the idle-resident sessions and the gate, waste
+   trends with spikes and the events beside them, the top consumers by owner, the rollups, the JVMs,
+   the cost of each landed change, the idle-resident sessions and the gate, waste
    and saturation — each figure as the model gives it, a partial or unavailable one saying why.
    `machine` is nil until the window's first model is computed; `taken` is when it was, said
    where it is old or could not be renewed."
@@ -3490,9 +3499,8 @@
        [:td (queue-dur (:for-ms w))]])]])
 
 (defn- queues-body
-  "The sections of a queues `model` that was read; `cpu` is when the gate's CPU was, where it is a
-   reading of its own."
-  [{:keys [resources unreadable gate queue-times times-unreadable times-left-out window-ms]} cpu]
+  "The sections of a queues `model` that was read."
+  [{:keys [resources unreadable gate queue-times times-unreadable times-left-out window-ms]}]
   (list
      [:h3 "Catalogue"]
      (cond
@@ -3508,17 +3516,17 @@
                         " · pressure " (if pressure (format "%.2f" pressure) "?")
                         " · " (count leases) " leases · " (count waiters) " waiting")]
         [:div.meta (str "CPU · capacity " (cores (:capacity gate-cpu))
-                        " · load " (if (:load gate-cpu) (cores (:load gate-cpu)) "could not be read"))
-         (when-let [words (c/as-of cpu)] (list " " words))
-         (str " · reserved " (cores (:reserved gate-cpu)))]
+                        " · load " (if (:load gate-cpu) (cores (:load gate-cpu)) "could not be read")
+                        " · reserved " (cores (:reserved gate-cpu)))]
         (when (some :cpu leases)
           [:table [:tr [:th "lease"] [:th "kind"] [:th "cpu"] [:th "beyond its parent"] [:th "pid"]]
            (for [{:keys [id kind holder] c :cpu x :excess} leases :when c]
              [:tr [:td.mono id] [:td (name kind)] [:td (cores c)] [:td (if x (cores x) "—")] [:td holder]])])
         (when (seq waiters)
-          [:table [:tr [:th "kind"] [:th "class"] [:th "cpu"] [:th "pid"]]
-           (for [{:keys [kind class holder] c :cpu} waiters]
-             [:tr [:td (name kind)] [:td (some-> class name)] [:td (if c (cores c) "—")] [:td holder]])])))
+          [:table [:tr [:th "kind"] [:th "class"] [:th "cpu"] [:th "pid"] [:th "waits because"]]
+           (for [{:keys [kind class holder] c :cpu :as w} waiters]
+             [:tr [:td (name kind)] [:td (some-> class name)] [:td (if c (cores c) "—")] [:td holder]
+              [:td (or (waits-because w) "—")]])])))
      [:h3 (str "Queue time by JobType · last " (quot (or window-ms 0) 3600000) "h")]
      (when-let [n (some-> (seq times-left-out) count)]
        [:div.meta {:title (str/join "\n" (map #(str (:source %) " — " (:why %)) times-left-out))}
@@ -3537,9 +3545,8 @@
    holds or waits on — those with waiters first — with its holders and its waiters in the order they
    will be admitted; the machine's gate, its memory and its CPU; and how long each JobType waited to
    start over the window, with how many rows that leaves out where any did not parse, each as the
-   read model gives it. `model` is nil until the first reading; `ages` is when it was taken and,
-   where the gate's CPU is a reading of its own, when that was."
-  [model & [{:keys [queues cpu]}]]
+   read model gives it. `model` is nil until the first reading; `ages` says when it was taken."
+  [model & [{:keys [queues]}]]
   (str
    (h/html
     [:div {:id "queues"}
@@ -3547,7 +3554,7 @@
      (cond
        (being-read? queues) [:p.ops-empty "Reading the queues…"]
        (nil? model)         [:p.ops-empty (str "The queues could not be read: " (:failed queues))]
-       :else                (queues-body model cpu))])))
+       :else                (queues-body model))])))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :map] [:? [:maybe :map]]] :any]}
   queues-page
@@ -3918,9 +3925,11 @@
     (ops-crumb "Review queue")
     (h/raw (review-queue-fragment queues requested))]))
 
-(defn ^{:malli/schema [:=> [:cat] :any]}
-  not-found-page []
-  (shell {:title "404"} [:h1 "Not found"]))
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] :any]}
+  not-found-page
+  "The 404. `acting` is what its chrome says of a click refused for want of the key (`shell`)."
+  [acting]
+  (shell {:title "404" :acting acting} [:h1 "Not found"]))
 
 (defn- post [url] (str "@post('" url "')"))
 

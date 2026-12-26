@@ -46,7 +46,7 @@
    business, and a row that reached for the screen to build its own could only ever be listed
    by that page."
   [{:keys [part] {:keys [project href selected? chat?]
-                  {:keys [label tag open-findings position phase stage queued-landing] :as row} :row} :props}]
+                  {:keys [label tag open-findings position phase stage queued-landing rebase-held-back] :as row} :row} :props}]
   [:a (merge (part :root) {:class (str "gate-card" (when selected? " sel")) :href href})
    [:div.gate-top
     (status-slot (when-not (= :merge (:source (:doing row)))
@@ -65,6 +65,7 @@
     (when (= :merge (:source (:doing row))) (state/state-mark (:status row) (:doing row)))
     (state/phase-chip phase)]
    (when queued-landing (state/queued-landing-line queued-landing))
+   (when rebase-held-back (state/rebase-held-back-line rebase-held-back))
    ;; What the gate waits on, where the person owing it will look. The exit
    ;; criterion is the current phase's: its exit is the gate that opens the next.
    (when (= :awaiting-gate stage)
@@ -261,6 +262,17 @@
       :props (board (assoc a-board-row :position {:at :landing-refused :next {:stage :land :mode :working-copy}}
                            :queued-landing {:unit "u" :place 43 :step :needs-work :interrupted 0 :position 3 :of 3
                                             :words "2 tests failed twice: nido.core.landing-test/queue-order, nido.ui.row-test/board"}))}
+     {:title "its rebase waits for somebody in the session"
+      :note  "Nido brings a unit onto a moved main only while nobody is in its session. Held back for an
+              hour, the row says since when and why, until it is brought on."
+      :props (board (assoc a-board-row :rebase-held-back
+                           {:unit "u" :since 1790000000000
+                            :words "somebody is in /code/nido-worktrees/a: a shell is open in the session's container nido-m-nido-a"}))}
+     {:title "its rebase waits, and who is there cannot be told"
+      :note  "The same line for every other reason, in the newest try's words."
+      :props (board (assoc a-board-row :rebase-held-back
+                           {:unit "u" :since 1790000000000
+                            :words "whether somebody is in /code/nido-worktrees/a could not be told: who runs in nido-m-nido-a could not be read"}))}
      {:title "a chat here has news"
       :note  "A chat pinned to this workstream finished a turn, or waits on a permission, since the
               person last had it open: the bubble after the title, until they open it."
@@ -329,7 +341,7 @@
       :note  "The error renders inline AND the button stays, because clicking retry overwrites the
               failed entry — retry self-clears the error."
       :props {:row (assoc a-winddown :outcome :dropped :sessions [{}]
-                          :error-msg "pg_ctl: could not create lock file")}}]}))
+                          :error-msg "docker stop nido-c-brian-s: context deadline exceeded")}}]}))
 
 (def ^{:malli/schema :map}
   arc-row

@@ -19,7 +19,7 @@
   {:evidence "test" :owner session-commit-gate :reads [verdict push-range commit-msg-hook] :kind "guarantee" :source "judged"})
 
 (Claim hook-found-in-either-worktree
-  "The hook the gate runs is the executable commit-msg hook git would run for the repository behind the command's directory — the repository `jj git root` names in a jj workspace, the worktree's own repository in a plain-git worktree — a relative core.hooksPath read from the top of the working tree the command runs in."
+  "The hook the gate runs is the executable commit-msg hook git would run for the repository behind the command's directory — the repository `jj git root` names in a jj workspace, the worktree's own repository in a plain-git worktree — a relative core.hooksPath read from the top of the working tree the command runs in, and none that a setting made for one command names."
   {:evidence "round" :owner commit-msg-hook :reads [commit-msg-hook] :kind "guarantee" :source "judged"})
 
 (Claim rule-is-borrowed
@@ -43,7 +43,7 @@
   {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim a-drains-claim-is-approved-by-the-persons-answer
-  "In a turn the core runs, whatever is granted, `bb nido:drain:claim` or `bb --config <path> nido:drain:claim` with its options, written out as a command of its own, is refused by refusal, but for this one case: the turn is the conductor's of the drain that :project and :drain name, :design is the claim that waits on the person there, and an ask the person answered on that drain has as its whole answer, or as the choice of one of its questions, `Approve claim #<that claim's seq>`. A command of its own is as [raw-merge-never-granted] has it. An act written any other way is outside this promise: the gate stops an agent's slip, it is no wall against one that hides an act."
+  "In a turn the core runs, whatever is granted, `nido drain:claim`, `bb nido:drain:claim` or `bb --config <path> nido:drain:claim` with its options, written out as a command of its own, is refused by refusal, but for this one case: the turn is the conductor's of the drain that :project and :drain name, :design is the claim that waits on the person there, and an ask the person answered on that drain has as its whole answer, or as the choice of one of its questions, `Approve claim #<that claim's seq>`. A command of its own is as [raw-merge-never-granted] has it. An act written any other way is outside this promise: the gate stops an agent's slip, it is no wall against one that hides an act."
   {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim a-background-run-lands-nothing
@@ -51,7 +51,7 @@
   {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim a-written-start-of-a-review-apply-is-refused
-  "In a turn the core runs, whatever is granted, starting the run that writes a review-queue plan to the project's tickets, written out as a command of its own in one of these forms, is refused by refusal: `nido:trigger:fire` or `nido:trigger:held:fire`, run by `bb` or by `bb --config <path>`, with review-queue-apply written out as the trigger. A trigger that stands in a variable is outside this promise. A command of its own is as [raw-merge-never-granted] has it. An act written any other way is outside this promise: the gate stops an agent's slip, it is no wall against one that hides an act."
+  "In a turn the core runs, whatever is granted, starting the run that writes a review-queue plan to the project's tickets, written out as a command of its own in one of these forms, is refused by refusal: `nido trigger:fire` or `nido trigger:held:fire`, or `nido:trigger:fire` or `nido:trigger:held:fire` run by `bb` or by `bb --config <path>`, with review-queue-apply written out as the trigger. A trigger that stands in a variable is outside this promise. A command of its own is as [raw-merge-never-granted] has it. An act written any other way is outside this promise: the gate stops an agent's slip, it is no wall against one that hides an act."
   {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim gate-that-cannot-run-blocks-a-core-turn

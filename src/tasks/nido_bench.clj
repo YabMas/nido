@@ -2,17 +2,19 @@
   "Bb task entry points for bench runs.
 
    Examples:
-     bb nido:bench:memory :project \"brian\"
-     bb nido:bench:memory :project \"brian\" :levers [:baseline :drop-techascent]
-     bb nido:bench:memory:levers
+     bb nido:bench:costs [:kinds [:fukan :agent-run]] [:samples 3]
      bb nido:census [:port 8800] [:loads 3] [:project nido] [:deadline-s 90] [:out census.edn]"
   (:require
+   [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.bench.memory :as bench]
-   [nido.coordinator.record.workstream :as cws]
+   [nido.boot.jobs :as jobs]
+   [nido.core.client :as client]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.launch :as launch]
+   [nido.platform.runtime :as runtime]
    [nido.ui.server :as server]))
 
 (defn- parse-opts [args]
@@ -25,44 +27,11 @@
         (throw (ex-info "Options must be key/value pairs" {:args args})))
       (apply hash-map values))))
 
-(defn- require-project [opts]
-  (or (some-> (:project opts) name)
-      (throw (ex-info "Missing :project <name>"
-                      {:hint "Pass :project \"<project-name>\"."}))))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  memory
-  "Run the memory-bench matrix for a project. See nido.bench.memory/run-all!."
-  [& args]
-  (let [opts (parse-opts args)
-        project-name (require-project opts)
-        session-name (or (some-> (:session opts) name) "perf-bench")
-        levers (:levers opts)
-        settle-ms (:settle-ms opts)
-        ;; The benchmark stops and starts the session; a workstream holding it keeps it on the
-        ;; workstream's runtime, which only nido can say.
-        ws-id (cws/of-session (keyword project-name) session-name)
-        kwargs (cond-> {:session-name session-name}
-                 ws-id (assoc :runtime-key ws-id)
-                 levers (assoc :levers levers)
-                 settle-ms (assoc :settle-ms settle-ms))]
-    (apply bench/run-all! project-name (mapcat identity kwargs))))
-
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   costs
   "Measure the admission cost table. See nido.bench.memory/measure-costs!."
   [& args]
   (bench/measure-costs! (parse-opts args)))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  levers
-  "List known bench levers."
-  [& _args]
-  (doseq [{:keys [name doc cp-only?]} bench/default-levers]
-    (println (format "  %-28s %s%s"
-                     (clojure.core/name name)
-                     (if cp-only? "[cp-only] " "")
-                     doc))))
 
 ;; ---------------------------------------------------------------------------
 ;; The census: every page the dashboard lists, as a browser loads it
@@ -102,15 +71,19 @@
        " domContentLoaded: e.domContentLoadedEventEnd, load: e.loadEventEnd})"
        "(performance.getEntriesByType('navigation')[0]))"))
 
+(defn- browser-installed?
+  "Whether agent-browser is on PATH: the census's image installs it, nido's release image does not."
+  []
+  (some? (fs/which "agent-browser")))
+
 (defn- browser
   "Run agent-browser on `session` — `{:name :timeout-ms}` — with `args`, waiting at most `ms`: its
    trimmed stdout, or ::timed-out (the process is killed) or {::failed <stderr>}."
   [{session :name :keys [timeout-ms]} ms & args]
-  (let [linux? (str/includes? (str/lower-case (System/getProperty "os.name")) "linux")
-        cmd    (concat ["agent-browser" "--session" session]
-                       ;; Chrome refuses to start without a usable sandbox where unprivileged
-                       ;; user namespaces are off (Ubuntu 23.10+); the census loads loopback only.
-                       (when linux? ["--args" "--no-sandbox"])
+  (let [cmd    (concat ["agent-browser" "--session" session]
+                       ;; Chrome refuses to start without a usable sandbox in a container (and where
+                       ;; unprivileged user namespaces are off); the census loads loopback only.
+                       ["--args" "--no-sandbox"]
                        args)
         ;; agent-browser's own action timeout (25s by default) would cut a navigation before
         ;; the census's deadline does. One value for the session's every command: a command
@@ -169,7 +142,7 @@
    parameterised page has no instance), `:samples` (ms), `:median` (nil under `least-samples`
    samples, too few to be the page's figure), `:errors`, and `:status`
    :ok, :timed-out (a load, or finding a parameterised page's instance, missed its deadline),
-   :failed, :no-instance or :not-measured (the census's budget was spent before it, or before its
+   :failed (a load, or seeking a parameterised page's instance, went wrong), :no-instance or :not-measured (the census's budget was spent before it, or before its
    instance was sought). Every wait is bounded by what is left of `:budget-ms`. A page is never
    dropped. Pages are loaded round-robin, so whatever the budget cuts is spread across pages rather
    than taken from the last ones."
@@ -181,10 +154,12 @@
                             inst  (cond (not instance) path
                                         spent          nil
                                         :else          (try (within (left) #(instance {:project project}))
-                                                            (catch Exception _ nil)))
-                            lost  (= ::timed-out inst)]
+                                                            (catch Exception e
+                                                              {::lost (str "its instance could not be sought: "
+                                                                           (or (ex-message (or (ex-cause e) e)) (ex-message e) (class e)))})))
+                            lost  (if (= ::timed-out inst) :timed-out (::lost inst))]
                         (cond-> (assoc pg :url (when-not lost (some->> inst (str base))) :samples []
-                                       :errors (if lost [:timed-out] []))
+                                       :errors (if lost [lost] []))
                           spent (assoc :unsought true))))
                     (:pages (server/page-routes)))
         rows  (reduce
@@ -205,11 +180,21 @@
                        :status (cond
                                  (some #{:timed-out} errors) :timed-out
                                  unsought :not-measured
-                                 (nil? url) :no-instance
                                  (seq errors) :failed
+                                 (nil? url) :no-instance
                                  (and skipped (< (count samples) loads)) :not-measured
                                  :else :ok))))
           rows)))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:maybe :string]]}
+  census-failure
+  "Why a census with rows `rows` (`census*`) failed: the pages that failed or timed out, or that none
+   of those asked for loaded; nil where one did and none failed. A page the budget left unmeasured is no failure of its
+   own, nor is one its project has no instance of. Pure."
+  [rows]
+  (let [bad (filter (comp #{:failed :timed-out} :status) rows)]
+    (cond (seq bad) (str (count bad) " of " (count rows) " pages did not load: " (str/join ", " (map :path bad)))
+          (and (seq rows) (not-any? (comp #{:ok} :status) rows)) (str "none of " (count rows) " pages loaded"))))
 
 (defn- print-census [rows {:keys [base loads elapsed-ms]}]
   (println (format "census · %s · %d load(s) per page · %.1fs" base loads (/ elapsed-ms 1000.0)))
@@ -226,23 +211,118 @@
   (doseq [{:keys [route why]} (:left-out (server/page-routes))]
     (println (str "    " route " — " why))))
 
+(def ^:private census-image-wait-ms
+  "How long the census waits for the core to build its image: a first build downloads a browser."
+  (* 40 60 1000))
+
+(def ^:private census-poll-ms "How often the census asks again while its image builds." 5000)
+
+(defn- census-image
+  "The census's image, asked of the core (`nido.platform.runtime/census-image!`) until it is built:
+   its tag, or throws saying why not."
+  []
+  (let [t0 (now-ms)]
+    (loop [said? false]
+      (let [a (client/runtime! :census-image {})]
+        (cond
+          (:image a) (:image a)
+          (:building a) (do (when-not said?
+                              (println "census · building its image" (:building a) "FROM the release (a browser: minutes, once)")
+                              (flush))
+                            (when (> (- (now-ms) t0) census-image-wait-ms)
+                              (throw (ex-info (str "census refused: its image " (:building a) " was not built within "
+                                                   (quot census-image-wait-ms 60000) " minutes")
+                                              {:babashka/exit 1})))
+                            (Thread/sleep (long census-poll-ms))
+                            (recur true))
+          :else (throw (ex-info (str "census refused: " (or (:refused a) (:why a) (:message a) (pr-str a)))
+                                {:babashka/exit 1})))))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] [:maybe :string]] [:vector :string]]}
+  census-job-argv
+  "What the census runs as its Job in the census's image, given the census's own `args`: the same
+   verb, against the clutch `clutch`'s dashboard by its name on the clutch's network where `args`
+   names no :host — a Job's loopback holds no dashboard — on the port it serves inside it unless
+   `args` names one. Pure."
+  [args clutch]
+  (let [given (set (take-nth 2 args))]
+    (vec (concat ["bb" "--config" (str runtime/release-src "/bb.edn") "nido:census"]
+                 args
+                 (when-not (given ":host") [":host" (str "nido-" clutch "-dashboard")])
+                 (when-not (given ":port") [":port" (str runtime/ui-port)])))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] :string] [:vector :string]]}
+  shared-out
+  "The census's `args` with :out as a path its Job can write and its caller can read: made absolute
+   from `cwd`, and refused (thrown) unless it lies on the machine or the code volume, which every
+   container of the runtime mounts — any other path is the Job's own and goes with its container. Pure."
+  [args cwd]
+  (vec (mapcat (fn [[k v]]
+                 (if (and (= ":out" k) v)
+                   (let [path (str (fs/normalize (fs/path cwd v)))]
+                     (when-not (some #(str/starts-with? path %) ["/nido/machine/" "/nido/code/"])
+                       (throw (ex-info (str "census refused: :out " path " lies on no volume the census's Job shares,"
+                                            " so the file would go with its container — name a path under"
+                                            " /nido/code or /nido/machine")
+                                       {:babashka/exit 1})))
+                     [k path])
+                   (if (nil? v) [k] [k v])))
+               (partition-all 2 args))))
+
+(defn- census-as-job!
+  "Run the census as a Job in the census's image (`census-image`), its output echoed as it runs;
+   its exit."
+  [args]
+  (let [args  (shared-out (mapv str args) (System/getProperty "user.dir"))
+        image (census-image)
+        argv  (census-job-argv args (System/getenv "NIDO_CLUTCH"))
+        r     ((jobs/command-runner :census) argv
+               {:dir runtime/release-src :env {"NIDO_CENSUS_JOB" "1"} :echo? true
+                :caps {:image image} :timeout-ms (+ census-wall-ms (* 5 60 1000))})]
+    (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
+    (cond (:exit r)      (:exit r)
+          (:timed-out r) (do (println "census · its Job ran out of its budget") 1)
+          :else          (do (println "census · its Job did not run:" (:message r)) 1))))
+
+(declare run-census!)
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   census
-  "bb nido:census [:port n] [:loads n] [:project p] [:deadline-s n] [:out path] — every page the
-   dashboard on that loopback port lists (`nido.ui.server/page-routes`, its parameterised ones by
+  "bb nido:census [:host h] [:port n] [:loads n] [:project p] [:deadline-s n] [:out path] — every page the
+   dashboard at that host (default localhost) and port lists (`nido.ui.server/page-routes`, its parameterised ones by
    the instance it names for :project, default nido), each loaded :loads times (default and least
    3) in a browser driven through agent-browser, printed as one overview: each page's median of
    the loads' navigation timing (loadEventEnd), and its samples. Every load has a deadline
    (:deadline-s, default 90) and the whole census, browser start and close included, a nine-minute
    wall clock; a page whose load missed one is
-   reported with the samples it has. :out also writes the rows as EDN. The census loads every page
-   the list holds and leaves out only what the list names as left out."
+   reported with the samples it has. :out also writes the rows as EDN; in the runtime it must
+   lie on a volume the census's Job shares (`shared-out`). The census loads every page
+   the list holds and leaves out only what the list names as left out. It exits 1, once it has
+   printed and written what it has, where a page did not load or none did (`census-failure`).
+
+   nido's release image carries no browser. In nido's runtime, where none is on PATH, the census
+   runs itself as a Job in the census's image — the release with a browser, which the core builds
+   on demand (`nido.platform.runtime/census-image!`) — against the clutch's dashboard by name."
+  [& args]
+  (cond
+    (browser-installed?) (apply run-census! args)
+    (and (container/runtime?) (str/blank? (System/getenv "NIDO_CENSUS_JOB")))
+    (let [e (census-as-job! args)]
+      (when-not (zero? e) (throw (ex-info "census failed" {:babashka/exit e}))))
+    :else
+    (do (binding [*out* *err*]
+          (println "census REFUSED · agent-browser is not on PATH here, and the census can run as a"
+                   "Job of its own image only in nido's runtime"))
+        (throw (ex-info "census refused: no browser" {:babashka/exit 1})))))
+
+(defn- run-census!
+  "The census itself, here, with agent-browser on PATH (`census`)."
   [& args]
   (let [opts    (parse-opts args)
         port    (or (:port opts) 8800)
         loads   (max least-samples (or (:loads opts) least-samples))
         project (name (or (:project opts) "nido"))
-        base    (str "http://localhost:" port)
+        base    (str "http://" (or (some-> (:host opts) str) "localhost") ":" port)
         deadline (* 1000 (or (:deadline-s opts) 90))
         session {:name (str "nido-census-" port) :timeout-ms deadline}
         t0      (now-ms)
@@ -260,4 +340,8 @@
       (spit (str out) (pr-str {:base base :loads loads :elapsed-ms elapsed
                                :at (str (java.time.Instant/now)) :pages rows}))
       (println "  written to" (str out)))
+    (when-let [why (census-failure rows)]
+      (println "census FAILED ·" why)
+      (flush)
+      (throw (ex-info (str "census failed: " why) {:babashka/exit 1})))
     rows))

@@ -1,5 +1,5 @@
 (ns nido.coordinator.view.machine
-  "The machine as nido's work used it: what each session, run, review loop, JVM and database held
+  "The machine as nido's work used it: what each session, run, review loop and JVM held
    and spent, rolled up per workstream, lane and stage; the cost of each landed change; waste and
    saturation — one model a person (the dashboard's Machine page) and an agent
    (`bb nido:machine:show`) both read.
@@ -210,7 +210,7 @@
 
 (def ^:private fast-metric-namespaces
   "The metric namespaces only a :fast pass writes (`nido.metrology.sample`): the host's, its disks'
-   and each unit's. A :jvm, :pg or :dirs pass writes its own — the :jvm pass's live-count among
+   and each unit's. A :jvm or :dirs pass writes its own — the :jvm pass's live-count among
    them, though it is filed under the unit \"host\" — so a series is a fast pass's by its metric,
    never by its unit."
   #{"host" "disk" "unit"})
@@ -362,6 +362,15 @@
                                  (map #(malformed (str "fleet row " (or (:instance-id %) "?"))
                                                   "a fleet row without its instance, project, session or a numeric memory")))
                         rows)})))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] [:maybe [:map-of :string number?]]]}
+  container-usage
+  "What each container of the runtime holds now, {container-name bytes}: the collector's newest
+   `:unit/mem-bytes` of each in the two minutes before `now`, nil where the store cannot be read —
+   the usage a fleet snapshot is handed, for a reader that may not read Metrology itself."
+  [root now]
+  (try (store/newest-values root :unit/mem-bytes now 120000)
+       (catch Exception _ nil)))
 
 (defn ^{:malli/schema [:=> [:cat :string :int :MachineWindow
                             [:map [:fleet [:maybe [:map [:readable? :boolean] [:rows [:vector :map]]]]]
@@ -946,22 +955,14 @@
                                                          (unaggregated-why tier now (some->> (seq win-mem) (map p-end) (apply max)))])]
                                   (if (seq whys)
                                     (partial-fig (figure-value m) (str/join "; " whys))
-                                    m)))}
-      ;; A cluster's connections are sampled per unit: the row of the unit that holds them carries them.
-      (seq (h :pg/connections))
-      (assoc :connections (lifetime (in-current-life (h :pg/connections) cur-a) nil identity
-                                    (if (and cur-a (seq (h :pg/connections))) (since-why cur-a "its connections") "its connections were never read"))
-             :max-connections (lifetime (in-current-life (h :pg/max-connections) cur-a) nil identity
-                                        (if (and cur-a (seq (h :pg/max-connections))) (since-why cur-a "its connection limit") "its connection limit was never read"))))))
+                                    m)))})))
 
 (def ^:private jvm-metrics
   {:heap-used :jvm/heap-used-bytes :heap-capacity :jvm/heap-capacity-bytes
    :gc-seconds :jvm/gc-seconds :threads :jvm/threads :metaspace-used :jvm/metaspace-used-bytes})
 
-(def ^:private db-metrics {:size :pg/db-size-bytes})
-
 (defn- labelled-rows
-  "One row per member running now — a JVM by its pid, a database by its name — each with the
+  "One row per member running now — a JVM by its pid — each with the
    newest value of its own series for every metric in `metrics` (unavailable where its series
    holds none, or none since its unit appeared again — `current-life-start`), and its memory, CPU
    and I/O unavailable: those are its unit's. A member is running where its unit is in
@@ -1230,7 +1231,7 @@
   model
   "The machine model of one window — a pure function of what `gather` read. The host now and over
    the window, with spikes and the lifecycle events beside them; every unit with its owner and
-   figures, top consumers first; each running JVM and database by label; rollups per workstream, lane and
+   figures, top consumers first; each running JVM by label; rollups per workstream, lane and
    stage; each landed change's cost; the idle-resident sessions and spend on failed or redone
    work; saturation; what could not be parsed; and the unattributed total. A section that needs
    nido's records is {:unreadable why} when they could not be read; the whole model is, when the
@@ -1281,7 +1282,6 @@
                                    #(- (or (figure-value (:cpu-seconds-window %)) 0)))
                              ufs))
        :jvms (labelled-rows history jvm-metrics (:events-of ctx) live-units owner)
-       :databases (labelled-rows history db-metrics (:events-of ctx) live-units owner)
        :rollups {:workstreams (if records-ok?
                                 {:rows (vec (sort-by #(- (or (figure-value (:cpu-seconds %)) 0))
                                                      (for [[k us] by-ws

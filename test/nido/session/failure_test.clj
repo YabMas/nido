@@ -3,6 +3,9 @@
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.runtime]
+   [nido.session.container :as csession]
+   [nido.session.declared :as declared]
    [nido.session.failure :as failure]
    [nido.session.state :as state]))
 
@@ -131,3 +134,98 @@
         (with-redefs [failure/failures-dir (constantly (str (fs/path b "failures")))]
           (is (= (str b "/runs/r1") (get-in (failure/failure (:id rec)) [:opts :run-dir])))))
       (finally (fs/delete-tree a) (fs/delete-tree b)))))
+
+(defn- failed-up
+  "What the real bring-up of session `session` throws where its :repl service's command exits at once
+   printing `lines`: its state directory, named for the session, holds the log its supervisor writes."
+  [session lines]
+  (let [state-dir (str (state/instance-state-dir (state/session-key "brian" session)))
+        wt        (str (fs/create-temp-dir))
+        n         (csession/container-name "b" "brian" session)
+        call      (fn [argv _]
+                    (case (second argv)
+                      "inspect" {:exit 0 :out "true nido:1"}
+                      "exec"    {:exit 1 :err (str "in " n)}
+                      {:exit 0 :out ""}))]
+    (fs/create-dirs (fs/path state-dir "logs"))
+    (spit (str (fs/path state-dir "setup-done")) "x")
+    (spit (str (fs/path state-dir "logs" "repl.log"))
+          (str "nido: repl starting 2026-12-23T00:00:00Z\nan earlier run's own trouble\nnido: repl exited 2 — again in 3s\n"
+               "nido: repl starting 2026-12-23T00:00:05Z\n" (str/join "\n" lines) "\nnido: repl exited 1 — again in 3s\n"
+               ;; begun as the bring-up waits: the run before it ended in this one
+               "nido: repl starting " (.truncatedTo (java.time.Instant/now) java.time.temporal.ChronoUnit/SECONDS) "\n"))
+    (try
+      (with-redefs [nido.platform.runtime/image-id (fn [_ i] i)]
+        (csession/up! call {:clutch "b" :project "brian" :session session :worktree wt :state-dir state-dir
+                            :config-dir state-dir :release-image "nido:1" :user "1:1"
+                            :volumes {:machine "m" :code "c" :claude "cl" :cache "ca"}}
+                      {:services [{:name :repl :scope :session :command "clojure -M:dev" :port 7888
+                                   :health {:exec ["false"]} :ready-timeout-ms 1}]})
+        nil)
+      (catch clojure.lang.ExceptionInfo e e)
+      (finally (fs/delete-tree wt)))))
+
+(deftest one-failure-of-two-sessions-services-is-one-cause
+  (with-homes
+   (fn [_ _]
+     (let [long-name "fix-upload-size-limit-for-slide-decks-in-lessons"
+           kept (fn [session line]
+                  (let [e (failed-up session [line])]
+                    (is (some? e))
+                    [e (failure/record! {:verb :up :session session :project "brian" :instance-id "brian--ws-20261223-1a2b3c"
+                                         :log-ids [(state/session-key "brian" session)]} e)]))
+           [ea a] (kept "feat-a" "FATAL: database \"feat_a\" on feat-a.brian:7888 is gone")
+           [_  b] (kept long-name (str "FATAL: database \"feat_a\" on " (csession/host-of "brian" long-name) ":7999 is gone"))
+           [_  c] (kept "feat-c" "java.lang.OutOfMemoryError: Java heap space")]
+       (is (str/starts-with? (ex-message ea) "repl is not healthy after 0s: ") "the service is named")
+       (is (not (str/includes? (ex-message ea) "nido-b-brian")) "never its container")
+       (is (= "nido-b-brian-feat-a" (:container (ex-data ea))) "which its data keeps")
+       (is (str/includes? (ex-message ea) "FATAL: database") "its own log's last ended run is quoted")
+       (is (not (str/includes? (ex-message ea) "earlier run")))
+       (is (= (failure/cause a) (failure/cause b)))
+       (is (not= (failure/cause a) (failure/cause c)) "another failure of the same service is another cause")
+       (testing "and the log is kept, though the runtime's id is not the session's"
+         (is (some #(str/includes? % "FATAL: database") (vals (:logs a)))))))))
+
+(deftest one-failure-whose-log-ends-elsewhere-is-one-cause
+  ;; r11-sessions N1: the cause was keyed by the last eight lines, which every later line shifts
+  (with-homes
+   (fn [_ _]
+     (let [kept (fn [session & lines]
+                  (failure/cause (failure/record! {:verb :up :session session :project "brian" :instance-id (str "brian--" session)}
+                                                  (failed-up session lines))))
+           noise (map #(str "  at frame " %) "abcdefg")
+           fatal "FATAL: Foo@3f2a1b9c at 0x3f2a1b9c has no database"]
+       (is (= (apply kept "s1" fatal noise)
+              (apply kept "s2" fatal (rest noise))
+              (kept "s3" "warming up" "FATAL: Foo@1b2c3d at 0x11 has no database" "bye")))
+       (is (not= (kept "s1" fatal) (kept "s2" "FATAL: no password")))))))
+
+(deftest an-address-names-no-cause
+  (let [c (fn [m] (failure/cause {:project "p" :session "s" :error [{:class "X" :message m}]}))]
+    (is (= (c "no lock on Foo@3f2a1b") (c "no lock on Foo@9e1") (c "no lock on Foo@abcdef")))
+    (is (= (c "fault at 0x3f2a1b9c") (c "fault at 0xF1")))
+    (is (not= (c "no lock on Foo@3f2a1b") (c "no lock on Bar@3f2a1b")))))
+
+(deftest cause-ignores-every-name-a-session-is-known-by
+  (let [f (fn [session message]
+            {:project "brian" :session session :instance-id "brian--ws-1"
+             :error [{:class "X" :message message}]})
+        id  declared/session-id
+        c   #(csession/container-name "b" "brian" %)
+        hex (fn [ch] (apply str (repeat 64 ch)))
+        one (fn [m] (is (= (failure/cause (f "explore/x" (m "explore/x" (hex "a"))))
+                           (failure/cause (f "a-session-whose-name-is-well-past-thirty" (m "a-session-whose-name-is-well-past-thirty" (hex "b")))))))]
+    (one (fn [s _] (str "docker start " (c s) ": exit 1 no such network")))
+    (one (fn [s _] (str "role \"" (id s) "\" already exists; database " (id s) "_test too")))
+    (one (fn [s _] (str "connection to " (csession/host-of "brian" s) ":7888 refused")))
+    (one (fn [s _] (str "state " (state/session-key "brian" s) " is gone")))
+    (one (fn [_ h] (str "the image sha256:" h " is not in the runtime")))))
+
+(deftest a-cause-an-earlier-release-keyed-is-still-found
+  (let [f {:project "brian" :session "s1" :instance-id "brian--ws-1"
+           :error [{:class "X" :message "docker start nido-b-brian-s1: exit 1"}]}
+        earlier (first (filter #(str/starts-with? % "cause-") (#'failure/earlier-causes f)))]
+    (is (not= earlier (failure/cause f)))
+    (is (failure/of-cause? earlier f))
+    (is (= (failure/cause f) (failure/current-cause earlier [f])))))

@@ -10,7 +10,7 @@
 
      :waiting → :preparing → :ready → :landing → :pushing → its unit merges, and it is gone
                                                           ↘ :needs-work   the conductor's, until queued again
-                                                          ↘ :asks-person  interrupted too often
+                                                          ↘ :asks-person  interrupted too often, or for good
 
    Every attempt at a step ends in a LandingOutcome, and `transition` reads its :outcome and :cause
    alone. `nido.core.domain` folds the queue — one change per workstream, under :queued-landing —
@@ -21,7 +21,8 @@
 (def ^{:malli/schema [:vector :any]} LandingOutcome
   "How one landing attempt ended. :landed names the commit main took and the tests that passed only
    when rerun; :needs-work says by :cause what only a change to the work can settle; :interrupted
-   says by :cause that the attempt ended with no answer about the change. :ms is what each part of
+   says by :cause that the attempt ended with no answer about the change — :never-fits that its Job
+   asks more than the machine will ever have, which no further try changes. :ms is what each part of
    the attempt took."
   [:multi {:dispatch :outcome}
    [:landed [:map {:closed true}
@@ -36,7 +37,7 @@
                  [:ms [:map-of :keyword :int]]]]
    [:interrupted [:map {:closed true}
                   [:outcome [:= :interrupted]]
-                  [:cause [:enum :core-unreachable :timed-out :cancelled :unreadable :not-started :died]]
+                  [:cause [:enum :core-unreachable :timed-out :cancelled :unreadable :not-started :never-fits :died]]
                   [:words :string]
                   [:ms [:map-of :keyword :int]]]]])
 
@@ -54,14 +55,16 @@
    [:words {:optional true} :string] [:pushing {:optional true} :string]])
 
 (def ^{:malli/schema [:vector :any]} UpgradeOwed
-  "An upgrade the services owe, for all the unpaid landings or for the older of them: the newest commit it
-   pays for, when the oldest landed, and whether the dashboard alone is owed."
-  [:map {:closed true} [:commit :string] [:since :int] [:dashboard-only :boolean]])
+  "An upgrade the services owe, for all the unpaid landings or for the older of them: the newest commit
+   it pays for, when the oldest landed, whether the dashboard alone is owed and, once a try started no
+   upgrade, how many in a row did not, when the next one is due and why the last one did not start."
+  [:map {:closed true} [:commit :string] [:since :int] [:dashboard-only :boolean]
+   [:tries {:optional true} :int] [:retry-at {:optional true} :int] [:words {:optional true} [:maybe :string]]])
 
 (def ^:private causes
   "Each ended outcome's causes, as LandingOutcome names them."
   {:needs-work  #{:conflict :check-refused :claim-refuted :claim-unjudged :tests-red :nothing-to-land :gate-failed}
-   :interrupted #{:core-unreachable :timed-out :cancelled :unreadable :not-started :died}})
+   :interrupted #{:core-unreachable :timed-out :cancelled :unreadable :not-started :never-fits :died}})
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]} outcome?
   "Whether `o` is a LandingOutcome. Read by hand, so the core needs no schema library to refuse a
@@ -90,13 +93,13 @@
 
 (defn- interrupted
   "`q` after one more interruption by `cause` at `at`: waiting out a delay that doubles with each in
-   a row, or the person's once the cap is reached. A push the attempt began and nobody answered
+   a row, or the person's once the cap is reached — at once where the machine can never run it. A push the attempt began and nobody answered
    stays named in :pushing, so the next attempt reads main for it before anything else."
-  [q {:keys [words]} at]
+  [q {:keys [cause words]} at]
   (let [n (inc (:interrupted q))
         ;; :tip stays: the next attempt prepares the revision this landing started with
         q (assoc (moved q :waiting :onto :retry-at) :interrupted n :words words)]
-    (if (>= n (policy/of [:landing :max-interruptions]))
+    (if (or (= :never-fits cause) (>= n (policy/of [:landing :max-interruptions])))
       (assoc q :step :asks-person)
       (assoc q :retry-at (+ (or at 0) (policy/backoff-ms (policy/of [:landing :backoff]) n))))))
 
@@ -230,20 +233,53 @@
 (defn ^{:malli/schema [:=> [:cat [:maybe :UpgradeOwed] :map] :UpgradeOwed]} join-upgrade
   "The upgrade owed once the landing `landed` ({:commit :at :dashboard-only}), pushed after every one
    `owed` stands for, has reached main too: onto its commit, waiting since the oldest, the dashboard's alone only while every landing
-   it stands for is."
-  [owed {:keys [commit at dashboard-only]}]
-  {:commit         commit
-   :since          (if owed (min (:since owed) at) at)
-   :dashboard-only (boolean (and dashboard-only (or (nil? owed) (:dashboard-only owed))))})
+   it stands for is. The tries that never started an upgrade are the owed upgrade's, not a landing's:
+   the count, the wait and the last reason of those it stands for stay as they are when another joins.
+   One an upgrade already failed for (:failed?) brings none of its own, so what is owed after it
+   counts from nothing."
+  [owed {:keys [commit at dashboard-only failed? tries retry-at words]}]
+  (let [wait  (max (:retry-at owed 0) (if failed? 0 (or retry-at 0)))
+        later (cond-> (if (and tries (not failed?) (> tries (:tries owed 0)))
+                        {:tries tries :words words}
+                        (select-keys owed [:tries :words]))
+                (pos? wait) (assoc :retry-at wait))]
+    (merge {:commit         commit
+            :since          (if owed (min (:since owed) at) at)
+            :dashboard-only (boolean (and dashboard-only (or (nil? owed) (:dashboard-only owed))))}
+           later)))
+
+(defn ^{:malli/schema [:=> [:cat :int] :int]} after-another
+  "When an upgrade owed that found another one under way at `now` is looked at again: soon, and
+   without that counting as a try, since the other has its own end and may itself pay it."
+  [now]
+  (+ now (:base-ms (policy/of [:landing :backoff]))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :UpgradeOwed] :int] :map]} put-off
+  "What one more try that started no upgrade makes of `owed` at `now`: {:tries n :retry-at ms}, the
+   wait growing as an interrupted landing's does, or {:tries n :over? true} once that many in a row
+   are as many as a landing is given."
+  [owed now]
+  (let [n (inc (:tries owed 0))]
+    (if (>= n (policy/of [:landing :max-interruptions]))
+      {:tries n :over? true}
+      {:tries n :retry-at (+ now (policy/backoff-ms (policy/of [:landing :backoff]) n))})))
+
 
 (defn- unpaid
-  "Every landing over `states` no upgrade has paid yet, in the order main took them."
+  "Every landing over `states` no upgrade has paid, in the order their pushes were admitted."
   [states]
   (sort-by (juxt #(:place % 0) :at) (mapcat :unpaid-landings (vals states))))
 
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map]] [:maybe :UpgradeOwed]]} upgrade-missing
+  "What the clutch's services are without: every landing over `states` no upgrade has paid, those one
+   failed for included, joined as `upgrade-owed` joins them — so a release that holds what this names
+   holds each of them, and the dashboard's alone never answers for a landing that needed all."
+  [states]
+  (reduce join-upgrade nil (unpaid states)))
+
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :map]] [:maybe :UpgradeOwed]]} upgrade-owed
   "The upgrade the clutch's services owe: every landing over `states` no upgrade has paid yet
-   (:unpaid-landings, each {:commit :at :place :dashboard-only :failed?}), joined in the order their
+   (:unpaid-landings, each {:commit :at :place :dashboard-only :failed? :tries :retry-at :words}), joined in the order their
    pushes were admitted (:place) — one at a time under the merge lane, so the order main took them in,
    which when each was recorded (:at) is not: a push cut off is recorded by a later attempt.
    Nil when none is owed — and while an upgrade onto the one pushed last failed, since trying that
@@ -277,21 +313,24 @@
   "The upgrade due over `states` at `now`, or nil: the dashboard's move at once; a full one only onto a
    commit whose release has what it goes on from (`ready?`) — the newest landed once no queued change
    is preparing, ready, landing or pushing, and once the oldest landing has waited the bound, whatever
-   the queue holds, the newest that has it."
+   the queue holds, the newest that has it. None while it waits for its next try, so landings go on
+   meanwhile."
   [states now ready?]
   (when-let [can (upgrade-ready states ready?)]
-    (when (or (:dashboard-only can)
-              (>= (- now (:since can)) (policy/of [:landing :upgrade-after-ms]))
-              (and (= (:commit can) (:commit (upgrade-owed states)))
-                   (not-any? #(#{:preparing :ready :landing :pushing} (:step %)) (queue states))))
+    (when (and (<= (:retry-at can 0) now)
+               (or (:dashboard-only can)
+                   (>= (- now (:since can)) (policy/of [:landing :upgrade-after-ms]))
+                   (and (= (:commit can) (:commit (upgrade-owed states)))
+                        (not-any? #(#{:preparing :ready :landing :pushing} (:step %)) (queue states)))))
       can)))
 
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int fn?] [:maybe :UpgradeOwed]]} preparation-due
   "The upgrade owed over `states` whose release still has nothing to go on from, to be made at `now`, or
-   nil: none is while another upgrade is due, and the dashboard's move needs none."
+   nil: none is while another upgrade is due or it waits for its next try, and the dashboard's move
+   needs none."
   [states now ready?]
   (let [all (upgrade-owed states)]
-    (when (and all (not (:dashboard-only all)) (not (ready? (:commit all))) (nil? (upgrade-due states now ready?)))
+    (when (and all (<= (:retry-at all 0) now) (not (:dashboard-only all)) (not (ready? (:commit all))) (nil? (upgrade-due states now ready?)))
       all)))
 
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int fn?] [:vector :map]]} owed
@@ -316,6 +355,7 @@
 
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:maybe :int]]} next-due
   "The epoch ms after `now` of the next moment a step comes due with no commit to say so — a landing
-   backoff ending — or nil."
+   backoff ending, or the owed upgrade's wait — or nil."
   [states now]
-  (some->> (queue states) (filter #(= :waiting (:step %))) (keep :retry-at) (filter #(> % now)) seq (apply min)))
+  (some->> (queue states) (filter #(= :waiting (:step %))) (keep :retry-at)
+           (cons (:retry-at (upgrade-owed states) 0)) (filter #(> % now)) seq (apply min)))

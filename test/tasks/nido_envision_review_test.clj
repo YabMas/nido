@@ -295,3 +295,19 @@
             (is (str/includes? (:way-out @r) "jj workspace"))))))
     (with-redefs [lifecycle/worktree-from-cwd (constantly nil) nido-design/coords (constantly nil)]
       (is (nil? (envision/review-first! "/nowhere")) "a directory of no project has no review to ask for"))))
+
+(deftest outside-the-runtime-a-review-encloses-with-the-harness-before-it-runs
+  ;; r5-cutover B1: the review land:check names as its way out runs from a host checkout — the
+  ;; harness's driver is registered before the verb runs here or opens its :review Job.
+  (let [order (atom [])]
+    (with-redefs [nido.boot.jobs/harness-outside-runtime! (fn [] (swap! order conj :registered) true)
+                  nido.review.cwd/project+ws-from-cwd (constantly nil)]
+      (envision/as-review-job "nido:review:loop" [] (fn [] (swap! order conj :ran) :ran-here)))
+    (is (= [:registered :ran] @order) "registered first, then the verb runs here (no workstream)")))
+
+(deftest a-review-job-that-was-not-told-its-job-opens-no-second-one
+  (let [why @#'envision/unidentified-job]
+    (is (nil? (why {})) "a person's run")
+    (is (nil? (why {"NIDO_REVIEW_JOB" "1" "NIDO_CORE_JOB" "review-1"})) "the Attempt, told its Job")
+    (is (nil? (why {"NIDO_CORE_JOB" "job-1"})) "a turn's")
+    (is (str/includes? (str (why {"NIDO_REVIEW_JOB" "1"})) "opens no second one"))))

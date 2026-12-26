@@ -59,8 +59,8 @@
    connections of a cluster, a pipeline's WIP, a trigger's in-flight count — by name and amount.
    A memory Request names the gate's :kind it is leased as, and :cap-bytes where its Job's opener
    named the memory cap of the Enclosure it runs in — what the gate requests for a kind it holds no
-   measurement of; a CPU Request is in centicores (100 is one core) and :declared? where its Job's
-   opener declared it rather than its JobType's figure. Tokens are never requested: they are
+   measurement of; a CPU Request is in centicores (100 is one core). Either is :declared? where its
+   Job's opener declared the amount rather than its JobType's figure. Tokens are never requested: they are
    metered only."
   [:map {:closed true} [:resource :string] [:amount :int]
    [:kind {:optional true} :keyword] [:cap-bytes {:optional true} :int]
@@ -106,13 +106,14 @@
   "The process that started an Attempt through platform-launch and awaits its outcome — the core,
    or a process outside it that opened the Job (a verb, the dashboard, a review): its host, its
    pid and that process's own start time, so a pid reused by another process is not read as the
-   launcher alive."
-  [:map {:closed true} [:host :string] [:pid :int] [:process-started :int]])
+   launcher alive: by the wall clock, and in the kernel's ticks since it booted where it could be
+   read, which no change of the wall clock moves."
+  [:map {:closed true} [:host :string] [:pid :int] [:process-started :int] [:start-ticks {:optional true} :int]])
 
 (Kind Binding
   "What a live Attempt's life is bound to, one of two. A session service Job's Attempt is bound to
    its Session: the program bringing the Session up starts it and exits, so the reaper ends it by
-   its Session and by the members of its own Enclosure, as the service-jobs claim states, never by
+   its Session and by the members of its own Enclosure, never by
    that program, and learns how it ended from the exit its wrapper kept (platform-launch's
    exit-of). Every other Attempt is bound to its Launcher, and the reaper ends its Job once
    that Launcher no longer runs, whatever the Attempt's process."
@@ -280,7 +281,8 @@
      :opened-at, while it has never been admitted; :budget, once its Admissions — an open one
      counted to `now` — sum to it. Nil for a Job whose Timeouts are ServiceLifetime. An Attempt's
      own clocks, start-to-close and heartbeat, are the launcher's watch, which ends the Attempt
-     with a :clock Outcome."
+     with a :clock Outcome. A waiting Job whose Request the host could never cover runs out of none:
+     the core expires it as :never-fits, which fails it with the gate's words."
     {:signature [:=> [:catn [:job Job] [:now :int]]
                  [:maybe [:enum :schedule-to-start :budget]]]})
   (Operation accounting-row

@@ -144,6 +144,32 @@
     (is (= 502 (:status resp)))
     (is (str/includes? (:body resp) "Open the Domain page"))))
 
+(deftest a-drawing-that-ended-is-started-again-over-the-reading-s-own-tree
+  (let [address (atom {:status :serving :port 1})
+        reads   (atom 0)
+        started (atom [])]
+    (with-redefs-fn (assoc (world (atom "c1") (atom {:status :read :readings shop}) (doto (promise) (deliver true))
+                                  started (atom []))
+                           #'explorer/address (fn [_] @address)
+                           #'design/domain    (fn [_ _] (swap! reads inc) {:status :read :readings shop}))
+      (fn []
+        (settled "p")
+        (is (= 1 (count @started)))
+        (reset! address {:status :ended :why :idle})
+        (let [resp (domain/forward "p" "api/drawing" "plane=domain")]
+          (is (= 503 (:status resp)) "answered that it is starting, never an error")
+          (is (= 2 (count @started)))
+          (is (apply = @started) "over the same tree, on the same plane")
+          (is (= 1 @reads) "nothing read again"))
+        (domain/ensure! "p")
+        (is (= 3 (count @started)) "a visit starts an ended one too")
+        (reset! address {:status :failed :error "x"})
+        (is (= 502 (:status (domain/forward "p" "" nil))) "a request leaves a failure to be read")
+        (is (= 3 (count @started)))
+        (domain/ensure! "p")
+        (is (= 4 (count @started)) "and a visit tries it again")
+        (fs/delete-tree (ffirst @started))))))
+
 (deftest asking-to-read-again-lands-on-the-plain-page
   (let [asked (atom nil)]
     (with-redefs [domain/ensure! (fn [& args] (reset! asked args) {:status :reading})]
@@ -192,7 +218,8 @@
   (testing "read: the readings, then the drawing framed under the project"
     (let [out (views/domain-page ctx {:status :read :readings shop :drawing {:status :serving}} "embed=1&plane=domain")]
       (is (str/includes? out "4 of 6 attributes spoken"))
-      (is (str/includes? out "src=\"/domain/explorer/nido/?embed=1&amp;plane=domain\""))))
+      (is (re-find #"src=\"/_framed/[0-9a-f]{40}/domain/explorer/nido/\?embed=1&amp;plane=domain\"" out)
+          "at an address of the frame's own")))
   (testing "read, with no design to draw on"
     (is (str/includes? (views/domain-page ctx {:status :read :readings shop} "")
                        "declares no design for fukan")))

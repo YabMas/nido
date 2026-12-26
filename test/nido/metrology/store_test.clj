@@ -70,7 +70,6 @@
           pass (fn [kind at covered] (sut/append! root {:kind kind :at at :covered covered :points []}))]
       (pass :fast t #{"a" "b"})
       (pass :jvm (+ t 1) #{"z"})
-      (pass :pg (+ t 2) #{})
       (pass :fast (+ t 15000) #{"b" "c"})
       (pass :dirs (+ t 16000) #{"/d"})
       (forget!)                                   ; the collector restarts
@@ -86,7 +85,7 @@
               {:at (+ t 60000) :unit "a" :event :appeared}]
              (sut/events root t (+ t hour)))
           "the first :fast pass's units appear; later ones against the :fast pass before, across a restart;
-           :jvm, :pg and :dirs passes record nothing")
+           :jvm and :dirs passes record nothing")
       (is (= [{:at (+ t 15000) :unit "c" :event :appeared} {:at (+ t 15000) :unit "a" :event :vanished}]
              (sut/events root (+ t 15000) (+ t 15001)))))))
 
@@ -277,11 +276,11 @@
   (with-root [root]
     (forget!)
     (let [base (* day (quot (- (System/currentTimeMillis) (* 3 day)) day))
-          m :pg/db-size-bytes
+          m :jvm/heap-used-bytes
           u "/home/u/.nido/odd\tdir\nname\\x2d"
           labels ["a\tb" "a" " " "" "x\\ty" "n\nl"]]
-      ;; Each database a series of its own: a tab in a name must not read back as another
-      ;; database, whitespace must not read as no label, and the empty name is not "none".
+      ;; Each JVM a series of its own: a tab in a label must not read back as another
+      ;; JVM's, whitespace must not read as no label, and the empty name is not "none".
       (sut/append! root {:kind :fast :at base :covered #{u}
                          :points (into [(pt u m base 1)]
                                        (map-indexed (fn [i l] (assoc (pt u m base (+ 10 i)) :label l)) labels))})

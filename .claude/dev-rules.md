@@ -1,1 +1,1 @@
-/Users/yabmas/Code/brian/.claude/dev-rules.md
+/nido/code/brian/.claude/dev-rules.md

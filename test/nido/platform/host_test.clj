@@ -1,6 +1,7 @@
 (ns nido.platform.host-test
   (:require
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.host :as sut]))
 
@@ -53,6 +54,20 @@
       (is (pos-int? (:cores r)))
       (is (pos? (get-in r [:disk :total-bytes]))))))
 
+(deftest read-host-reads-the-runtimes-memory-pressure-test
+  (let [proc (fixture!)
+        cg   (str (fs/create-temp-dir))
+        psi  "some avg10=12.50 avg60=3.00 avg300=1.00 total=99\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=9\n"]
+    (testing "from the cgroup tree's root memory.pressure where /proc keeps none"
+      (spit (str (fs/path cg "memory.pressure")) psi)
+      (is (= 12.5 (:pressure (sut/read-host {:path cg :proc-root proc :cgroup-root cg})))))
+    (testing "from /proc/pressure/memory first"
+      (fs/create-dirs (fs/path proc "pressure"))
+      (spit (str (fs/path proc "pressure" "memory")) (str/replace psi "12.50" "4.25"))
+      (is (= 4.25 (:pressure (sut/read-host {:path cg :proc-root proc :cgroup-root cg})))))
+    (testing "nil where the runtime keeps no PSI (OrbStack's VM)"
+      (is (nil? (:pressure (sut/read-host {:path cg :proc-root "/no/such/proc" :cgroup-root "/no/such/cgroup"})))))))
+
 (deftest read-host-without-proc-test
   (let [r (sut/read-host {:path (str (fs/temp-dir)) :proc-root "/no/such/proc"})]
     (testing "a host without /proc reads load, memory and processes as nil — and still its cores and disk"
@@ -76,7 +91,8 @@
         (is (= [] (:processes r)))))))
 
 (deftest read-host-on-this-machine-test
-  (when (fs/exists? "/proc/self/status")
+  (if-not (fs/exists? "/proc/self/status")
+    (println "nido.platform.host-test: this machine has no /proc; reading a real one is skipped")
     (let [r (sut/read-host {:path (str (fs/home)) :cpu-pids #{(.pid (java.lang.ProcessHandle/current))}})]
       (is (some? (:load r)))
       (is (some #(and (= (.pid (java.lang.ProcessHandle/current)) (:pid %)) (pos? (:cpu-seconds % 0)))

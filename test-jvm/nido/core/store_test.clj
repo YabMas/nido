@@ -10,6 +10,7 @@
             [clojure.test.check.properties :as prop]
             [nido.core.domain :as d]
             [nido.core.domain-test :as dt]
+            [nido.core.facts :as facts]
             [nido.core.store :as store]
             [nido.core.vocab :as vocab]
             [nido.libraries.murmur.log :as mlog]
@@ -232,7 +233,13 @@
           (is (= #{"w"} (set (map :ws txs))))
           (is (= st (:state (last txs))) "each transaction comes with the state it left")
           (is (= ["c1" "c2"] (for [t txs e (:events t) :when (= :rebase-recorded (:event e))] (:onto e))))
-          (is (= [(first txs)] (store/history (db-of home) "w" (fn [a t] (reduced (conj a t))) []))))))))
+          (is (= [(first txs)] (store/history (db-of home) "w" (fn [a t] (reduced (conj a t))) []))))
+        ;; a clutch carried here from another machine: a Job's spec still names that machine's paths
+        (spit (io/file (:dir s) "relocated.edn") (pr-str {"/w" "/nido/code/w"}))
+        (let [cwds (into #{} (keep #(get-in % [:spec :cwd]))
+                         (vals (:jobs (:state (last (store/history (db-of home) "w" conj []))))))]
+          (is (seq cwds))
+          (is (every? #(str/starts-with? % "/nido/code/w") cwds) (pr-str cwds)))))))
 
 ;; ── what one commit writes ───────────────────────────────────────────────────
 
@@ -596,33 +603,59 @@
            (is (= 0 (resume! s 6000 7000)) "a stop after every lease ended resumes none")
            (finally (store/close s))))))
 
-(deftest what-a-down-leaves-of-a-sessions-chat-is-read-back-from-a-log-an-older-release-began
-  ;; The older release's downs and chat Enclosures have neither field, and its log goes on.
+(deftest a-log-that-holds-a-moved-chat-opens-and-goes-on
+  ;; A release from before nido's runtime let a chat outlive its Session's down on another Session,
+  ;; and wrote so in its rows: `older` adds them as it did. This one reads that log and adds to it.
   (let [home (temp-home) k "session:p/i"
         enc  (fn [id s] {:id id :class :session :owner {:kind :session :id s}})
-        moved {:from {:session "session:p/j" :left-at 30} :dirs ["/a"] :windows [{:since 25 :conversations #{"c"}}]}
-        old  (-> vocab/declaration
-                 (update-in [:base :session-down :attrs] dissoc :chat :dirs)
-                 (update-in [:base :chat-enclosure :attrs] dissoc :moved))]
-    (with-redefs [vocab/declaration old]
-      (let [s (store/open (db-of home))]
-        (try
-          (commit! s k "k0" {:command :open-session :session {:id k :project "p" :instance-id "i"}} :now 10)
-          (commit! s k "k1" {:command :open-chat-enclosure :enclosure (enc "e1" k)} :now 20)
-          (commit! s k "k2" {:command :commit-session-down} :now 30)
-          (finally (store/close s)))))
+        rows @#'facts/event-rows
+        rows-of (fn [fam] (keep #(when (= fam (:rel %)) (:row %)) (mapcat :changes (txs home))))
+        older (fn [extra f]
+                (with-redefs-fn {#'facts/event-rows
+                                 (fn [& args] (map (fn [[fam row]] [fam (merge row (get extra fam))]) (apply rows args)))}
+                  f))
+        came {:from {:session "session:p/j" :left-at 36} :dirs ["/a"] :windows [{:since 15 :conversations #{"c"}}]}]
     (let [s (store/open (db-of home))]
       (try
-        (is (nil? (d/session-chat-enclosure (store/state s k))) "a down that says nothing of the chat ended it")
-        (commit! s k "k3" {:command :open-chat-enclosure :enclosure (enc "e2" "session:p/j")
-                           :moved moved} :now 40)
-        (commit! s k "k4" {:command :commit-session-down :chat :kept} :now 50)
-        (is (= "e2" (:id (d/session-chat-enclosure (store/state s k)))))
+        (commit! s k "k0" {:command :open-session :session {:id k :project "p" :instance-id "i"}} :now 10)
+        (commit! s k "k1" {:command :open-chat-enclosure :enclosure (enc "e1" k)} :now 20)
+        (older {:session-down {:chat :kept}}
+               #(commit! s k "k2" {:command :commit-session-down} :now 30))
+        (older {:chat-enclosure {:moved came}}
+               #(commit! s k "k3" {:command :open-chat-enclosure :enclosure (enc "e2" k)} :now 40))
+        (commit! s k "k4" {:command :record-chat-conversation :conversation "c"} :now 45)
+        (finally (store/close s))))
+    (is (= [:kept] (keep :chat (rows-of :session-down))) "the log holds the older row")
+    (is (= [came] (keep :moved (rows-of :chat-enclosure))))
+    (let [s (store/open (db-of home))]
+      (try
+        (is (= "e2" (:id (d/session-chat-enclosure (store/state s k)))) "the chat that came runs until the next down")
+        (is (= #{"c"} (d/session-chat-conversations (store/state s k))))
+        (commit! s k "k5" {:command :commit-session-down} :now 50)
+        (is (nil? (d/session-chat-enclosure (store/state s k))))
+        (commit! s k "k6" {:command :open-chat-enclosure :enclosure (enc "e3" k)} :now 60)
         (finally (store/close s))))
     (let [r (store/open-reader (db-of home))]
       (try
         (let [st (store/state r k)]
-          (is (= [{:at 30}] (:chat-ends st)))
           (is (= 50 (:down-at st)))
-          (is (= [nil moved] (map :moved (:chat-enclosures st)))))
+          (is (= ["e1" "e2" "e3"] (map (comp :id :enclosure) (:chat-enclosures st))))
+          (is (= "e3" (:id (d/session-chat-enclosure st)))))
         (finally (store/close r))))))
+
+(deftest a-value-this-release-cannot-fold-is-a-refusal-the-store-names
+  (let [home (temp-home)]
+    (let [s (store/open (db-of home))]
+      (commit! s "w" "k1" {:command :open-unit :unit "u1" :goal "g" :project "p"})
+      (store/close s))
+    (with-redefs [nido.core.fold/apply-row (fn [_ _] (throw (IllegalArgumentException. "No matching clause: :brand-new")))]
+      (let [e (try (store/close (store/open (db-of home))) nil (catch Exception e e))]
+        (is (= :unfoldable (:refused (ex-data e))) (pr-str e))
+        (is (re-find #"position 1: No matching clause: :brand-new" (str (ex-message e))))))
+    (with-redefs [nido.core.fold/apply-row (fn [_ _] (throw (IllegalArgumentException. "No matching clause: :brand-new")))]
+      (is (= {:refused :unfoldable :pos 1}
+             (ex-data (try (store/history (db-of home) "w" conj []) (catch Exception e e))))
+          "its history says so too"))
+    (with-redefs [nido.core.fold/apply-row (fn [_ _] (throw (java.io.IOException. "disk")))]
+      (is (nil? (:refused (ex-data (try (store/close (store/open (db-of home))) nil (catch Exception e e)))))
+          "a disk that fails is no refusal"))))

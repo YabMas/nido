@@ -44,6 +44,7 @@
    the store opens: what changed since a position is what was committed after it, or every
    stream when the position predates this opening."
   (:require [clojure.edn :as edn]
+            [clojure.walk :as walk]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [next.jdbc :as jdbc]
@@ -54,25 +55,25 @@
             [nido.core.job :as job]
             [nido.core.vocab :as vocab]
             [nido.libraries.murmur.blob :as blob]
+            [nido.libraries.murmur.client :as mclient]
             [nido.libraries.murmur.log :as mlog]
             [nido.libraries.murmur.vocab :as mvocab]
             [nido.platform.clutch :as clutch])
   (:import (java.sql Connection)))
 
-;; The on-disk format this release writes, read from the source by `nido.core.release` to tell
-;; whether an upgrade could be rolled back: 2 is the Murmur log, which nothing converts back to a
-;; `core.db` — an upgrade onto it from a release before is refused, and made by hand.
+
+;; The on-disk format this release writes, which its image names (`nido.platform.runtime/folds-of`):
+;; 2 is the Murmur log, which nothing converts back to a `core.db`.
 (def format-version 2)
 
-;; Whether this release can convert its store back to the format of the release before it — read
-;; from the source by `nido.core.release`, which refuses an upgrade onto a later format before
-;; anything stops unless the new release declares this true. Nothing converts the Murmur log back.
+;; Whether this release can convert its store back to the format of the release before it. Nothing
+;; converts the Murmur log back.
 (def converts-back? false)
 
-;; The latest on-disk format this release reads a store in, read from the source by
-;; `nido.core.release` of a later release, which goes live over this one only while this one could
-;; be put back on what it writes: 3 keeps small blobs in the log's own database, which this release
-;; finds there and writes none of.
+;; The latest on-disk format this release reads a store in, which its image names: a later release
+;; goes live over this one only while this one could be put back on what it writes
+;; (`nido.platform.runtime/unfoldable`). 3 keeps small blobs in the log's own database, which this
+;; release finds there and writes none of.
 (def reads-format 3)
 
 ;; ── where it lies ────────────────────────────────────────────────────────────
@@ -202,13 +203,33 @@
   [{:keys [vocab home rehome]} rel row]
   (clutch/resolve-home-refs home (mvocab/resolve-paths vocab rel row {:home home}) rehome))
 
+(def ^:private relocated-file
+  "Beside the log: the moves ({old directory → new directory}) every import of this store applied,
+   composed — what a blob written before them still names, since a blob is kept as written."
+  "relocated.edn")
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:map [:moves [:map-of :string :string]] [:relocate fn?]]]]} relocation
+  "How a blob of the store in core directory `dir` reads since an import carried it here: {:moves m
+   :relocate f}, `m` what `relocated-file` holds and `f` answering a value with every string in it
+   relocated by them; nil where no import moved it. Whoever reads a blob of the log for what it says
+   reads it through `f`, and keeps nothing made of it under other moves."
+  [dir]
+  (let [f (io/file (str dir) relocated-file)]
+    (when (.exists f)
+      (when-let [moves (not-empty (edn/read-string (slurp f)))]
+        (let [r (clutch/relocator moves)]
+          {:moves moves :relocate (fn [v] (walk/postwalk (fn [x] (if (string? x) (r x) x)) v))})))))
+
 (defn- fetcher
-  "How the store reads a blob's value: whole, its paths resolved under its home."
-  [{:keys [blobs home rehome]}]
+  "How the store reads a blob's value: whole, its paths resolved under its home, and every string
+   in it relocated by the moves an import applied (`relocated-file`) — a Job's spec, written on the
+   machine the clutch came from, names that machine's checkouts."
+  [{:keys [blobs home rehome] {:keys [relocate]} :relocation}]
   (fn [dig]
-    (clutch/resolve-home-refs home (vocab/blob-value (or (blob/fetch blobs dig)
-                                                         (throw (ex-info "a blob the log names is not held" {:digest dig}))))
-                              rehome)))
+    (cond->> (clutch/resolve-home-refs home (vocab/blob-value (or (blob/fetch blobs dig)
+                                                                  (throw (ex-info "a blob the log names is not held" {:digest dig}))))
+                                       rehome)
+      relocate relocate)))
 
 (def ^:private accounting-kinds
   "The events an AccountingRow is folded from, or amended by."
@@ -283,7 +304,13 @@
    control holds them through, kept as :pending."
   [store through]
   (binding [fold/*fetch* (fetcher store)]
-    (reduce (fn [db {:keys [pos changes]}] (fold-tx db store pos changes))
+    (reduce (fn [db {:keys [pos changes]}]
+              (try (fold-tx db store pos changes)
+                   ;; a value this release has no reading for: a refusal of the store's, named, where a
+                   ;; disk that fails under the fold is none
+                   (catch IllegalArgumentException e
+                     (throw (ex-info (str "this release cannot fold the log at position " pos ": " (ex-message e))
+                                     {:refused :unfoldable :pos pos} e)))))
             {:accs {} :states {} :entries {} :records {} :wants {} :through through
              :pending (sorted-map) :last 0 :src-pos 0}
             (mlog/read-from (:log store) 0))))
@@ -405,7 +432,7 @@
                    ;; AccountingRows are read on a connection of their own, under a lock of their
                    ;; own: a read never waits on a commit, nor a commit on a read
                    :accounting-reads (when-not read-only? (control-reads dir)) :read-lock (Object.)
-                   :rehome (clutch/rehomer) :read-only read-only? :lock (Object.)}
+                   :rehome (clutch/rehomer) :relocation (relocation (str dir)) :read-only read-only? :lock (Object.)}
             through (accounted-through conn)
             ;; a reader reads the log as it stood when it opened, and control moves on with the
             ;; writer: it folds every row of its snapshot itself, from what the migration kept, and
@@ -461,18 +488,23 @@
                                 {:refused :no-store :store (str path)})))
         v     (vocabulary)
         log   (mlog/open (str dir "/murmur.db") v {:blobs (blob/directory (str dir "/blobs") {:root home}) :read-only true})
-        store {:home home :vocab v :blobs (:blobs log) :rehome (clutch/rehomer)}]
+        store {:home home :vocab v :blobs (:blobs log) :rehome (clutch/rehomer) :relocation (relocation (str dir))}]
     (try
       (binding [fold/*fetch* (fetcher store)]
-        (:out (reduce (fn [{:keys [accs out] :as m} {:keys [changes]}]
+        (:out (reduce (fn [{:keys [accs out] :as m} {:keys [pos changes]}]
                         (let [meta (some #(when (= :tx-meta (:rel %)) (:row %)) changes)
                               rows (remove #(= :tx-meta (:rel %)) changes)
                               ws   (or (:ws meta) (get-in (first rows) [:row :ws]))]
                           (if-not (and ws (str/starts-with? ws prefix))
                             m
-                            (let [acc (reduce (fn [a {:keys [rel row]}] (fold/apply-row a (readable store rel row)))
-                                              (get accs ws) rows)
-                                  {:keys [acc events]} (fold/finish acc ws (:at meta))
+                            (let [{:keys [acc events]}
+                                  (try (fold/finish (reduce (fn [a {:keys [rel row]}] (fold/apply-row a (readable store rel row)))
+                                                            (get accs ws) rows)
+                                                    ws (:at meta))
+                                       ;; as an open refuses it: a value this release has no reading for
+                                       (catch IllegalArgumentException e
+                                         (throw (ex-info (str "this release cannot fold the log at position " pos ": " (ex-message e))
+                                                         {:refused :unfoldable :pos pos} e))))
                                   out (f out {:ws ws :at (:at meta) :events events :state (:state acc)})]
                               (if (reduced? out)
                                 (reduced {:out @out})
@@ -902,3 +934,56 @@
   [_from _to projects]
   (throw (ex-info "moving workstreams between clutches is not carried onto the core's log yet"
                   {:refused :split-not-on-murmur :projects (vec projects)})))
+
+;; ── carried to another machine ──────────────────────────────────────────────
+
+(defn- relocated-db!
+  "Run `body` (fn [conn]) on the SQLite database at `path`, where it exists, in one transaction,
+   folding its write-ahead log back in afterwards."
+  [path body]
+  (when (.exists (io/file (str path)))
+    (with-open [c (jdbc/get-connection {:dbtype "sqlite" :dbname (str path)})]
+      (.setAutoCommit c false)
+      (body c)
+      (.commit c)
+      (jdbc/execute! c ["PRAGMA wal_checkpoint(TRUNCATE)"]))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:map-of :string :string]] :map]} relocate!
+  "Rewrite, in the stopped store under core directory `dir`, every path `moves` relocates
+   ({old directory → new directory}, through `clutch/relocator`): each change of the log whose key
+   or row names one — written again in the log's canonical serialization, so a relocated key is
+   still the one key it names — and every text column of what control keeps. What a clutch carried
+   to another machine needs: the home's own files are named home-relatively and move with it,
+   while a project's checkout or worktrees, or a home of the source machine named before records
+   named them so, are absolute. Blobs are kept as written, since their content names them: the
+   moves are composed into `relocated-file` beside the log instead — each earlier move's target
+   relocated by these, then these added — and a blob is relocated as the store reads it. Answers
+   {database {table rows-rewritten}}."
+  [dir moves]
+  (let [r     (clutch/relocator moves)
+        f     (io/file (str dir) relocated-file)
+        _     (when (.exists (io/file (str dir) "murmur.db"))
+                (spit f (pr-str (merge (update-vals (if (.exists f) (edn/read-string (slurp f)) {}) r) moves))))
+        ks    (clutch/written-forms moves)
+        lower {:builder-fn rs/as-unqualified-lower-maps}
+        fix   (fn [s] (when s (let [s' (r s)] (if (= s s') s (mclient/canonical (edn/read-string s'))))))
+        out   (atom {})]
+    (relocated-db! (str dir "/murmur.db")
+      (fn [c]
+        (doseq [k ks
+                row (jdbc/execute! c ["SELECT pos, idx, k, row FROM murmur_change WHERE instr(k, ?) > 0 OR instr(row, ?) > 0" k k] lower)
+                :let [k2 (fix (:k row)) v2 (fix (:row row))]
+                :when (or (not= k2 (:k row)) (not= v2 (:row row)))]
+          (jdbc/execute! c ["UPDATE murmur_change SET k = ?, row = ? WHERE pos = ? AND idx = ?" k2 v2 (:pos row) (:idx row)])
+          (swap! out update-in ["murmur.db" "murmur_change"] (fnil inc 0)))))
+    (relocated-db! (str dir "/control.db")
+      (fn [c]
+        (doseq [t   (map :name (jdbc/execute! c ["SELECT name FROM sqlite_master WHERE type = 'table'"] lower))
+                col (map :name (jdbc/execute! c [(str "SELECT name FROM pragma_table_info('" t "') WHERE type = 'TEXT'")] lower))
+                k   ks
+                row (jdbc/execute! c [(str "SELECT rowid AS id, " col " AS v FROM " t " WHERE instr(" col ", ?) > 0") k] lower)
+                :let [v2 (r (:v row))]
+                :when (not= v2 (:v row))]
+          (jdbc/execute! c [(str "UPDATE " t " SET " col " = ? WHERE rowid = ?") v2 (:id row)])
+          (swap! out update-in ["control.db" t] (fnil inc 0)))))
+    @out))

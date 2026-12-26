@@ -36,7 +36,7 @@
   "The metrics the listing shows a unit by, in order, where the unit has them."
   [:host/load1 :host/mem-available-bytes :host/swap-used-bytes :host/io-controller
    :disk/free-bytes :unit/mem-bytes :unit/pids :jvm/heap-used-bytes :jvm/live-count
-   :pg/connections :dir/size-bytes])
+   :dir/size-bytes])
 
 (defn- ago [ms]
   (cond (< ms 120000) (str (quot ms 1000) "s ago")

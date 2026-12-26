@@ -9,8 +9,9 @@
 
    The frame always loads from this dashboard's origin. Until the design conversation exists its
    scene page and its scenes' posts are this dashboard's own; after, they are forwarded to the
-   design session's preview — the code the agent is editing, synced and restarted at the end of
-   every turn — so the page names no other port. The daemon's dashboard never loads that code.
+   design session's preview — the code the agent is editing, restarted at the end of every turn —
+   so the page names no other port. The daemon's dashboard never loads that code. Forwarding starts
+   no preview: the page asks for one as it opens, with a POST, which carries the person's key.
 
    The change bar above the log is the session's unlanded change, with Publish and Cancel. How it
    is shown, published, rejoined onto main and thrown away — the worktree lock, the sealed
@@ -26,6 +27,7 @@
             [nido.libraries.ui.block :as block]
             [nido.session.chat :as chat]
             [nido.session.preview :as preview]
+            [nido.ui.person-key :as person-key]
             [nido.ui.catalog :as catalog]
             [nido.ui.chat-change :as change]
             [nido.ui.chat-host :as host]
@@ -46,8 +48,8 @@ scene (in nido.ui.catalog.scenes), the element's path from the scene's frame —
 tag.first-class:sibling-index step per level — and the markup it rendered as.
 
 Edit the code in this worktree. Follow docs/reference/ui-principles.md, and put every class rule in
-src/nido/ui/stylesheet.clj. When your turn ends, nido syncs this worktree into its runtime and
-restarts the catalog preview the person is looking at, so a change shows as soon as you finish.
+src/nido/ui/stylesheet.clj. When your turn ends, nido restarts the catalog preview the person is
+looking at from this worktree as you left it, so a change shows as soon as you finish.
 Keep each turn to the change asked for, and say in a sentence what you changed.
 
 Keep the working copy's description current: at the end of every turn that changed code, run
@@ -81,10 +83,11 @@ deliberate act — Publish in the catalog, or a terminal — never a consequence
 
 (def ^:private html host/html)
 
-(def ^:private frame-src
-  "Where the frame loads the scene page from: always this dashboard, which forwards it to the
-   design session's preview once the conversation exists."
-  "/_catalog?embed=1")
+(defn- frame-src
+  "Where the frame loads the scene page from: always this dashboard, at the frame address it gives
+   that page, which forwards it to the design session's preview once the conversation exists."
+  []
+  (person-key/frame-address "/_catalog?embed=1"))
 
 (declare desk chat-host)
 
@@ -98,15 +101,19 @@ deliberate act — Publish in the catalog, or a terminal — never a consequence
 (defn- bar-event []
   (wire/patch-elements-event (html (change-bar))))
 
-(defn- reload-frames!
-  "Reload every open page's frame. The value only has to change: the page keeps the scene it was
-   on and loads it from its own origin."
+(defn- reload-event
+  "The event that reloads a page's frame. The value only has to change: the page keeps the scene it
+   was on and loads it at the address it framed it at."
   []
-  (host/broadcast! chat-host (wire/patch-signals-event
-               (json/generate-string {:catcFrame (str "#" (System/currentTimeMillis))}))))
+  (wire/patch-signals-event (json/generate-string {:catcFrame (str "#" (System/currentTimeMillis))})))
+
+(defn- reload-frames!
+  "Reload every open page's frame."
+  []
+  (host/broadcast! chat-host (reload-event)))
 
 (def ^:private design-chat
-  {:project project :session design-session :name "catalog"
+  {:project project :session design-session :name "catalog" :role :design
    :instructions instructions :on-turn-end (fn [_] (change/after-turn! desk))})
 
 (def ^:private desk
@@ -172,6 +179,18 @@ deliberate act — Publish in the catalog, or a terminal — never a consequence
                 (picks-event kept)))
     (host/sse)))
 
+(defn- open-preview
+  "The answer to a page that opened: the design session's preview started where none answers, once
+   the design conversation exists, and that page's frame then reloaded onto it."
+  []
+  (try
+    (if (and (chat/started? design-chat) (change/ensure-preview! desk))
+      (host/sse (reload-event))
+      {:status 204})
+    (catch Exception e
+      {:status 502 :headers {"Content-Type" "text/plain; charset=utf-8"}
+       :body (str "The preview did not start: " (ex-message e))})))
+
 (defn- forwarded?
   "Whether `req` is the frame's — the scene page or a scene's post — and so the preview's to answer
    once the design conversation exists."
@@ -194,21 +213,28 @@ deliberate act — Publish in the catalog, or a terminal — never a consequence
     (if (params "embed=1")
       (catalog/catalog-page query-string)
       (views/shell (assoc (chrome) :title "UI Catalog" :bleed? true)
-                   (catalog/chat-page (chat/transcript design-chat) frame-src view
-                                      (boolean (params "chat=1"))
-                                      (change-bar))))))
+                   (list (catalog/chat-page (chat/transcript design-chat) (frame-src) view
+                                            (boolean (params "chat=1"))
+                                            (change-bar))
+                         [:span {:hidden true "data-init" "@post('/_catalog/chat/preview')"}])))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
   handle!
   "One request under /_catalog/chat — the stream, a send, a cancel, a reset, a permission answer,
-   the chips for the posted picks, removing one pick, a publish or a revert — or one of the frame's
+   the chips for the posted picks, removing one pick, starting the preview, a publish or a revert — or one of the frame's
    requests while it is the preview's (`forwarded?`); nil for any other. A reset leaves the design
-   session's change as it is, but until the next send the frame is this dashboard's own."
+   session's change as it is, but ends its preview, and until the next send the frame is this
+   dashboard's own."
   [{:keys [uri request-method] :as req}]
   (let [segs (vec (remove str/blank? (str/split (str uri) #"/")))]
     (if (forwarded? req segs)
-      (preview/forward! project design-session req)
-      (or (host/handle! chat-host req)
+      (person-key/framed (preview/forward! project design-session req))
+      (or (when-let [answer (host/handle! chat-host req)]
+            ;; a conversation that has ended takes its preview with it, off the request
+            (when (and (= [:post "reset"] [request-method (get segs 2)]) (not (chat/started? design-chat)))
+              (future (try (change/guard desk #(when-not (chat/started? design-chat) (preview/stop! project design-session)))
+                           (catch Exception e (binding [*out* *err*] (println "catalog · preview not stopped:" (ex-message e)))))))
+            answer)
           (when (= ["_catalog" "chat"] (take 2 segs))
             (case [request-method (get segs 2)]
               [:post "picks"]   (if-let [ps (posted-picks :sync-picks req)] (host/sse (picks-event ps)) (host/sse))
@@ -218,4 +244,5 @@ deliberate act — Publish in the catalog, or a terminal — never a consequence
               [:post "publish"] (do (change/publish! desk (some->> (:query-string req) (re-find #"(?:^|&)rev=([0-9a-f]+)") second))
                                     {:status 204})
               [:post "revert"]  (do (change/revert! desk) {:status 204})
+              [:post "preview"] (open-preview)
               {:status 404 :body ""}))))))

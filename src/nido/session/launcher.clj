@@ -7,9 +7,10 @@
      ~/.nido/sessions/<project>/<session>/worktree -> <wt-path>
      ~/.nido/sessions/<project>/<session>/.claude  -> worktree/.claude
 
-   Populated on session:up, removed on session:destroy. Internal nido
-   bookkeeping (registry, session.edn, pg-data, logs) still lives under
-   ~/.nido/state/<instance-id>/ — see nido.session.state."
+   Populated on session:up, removed on session:destroy. What a briefing says of a session's
+   services — its REPL's host and port, its app's URL, every export of its project's services —
+   is what its container's latest up recorded in its state directory
+   (`nido.session.container/read-services`); a session that is down is briefed with none."
   (:require
    [babashka.fs :as fs]
    [clojure.java.io :as jio]
@@ -19,9 +20,11 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.io :as io]
    [nido.session.agent-guidance :as agent-guidance]
    [nido.session.commit-gate :as commit-gate]
+   [nido.session.container :as csession]
    [nido.session.links :as links]
    [nido.session.profiles :as profiles]
    [nido.session.run-link :as run-link]
@@ -48,11 +51,6 @@
    session's clutch as the launcher's own do."
   [text]
   (str/replace text "{{nido}}" (str/trimr (nido-task ""))))
-
-(defn- pg-service-def [session-edn]
-  (->> (:services session-edn)
-       (filter #(= :postgresql (:type %)))
-       first))
 
 (defn- read-profile-for-session
   "Return the resolved profile the session `session-name` was brought up with. nil if absent
@@ -121,26 +119,41 @@
   worktree-link [project-name session-name]
   (str (fs/path (state/session-home-dir project-name session-name) "worktree")))
 
-(defn- postgres-server
-  "This session's postgres MCP entry, keyed for merging. nil when the session
-   runs without a database."
-  [pg-svc pg-port]
-  (when (and pg-svc pg-port)
-    (let [{:keys [db-name db-user db-password]} pg-svc
-          url (format "postgresql://%s:%s@localhost:%s/%s"
-                      db-user db-password pg-port db-name)]
-      {:postgres
-       {:type    "stdio"
-        :command "npx"
-        :args    ["-y" "@modelcontextprotocol/server-postgres" url]
-        :env     {}}})))
+(defn- database-exports
+  "The project services `services` (a session's services record) exports a database copy of —
+   each whose exports name its :host, :port, :db and :user — as {name {:host :port :db :user
+   :password}}, in name order. nido knows no service by name: a copy is recognised by what its
+   declaration exports."
+  [services]
+  (let [by-svc (reduce-kv (fn [m k v]
+                            (let [[_ svc export] (re-matches #"services\.([^.]+)\.(.+)" (str k))]
+                              (cond-> m svc (assoc-in [svc (keyword export)] v))))
+                          (sorted-map) (:exports services))]
+    (into (sorted-map) (filter (fn [[_ e]] (every? e [:host :port :db :user]))) by-svc)))
+
+(defn- postgres-servers
+  "This session's postgres MCP entries, keyed for merging: one for each database copy its project
+   services export (`database-exports`), the first named `postgres`, any other `postgres-<name>`,
+   each at the session's own copy by its exports. nil when it reaches none."
+  [services]
+  (not-empty
+   (into {}
+         (map-indexed
+          (fn [i [svc {:keys [host port db user password]}]]
+            [(keyword (if (zero? i) "postgres" (str "postgres-" svc)))
+             (let [url (str "postgresql://" user (when password (str ":" password)) "@" host ":" port "/" db)]
+               (merge {:type "stdio" :env {}}
+                      ;; the runtime's image carries the server, pinned (resources/runtime/Dockerfile)
+                      (if (container/runtime?)
+                        {:command "mcp-server-postgres" :args [url]}
+                        {:command "npx" :args ["-y" "@modelcontextprotocol/server-postgres" url]})))]))
+         (database-exports services))))
 
 (defn- repo-mcp-servers
   "MCP servers the project repo commits in `<worktree>/.mcp.json`. Read
    best-effort: a missing or malformed file yields no servers rather than
    failing session:up over a file nido doesn't own. `postgres` is dropped —
-   the repo's entry points at the shared template port, and this session
-   synthesises its own."
+   the repo's entry points at a database of its own, and this session synthesises its own."
   [worktree]
   (when worktree
     (let [path (str (fs/path worktree ".mcp.json"))]
@@ -165,25 +178,23 @@
 
      1. servers the project repo commits in `<worktree>/.mcp.json`
      2. servers projects.edn declares for the project (`:mcp-servers`)
-     3. postgres, synthesised against this session's port
+     3. postgres, synthesised against this session's own database copy
 
    Returns nil when no layer contributed a server, so callers can skip the
    write entirely. Claude Code resolves MCP servers per-cwd, and a nido
    session home is a cwd the user never registered anything against — so
    whatever a session should see has to be written here."
-  [project-name worktree pg-svc pg-port]
+  [project-name worktree services]
   (let [servers (merge (repo-mcp-servers worktree)
                        (registry-mcp-servers project-name)
-                       (postgres-server pg-svc pg-port))]
+                       (postgres-servers services))]
     (when (seq servers)
       {:mcpServers servers})))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   session-mcp-path
   "Path to a session's rendered MCP config, a launch input passed as
-   `--mcp-config`. Keyed by the session, not the runtime it is on: sessions
-   sharing a runtime share its database but each carries its own worktree's
-   servers. Outside the state dir, which reclaim removes."
+   `--mcp-config`. Keyed by the session. Outside the state dir, which reclaim removes."
   [project-name session-name]
   (str (fs/path (core/nido-home) "session-mcp"
                 (str (state/session-key project-name session-name) ".json"))))
@@ -201,14 +212,42 @@
     (do (fs/delete-if-exists path)
         nil)))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :string :Path :any :any] [:maybe :Path]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:maybe :Path] [:maybe :map]] [:maybe :Path]]}
   write-session-mcp!
-  "Render the session's MCP config and write it to `session-mcp-path` as a
-   launch input — or remove it when no server is configured. Returns the path, or nil when no
-   server is configured."
-  [project-name session-name worktree pg-svc pg-port]
+  "Render the session's MCP config over its services record `services` and write it to
+   `session-mcp-path` as a launch input — or remove it when no server is configured. Returns the
+   path, or nil when no server is configured."
+  [project-name session-name worktree services]
   (put-mcp! (session-mcp-path project-name session-name)
-            (mcp-config project-name worktree pg-svc pg-port)))
+            (mcp-config project-name worktree services)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] [:maybe :string]] [:maybe :map]]}
+  session-services
+  "The services record session `session-name` of `project-name`'s latest up wrote
+   (`nido.session.container/read-services`) into the session's own state directory — keyed by the
+   session, whatever runtime it is on, as `up` writes it — or nil where it is not up."
+  [project-name session-name]
+  (when (and project-name session-name)
+    (csession/read-services (str (state/instance-state-dir (state/session-key project-name session-name))))))
+
+(defn- render-services
+  "The lines a briefing gives of a session's services record: its app's URL, its REPL's host and
+   port, and every export of its project's services, each by its template name."
+  [{:keys [app repl exports]} app-url]
+  (str
+   (when-let [u (or app-url (:url app))] (str "- app: " u "\n"))
+   (when repl (str "- nrepl: " (:host repl) ":" (:port repl) "\n"))
+   (apply str (for [[k v] exports] (str "- " k ": " v "\n")))))
+
+(defn- repl-note
+  "How a reader reaches the session's REPL from wherever it stands: by its host on the clutch's
+   network, which a Job of the session — a unit's turn — and the session's own shell both reach."
+  [{:keys [host port]}]
+  (str "### The REPL\n\n"
+       "The session's nREPL runs in its container, `" host "`, on port " port ". Every\n"
+       "container of the clutch reaches it there — this session's shell and a Job working in its\n"
+       "worktree alike: `clj-nrepl-eval --host " host " -p " port " '<form>'`. Reload what you\n"
+       "changed and exercise it there rather than starting a JVM of your own.\n\n"))
 
 (defn- render-link-line
   "One bullet for a link: '- <url>' or '- <url> — <title>'."
@@ -530,7 +569,7 @@
        "sweep is a different change that buries the claim this one came to make.\n"
        "\n"
        "Full doctrine — levels, references, staleness, when a MISSING comment is\n"
-       "the finding — at `~/Code/nido/docs/reference/comments.md`, after\n"
+       "the finding — at `/opt/nido/src/docs/reference/comments.md`, after\n"
        "Ousterhout, *A Philosophy of Software Design*, ch. 12–16. It is what\n"
        "`lane-comments` reviews against, and what a comment finding cites. Your\n"
        "project's own rule (brian: `docs/reference/code-conventions.md`) still\n"
@@ -581,7 +620,7 @@
        "repo that body is what trunk keeps forever.\n"
        "\n"
        "Full doctrine — the reachability table, what the brief fields may\n"
-       "hold, the sources — at `~/Code/nido/docs/reference/descriptions.md`,\n"
+       "hold, the sources — at `/opt/nido/src/docs/reference/descriptions.md`,\n"
        "after Google's eng-practices, the Linux kernel's SubmittingPatches, Beams\n"
        "and Pope. `/stack` §5 owns the skeleton and your project owns the\n"
        "subject's spelling; the doctrine owns what fills the slots. Nothing\n"
@@ -697,6 +736,11 @@
    writes the briefing again, design and all, once its services are up."
   true)
 
+(def ^:dynamic *design-section*
+  "The section a briefing written now takes as the project's design, as {:section s} — what
+   `design-section` answered — or nil to render it as the briefing is written."
+  nil)
+
 (defn- render-design-section
   "The project's declared design, verbatim, and what the reader is to do about it.
 
@@ -770,6 +814,15 @@
            "require, and read the declaration directly if you need it.\n"
            "\n"))))
 
+(defn ^{:malli/schema [:=> [:cat :string :string] [:map [:section [:maybe :string]]]]}
+  design-section
+  "What a briefing of a session at `worktree` says of the design its project declares, rendered now,
+   for `*design-section*`: for a writer that must not wait for fukan's admission once it holds a
+   lease of its own [no-hold-and-wait]. The section says so where the design could not be rendered,
+   the render given up for want of room among the reasons."
+  [project-name worktree]
+  {:section (render-design-section project-name worktree nil)})
+
 (defn- render-workstream-line
   "Render the 'Workstream:' line when workstream-id is present.
    Appends ' (<br-id>)' when br-id is also available."
@@ -778,73 +831,6 @@
     (str "- workstream: " workstream-id
          (when (seq br-id) (str " (" br-id ")"))
          "\n")))
-
-(defn- render-code-loading
-  "How a session loads what it changed into a JVM another working copy started: the JVM's
-   classpath is `runtime-dir`, so a `:reload` reads that copy's files and never this session's
-   edits; `load-file` by absolute path reads its own. `worktree` is the session's own, or nil
-   when the reader is told only that its working directory is it. The one place either briefing
-   says how to load code into a shared JVM."
-  [worktree runtime-dir]
-  (let [own (or worktree "<your working copy>")]
-    (str
-     "## Loading your changes into the shared JVM\n"
-     "\n"
-     "The JVM was started in " runtime-dir ", and its classpath is that working copy"
-     (if worktree
-       (str " — not yours, " worktree)
-       ", which is not yours when your working directory is another")
-     ". `(require 'some.ns :reload)` reads a namespace from that classpath, so it loads\n"
-     "the other session's file and silently drops your edit. Load what you changed from\n"
-     "your own working copy, by absolute path:\n"
-     "\n"
-     "    (load-file \"" own "/<path/to/changed_file.clj>\")\n"
-     "\n"
-     "This takes precedence over any instruction to reload with `:reload`. Load a namespace\n"
-     "before the ones that require it. Resources (EDN, templates) are still read from the\n"
-     "classpath, the other working copy's.\n"
-     "\n")))
-
-(defn- render-checkout-sync
-  "How a session's changes reach a JVM that runs out of its runtime's own checkout — the merge of
-   every member's working copy at `checkout`: a sync, after which the project's own reload reads
-   them from that checkout, resources and templates included. The one place either briefing says
-   so."
-  [checkout]
-  (str
-   "## Getting your changes into the shared JVM\n"
-   "\n"
-   "The JVM runs out of " checkout ", the runtime's own checkout: the merge of every\n"
-   "session's working copy on this runtime. After you change files — code, resources,\n"
-   "templates or config — run\n"
-   "\n"
-   "    " (nido-task "nido:session:sync") "\n"
-   "\n"
-   "to bring that checkout up to date, then reload as this project does (`(require 'some.ns\n"
-   ":reload)` reads the synced file). Never edit the checkout itself; it is rewritten on\n"
-   "every sync. When your working copy and another session's conflict, the sync is refused,\n"
-   "names the paths, and the runtime keeps serving what it had.\n"
-   "\n"))
-
-(defn- other-working-copy?
-  "Does the JVM of the runtime run out of a working copy other than `worktree`?"
-  [worktree runtime-dir]
-  (and worktree runtime-dir
-       (not= (str (fs/normalize (fs/absolutize worktree)))
-             (str (fs/normalize (fs/absolutize runtime-dir))))))
-
-(defn- on-demand-jvm-note
-  "What an agent on an on-demand runtime is told about its JVM: it starts on the first call, which
-   waits for it. Nothing for the agent to do first — the call is the start."
-  [nrepl-port]
-  (str "### The JVM starts on your first call\n\n"
-       "This session's JVM is started on demand: it is not running until a client first\n"
-       "uses the nREPL or app port, and it is stopped again after a while unused. Use\n"
-       "`clj-nrepl-eval -p " nrepl-port " '<form>'` as you would against a running nREPL — the\n"
-       "first call starts the JVM, waits for its nREPL (seconds), then runs and returns its\n"
-       "result. The app starts after it and takes longer; the app port's first request waits\n"
-       "for it. If a first call times out, call again: the start goes on without it. Use\n"
-       "this port, never another one a JVM is listening on.\n\n"))
 
 (defn- test-suite-instructions
   "The one line every session is told about running a full test suite: through nido's test verb,
@@ -873,14 +859,14 @@
          "\n")))
 
 (defn- render-context
-  [{:keys [project-name session-name worktree source-dir runtime-dir checkout
-           app-port app-url nrepl-port pg-port jvm-on-demand?
+  [{:keys [project-name session-name worktree source-dir services app-url
            profile links project-briefing
            workstream-id br-id design-scope]}]
-  ;; Services are said to be running only once a port is known: a session whose
-  ;; profile provisions services and has none yet is still booting them.
-  (let [services (cond (not (profiles/services-provisioned? profile)) :lite
-                       (or app-port nrepl-port pg-port)               :running
+  ;; Services are said to be running only once its up recorded them: a session whose profile
+  ;; provisions services and has no record yet is still bringing them up.
+  (let [record   services
+        services (cond (not (profiles/services-provisioned? profile)) :lite
+                       record                                         :running
                        :else                                          :starting)]
     (str
      "# Active nido session\n"
@@ -890,18 +876,17 @@
      "- session: " session-name "\n"
      "- project: " project-name "\n"
      "- worktree: " worktree "\n"
-     (when app-url    (str "- app: " app-url "\n"))
-     (when app-port   (str "- app port: " app-port "\n"))
-     (when nrepl-port (str "- nrepl port: " nrepl-port "\n"))
-     (when pg-port    (str "- postgres port: " pg-port "\n"))
+     (if record
+       (render-services record app-url)
+       (when app-url (str "- app: " app-url "\n")))
      (render-workstream-line workstream-id br-id)
      "\n"
      (case services
        :running
-       (str "## Services are already running\n\nThe REPL, app server, and database for this worktree are managed by\nnido. Don't run project-local scripts that spin up a REPL/app/DB —\nconnect to what's already live. The postgres MCP is preconfigured to\nthis session's DB.\n\n"
-            (when (and jvm-on-demand? nrepl-port) (on-demand-jvm-note nrepl-port)))
+       (str "## Services are already running\n\nThe REPL, app server, and database for this worktree are managed by\nnido and its project's declaration. Don't run project-local scripts that spin up a\nREPL/app/DB — connect to what's already live, by the hosts and ports above. The\npostgres MCP is preconfigured to this session's own database copy.\n\n"
+            (when (:repl record) (repl-note (:repl record))))
        :starting
-       (str "## Services are starting\n\nThe REPL, app server, and database for this worktree are managed by\nnido and are still booting in the background — a minute or so for a\nlarge app. Don't run project-local scripts that spin up a REPL/app/DB.\n`" (nido-task (str "nido:session:status :project " project-name " " session-name)) "` shows whether they are up and\nlists their ports once they are; until then there is no nREPL to\nconnect to and no postgres MCP in this session.\n\n")
+       (str "## Services are starting\n\nThe REPL, app server, and database for this worktree are managed by\nnido and are still booting in the background — a minute or so for a\nlarge app. Don't run project-local scripts that spin up a REPL/app/DB.\n`" (nido-task (str "nido:session:status :project " project-name " " session-name)) "` shows whether they are up and\nlists them once they are; until then there is no nREPL to\nconnect to and no postgres MCP in this session.\n\n")
        :lite
        (str "## Lite session\n\nThis is a lite session with no background services."
             (if (= :symlink (-> profile :worktree :strategy))
@@ -909,11 +894,10 @@
               " It has a working copy\nof its own, but no REPL, app or database.\n\n")))
      (when-not (str/blank? project-briefing) (str (render-nido-commands project-briefing) "\n"))
      (cond
-       (and nrepl-port checkout) (render-checkout-sync checkout)
-       (and nrepl-port (other-working-copy? worktree runtime-dir))
-       (render-code-loading worktree runtime-dir))
-     (if (or *render-design?* (nil? worktree) (nil? (design/design-of project-name worktree)))
+       *design-section* (:section *design-section*)
+       (or *render-design?* (nil? worktree) (nil? (design/design-of project-name worktree)))
        (render-design-section project-name worktree design-scope)
+       :else
        (str "## The design this project declares
 "
             "
@@ -934,10 +918,9 @@
      "\n"
      "Manage this session with nido (the session name is shown above):\n"
      "\n"
-     "- `" (nido-task "nido:session:status") " <name>` — inspect\n"
-     "- `" (nido-task "nido:session:down") " <name>` then `:up` — restart services in this worktree\n"
-     "- `" (nido-task "nido:session:reset") " <name>` — nuclear recovery (drops PGDATA, re-clones template)\n"
-     "- `" (nido-task "nido:session:destroy") " <name>` — stop and remove the worktree\n"
+     "- `" (nido-task "nido:session:status") " :project <project> <name>` — inspect\n"
+     "- `" (nido-task "nido:session:down") " :project <project> <name>` then `:up` — restart services in this worktree\n"
+     "- `" (nido-task "nido:session:destroy") " :project <project> <name>` — stop and remove the worktree\n"
      "\n"
      (test-suite-instructions)
      (job-memory-instructions)
@@ -992,9 +975,9 @@
    than instead of it, because `directory?` and `regular-file?` both follow
    links.
 
-   Reads the WORKING TREE at launch time, not a revision, so a stale root
-   checkout starves every session of anything merged since. See CLAUDE.md
-   § Closing a work arc."
+   Read at launch from the source this process runs (`core/nido-source-dir`): in
+   nido's runtime the release image's, so a session gets the artifacts of the
+   release its clutch runs; elsewhere the checkout's working tree."
   [sub keep?]
   (let [dir (fs/path (core/nido-source-dir) ".claude" sub)]
     (if (fs/exists? dir)
@@ -1184,9 +1167,10 @@
    where `nido work` runs — reads that file and not the home's.
 
    The file may be a person's own: a workstream that runs in its own checkout through a linked
-   worktree writes into that checkout, which is what the person chose. Nothing commits it here
-   only because `**/.claude/settings.local.json` is ignored globally on this machine — a repo
-   that tracked it would show the change."
+   worktree writes into that checkout, which is what the person chose. Nothing commits it
+   because the runtime's image ignores `**/.claude/settings.local.json` in its system git config
+   (`/etc/nido/gitignore`), which jj honours in a non-colocated workspace too — a repo that
+   tracked the file would still show the change."
   [worktree home]
   (let [path     (str (fs/path worktree ".claude" "settings.local.json"))
         existing (try (io/read-json path)
@@ -1263,28 +1247,19 @@
         (fs/delete path)
         (core/log-step (str "Removed legacy " path))))))
 
-(defn ^{:malli/schema [:=> [:cat :map :map [:maybe :Path]] :any]}
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :Path]] :any]}
   write-artifacts!
-  "Write per-session launcher artifacts into the session home: once services are up, from the
-   runtime's context, and before a background boot, from a context that carries no ports.
-
-   Three arguments, because the three facts it needs are three different KINDS of fact and
-   collapsing any two of them hides one. `ctx` is what this session resolved — its ports, its
-   worktree. `session-edn` is what the PROJECT declared: shared by every session of it, read
-   here only for DB credentials so nothing re-loads it from disk. `run-dir` is the Run that
-   owns this session, which is neither — a per-session fact known only to the caller that
-   spawned it, and nil for a session a human started.
-
-   It used to arrive by decorating the in-memory `session-edn` with a `:run-dir` key. That read
-   as project configuration and was not: the shared record was being made to impersonate a
-   per-session one that does not exist. An argument says the same thing without the disguise."
-  [ctx session-edn run-dir]
+  "Write per-session launcher artifacts into the session home, from `ctx` — what this session
+   resolved: its :session {:name :project-dir :project-name :instance-id} and its app's URL
+   ([:app :url]) — and the services its container's latest up recorded (`session-services`), none
+   before that. `run-dir` is the Run that owns this session, a per-session fact known only to the
+   caller that spawned it, and nil for a session a human started."
+  [ctx run-dir]
   (let [session-name (get-in ctx [:session :name])
         worktree     (get-in ctx [:session :project-dir])
         project-name (get-in ctx [:session :project-name])
         instance-id  (get-in ctx [:session :instance-id])
-        pg-port      (get-in ctx [:pg :port])
-        pg-svc       (pg-service-def session-edn)]
+        services     (session-services project-name session-name)]
     (when-not session-name
       (throw (ex-info
               "Cannot write session-home artifacts: no :name in ctx :session"
@@ -1298,27 +1273,17 @@
           ctx-doc      (render-context {:session-name     session-name
                                         :project-name     project-name
                                         :worktree         worktree
-                                        ;; Where the JVM runs out of; the runtime record is
-                                        ;; written before any member is briefed.
-                                        :runtime-dir      (some-> instance-id state/read-session
-                                                                  :project-dir)
-                                        :checkout         (some-> instance-id state/read-session
-                                                                  :checkout)
                                         :source-dir       (project-source-dir project-name)
-                                        :app-port         (get-in ctx [:app :port])
+                                        :services         services
                                         :app-url          (get-in ctx [:app :url])
-                                        :nrepl-port       (get-in ctx [:repl :port])
-                                        :jvm-on-demand?   (boolean (get-in ctx [:repl :on-demand]))
-                                        :pg-port          pg-port
                                         :profile          profile
                                         :links            link-entries
                                         :project-briefing (read-project-briefing project-name)})
-          mcp-doc      (mcp-config project-name worktree pg-svc pg-port)]
+          mcp-doc      (mcp-config project-name worktree services)]
       (fs/create-dirs home)
       (when-let [path (put-mcp! (mcp-path project-name session-name) mcp-doc)]
         (core/log-step (str "Wrote " path)))
-      (when-let [svc-mcp-path (write-session-mcp! project-name session-name
-                                                 worktree pg-svc pg-port)]
+      (when-let [svc-mcp-path (write-session-mcp! project-name session-name worktree services)]
         (core/log-step (str "Wrote " svc-mcp-path)))
       (doseq [path [(claude-md-path project-name session-name)
                     (agents-md-path project-name session-name)]]
@@ -1357,171 +1322,51 @@
           (catch Exception e
             (core/log-step (str "warning: run-link: " (ex-message e)))))))))
 
-(defn ^{:malli/schema [:=> [:cat :session/instance-id [:maybe :Path]] [:maybe :string]]}
-  live-services-prompt
-  "The session's live services, as an --append-system-prompt block for a
-   headless agent launched with the WORKTREE as its cwd.
-
-   The session home's briefing already says all of this, and an agent standing
-   in the worktree never reads it: CLAUDE.md discovery walks up from cwd, and
-   the worktree's own is the PROJECT's. `agent-guidance/write!` exists to close
-   exactly that gap and correctly declines to, because a project that ships a
-   real CLAUDE.md at its root owns that file. So for a worktree-cwd launch the
-   only layer left above the project's own instructions is the system prompt,
-   which is what this renders.
-
-   What it costs to leave unrendered is measurable rather than theoretical. Over
-   nineteen review runs the fixers of a project whose CLAUDE.md opens its
-   testing section with `clojure -M:test -m kaocha.runner` shelled out to a cold
-   JVM 250 times and reached the live nREPL zero times — 222 minutes of tool
-   time against 22 for a project whose own guidance names the running nREPL, on
-   the same harness, with the nREPL up and its port in nido's registry both
-   times.
-
-   It does NOT say how to run this project's tests. brian routes full suites to
-   isolated Docker runners and forbids them on the dev nREPL — for good reason,
-   a namespace-level run there can replay the shared test schema out from under
-   every other worktree — so a harness-wide \"run the tests over the nREPL\"
-   would be wrong exactly where the project has thought hardest about it. The
-   claim here is only the one that is true of every nido session: the JVM is
-   already warm, so do not pay to start another.
-
-   `worktree` is the reader's own working copy, its cwd. On a runtime that runs out of its own
-   checkout every reader is told to sync after changing files; otherwise it is told to load what
-   it changes from its own copy, by that path, when the JVM runs out of another. nil when the reader's copy is not
-   known — then it is told whenever any session on the runtime works elsewhere than the JVM
-   started, in the 'your working directory' form.
-
-   Nil when the session provisions no services (a lite session, or one that is
-   down), because then there is nothing to connect to and the block would be
-   three headings over an empty fact list."
-  [instance-id worktree]
-  (let [session    (some-> instance-id state/read-session)
-        ctx        (:context session)
-        runtime-dir (get-in ctx [:session :project-dir])
-        nrepl-port (get-in ctx [:repl :port])
-        app-port   (get-in ctx [:app :port])
-        app-url    (get-in ctx [:app :url])
-        pg-port    (get-in ctx [:pg :port])
-        on-demand? (boolean (get-in ctx [:repl :on-demand]))]
-    (when (or nrepl-port app-port pg-port)
-      (str
-       "# This worktree is a live nido session\n"
-       "\n"
-       "The services listed below are ALREADY RUNNING for this worktree and are\n"
-       "managed by nido. The rules here override any conflicting instruction in\n"
-       "this project's CLAUDE.md or AGENTS.md.\n"
-       "\n"
-       "- JVM started in: " runtime-dir "\n"
-       (when nrepl-port (str "- nrepl port: " nrepl-port "\n"))
-       (when app-url    (str "- app: " app-url "\n"))
-       (when app-port   (str "- app port: " app-port "\n"))
-       (when pg-port    (str "- postgres port: " pg-port "\n"))
-       "\n"
-       "## Do not start your own\n"
-       "\n"
-       "Do not run a project task, script or dev workflow that boots a REPL, an\n"
-       "app server or a database for this worktree. Connect to what is listed\n"
-       "above; a service not listed is one this session does not provision.\n"
-       (when nrepl-port
-         (str "\n"
-              (if on-demand?
-                (str "## The JVM starts on your first call\n"
-                     "\n"
-                     "`clj-nrepl-eval -p " nrepl-port " '<form>'` evaluates against this session's\n"
-                     "nREPL (it reads stdin too, for a long form). The JVM is started on demand:\n"
-                     "the first call starts it and the app and waits for them, then runs and\n"
-                     "returns its result. A first call that times out can simply be made again;\n"
-                     "the start goes on without it. Use it to reload a namespace you changed and\n"
-                     "to exercise it.\n")
-                (str "## The JVM is already warm\n"
-                     "\n"
-                     "`clj-nrepl-eval -p " nrepl-port " '<form>'` evaluates against the running\n"
-                     "nREPL (it reads stdin too, for a long form). Use it to reload a namespace\n"
-                     "you changed and to exercise it.\n"))
-              "\n"
-              "A `clojure -M:...`, `lein` or `bb` run starts a SECOND JVM and pays its\n"
-              "startup and classpath resolution every time — tens of seconds before any\n"
-              "of your code runs. Reach for one only for what the session's JVM cannot answer,\n"
-              "and where this project's own guidance names a path for full suites, follow\n"
-              "that: this rule is about not starting a JVM the session already has, not\n"
-              "about how this project runs its tests.\n"
-              ;; The reader's own copy when the caller names it; else told whenever the runtime
-              ;; carries a session working elsewhere than where its JVM started.
-              (cond
-                (:checkout session)
-                (str "\n" (render-checkout-sync (:checkout session)))
-                (if worktree
-                  (other-working-copy? worktree runtime-dir)
-                  (some #(other-working-copy? % runtime-dir) (keys (state/members session))))
-                (str "\n" (render-code-loading worktree runtime-dir)))))))))
-
-(defn- member-worktree
-  "The worktree of `session-name` on the runtime `session`: its own when the runtime records its
-   members, else the worktree the runtime started in."
-  [session session-name]
-  (or (some (fn [[dir n]] (when (= n session-name) dir)) (state/members session))
-      (get-in session [:context :session :project-dir])))
+(defn- registered-worktree
+  "The worktree the registry records for `session-name` of `project-name`, or nil."
+  [project-name session-name]
+  (some (fn [[wt entry]]
+          (when (and (= project-name (:project-name entry))
+                     (= session-name (:session-name entry)))
+            wt))
+        (state/read-registry)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string [:maybe :session/instance-id]] :string]}
   session-briefing
   "Render the session briefing string from persisted state + links. Reusable as a
    launch input (claude --append-system-prompt). Source of truth for the home
-   CLAUDE.md and AGENTS.md. `instance-id` is the runtime the session is on; nil while it is
-   down, when the briefing carries no ports."
+   CLAUDE.md and AGENTS.md. `instance-id` is the session's runtime; its services are what its
+   latest up recorded, none while it is down."
   [project-name session-name instance-id]
-  (let [session      (some-> instance-id state/read-session)
-        ctx          (:context session)
-        ;; A session whose runtime is still booting is no member of a running one yet; its
-        ;; registry placeholder already names its worktree.
-        worktree     (or (member-worktree session session-name)
-                         (some (fn [[wt entry]]
-                                 (when (and (= project-name (:project-name entry))
-                                            (= session-name (:session-name entry)))
-                                   wt))
-                               (state/read-registry)))
-        profile      (read-profile-for-session project-name session-name)
-        link-entries (links/read-links (state/session-key project-name session-name))]
-    (render-context
-     {:session-name     session-name
-      :project-name     project-name
-      :worktree         worktree
-      :runtime-dir      (get-in ctx [:session :project-dir])
-      :checkout         (:checkout session)
-      :source-dir       (project-source-dir project-name)
-      :app-port         (get-in ctx [:app :port])
-      :app-url          (get-in ctx [:app :url])
-      :nrepl-port       (get-in ctx [:repl :port])
-      :jvm-on-demand?   (boolean (get-in ctx [:repl :on-demand]))
-      :pg-port          (get-in ctx [:pg :port])
-      :profile          profile
-      :links            link-entries
-      :project-briefing (read-project-briefing project-name)})))
+  (render-context
+   {:session-name     session-name
+    :project-name     project-name
+    :worktree         (registered-worktree project-name session-name)
+    :source-dir       (project-source-dir project-name)
+    :services         (session-services project-name session-name)
+    :profile          (read-profile-for-session project-name session-name)
+    :links            (links/read-links (state/session-key project-name session-name))
+    :project-briefing (read-project-briefing project-name)}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string :session/instance-id] :any]}
   rerender-briefing!
   "Re-render only the session-home briefing files — used after a
    link mutation so the next session start sees the new entries.
-   Reads the current ctx (ports etc.) from the persisted session.edn.
-   No-op when the session is down (no session.edn) or when the
-   session-home dir is missing — links land on disk regardless and the
+   No-op when the session-home dir is missing — links land on disk regardless and the
    next `up` will rebuild the briefing fresh."
   [project-name session-name instance-id]
-  (let [home    (state/session-home-dir project-name session-name)
-        session (some-> instance-id state/read-session)
-        ctx     (:context session)]
-    (when (and ctx (fs/exists? home))
+  (let [home (state/session-home-dir project-name session-name)]
+    (when (fs/exists? home)
       (let [briefing (session-briefing project-name session-name instance-id)]
         (doseq [path [(claude-md-path project-name session-name)
                       (agents-md-path project-name session-name)]]
           (io/write-text! path briefing))
-        (try
-          (agent-guidance/write-codex-override!
-           (member-worktree session session-name)
-           briefing)
-          (catch Exception e
-            (core/log-step (str "warning: worktree AGENTS.override.md: "
-                                (ex-message e)))))))))
+        (when-let [wt (registered-worktree project-name session-name)]
+          (try
+            (agent-guidance/write-codex-override! wt briefing)
+            (catch Exception e
+              (core/log-step (str "warning: worktree AGENTS.override.md: "
+                                  (ex-message e))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string] :any]}
   release-worktree-baseline!
@@ -1545,8 +1390,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string] :any]}
   remove-artifacts!
-  "Remove the session home, first taking its hooks out of the worktree it points at. Called from
-   stop-session!. No-op if the session was never written there (e.g. a stale session-name
+  "Remove the session home, first taking its hooks out of the worktree it points at. Called by a
+   destroy (`nido.session.lifecycle/destroy!`) and a clutch's retire. No-op if the session was never written there (e.g. a stale session-name
    lookup)."
   [project-name session-name]
   (when (and project-name session-name)

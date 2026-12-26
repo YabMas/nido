@@ -29,8 +29,9 @@
      Publish lands it. It is told, at each agent start, the command that runs nido's verbs for the
      dashboard's clutch on nido's live source, through which it may start a workstream when the
      person asks for one and read where one stands — and nothing else of nido's work it may change.
-     Closing it ends its conversation, stops its preview and destroys its session —
-     refused while it holds a change main does not have, or while a publish or a turn runs.
+     Closing it ends its conversation, stops its preview and destroys its session, and it is closed
+     once that is done: a destroy that is refused is said in it, where the person pressed —
+     refused itself while it holds a change main does not have, or while a publish or a turn runs.
      It is offered and started only in the clutch that lands nido — the mothership, or the legacy
      home on a machine not yet adopted — since its change lands nowhere else; a UI specialist
      already started is kept, listed and worked with as before, whichever clutch serves it.
@@ -73,12 +74,12 @@
    carries is named to the agent by digest and kept in the side chat's own store, so a relay can
    pass it on."
   (:require [babashka.fs :as fs]
-            [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [malli.core :as m]
             [nido.coordinator.work.core :as wcore]
+            [nido.libraries.ui.action :as action]
             [nido.libraries.ui.block :as block]
             [nido.libraries.ui.names :as names]
             [nido.libraries.ui.wire :as wire]
@@ -124,7 +125,10 @@ The block also names each image the message carries, in order, as \"image n · <
 Work through nido's own bb verbs, run from where you stand, this clutch's operator directory, as
 its briefing shows: its bb.edn is nido's own, so `bb tasks` lists them, and the briefing names the
 clutch every verb must act for. Never point `--config` at another bb.edn — a copy of nido elsewhere
-is not the one that runs. `nido:workstream:list :project <p>` says where
+is not the one that runs. Three things you cannot do, because you run in a container without the
+clutch's control socket: upgrade the clutch (`bb nido:core:upgrade`), stop its services (`bb nido:core:stop`) and prune its
+images (the core does that itself). When the person asks for one of the first two, name the command
+and say it is run from the clutch's cli. `nido:workstream:list :project <p>` says where
 a project's workstreams stand, `nido:workstream:show` reads one, `nido:workstream:start :project <p>
 <session> :brief \"…\"` starts a new one from a goal, and `nido:workstream:close` and
 `nido:deactivate` stop one. Read freely. An action that changes something —
@@ -542,6 +546,23 @@ consequence of a chat message.")))
   (let [w (some-> (read-log id) where)]
     (boolean (and w (not (:closed? w))))))
 
+(defonce ^:private closing
+  ;; the UI specialist chats whose close was taken and whose session is being destroyed: id to
+  ;; {:token which close it was, :late? its destroy outlasted `destroy-ms`, so it may be closed again}
+  (atom {}))
+
+(def ^:private destroy-ms
+  "How long the destroy of a closed chat's session may take before the chat says it has not ended and
+   takes another close. The destroy itself goes on."
+  (* 5 60 1000))
+
+(defn- leaving?
+  "Whether UI specialist chat `id`'s session is being destroyed, or a destroy of it stopped with its
+   worktree partly removed: the chat is still shown, and nothing works on that worktree."
+  [id]
+  (or (contains? @closing id)
+      (try (lifecycle/removal-begun? id {:project "nido"}) (catch Exception _ false))))
+
 (defn- new-id []
   (str "c-" (System/currentTimeMillis) "-" (subs (str (java.util.UUID/randomUUID)) 0 8)))
 
@@ -642,6 +663,19 @@ consequence of a chat message.")))
                            (when (watching? id) (seen! id)))
                          (swap! watched assoc id nil))))))
 
+(defn ^{:malli/schema [:=> [:cat] :any]}
+  catch-up!
+  "Look at each chat with a turn whose end's work is owed (`chat/end-owed?`), as a dashboard that starts:
+   one that ended while none was there has it done — its chat is marked as having an answer the person
+   has not seen, a UI chat's worktree put back onto main — and one that runs is watched to its end. A UI chat whose
+   session is down is left until it is opened, since looking at it would bring that up. Nothing in a preview."
+  []
+  (when-not (preview/previewing?)
+    (doseq [id (chat-ids)
+            :let [c (conversation id)]
+            :when (and (chat/end-owed? c) (or (:dir c) (lifecycle/runtime-of (:session c) {:project (:project c)})))]
+      (try (watch! id) (catch Exception e (println (str "[nido] chat " id " was not looked at: " (ex-message e))))))))
+
 (defn- label-of
   "A chat's label from a message's words: their first line, cut to 60; nil when they have none,
    so a message of images alone leaves the chat to be labelled by the next one with words."
@@ -679,22 +713,23 @@ consequence of a chat message.")))
     (merge
      (case role
        :ui
-       {:project "nido" :session id :name id :instructions (ui-instructions)
+       {:project "nido" :session id :name id :role :ui :instructions (ui-instructions)
         :on-turn-end (fn [c] (ended c) (change/after-turn! (desk id)))}
        :explorer
        (let [p (explored log)]
-         {:project nil :session "explorer" :name id :instructions (explorer-instructions p)
+         {:project nil :session "explorer" :name id :role :explorer :instructions (explorer-instructions p)
           :dir (fn [_] (let [r (snapshot/checkout! p id)]
                          (or (:dir r) (throw (ex-info (str "No copy of " p "'s main to explore: " (:why r)) r)))))
           :denied ["Bash" "Edit" "Write" "MultiEdit" "NotebookEdit"]
           :id-file (conversation-file id)
           :history-file (history-file id)
           :on-turn-end ended})
-       {:project nil :session "operator" :name id :instructions instructions
+       {:project nil :session "operator" :name id :role :operator :instructions instructions
         :dir (fn [_] (write-operator!))
         :id-file (conversation-file id)
         :history-file (history-file id)
-        :on-turn-end ended})
+        ;; one closed while a turn ran ends with the turn
+        :on-turn-end (fn [c] (ended c) (when-not (live-chat? id) (chat/stop! c)))})
      {:backend {:send! (fn [c words refs images]
                          ;; the digests it kept are recorded in the chat's own state, so whatever
                          ;; moves the chat knows the attachments it names
@@ -763,7 +798,8 @@ consequence of a chat message.")))
 (defn- chat-host
   "The host serving chat `id`'s conversation under /_chat/c/<id>. A UI specialist's send is
    accepted inside its session's worktree lock, and a stream opening on it rejoins main — a
-   dashboard restarted after a landing does that when the chat is opened — and draws its bar. An
+   dashboard restarted after a landing does that when the chat is opened — and draws its bar;
+   neither while its session is `leaving?`. An
    Explorer's send is accepted under its chat's lock, which its close is decided under too, and
    only while the chat is live — so no send starts a turn, and makes its copy of main again, after
    the close deleted it."
@@ -780,7 +816,7 @@ consequence of a chat message.")))
                                    (when ui? (change/outcome-refs (desk id)))))))]
     (cond-> h
       ui? (assoc :guard   (fn [f] (change/guard (desk id) f))
-                 :opening (fn [] (change/rejoin! (desk id)) [(bar-event id)]))
+                 :opening (fn [] (when-not (leaving? id) (change/rejoin! (desk id)) [(bar-event id)])))
       (= :explorer role)
       (assoc :guard (fn [f] (locking (explorer-lock id) (when (live-chat? id) (f))))))))
 
@@ -792,7 +828,7 @@ consequence of a chat message.")))
    :session   id
    :chat      (conversation id)
    :on-change (fn [] (host/broadcast! (chat-host id) (bar-event id)))
-   :open?     (fn [] (live-chat? id))})
+   :open?     (fn [] (and (live-chat? id) (not (leaving? id))))})
 
 ;; ---------------------------------------------------------------------------
 ;; What a place shows
@@ -833,18 +869,12 @@ consequence of a chat message.")))
   window.addEventListener('pageshow', function(e){ if (e.persisted) window.dispatchEvent(new Event('nido-location')); });
 })()")
 
-(defn- js-text
-  "`s` as a JavaScript expression reading back to it, holding no quote, `$`, `@` or semicolon."
-  [s]
-  (str "decodeURIComponent('"
-       (str/replace (java.net.URLEncoder/encode (str s) "UTF-8") "+" "%20") "')"))
-
 (defn- state-project-js
   "Write `project`, the one the panel was drawn for, into the page's location as its `?scope=` when
    the location does not name it already. No `$` or `@`, as in `follow-js`, and one expression, no
    statements: Datastar splits an expression on semicolons."
   [project]
-  (let [p (js-text project)]
+  (let [p (action/js-string project)]
     (str "new URLSearchParams(location.search).get('scope') === " p
          " || history.replaceState(history.state, '', location.pathname + '?'"
          " + new URLSearchParams(Object.assign(Object.fromEntries(new URLSearchParams(location.search)), {scope: " p "}))"
@@ -856,8 +886,18 @@ consequence of a chat message.")))
    Datastar runs a patched expression again only when its text changed, and the page can come back
    to a location naming no project."
   [project path]
-  (str "'" (random-uuid) "' && location.pathname + location.search === " (js-text path)
+  (str (action/js-string (random-uuid)) " && location.pathname + location.search === " (action/js-string path)
        " && (" (state-project-js project) ")"))
+
+(def ^:private ask-again-id "nido-chat-ask-again")
+
+(defn- ask-again-event
+  "Has each panel that hears it ask again for the chats at the place it is at, as a change of its
+   location does. Worded uniquely, as `restate-project-js` is."
+  []
+  (wire/patch-elements-event
+   (host/html [:span {:id ask-again-id :hidden true
+                      "data-init" (str (action/js-string (random-uuid)) " && window.dispatchEvent(new Event('nido-location'))")}])))
 
 (defn- render-panel
   "The side panel showing the chats visible at `anchor`, open or closed as `open?` says: those that
@@ -884,7 +924,7 @@ consequence of a chat message.")))
      (when busy-of
        [:div {:id "nido-chat-busy" :hidden true
               "data-signals__ifmissing"
-              (json/generate-string
+              (action/signals
                (assoc-in {} (conj (names/signal-root (:id panel/panel) busy-of) "busy")
                          (boolean (:busy? (chat/transcript (conversation open-id))))))}])
      (block/render
@@ -913,10 +953,10 @@ consequence of a chat message.")))
                                      (let [{vid :id router :router} (view-of id)]
                                        (block/render panel/panel vid
                                                      (cond-> {:transcript t :bare? true :attach? true :live? true}
-                                                       ui? (assoc :bar (bar id))
+                                                       (and ui? (not (leaving? id))) (assoc :bar (bar id))
                                                        ;; Once a message was sent from a page, the
                                                        ;; preview opens at that page.
-                                                       (and ui? (get-in states [id :page]))
+                                                       (and ui? (get-in states [id :page]) (not (leaving? id)))
                                                        (assoc :preview (str "/_chat/c/" id "/preview")))
                                                      {} router)))}))
       :empty      (block/render panel/panel draft-id
@@ -929,7 +969,7 @@ consequence of a chat message.")))
                            "data-effect" (str "$" (names/signal (:id panel/panel) draft-id :role)
                                               " = $" (names/signal (:id panel/panel) panel-id :role))}]
                    [:span {:hidden true
-                           "data-effect" (str "document.cookie = '" cookie "=' + ($" open " ? 1 : 0)"
+                           "data-effect" (str "document.cookie = " (action/js-string (str cookie "=")) " + ($" open " ? 1 : 0)"
                                               " + '; path=/; max-age=31536000; samesite=lax'")
                            "data-on:keydown__window"
                            (str "if ((evt.metaKey || evt.ctrlKey) && (evt.key === 'i' || evt.key === 'I'))"
@@ -938,11 +978,13 @@ consequence of a chat message.")))
                    ;; drawn and whenever it is expanded or collapsed.
                    (when open-id
                      [:span {:hidden true
-                             "data-effect" (str "$" open " ? @post('/_chat/shown/" open-id "', {filterSignals: {include: /^$/}})"
-                                                " : @post('/_chat/hidden/" open-id "', {filterSignals: {include: /^$/}})")}])
+                             "data-effect" (str "$" open " ? " (action/request :post (action/url ["_chat" "shown" open-id]) "{filterSignals: {include: /^$/}}")
+                                                " : " (action/request :post (action/url ["_chat" "hidden" open-id]) "{filterSignals: {include: /^$/}}"))}])
                    ;; Ahead of the listener below: the panel is already drawn for that project.
                    (when state-js
                      [:span {:hidden true "data-init" state-js}])
+                   ;; Where a chat's own streams have a panel ask again (`ask-again-event`).
+                   [:span {:id ask-again-id :hidden true}]
                    ;; Every change of the location after the page was drawn — the pane's
                    ;; replaceState as its reading position moves, a step back or forward, a page
                    ;; restored from the browser's cache — has the panel ask again for the chats
@@ -1050,38 +1092,77 @@ consequence of a chat message.")))
   (when-let [fields (:ok (host/decode :new-chat panel-id req))]
     (role-asked req (:role fields))))
 
-(defn- preview-redirect
-  "To the page chat `id`'s latest message was sent from, as its session's preview serves it: a
-   redirect to the preview's own origin, so the page and every request it makes are the
-   preview's. A preview that will not start says why. Asked under its session's worktree lock,
-   so no preview is started for a chat a close has been decided for."
+(defn- preview-address
+  "The address of the page chat `id`'s latest message was sent from, as its session's preview serves
+   it, started where none runs: on the preview's own origin, so the page and every request it makes
+   are the preview's. A preview that will not start says why. Asked under its session's worktree
+   lock, so no preview is started for a chat a close has been decided for."
   [id]
   (try
     (if-let [base (change/guard (desk id) #(preview/url "nido" id))]
-      {:status 302 :headers {"Location" (str base (or (:page (read-state id)) "/"))} :body ""}
+      {:status 200 :headers {"Content-Type" "text/plain; charset=utf-8"}
+       :body (str base (or (:page (read-state id)) "/"))}
       {:status 404 :body ""})
     (catch Exception e
       {:status 502 :headers {"Content-Type" "text/plain; charset=utf-8"}
-       :body (str "The preview did not start: " (ex-message e))})))
+       :body (if (preview/waiting? e) (ex-message e) (str "The preview did not start: " (ex-message e)))})))
 
 (defn- worktree-of [id]
   (:wt-path (lifecycle/session-coords id {:project "nido"})))
+
+(defn- destroy-session!
+  "Destroy the session of the UI specialist chat `id`, whose close at `at` was taken, off the
+   request: its preview stopped, then its session destroyed, worktree included, and only then the
+   chat closed, every panel showing it asking again. A destroy that is refused or fails leaves the
+   chat open and says why in it, with the way out; one that has not ended within `destroy-ms` is
+   said there too and may be closed again, which its own late end then neither undoes nor reports."
+  [id at token]
+  (let [c     (conversation id)
+        mine? (fn [m] (= token (get-in m [id :token])))
+        ended (future
+    (let [why (try
+                ;; the destroy stops it too, and says of one it cannot end
+                (try (preview/stop! "nido" id) (catch Exception _ nil))
+                (lifecycle/destroy! id {:project "nido"})
+                (when (live-chat? id) (append! id :closed at))
+                nil
+                (catch Throwable e (or (ex-message e) (str e))))
+          [was] (swap-vals! closing #(cond-> % (mine? %) (dissoc id)))]
+      (cond
+        (nil? why) (host/broadcast! (chat-host id) (ask-again-event))
+        (and (mine? was) (live-chat? id))
+        (chat/note-error! c (str "The chat was not closed: " why
+                                 "\n\nClose the chat again to go on, or run `nido session:destroy :project nido "
+                                 id "` yourself.")))))]
+    (future
+      (when (and (= ::late (deref ended destroy-ms ::late))
+                 (mine? (swap! closing #(cond-> % (mine? %) (assoc-in [id :late?] true)))))
+        (chat/note-error! c (str "The chat is not closed yet: taking its session down has not ended after "
+                                 (quot destroy-ms 60000) " minutes. It may still end by itself, and the chat then closes."
+                                 "\n\nClose the chat again to try once more, or run `nido session:destroy :project nido "
+                                 id "` in a terminal to see where it stops."))))))
 
 (defn- close-ui!
   "Close the UI specialist chat `id` at `at`, deciding inside its session's worktree lock, so no
    send is accepted meanwhile: refused — said in the conversation, the chat left open — while its
    session holds a change main does not have, a publish of it runs, its worktree exists but cannot
    be read, or a turn runs or a send has not begun its turn (its conversation will not end). A
-   close that is taken has ended the conversation; its preview is then stopped and its session
-   destroyed, worktree included, off the request."
+   close that is taken has ended the conversation; its session is then destroyed
+   (`destroy-session!`), the chat shown, and taking no message, until that is done; no other close
+   is taken meanwhile, unless that destroy has outlasted its bound. Taken again
+   after a destroy that stopped part-way, it goes on with that: what is missing from its worktree
+   is no edit, and the destroy itself looks at what is still there."
   [id at]
-  (let [d (desk id)
+  (let [;; the chat's own say of whether it is open: one whose worktree is partly removed is closed again
+        d (assoc (desk id) :open? (fn [] (and (live-chat? id)
+                                             (let [begun (get @closing id)] (or (nil? begun) (:late? begun))))))
+        token (str (java.util.UUID/randomUUID))
         c (:chat d)
         refuse (fn [why] (chat/note! c (str "The chat was not closed: " why)) false)
-        closed (change/guard
+        taken  (change/guard
                 d
                 (fn []
-                  (let [{:keys [change publishing unreadable]} (change/bar d)]
+                  (let [{:keys [change publishing unreadable]} (when-not (leaving? id) (change/bar d))]
                     (cond
                       change               (refuse (str "it holds an edit main does not have. Publish it "
                                                         "or throw it away, then close the chat."))
@@ -1090,14 +1171,13 @@ consequence of a chat message.")))
                       (refuse (str "its worktree cannot be read, so whether it holds an edit is not "
                                    "known: " unreadable))
                       (not (chat/reset! c)) (refuse "a turn is running; stop it first.")
-                      :else (do (append! id :closed at) true)))))]
-    (when closed
-      (future
-        (try (preview/stop! "nido" id)
-             (catch Exception e (binding [*out* *err*] (println "side chat" id "· preview not stopped:" (ex-message e)))))
-        (try (lifecycle/destroy! id {:project "nido"})
-             (catch Exception e (binding [*out* *err*] (println "side chat" id "· session not destroyed:" (ex-message e)))))))
-    closed))
+                      :else (do (swap! closing assoc id {:token token}) true)))))]
+    (when taken
+      (chat/note! c "Closing this chat: its session is being taken down.")
+      (destroy-session! id at token))
+    ;; what came of it is said in the chat, so the chat pressed is the one shown
+    (seen! id)
+    (boolean taken)))
 
 (defn- close-explorer!
   "Close the Explorer chat `id` at `at`: its conversation ended and its copy of main deleted —
@@ -1115,14 +1195,15 @@ consequence of a chat message.")))
 
 (defn- ui-request
   "One request of a UI specialist chat's own beyond its conversation's: publishing the change its
-   bar showed (`publish?rev=`), throwing it away (`revert`), or opening its preview (`preview`);
-   nil for any other."
+   bar showed (`publish?rev=`), throwing it away (`revert`), or asking where its preview is
+   (`preview`), which starts it — so it is a POST, which carries the person's key; nil for any
+   other."
   [id {:keys [request-method query-string]} verb]
   (case [request-method verb]
     [:post "publish"] (do (change/publish! (desk id) (some->> query-string (re-find #"(?:^|&)rev=([0-9a-f]+)") second))
                           {:status 204})
     [:post "revert"]  (do (change/revert! (desk id)) {:status 204})
-    [:get "preview"]  (preview-redirect id)
+    [:post "preview"] (preview-address id)
     nil))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
@@ -1133,8 +1214,8 @@ consequence of a chat message.")))
    `new/stream`), opening, pinning, unlinking or closing one (`open`, `pin`, `unlink`, `close`,
    each `/<id>`), the panel saying it shows one expanded or collapsed (`shown`, `hidden`), or one
    request of one chat's conversation (`c/<id>/…`) — for a UI specialist also `c/<id>/publish`,
-   `c/<id>/revert` and `c/<id>/preview` — or nil for any other path, and for every path in a
-   dashboard that is itself a preview."
+   `c/<id>/revert` and `c/<id>/preview`, none of them while its session is `leaving?` — or nil for
+   any other path, and for every path in a dashboard that is itself a preview."
   [{:keys [uri request-method] :as req}]
   (let [[root verb id & more] (vec (remove str/blank? (str/split (str uri) #"/")))
         now-at (fn [] (anchor-of (place/place req)))
@@ -1167,7 +1248,8 @@ consequence of a chat message.")))
                              (case (role-of (read-log id))
                                :ui       (close-ui! id (now-at))
                                :explorer (close-explorer! id (explore-anchor (explored (read-log id))))
-                               (append! id :closed (now-at)))
+                               ;; an agent whose turn runs ends at the turn's end (`conversation`)
+                               (do (append! id :closed (now-at)) (chat/stop! (conversation id))))
                              (redraw))
           (when (and (= "c" verb) (live-chat? id) (seq more))
             (let [ui? (= :ui (role-of (read-log id)))
@@ -1177,4 +1259,4 @@ consequence of a chat message.")))
                         (and ui? (nil? (:page (read-state id))))
                         (assoc :on-sent (fn [] [(panel-patch req)])))]
               (or (host/handle! h req)
-                  (when ui? (ui-request id req (first more)))))))))))
+                  (when (and ui? (not (leaving? id))) (ui-request id req (first more)))))))))))

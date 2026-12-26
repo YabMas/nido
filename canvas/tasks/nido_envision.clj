@@ -18,7 +18,8 @@
     "Run review verb `task` with `args` (`run`, which runs it here) as a person runs it by hand: from
      a workstream's worktree in no Job, the verb opens a :review Job owned by that workstream and
      runs itself again as that Job's Attempt, so every judge, lens and fixer it opens is a Job owned
-     by the review."
+     by the review. Outside nido's runtime its Jobs run under the harness's Enclosure driver, as
+     `bb nido:land:check`'s do, so the review a host landing owes runs from a host checkout."
     {:signature [:=> [:catn [:task :string] [:args [:sequential :any]] [:run fn?]] :any]})
   (Operation affirm-cmd
     "Print what the design already says about `:scope`: for each namespace, the elements its code

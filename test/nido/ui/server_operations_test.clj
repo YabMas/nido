@@ -104,7 +104,6 @@
                         @never)]
         (with-redefs [host/read-host            hung
                       admission/status          hung
-                      admission/shared-status   hung
                       fleet/snapshot            hung
                       control-release/standing  hung
                       work/session-recovery     hung
@@ -131,7 +130,7 @@
       (let [reading {:at-ms (System/currentTimeMillis) :cores 7 :load nil :memory nil :disk nil :processes nil}
             calls   (atom 0)]
         (with-redefs [control/coordinator-pid  (constantly nil)
-                      admission/shared-status  (constantly nil)
+                      admission/status         (constantly nil)
                       control-release/standing (constantly nil)
                       host/read-host           (constantly reading)]
           (page "/_fragment/operations")
@@ -140,7 +139,7 @@
           (is (not (str/includes? (page "/_fragment/operations") "last refresh failed"))))
         (fixture/aged! :host 4500)
         (with-redefs [control/coordinator-pid  (constantly nil)
-                      admission/shared-status  (constantly nil)
+                      admission/status         (constantly nil)
                       control-release/standing (constantly nil)
                       host/read-host           (fn [_] (swap! calls inc) (throw (ex-info "boom" {})))]
           (page "/_fragment/operations")

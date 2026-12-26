@@ -320,6 +320,43 @@
     (testing "meanwhile a turn of the unit starts"
       (is (nil? (refusal (turn-started s "t" 1) {:command :admit-job :job "t" :now 1}))))))
 
+(deftest an-occupied-session-breaks-no-row-of-failures
+  (let [cap  (policy/of [:rebase :max-failures])
+        busy {:outcome :occupied :onto "c1" :words "a shell"}
+        s    (loop [s (moved) now 100 n 1]
+               (if (seq (d/core-rebases-due s now))
+                 (let [s (-> s (tried now (failing "c1") n))]
+                   (is (= n (get-in s [:units "u" :rebase :failures])))
+                   (if (= n cap) s (recur (tried s (+ now (* 60 minute)) busy (+ 100 n)) (+ now (* 120 minute)) (inc n))))
+                 s))]
+    (is (= [:rebase-handed-over] (map :kind (items s))) "handed over all the same")
+    (is (= "the fetch failed" (:words (first (items s)))))))
+
+(deftest a-rebase-that-keeps-failing-is-told-though-main-keeps-moving
+  ;; each newer main starts the count again, so the cap is never reached
+  (let [[s now] (reduce (fn [[s now] n]
+                          (let [c (str "c" n)
+                                s (if (= 1 n) s (steps s (note c (dec now))))]
+                            [(tried s now {:outcome :failed :onto c :words (str "could not be told " n)} n) (+ now (* 20 minute))]))
+                        [(moved) 100] (range 1 6))]
+    (is (= 1 (get-in s [:units "u" :rebase :failures])))
+    (is (empty? (items s)))
+    (is (= {:unit "u" :since 101 :words "could not be told 5"} (d/rebase-held-back s now)))))
+
+(deftest a-rebase-somebody-holds-back-is-told-after-an-hour
+  (let [busy (fn [onto words] {:outcome :occupied :onto onto :words words})
+        told (policy/of [:rebase :held-told-ms])
+        s    (tried (moved) 100 (busy "c1" "a shell"))]
+    (is (nil? (d/rebase-held-back s (+ 100 told))) "not yet: the try ended a moment after 100")
+    (is (= {:unit "u" :since 101 :words "a shell"} (d/rebase-held-back s (+ 101 told))))
+    (testing "a newer main, and a try that failed, leave since when, with what the newest try said"
+      (let [s (-> s (steps (note "c2" 1000)) (tried 2000 (busy "c2" "an editor") 2) (tried (* 60 minute) (failing "c2") 3))]
+        (is (= {:unit "u" :since 101 :words "the fetch failed"} (d/rebase-held-back s (+ 101 told))))
+        (testing "it is gone once the unit is brought on, or handed over"
+          (is (nil? (d/rebase-held-back (tried s (* 200 minute) {:outcome :rebased :onto "c2" :from "c0"} 4) (* 900 minute))))
+          (is (nil? (d/rebase-held-back (tried s (* 200 minute) {:outcome :conflicted :onto "c2" :paths ["a"]} 4) (* 900 minute)))))))
+    (is (empty? (items s)) "and nobody is woken")))
+
 (deftest a-hold-leaves-the-rebase-running-and-a-release-makes-it-due
   (let [[s job] (started (moved) 100)
         s (steps s {:command :hold-unit :unit "u" :now 101})]
@@ -556,3 +593,12 @@
     (is (not (contains? (spec-of (moved) {}) :read-only?)) "one that gave none starts without one")
     (is (= :design-not-cleared (d/code-held held)))
     (is (not (contains? (spec-of held {:read-only? true}) :read-only?)) "the held rebase has it dropped")))
+
+(deftest a-rebase-the-machine-can-never-run-says-so
+  (let [cap     (policy/of [:rebase :max-failures])
+        [s job] (started (reduce #(tried %1 (* %2 1000 minute) (failing "c1") %2) (moved) (range 1 cap)) (* cap 1000 minute) cap)
+        why     "it asks 40.0G and this host has 23.5G"
+        ;; the dispatcher expires only a Job that waits, and this one opens admitted; the event says why all the same
+        s       (d/evolve s {:event :job-expired :job job :clock :never-fits :why why :at (inc (* cap 1000 minute))})]
+    (is (str/includes? (pr-str (handed s)) why) (pr-str (items s)))
+    (is (not (str/includes? (pr-str s) "ran out of time")))))

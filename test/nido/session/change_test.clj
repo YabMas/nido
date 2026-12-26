@@ -283,6 +283,76 @@
       (is (thrown? Exception (change/publish! :p "s" "0123456789abcdef" (fn [_]))))
       (is (nil? (change/latest-output :p "s")) "so no output stands for a landing never started"))))
 
+(defn- job-runner
+  "A stand-in for the :publish Job runner the dashboard hands publish! in nido's runtime: runs the
+   argv detached, its stdout going nowhere a publisher reads, and answers {:answer future}."
+  [ran]
+  (fn [argv {:keys [dir]}]
+    (reset! ran {:argv argv :dir dir})
+    {:answer (future (let [r @(p/process argv {:dir dir :out :string :err :string})]
+                       {:answer :succeeded :exit (:exit r)}))}))
+
+(deftest a-landing-run-as-a-job-writes-its-own-end-where-the-publisher-reads
+  ;; r6 decision 3: the Job itself appends the landing's output and `publish exited · <code>` to the
+  ;; kept file, so a dashboard that replaced the publisher reads how the landing ended.
+  (let [dir (fake-land!) lines (atom []) ran (atom nil) home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [change/worktree (fn [_ _] dir)
+                  core/nido-root  (constantly home)]
+      (let [{:keys [exit log]} (change/publish! :p "s" "0123456789abcdef" #(swap! lines conj %)
+                                                {:job! (job-runner ran)})]
+        (is (= 3 exit))
+        (is (= ["land · één" "land last"] @lines))
+        (is (= ["land · één" "land last" "publish exited · 3"] (str/split-lines (slurp log)))
+            "the Job's own exit line, written by the Job")
+        (is (= dir (:dir @ran)) "run in the session's worktree")
+        (is (not-any? #(str/starts-with? % "NIDO_LANDING_JOB") (:argv @ran)) "not marked as the :landing Job, which it opens for its gate")
+        (is (= ["bb" "nido:land" ":rev" "0123456789abcdef"] (take-last 4 (:argv @ran))))))))
+
+(deftest a-landing-job-that-never-ran-is-an-end-the-publisher-writes
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [change/worktree (fn [_ _] home)
+                  core/nido-root  (constantly home)]
+      (let [{:keys [exit log]} (change/publish! :p "s" "0123456789abcdef" (fn [_])
+                                                {:job! (fn [_ _] {:answer (future {:answer :refused})})})]
+        (is (= -1 exit))
+        (is (str/ends-with? (str/trim (slurp log)) "publish exited · -1"))
+        (is (str/includes? (slurp log) "the landing's Job did not run (refused)") "saying why")
+        (is (not (str/includes? (slurp log) "may have pushed"))))
+      (testing "though it was opened, and named beside its output: refused by the machine, or ended while it waited"
+        (doseq [[a says] [[{:answer :not-started :refused :never-fits :because "it asks 40.0G and this host has 23.5G"}
+                           "did not run (it asks 40.0G and this host has 23.5G)"]
+                          [{:answer :ended :state :cancelled} "ended cancelled before its landing began"]]]
+          (let [log (:log (change/publish! :p "s" "0123456789abcdef" (fn [_])
+                                           {:job! (fn [_ {:keys [on-open]}]
+                                                    (on-open {:stream "operator" :job "j1"})
+                                                    {:answer (future a)})}))]
+            (is (str/includes? (slurp log) says) (slurp log))
+            (is (not (str/includes? (slurp log) "may have pushed")))))))))
+
+(deftest a-landing-job-that-ended-without-recording-an-exit-may-have-pushed
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [change/worktree (fn [_ _] home)
+                  core/nido-root  (constantly home)]
+      (let [named (atom nil)
+            {:keys [exit log]} (change/publish! :p "s" "0123456789abcdef" (fn [_])
+                                                {:job! (fn [_ {:keys [on-open]}]
+                                                         (on-open {:stream "operator" :job "j1"})
+                                                         (reset! named (change/landing-job (change/latest-output :p "s")))
+                                                         {:answer (future {:answer :ended :state :cancelled :outcome :cancelled})})})]
+        (is (= -1 exit))
+        (is (= {:stream "operator" :job "j1"} @named (change/landing-job log))
+            "which Job it is is kept beside its output from the moment it is opened")
+        (is (str/includes? (slurp log) "the landing's Job ended cancelled and recorded no exit: the landing may have pushed"))
+        (is (not (str/includes? (#'chat-change/outcome-text (assoc (#'chat-change/read-outcome (str/split-lines (slurp log))) :log log))
+                                "Nothing was pushed")))
+        (testing "an end recorded once is not recorded again"
+          (let [before (slurp log)]
+            (change/record-job-end! log {:state :aborted :why "budget" :ran? true})
+            (is (= before (slurp log)))))))))
+
+(deftest an-output-whose-landing-named-no-job-has-none
+  (is (nil? (change/landing-job "/nowhere/at/all.log"))))
+
 (deftest a-session-keeps-its-newest-ten-outputs
   (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
     (with-redefs [core/nido-root (constantly home)]

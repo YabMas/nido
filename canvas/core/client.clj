@@ -271,6 +271,17 @@
      no core asks again until the core serves, for as long as an upgrade gives a new release to
      bind the socket, and answers Unavailable past that."
     {:signature [:=> [:catn [:f :any]] :any]})
+  (Operation ctl-socket
+    "The core's control socket, where this process mounts it — the clutch's own containers do — or
+     nil."
+    {:signature [:=> [:catn] [:maybe :string]]})
+  (Operation runtime!
+    "Ask the daemon to make a runtime command for this process, which reaches no runtime itself
+     — a Job container started, read, ended or removed, or an upgrade begun — the values of the
+     variables a start passes travelling on the socket, never in an argv: on the control socket
+     where this process mounts it, else on the core's socket with the token the core handed this
+     process's container; its answer, or Unavailable when no core answers."
+    {:signature [:=> [:catn [:verb :keyword] [:arg :any] [:env [:? [:maybe [:map-of :string :string]]]]] :any]})
   (Operation unavailable?
     "Whether an answer says no core answered."
     {:signature [:=> [:catn [:answer :any]] :boolean]})

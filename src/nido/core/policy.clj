@@ -57,18 +57,20 @@
                  :backoff {:base-ms minute-ms :max-ms (* 30 minute-ms) :max-doublings 10}
                  ;; a session somebody is in is looked at again after
                  :occupied-recheck-ms (* 5 minute-ms)
+                 :held-told-ms (* 60 minute-ms)   ; not brought on for this long, whatever the reason: the row says so
                  :budget-ms (* 30 minute-ms)}      ; one try: a fetch, a rebase and, at worst, its undo
    ;; The landing queue (`nido.core.landing`).
    :landing     {:max-preparing     3               ; changes prepared at once, outside the lane
-                 :max-interruptions 5               ; in a row, before the person is asked
-                 :backoff           {:base-ms minute-ms :max-ms (* 30 minute-ms) :max-doublings 10}
+                 :max-interruptions 5               ; in a row, before the person is asked; an owed upgrade's tries too
+                 :backoff           {:base-ms minute-ms :max-ms (* 30 minute-ms) :max-doublings 10} ; and its waits
                  :upgrade-after-ms  (* 45 minute-ms) ; a full upgrade waits no longer for a busy queue
                  :readings-budget-ms (* 45 minute-ms) ; one making of what a release's readings go on from
                  :upgrade-check-ms  (* 20 second-ms) ; how often the reconciler asks whether one is due
-                 :upgrade-retry-ms  (* 10 minute-ms) ; before an upgrade that left its commit owed runs again
+                 :upgrade-retry-ms  (* 10 minute-ms) ; before a run that only settles a push runs again for it
                  :settle-after-ms   (* 2 minute-ms) ; a hand landing's push unanswered this long has main read for it
                  :budget-ms         (* 90 minute-ms) ; one landing's time in the lane
-                 :prepare-budget-ms (* 4 hour-ms)} ; one preparation, its review and its judges included
+                 :prepare-budget-ms (* 4 hour-ms) ; one preparation, its review and its judges included
+                 :upgrade-budget-ms (* 2 hour-ms)} ; a release built and served, and the 90 minutes it is followed for
    ;; The readings' engine (`nido.core.derivation`).
    :derivation  {:batch     500                    ; positions stepped between two looks at the heap
                  ;; what was stepped is in the store after this many positions of a long fold, or

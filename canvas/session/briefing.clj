@@ -7,6 +7,7 @@
             [canvas.platform.admission :as admission]
             [canvas.platform.clutch :as clutch]
             [canvas.session.commit-gate :as commit-gate]
+            [canvas.session.container :as session-container]
             [canvas.session.state :as sstate :refer []]
             [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
@@ -37,9 +38,11 @@
     "A session's rendered MCP config — a launch input, keyed by the session, not its runtime."
     {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]
      :delegates [sstate/session-key]})
-  (Operation write-session-mcp! "Render and write a session's MCP config."
-    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string] [:worktree Path]
-                            [:pg-svc :any] [:pg-port :any]] [:maybe Path]]
+  (Operation write-session-mcp!
+    "Render and write a session's MCP config: the repo's and the registry's servers, and a postgres
+     server at each database copy its project's services export to it (:host, :port, :db, :user)."
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string] [:worktree [:maybe Path]]
+                            [:services [:maybe :map]]] [:maybe Path]]
      :delegates [session-mcp-path]})
   (Operation read-project-briefing
     "A project's own briefing markdown, spliced in verbatim. Kept to domain rules nido's generic
@@ -60,33 +63,35 @@
      keeping everything else the file declares. The file outlives the session and may be a
      checkout's own, read by every worktree linked to it."
     {:signature [:=> [:catn [:worktree :string] [:home :string]] :any]})
+  (Operation design-section
+    "What a session's briefing says of the design its project declares, rendered now — for a writer
+     that must not wait for fukan's admission once it holds a lease of its own."
+    {:signature [:=> [:catn [:project-name :string] [:worktree :string]] [:map [:section [:maybe :string]]]]
+     :delegates [design/describe]})
   (Operation write-artifacts!
-    "Write every session-home artifact. Takes the owning Run's directory as its own argument —
-     a per-session fact, kept out of the project's shared session.edn. Every hook the session
-     home installs, the commit gate's included, runs prefixed with shell-env of the child-env of
-     the clutch this process acts for, the session's."
-    {:signature [:=> [:catn [:ctx :map] [:session-edn :map] [:run-dir [:maybe Path]]] :any]
+    "Write every session-home artifact. Its briefing gives the session's REPL host and port, its
+     app's URL and every export of its project's services, as the session container's latest up
+     recorded them (session-container's read-services); none before that. Takes the owning Run's
+     directory as its own argument — a per-session fact. Every hook the session home installs,
+     the commit gate's included, runs prefixed with shell-env of the child-env of the clutch this
+     process acts for, the session's."
+    {:signature [:=> [:catn [:ctx :map] [:run-dir [:maybe Path]]] :any]
      :delegates [claude-md-path agents-md-path mcp-path write-session-mcp!
-                 read-project-briefing design/describe admission/job-cap-bytes
+                 read-project-briefing design/describe admission/job-cap-bytes session-container/read-services
                  clutch/child-env clutch/shell-env commit-gate/with-gate]})
-  (Operation live-services-prompt
-    "What is already RUNNING for a worktree, as a system-prompt block — nil when nothing is.
-
-     The briefing's own answer to this question, addressed to the one reader that cannot receive
-     the briefing. An agent launched with the worktree as its cwd discovers instruction files by
-     walking up from there, and what it finds is the PROJECT's — `agent-guidance` writes nido's
-     rules beside them only where the project ships none. So the system prompt is the only layer
-     left, and this is the part of the briefing that has to reach it: which services this session
-     already provisions, and on which ports — and, when its JVM runs out of another working copy,
-     how the reader loads what it changes from its own, by that copy's path when it is given."
-    {:signature [:=> [:catn [:instance-id :session/instance-id] [:worktree [:maybe Path]]] [:maybe :string]]
-     :delegates [sstate/read-session]})
+  (Operation session-services
+    "The services record a session's latest up wrote into the session's own state directory, keyed
+     by the session whatever runtime it is on; nil where it is not up."
+    {:signature [:=> [:catn [:project-name [:maybe :string]] [:session-name [:maybe :string]]] [:maybe :map]]
+     :delegates [session-container/read-services]})
   (Operation session-briefing
-    "The briefing text, from persisted state and live readings. Every nido command it gives
-     carries shell-env of the child-env of the clutch this process acts for, the session's."
+    "The briefing text, from persisted state and the services the session's latest up recorded.
+     Every nido command it gives carries shell-env of the child-env of the clutch this process
+     acts for, the session's."
     {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]
                             [:instance-id [:maybe :session/instance-id]]] :string]
-     :delegates [read-project-briefing design/describe clutch/child-env clutch/shell-env]})
+     :delegates [read-project-briefing design/describe session-container/read-services
+                 clutch/child-env clutch/shell-env]})
   (Operation rerender-briefing!
     "Re-render only the briefing files — for when what it should say changed without the session
      restarting."
@@ -97,10 +102,4 @@
     "Remove a session home, first taking its hooks out of the worktree it points at. No-op when
      it is already gone."
     {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] :any]
-     :delegates [sstate/session-home-dir release-worktree-baseline!]})
-  (Claim front-ports-are-the-sessions-briefing
-    "For an on-demand runtime, what an agent is told of its session — the briefing and the live-services prompt — names the front's nREPL and app ports, and never the JVM's own nREPL port or the app's bound port. Those inner ports are the runtime's own, kept in its context for its services' configuration."
-    {:evidence "round" :reads [session-briefing live-services-prompt] :kind "guarantee" :source "judged"})
-  (Claim briefing-says-first-call-waits
-    "For an on-demand runtime, the briefing names the front's nREPL port with the same `clj-nrepl-eval -p <port>` command, and says that the JVM starts on the first call, which waits for it, rather than that it is already warm."
-    {:evidence "round" :kind "guarantee" :source "judged"}))
+     :delegates [sstate/session-home-dir release-worktree-baseline!]}))

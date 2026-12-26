@@ -4,12 +4,13 @@
 
    Where a project's catalog lives is its config: `:catalog-path` on its entry in projects.edn, the
    path its app serves the catalog at. nido's is the dashboard's own `/_catalog`. Any other
-   project's is served by one of its sessions whose app is up — found in the session registry and
-   confirmed by a connection, newest first — and nido never renders it: the catalog runs in the
+   project's is served by one of its sessions whose app is up — found in the session registry by
+   the route to its container and confirmed by a connection, newest first — and nido never renders it: the catalog runs in the
    project's process, over the project's registry.
 
-   The browser reaches that app only through `forward`, under `/presentation/app/<project>/`, so the
-   framed page shares the dashboard's origin and no app port leaves the dashboard. The forward
+   The browser reaches that app only through `forward`, under `/presentation/app/<project>/`, so no
+   app port leaves the dashboard; the dashboard answers it as a page of no origin
+   (`nido.ui.person-key/framed`), which reads none of the dashboard's storage. The forward
    carries a request's method, query string, body and content type as they came, because a
    catalog's controls post; the library's catalog page writes its links and requests relative, so
    it runs unchanged under the prefix.
@@ -33,21 +34,22 @@
 (def ^:private forward-timeout-ms 30000)
 
 (defn- answers?
-  "Whether something accepts a connection on localhost `port` within a fifth of a second."
-  [port]
+  "Whether something accepts a connection at `route` — {:host :port}, a session app's address on
+   the clutch's network — within a fifth of a second."
+  [{:keys [host port]}]
   (try
     (with-open [s (java.net.Socket.)]
-      (.connect s (java.net.InetSocketAddress. "localhost" (int port)) 200)
+      (.connect s (java.net.InetSocketAddress. (str host) (int port)) 200)
       true)
     (catch Exception _ false)))
 
 (defn- live-app
-  "The newest registry entry of `project` whose app port answers, or nil."
+  "The newest registry entry of `project` whose app answers at its `:route`, or nil."
   [project]
   (->> (vals (state/read-registry))
-       (filter #(and (= project (:project-name %)) (pos-int? (:app-port %))))
+       (filter #(and (= project (:project-name %)) (:route %)))
        (sort-by #(str (:created-at %)) #(compare %2 %1))
-       (filter #(answers? (:app-port %)))
+       (filter #(answers? (:route %)))
        first))
 
 (defn- why-none
@@ -67,13 +69,13 @@
        (str/replace path #"^/+" "")))
 
 (defn- serving
-  "Where `project`'s catalog is served, with the app port the forward needs."
+  "Where `project`'s catalog is served, with the app's address the forward needs."
   [project]
   (if (= dashboard-project project)
     {:status :dashboard :src dashboard-catalog}
     (if-let [path (some-> (project/get-project project) :catalog-path str not-empty)]
-      (if-let [{:keys [session-name app-port]} (live-app project)]
-        {:status :session :session session-name :src (forwarded project path) :port app-port}
+      (if-let [{:keys [session-name route]} (live-app project)]
+        {:status :session :session session-name :src (forwarded project path) :route route}
         {:status :no-app :why (why-none project :no-app)})
       {:status :no-catalog :why (why-none project :no-catalog)})))
 
@@ -87,9 +89,9 @@
    live session's app (`:session` naming it) — each with `:src`, the same-origin address to frame —
    or why there is none, `:no-catalog` when the project declares no `:catalog-path` and `:no-app`
    when no session of it has an app answering, each with `:why`, the sentence saying so. Never
-   throws; carries no port."
+   throws; carries no address."
   [project]
-  (dissoc (serving project) :port))
+  (dissoc (serving project) :route))
 
 (defn- notice
   "A page standing in for the catalog inside the frame, in the dashboard's stylesheet."
@@ -112,12 +114,12 @@
    `:content-type`, each possibly nil but the method — with what `project`'s catalog app answers
    to the same, or with a notice saying why there is no app to ask. Starts nothing."
   [project {:keys [method path query-string body content-type]}]
-  (let [{:keys [status port] :as where} (serving project)]
+  (let [{:keys [status route] :as where} (serving project)]
     (if (= :session status)
       (try
         (let [resp (http/request
                     {:method  method
-                     :uri     (str "http://localhost:" port "/" path
+                     :uri     (str "http://" (:host route) ":" (:port route) "/" path
                                    (when (seq query-string) (str "?" query-string)))
                      :headers (cond-> {} content-type (assoc "content-type" content-type))
                      :body    body

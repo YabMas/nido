@@ -9,8 +9,8 @@
   "How one rebase the core ran ended, one of four, each naming the main it was tried onto. :rebased
    says the working copy holds that main with no conflict left, and the commit the arc stood on
    before. :conflicted names the conflicted paths; the arc is back on the commits it had.
-   :occupied says somebody is in the session, or that it could not be told; nothing was moved.
-   :failed says why the rebase could not be made; the arc is on the commits it had, or the reason
+   :occupied says somebody is in the session; nothing was moved. :failed says why the rebase could
+   not be made, that it could not be told whether somebody is there included; the arc is on the commits it had, or the reason
    says it is not, and :paths names what the rebase conflicts in where that is why."
   [:multi {:dispatch :outcome}
    [:rebased [:map {:closed true} [:outcome [:= :rebased]] [:onto :string] [:from {:optional true} :string]]]
@@ -39,6 +39,12 @@
   (Operation settled
     "The unit after a try of its rebase ended with an outcome at a time."
     {:signature [:=> [:catn [:unit :map] [:outcome RebaseOutcome] [:at :int]] :map]})
+  (Operation held-back
+    "Since when the core has tried the unit's rebase in vain, and what the newest try said, once
+     that is long enough to tell and while the core owes it; else nil."
+    {:signature [:=> [:catn [:unit :map] [:main [:maybe :map]] [:now :int]]
+                 [:maybe [:map [:since :int] [:words :string]]]]
+     :delegates [owed-by]})
   (Operation next-due
     "The next moment a wait after a try ends, which no commit announces, or nil."
     {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:maybe :int]]}))

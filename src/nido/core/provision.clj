@@ -28,7 +28,9 @@
             [nido.core.domain :as d]
             [nido.core.policy :as policy]
             [nido.platform.clutch :as clutch]
-            [nido.platform.launch :as launch]))
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.launch :as launch]
+            [nido.platform.runtime :as runtime]))
 
 (def ^:private default-timeout-ms
   "How long one call of the session verb may take before the attempt is recorded failed. A cold
@@ -71,13 +73,34 @@
   (some (fn [line] (try (let [x (edn/read-string line)] (when (map? x) x)) (catch Exception _ nil)))
         (reverse (str/split-lines (or out "")))))
 
-(defn- run-verb!
-  "Run `argv`, bounded by `timeout-ms`: {:exit :out}, exit nil when it timed out."
+(defn- run-in-verb-container!
+  "Run the session verb `argv` names (`bb --config … nido:session:provision <args>`) in a verb
+   container of the clutch's (`nido.platform.runtime/start-session-verb!`), bounded by `timeout-ms`:
+   detached from this core, so a core upgrade meanwhile leaves the bring-up to finish — the attempt
+   the next core makes waits on the session's lock for it and finds it done. {:exit :out}, exit nil
+   when it was not seen to end in time."
   [argv timeout-ms]
-  (let [r (launch/call! argv {:timeout-ms timeout-ms :err :out :env (clutch/child-env)})]
-    (cond (:timed-out r)   {:exit nil :out ""}
-          (:not-started r) (throw (ex-info (str "could not start " (first argv) ": " (:message r)) r))
-          :else            (select-keys r [:exit :out]))))
+  (let [args (vec (drop 4 argv))
+        ;; `verb-argv`'s session, which stands after its project and its want, before any option
+        a (runtime/start-session-verb! launch/call! {:verb "provision" :session (str (nth args 4 nil))
+                                                     :opts {:args args}})]
+    (when-not (:started a)
+      (throw (ex-info (str "could not start the session verb: " (:refused a)) a)))
+    (let [r (runtime/await-verb! a #(runtime/session-verb-state launch/call! %)
+                                 {:unreached-ms (min timeout-ms (* 10 60 1000))
+                                  :deadline-ms (+ (System/currentTimeMillis) timeout-ms)})]
+      {:exit (:exit r) :out (str (:out r))})))
+
+(defn- run-verb!
+  "Run `argv`, bounded by `timeout-ms`: {:exit :out}, exit nil when it timed out. In nido's runtime
+   it runs in a verb container (`run-in-verb-container!`), never as this core's child."
+  [argv timeout-ms]
+  (if (and (container/runtime?) (not (container/delegated?)))
+    (run-in-verb-container! argv timeout-ms)
+    (let [r (launch/call! argv {:timeout-ms timeout-ms :err :out :env (clutch/child-env)})]
+      (cond (:timed-out r)   {:exit nil :out ""}
+            (:not-started r) (throw (ex-info (str "could not start " (first argv) ": " (:message r)) r))
+            :else            (select-keys r [:exit :out])))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :map]} outcome-command
   "The keyed command recording attempt `a`'s outcome at its want, from the verb's run `r`

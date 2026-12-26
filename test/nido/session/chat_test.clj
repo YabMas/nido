@@ -1,28 +1,29 @@
 (ns nido.session.chat-test
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [nido.acp.client :as acp]
             [nido.platform.core :as core]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
+            [nido.session.preview :as preview]
             [nido.session.service-job :as service-job]))
 
 (def ^:dynamic *home* nil)
 
-(def ^:private chat-enc
-  "The Enclosure the fake job port answers a Session's chat runs in."
-  {:id "nido-enc-session-00000000000000c1" :owner {:kind :session :id "session:nido/x"}
-   :class :session :driver :darwin :caps {} :capabilities {}})
-
 (defonce ^:private recorded
-  ;; What the fake job port was asked to record: [:enclosure opts] and [:conversation opts].
+  ;; What the fake job port was asked: [:agent request] and [:conversation opts].
   (atom []))
 
 (def ^:private fake-port
+  "The job port: every chat's agent is at one address, named so a test tells what was asked."
   {:session-key       (fn [p i] (str "session:" p "/" i))
-   :chat-enclosure    (fn [opts] (swap! recorded conj [:enclosure opts]) {:answer :opened :enclosure chat-enc})
+   :chat-agent        (fn [req] (swap! recorded conj [:agent req])
+                        (if (:end? req) {:ended true} {:host "chat" :port 7341 :key "k" :running? false}))
    :chat-conversation (fn [opts] (swap! recorded conj [:conversation opts]) {:answer :recorded})})
+
+(defn- asked [] (for [[what m] @recorded :when (= :agent what)] m))
 
 (use-fixtures :each
   (fn [t]
@@ -45,9 +46,9 @@
         handler (atom nil)]
     {:calls calls
      :handler handler
-     :redefs {#'acp/connect!      (fn [{:keys [on-message dir enclosure]}]
-                                    (swap! calls conj [:connect dir])
-                                    (swap! calls conj [:enclosure enclosure])
+     :redefs {#'acp/connect!      (fn [{:keys [on-message agent]}]
+                                    (swap! calls conj [:connect (:dir (last (asked)))])
+                                    (swap! calls conj [:agent agent])
                                     (reset! handler on-message) {:fake true})
               #'acp/new-session!  (fn [_ opts] (swap! calls conj [:new (:meta opts)]) "acp-1")
               #'acp/load-session! (fn [_ id _]
@@ -91,13 +92,13 @@
     (and (fs/exists? f)
          (= (dissoc (chat/transcript c) :busy?) (edn/read-string (slurp f))))))
 
-(def ^:private c {:project "nido" :session "catalog-design" :name "catalog" :instructions "be brief"})
+(def ^:private c {:project "nido" :session "catalog-design" :name "catalog" :role :design :instructions "be brief"})
 
 (defn- from-agent
   "Deliver `msg` as the process the chat now holds would."
   [msg]
   (let [k (#'chat/chat-key c)]
-    (#'chat/on-message k (:owner (#'chat/state k)) msg)))
+    (#'chat/on-message c k (:owner (#'chat/state k)) msg)))
 
 (deftest a-first-send-starts-a-session-and-keeps-only-its-id
   (let [{:keys [calls redefs]} (fake-acp "done")
@@ -653,29 +654,330 @@
           (is (some #(= :error (:kind %)) (:items (chat/transcript c)))))
         (is (zero? @upped) "no session is looked up or brought up")))))
 
-(deftest a-sessions-chat-runs-in-its-recorded-enclosure-and-records-its-conversation
-  ;; A Session's chat runs in the Enclosure its Session records for it, which the Session's down
-  ;; ends, and its conversation is recorded on the Session [session-enclosure] [session-row].
+(deftest a-sessions-chat-has-the-core-start-its-agent-and-records-its-conversation
+  ;; The agent runs in a container of its own, which ends with the Session's down, and its
+  ;; conversation is recorded on the Session [session-row].
   (let [{:keys [calls redefs]} (fake-acp "ok")]
     (with-redefs-fn redefs
       (fn []
         (chat/send! c "hi" [] [])
         (await-idle c)
-        (is (some #(= [:enclosure chat-enc] %) @calls) "its agent is started in the Session's chat Enclosure")
-        (is (= [[:enclosure {:session "session:nido/x" :project "nido" :instance-id "x"}]
+        (is (= [[:agent {:chat "nido/catalog-design/catalog" :role :design :dir "/wt" :session "nido/catalog-design"}]
                 [:conversation {:session "session:nido/x" :conversation "acp-1"}]]
                @recorded)
-            "the Enclosure is the Session's runtime's, and the conversation is recorded on that Session")))))
+            "the core is asked by the chat's role, directory and session alone; the conversation is the Session's")
+        (is (some #(= [:agent {:host "chat" :port 7341 :key "k"}] %) @calls) "and what it answers is spoken to")))))
 
-(deftest a-chat-given-its-own-directory-runs-for-the-operator
+(deftest a-chat-given-its-own-directory-is-no-sessions
+  (let [{:keys [redefs]} (fake-acp "ok")]
+    (with-redefs-fn redefs
+      (fn []
+        (chat/send! (assoc c :dir "/the/dir" :role :operator) "hi" [] [])
+        (await-idle c)
+        (is (= [[:agent {:chat "nido/catalog-design/catalog" :role :operator :dir "/the/dir" :session nil}]
+                [:conversation {:session nil :conversation "acp-1"}]]
+               @recorded)
+            "its conversation is recorded on the operator")))))
+
+(deftest a-chat-the-core-starts-no-agent-for-says-why
+  (let [{:keys [calls redefs]} (fake-acp "ok")]
+    (with-redefs-fn (assoc redefs #'service-job/*port*
+                           (assoc fake-port :chat-agent (fn [_] {:refused "a chat runs only in nido's runtime"})))
+      (fn []
+        (chat/send! c "hi" [] [])
+        (await-idle c)
+        (is (not-any? #(= :connect (first %)) @calls) "nothing is started in its place")
+        (is (some #(and (= :error (:kind %)) (re-find #"only in nido's runtime" (:text %)))
+                  (:items (chat/transcript c))))))))
+
+(deftest a-reset-and-a-stop-end-the-agents-container
+  (let [{:keys [redefs]} (fake-acp "ok")
+        ends #(count (filter :end? (asked)))]
+    (with-redefs-fn redefs
+      (fn []
+        (is (chat/stop! c))
+        (is (= 1 (ends)) "one a dashboard since replaced left, which this one never spoke to")
+        (chat/send! c "hi" [] [])
+        (await-idle c)
+        (is (chat/stop! c))
+        (is (= 2 (ends)))
+        (is (chat/started? c) "a stop keeps the conversation")
+        (is (chat/reset! c))
+        (is (= 3 (ends)))
+        (is (not (chat/started? c)))))))
+
+(defn- taking-over
+  "`redefs` with a first connection that finds `how` (:turn or :idle), and every later one fresh."
+  [redefs how]
+  (let [n (atom 0) connect (get redefs #'acp/connect!)]
+    (assoc redefs #'acp/connect! (fn [opts] (cond-> (connect opts) (= 1 (swap! n inc)) (assoc :took-over how))))))
+
+(defn- keep-id! [id]
+  (let [f (id-file)] (fs/create-dirs (fs/parent f)) (spit f (pr-str {:acp-session-id id :cwd "/wt"}))))
+
+(deftest a-turn-an-earlier-dashboard-began-runs-to-its-end-and-is-then-loaded
+  (let [{:keys [calls handler redefs]} (fake-acp "x")
+        ended (atom 0)
+        c     (assoc c :on-turn-end (fn [_] (swap! ended inc)))]
+    (keep-id! "acp-old")
+    (with-redefs-fn (taking-over redefs :turn)
+      (fn []
+        (let [unsub (chat/subscribe! c (fn [_]))]
+          (is (within #(:busy? (chat/transcript c))) "looking at it finds the turn")
+          (is (= [:note] (map :kind (:items (chat/transcript c)))) "and says one runs")
+          (is (nil? (chat/send! c "more" [] [])) "it is a turn like any other: no send is taken")
+          (is (nil? (chat/reset! c)))
+          (@handler {:method "session/request_permission" :id 5
+                     :params {:toolCall {:title "Run it"} :options [{:optionId "allow" :name "Allow"}]}})
+          (chat/answer-permission! c (:id (peek (:items (chat/transcript c)))) "allow")
+          (is (some #(= [:respond 5 {:outcome {:outcome "selected" :optionId "allow"}}] %) @calls)
+              "a question it waits on is answered")
+          (chat/cancel! c)
+          (is (some #(= [:cancel] %) @calls) "and it can be stopped")
+          (is (not-any? #(#{:new :load :prompt} (first %)) @calls) "nothing else is asked of its agent")
+          (let [h @handler]
+            (h {:method "_nido/turn-ended"})
+            (h {:method "_nido/exited"}))
+          (is (within #(pos? @ended)) "what the page does at a turn's end is done")
+          (is (= 1 @ended) "once")
+          (is (some #(= [:load "acp-old"] %) @calls) "its conversation is loaded again")
+          (is (= [[:user "earlier"]] (map (juxt :kind :text) (:items (chat/transcript c))))
+              "which is what the page then shows, and no longer that a turn runs")
+          (is (not (:busy? (chat/transcript c))))
+          (unsub))))))
+
+(deftest a-turn-that-ended-with-no-dashboard-there-has-its-ends-work-done-once
+  ;; round 12, nit 3. The dashboard goes while its prompt runs; the next one finds no turn.
+  (let [{:keys [calls redefs]} (fake-acp "x")
+        ended (atom 0)
+        c     (assoc c :on-turn-end (fn [_] (swap! ended inc)))
+        given (promise)
+        look  (fn []
+                (reset! @#'chat/chats {})
+                (let [unsub (chat/subscribe! c (fn [_]))]
+                  (is (within #(:conn (#'chat/state (#'chat/chat-key c)))))
+                  (Thread/sleep 100)
+                  (unsub)))]
+    (with-redefs-fn redefs
+      (fn []
+        (is (not (chat/end-owed? c)))
+        (with-redefs-fn {#'acp/prompt! (fn [& _] (deliver given true) (promise))}
+          (fn [] (chat/send! c "hi" [] []) (is (deref given 5000 false))))
+        (is (chat/end-owed? c))
+        (is (= 0 @ended))
+        (look)
+        (is (within #(pos? @ended)) "the dashboard that follows does it")
+        (is (not (chat/end-owed? c)))
+        (look)
+        (is (= 1 @ended) "once")
+        (is (= 1 (count (filter #(= [:load "acp-1"] %) (distinct @calls)))))
+        (testing "a turn that ends with its dashboard there leaves none owed"
+          (chat/send! c "more" [] [])
+          (await-idle c)
+          (is (within #(= 2 @ended)))
+          (is (not (chat/end-owed? c)))
+          (look)
+          (is (= 2 @ended)))
+        (testing "nor does a conversation that was ended"
+          (#'chat/turn-given! c)
+          (chat/reset! c)
+          (is (not (chat/end-owed? c))))))))
+
+(deftest a-message-sent-as-a-turn-is-found-running-is-not-lost
+  (let [{:keys [calls handler redefs]} (fake-acp "x")]
+    (keep-id! "acp-old")
+    (with-redefs-fn (taking-over redefs :turn)
+      (fn []
+        (is (chat/send! c "more" [] []))
+        (is (within #(some (fn [i] (= :error (:kind i))) (:items (chat/transcript c)))) "it says it was not sent")
+        (is (:busy? (chat/transcript c)) "the earlier turn still runs")
+        (@handler {:method "_nido/exited"})
+        (is (within #(and (not (:busy? (chat/transcript c))) (< 2 (count (:items (chat/transcript c)))))))
+        (is (= [[:user "earlier"] [:user "more"]]
+               (take 2 (map (juxt :kind :text) (:items (chat/transcript c))))))
+        (is (not-any? #(= :prompt (first %)) @calls))))))
+
+(deftest an-agent-with-no-turn-left-by-an-earlier-dashboard-is-replaced
+  (let [{:keys [calls redefs]} (fake-acp "again")]
+    (keep-id! "acp-old")
+    (with-redefs-fn (taking-over redefs :idle)
+      (fn []
+        (chat/send! c "and now" [] [])
+        (await-idle c)
+        (is (= [nil true] (map :renew? (asked))) "the core is asked for a new one")
+        (is (some #(= [:close] %) @calls))
+        (is (= [[:user "earlier"] [:user "and now"] [:agent "again"]]
+               (map (juxt :kind :text) (:items (chat/transcript c)))))))))
+
+(deftest a-kept-history-that-ends-unanswered-takes-the-answer-from-the-agents
+  ;; A dashboard replaced while a turn ran kept the message and not the answer.
+  (let [{:keys [calls redefs]} (fake-acp "x")
+        hf (str (fs/path *home* "side-chats" "c-1" "history.edn"))
+        c  (assoc c :history-file hf)
+        kept (fn [& items] (spit hf (pr-str {:items (vec (map-indexed #(assoc %2 :id (str "i" %1)) items))})))
+        replay (fn [& updates]
+                 (fn [_ _ _]
+                   (doseq [[kind text] updates]
+                     (#'chat/fold! (#'chat/chat-key c) {:method "session/update"
+                                                        :params {:update {:sessionUpdate kind :messageId text
+                                                                          :content {:type "text" :text text}}}}))))
+        shown #(map (juxt :kind :text) (:items (chat/transcript c)))
+        look  (fn []
+                (reset! @#'chat/chats {})
+                (let [unsub (chat/subscribe! c (fn [_]))]
+                  (within #(:conn (#'chat/state (#'chat/chat-key c))))
+                  (unsub)))]
+    (keep-id! "acp-old")
+    (fs/create-dirs (fs/parent hf))
+    (with-redefs-fn (assoc redefs #'acp/load-session!
+                           (replay ["user_message_chunk" "one"] ["agent_message_chunk" "first"]
+                                   ["user_message_chunk" "two"] ["agent_message_chunk" "second"]))
+      (fn []
+        (kept {:kind :user :text "one" :refs [{:label "row"}]} {:kind :agent :text "first"} {:kind :user :text "two"})
+        (look)
+        (is (= [[:user "one"] [:agent "first"] [:user "two"] [:agent "second"]] (shown)))
+        (is (= [{:label "row"}] (:refs (first (:items (chat/transcript c))))) "the rest is the kept one")
+        (is (= ["i0" "i1" "i2" "i3"] (map :id (:items (chat/transcript c)))))
+        (testing "a message the agent never had takes no other's answer"
+          (kept {:kind :user :text "two"} {:kind :agent :text "second"} {:kind :user :text "three"})
+          (look)
+          (is (= [[:user "two"] [:agent "second"] [:user "three"]] (shown))))
+        (testing "one that is answered, or whose error says why not, starts no agent when looked at"
+          (doseq [end [{:kind :agent :text "second"} {:kind :error :text "The agent process stopped."}]]
+            (reset! calls [])
+            (kept {:kind :user :text "two"} end)
+            (reset! @#'chat/chats {})
+            ((chat/subscribe! c (fn [_])))
+            (Thread/sleep 100)
+            (is (empty? @calls))))))))
+
+(deftest a-kept-answer-cut-off-half-way-is-taken-whole-from-the-agents
+  ;; round 13, 12: a permission answered mid-turn is kept with what came before it, and the
+  ;; dashboard goes before the turn ends
+  (let [{:keys [calls redefs]} (fake-acp "x")
+        ended (atom 0)
+        hf (str (fs/path *home* "side-chats" "c-2" "history.edn"))
+        c  (assoc c :history-file hf :on-turn-end (fn [_] (swap! ended inc)))
+        kept (fn [& items] (spit hf (pr-str {:items (vec (map-indexed #(assoc %2 :id (str "i" %1)) items))})))
+        said (fn [kind text] (#'chat/fold! (#'chat/chat-key c) {:method "session/update"
+                                                              :params {:update {:sessionUpdate kind :messageId text
+                                                                                :content {:type "text" :text text}}}}))
+        shown #(map (juxt :kind :text) (:items (chat/transcript c)))
+        look  (fn []
+                (reset! calls [])
+                (reset! @#'chat/chats {})
+                (let [unsub (chat/subscribe! c (fn [_]))]
+                  (Thread/sleep 300)
+                  (unsub)))
+        history (atom [["user_message_chunk" "two"] ["agent_message_chunk" "begun and done"]])]
+    (keep-id! "acp-old")
+    (fs/create-dirs (fs/parent hf))
+    (with-redefs-fn (assoc redefs #'acp/load-session! (fn [_ id _] (swap! calls conj [:load id]) (run! #(apply said %) @history)))
+      (fn []
+        (let [cut [{:kind :user :text "two"} {:kind :agent :text "begun"} {:kind :permission :title "Run it" :chosen "allow"}
+                   {:kind :note :text "main moved"}]]
+          (apply kept cut)
+          (#'chat/turn-given! c)
+          (look)
+          (is (= [[:user "two"] [:note "main moved"] [:agent "begun and done"]] (shown)))
+          (is (= 1 @ended) "and its end's work is done")
+          (is (not (chat/end-owed? c)))
+          (look)
+          (is (empty? @calls) "once: looked at again it starts no agent")
+          (testing "an agent whose history holds less takes nothing away"
+            (apply kept cut)
+            (#'chat/turn-given! c)
+            (reset! history [["user_message_chunk" "two"]])
+            (look)
+            (is (= [[:user "two"] [:agent "begun"]] (take 2 (shown)))))
+          (testing "a load that failed is not tried again by looking"
+            (kept {:kind :user :text "two"} {:kind :agent :text "begun"} {:kind :error :text "The agent did not start."})
+            (#'chat/turn-given! c)
+            (look)
+            (is (empty? @calls))
+            (kept {:kind :user :text "two"} {:kind :agent :text "begun"} {:kind :error :text "The agent did not start."}
+                  {:kind :note :text "main moved"})
+            (#'chat/turn-given! c)
+            (look)
+            (is (empty? @calls) "nor after a note")))))))
+
+(deftest a-chat-starts-while-its-session-comes-up-again
+  ;; round 14, 1: a down's mark stays until the next up has finished
   (let [{:keys [calls redefs]} (fake-acp "ok")]
     (with-redefs-fn redefs
       (fn []
-        (chat/send! (assoc c :dir "/the/dir") "hi" [] [])
+        (preview/hold! "nido" "catalog-design" :down)
+        (chat/send! c "hi" [] [])
         (await-idle c)
-        (is (some #(= [:enclosure nil] %) @calls) "its agent runs in its clutch's operator Enclosure")
-        (is (= [[:conversation {:session nil :conversation "acp-1"}]] @recorded)
-            "its conversation is recorded on the operator, and no Session's Enclosure is opened")))))
+        (is (some #(= [:connect "/wt"] %) @calls))))))
+
+(deftest the-same-words-sent-again-are-not-shown-answered-by-the-earlier-answer
+  ;; round 14, 2: the kept conversation ends in "go on", its agent gone, and "go on" is sent again
+  (let [{:keys [redefs]} (fake-acp "A2")
+        hf (str (fs/path *home* "side-chats" "c-3" "history.edn"))
+        c  (assoc c :history-file hf)
+        said (fn [kind text] (#'chat/fold! (#'chat/chat-key c) {:method "session/update"
+                                                              :params {:update {:sessionUpdate kind :messageId text
+                                                                                :content {:type "text" :text text}}}}))
+        sent (fn [answer owed?]
+               (spit hf (pr-str {:items [{:kind :user :text "go on" :id "i0"} {:kind :agent :text answer :id "i1"}]}))
+               (when owed? (#'chat/turn-given! c))
+               (reset! @#'chat/chats {})
+               (chat/send! c "go on" [] [])
+               (await-idle c)
+               (map (juxt :kind :text) (:items (chat/transcript c))))
+        whole [[:user "go on"] [:agent "A1"] [:user "go on"] [:agent "A2"]]]
+    (keep-id! "acp-old")
+    (fs/create-dirs (fs/parent hf))
+    (with-redefs-fn (assoc redefs #'acp/load-session! (fn [_ _ _] (said "user_message_chunk" "go on") (said "agent_message_chunk" "A1")))
+      (fn []
+        (is (= whole (sent "A1" false)))
+        (is (= whole (sent "A" true)) "and an earlier answer that was cut off is made whole, above the new message")))))
+
+(deftest a-refused-message-costs-no-answer-of-the-turn-it-met
+  ;; a kept chat is sent "three" while the turn an earlier dashboard began for "two" still runs
+  (let [{:keys [calls handler redefs]} (fake-acp "x")
+        hf (str (fs/path *home* "side-chats" "c-4" "history.edn"))
+        ended (atom 0)
+        c  (assoc c :history-file hf :on-turn-end (fn [_] (swap! ended inc)))
+        said (fn [kind text] (#'chat/fold! (#'chat/chat-key c) {:method "session/update"
+                                                              :params {:update {:sessionUpdate kind :messageId text
+                                                                                :content {:type "text" :text text}}}}))
+        shown #(map (juxt :kind :text) (:items (chat/transcript c)))
+        refused [:error "Not sent: the agent is still working on an earlier message."]]
+    (keep-id! "acp-old")
+    (fs/create-dirs (fs/parent hf))
+    (doseq [looked? [false true]]
+      (testing (if looked? "a page had found the turn first" "the send found the turn")
+        (reset! calls [])
+        (reset! ended 0)
+        (reset! @#'chat/chats {})
+        (spit hf (pr-str {:items [{:kind :user :text "two" :id "i0"}]}))
+        (with-redefs-fn (assoc (taking-over redefs :turn)
+                               #'acp/load-session! (fn [_ _ _] (said "user_message_chunk" "two") (said "agent_message_chunk" "A2")))
+          (fn []
+            (if looked?
+              ;; the send is accepted before the page's connection finds the turn, and folds after it
+              (let [connect (get redefs #'acp/connect!) n (atom 0)]
+                (with-redefs-fn {#'acp/connect! (fn [opts]
+                                                  (if (= 1 (swap! n inc))
+                                                    (do (chat/send! c "three" [] []) (assoc (connect opts) :took-over :turn))
+                                                    (connect opts)))}
+                  (fn []
+                    (let [unsub (chat/subscribe! c (fn [_]))]
+                      (is (within #(some #{refused} (shown))))
+                      (@handler {:method "_nido/exited"})
+                      (is (within #(some #{[:agent "A2"]} (shown))))
+                      (unsub)))))
+              (do (chat/send! c "three" [] [])
+                  (is (within #(some #{refused} (shown))))
+                  (@handler {:method "_nido/exited"})
+                  (is (within #(some #{[:agent "A2"]} (shown))))))
+            (is (= [[:user "two"] [:agent "A2"] [:user "three"] refused] (shown)))
+            (is (= ["i0" "i1" "i2" "i3"] (map :id (:items (chat/transcript c)))))
+            (is (not-any? #(= :prompt (first %)) @calls))
+            ;; the load goes on after its answer shows; the next case takes the chat away from it
+            (is (within #(= 1 @ended)) "the ended turn's work is done, once")))))))
 
 (deftest a-conversation-that-cannot-be-recorded-is-not-run
   (let [{:keys [calls redefs]} (fake-acp "ok")]

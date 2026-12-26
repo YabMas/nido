@@ -14,35 +14,15 @@
     "The current clutch's home directory, as platform-clutch resolves it."
     {:signature [:=> [:catn] :string]
      :delegates [clutch/current]})
-  (Operation mark-source!
-    "Record, in a copy of the nido checkout, the checkout it was copied from — the record
-     nido-source-dir reads in that copy."
-    {:signature [:=> [:catn [:copy-dir :string] [:from-dir :string]] :nil]})
   (Operation loaded-root
     "The real directory this namespace was loaded from, read as it loads — in a process that runs a
      release, that release's copy, wherever the link it was started by points since. What a reading
      of the code a process runs takes."
     {:signature [:=> [:catn] :string]})
   (Operation nido-source-dir
-    "The nido checkout: loaded-root, or, when that is a copy mark-source! marked, the checkout it
-     records. What the verbs, hooks and skills a process hands an agent take."
+    "The nido checkout: loaded-root. What the verbs, hooks and skills a process hands an agent take."
     {:signature [:=> [:catn] :string]
      :delegates [loaded-root]})
-  (Operation lasting-source-dir
-    "The nido tree a process meant to outlive its caller runs from: the release the caller runs,
-     else the release the clutch has installed, else the source checkout of the jj workspace nido
-     was loaded from, else that tree. Given a tree, it answers as for a caller loaded from it."
-    {:signature [:=> [:catn [:dir [:? :string]]] :string]
-     :delegates [loaded-root nido-home]}
-    (Claim lasting-tree-is-the-callers-release
-      "Called in a process that runs a core release, lasting-source-dir answers that release's own directory, never the checkout the release was copied from."
-      {:evidence "round" :kind "guarantee" :source "judged"})
-    (Claim lasting-tree-is-the-installed-release
-      "Called in a process that runs no release, lasting-source-dir answers the release the current clutch has installed, where it has one."
-      {:evidence "round" :kind "guarantee" :source "judged"})
-    (Claim lasting-tree-is-no-link
-      "The installed release's directory lasting-source-dir answers is the one core/current points at, never the core/current link itself."
-      {:evidence "round" :kind "guarantee" :source "judged"}))
   (Operation nido-root
     "The nido home as the single redirect seam. Deliberately distinct from nido-home: the
      session band addresses nido-home directly and is NOT redirected by it, so a test that

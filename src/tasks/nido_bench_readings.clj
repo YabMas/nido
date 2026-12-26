@@ -5,8 +5,10 @@
    readings across groups (the recipe binding, drain ↔ slice, loop progress, main → open units,
    the review lease, project gates) — compared with today's.
 
-   `copy :clutch mothership` takes a copy of the clutch's log into /tmp/mr0/<clutch> — /tmp/mr0
-   made mode 700, and refused when it is a symlink or another user's — made in a
+   `copy :clutch mothership` takes a copy of the log of a clutch whose home is on this machine into
+   /tmp/mr0/<clutch> — in nido's runtime /nido/cache/mr0/<clutch>, which outlives the container the
+   verb runs in — the copies' directory made mode 700, and refused when it is a symlink or another
+   user's. The copy is made in a
    temporary sibling only its owner may read (mode 700) and renamed into place once every step
    succeeded, so a failed copy leaves nothing behind. sqlite3's `.backup` copies each database
    through SQLite's online backup API, as one consistent snapshot of that file while the core
@@ -14,7 +16,7 @@
    not of one moment — control.db may hold leases, refusals and attempts of commits murmur.db's
    copy does not reach. The bench tolerates that: no reading it compares reads what control keeps,
    and every position it samples below the head is read against control as it stands at the head
-   anyway. The blobs follow (APFS clones, after the backup: a blob is written before the
+   anyway. The blobs follow (cloned where the file system can, after the backup: a blob is written before the
    transaction naming it commits), with what the store reads beside them.
 
    `copy :clutch brian :host devbox [:home <its home there>]` copies a clutch living on another
@@ -24,7 +26,10 @@
    home), the accounting and the registry are fetched over rsync into the temporary sibling, which
    is renamed into place; the host's directory is removed on every exit, by the host's script and
    by this side. Neither copy writes data into the live home, though a read-only connection to a
-   WAL database may touch its -shm file. The home
+   WAL database may touch its -shm file. In nido's runtime ssh goes by the clutch's own ssh
+   credentials (`nido.platform.phonehome/ssh-argv`), so the verb runs in the cli. Where the host's
+   machine directory is a volume of its own runtime — its :volume in clutches.edn — the same files
+   are read in a short container there that mounts it, and come as one tar stream. The home
    defaults to the clutch's under the machine directory clutches.edn lists for the host (:remotes).
    Each copy holds copy.edn: the clutch, its host and its home there — the home its log's paths
    were written against, which the bench reads as rehomed to the copy's.
@@ -54,9 +59,15 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
-            [nido.platform.launch :as launch]))
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.launch :as launch]
+            [nido.platform.phonehome :as phonehome]))
 
-(def ^:private copies-dir "/tmp/mr0")
+(defn- copies-dir
+  "Where the copies are kept: outside every home, and in nido's runtime on the cache volume, since a
+   container's own /tmp goes with it."
+  []
+  (if (container/runtime?) "/nido/cache/mr0" "/tmp/mr0"))
 
 (def ^:private root
   "This checkout: where deps.edn and its :readings-bench alias are."
@@ -120,7 +131,7 @@
                                "mkdir \"$tmp/core\""
                                "sqlite3 -readonly \"$1/murmur.db\" \".backup '$tmp/core/murmur.db'\""
                                "sqlite3 -readonly \"$1/control.db\" \".backup '$tmp/core/control.db'\""
-                               "cp -cR \"$1/blobs\" \"$tmp/core/\""
+                               "if [ \"$(uname -s)\" = Darwin ]; then cp -cR \"$1/blobs\" \"$tmp/core/\"; else cp -R --reflink=auto \"$1/blobs\" \"$tmp/core/\"; fi"
                                "[ ! -e \"$1/accounting.edn\" ] || cp \"$1/accounting.edn\" \"$tmp/core/\""
                                "cp \"$2/projects.edn\" \"$tmp/\""
                                "printf '%s\\n' \"$6\" > \"$tmp/copy.edn\""
@@ -128,8 +139,20 @@
                                "mv \"$tmp\" \"$4\""
                                "trap - EXIT"
                                "echo copied \"$5\" to \"$4\""]))
-                   "sh" (str home "/core") home copies-dir d clutch (manifest clutch nil home)]
+                   "sh" (str home "/core") home (copies-dir) d clutch (manifest clutch nil home)]
                   nil)))
+
+(def ^:private backup-python
+  "Python that backs murmur.db and control.db of core directory argv 1 up into directory argv 2
+   through SQLite's online backup API, from read-only connections."
+  (str/join "\n"
+            ["import sqlite3, sys"
+             "for n in ('murmur.db', 'control.db'):"
+             "    src = sqlite3.connect('file:%s/%s?mode=ro' % (sys.argv[1], n), uri=True)"
+             "    dst = sqlite3.connect('%s/%s' % (sys.argv[2], n))"
+             "    src.backup(dst)"
+             "    dst.close()"
+             "    src.close()"]))
 
 (def ^:private remote-backup
   "The script run on the remote host, its home as $1 and the directory to back up into as $2 — a
@@ -151,13 +174,7 @@
              "trap 'rm -rf -- \"$t\"' EXIT"
              "trap 'exit 1' HUP INT TERM PIPE"
              "python3 - \"$1/core\" \"$t\" <<'PY'"
-             "import sqlite3, sys"
-             "for n in ('murmur.db', 'control.db'):"
-             "    src = sqlite3.connect('file:%s/%s?mode=ro' % (sys.argv[1], n), uri=True)"
-             "    dst = sqlite3.connect('%s/%s' % (sys.argv[2], n))"
-             "    src.backup(dst)"
-             "    dst.close()"
-             "    src.close()"
+             backup-python
              "PY"
              "trap - EXIT"
              "echo done"]))
@@ -182,13 +199,14 @@
   (when-not (re-matches #"[A-Za-z0-9_][A-Za-z0-9._@-]*" host)
     (throw (ex-info (str "refusing the host " (pr-str host) ": not a plain ssh host name") {:host host})))
   ;; $1 the host, $2 its home, $3 the copies dir, $4 the target, $5 the clutch, $6 the manifest,
-  ;; $7 the remote backup script.
+  ;; $7 the remote backup script, $8 ssh and its options — words without a space: names and paths
+  ;; of nido's own.
   (launch/exec! ["sh" "-c"
                  (str/join "\n"
                            (concat
                             ["set -e"]
                             copies-dir-checks
-                            ["ssh_=\"ssh -o BatchMode=yes\""
+                            ["ssh_=\"$8\""
                              ;; the host by name: inside `cleanup`, $1 is the function's own
                              "host=\"$1\""
                              ;; the host's backup directory, named here before anything runs there
@@ -215,24 +233,79 @@
                              "mv \"$tmp\" \"$4\""
                              "tmp="
                              "echo copied \"$5\" from \"$host\" to \"$4\""]))
-                 "sh" host home copies-dir d clutch (manifest clutch host home) remote-backup]
+                 "sh" host home (copies-dir) d clutch (manifest clutch host home) remote-backup
+                 (str/join " " (drop-last 2 (phonehome/ssh-argv host "")))]
+                nil))
+
+(defn- volume-script
+  "The POSIX shell script that writes, as one tar on stdout, what a copy holds of the clutch home
+   `home`: the two databases backed up as `remote-backup` does, then the blobs, the accounting where
+   there is one, and the registry."
+  [home]
+  (str/join "\n"
+            ["set -e"
+             "umask 077"
+             "t=$(mktemp -d)"
+             "mkdir \"$t/core\""
+             (str "python3 - '" home "/core' \"$t/core\" <<'PY'")
+             backup-python
+             "PY"
+             (str "cd '" home "'")
+             "a=; [ ! -e core/accounting.edn ] || a=core/accounting.edn"
+             "exec tar -cf - -C \"$t\" core/murmur.db core/control.db -C \"$PWD\" core/blobs projects.edn $a"]))
+
+(defn- copy-volume!
+  "The copy of clutch `clutch`, whose home is `home` on the machine volume of `remote`'s runtime
+   ({:host :machine :volume}): `volume-script` run there in a short container that mounts the volume
+   (`phonehome/remote-command`), its tar kept whole before any of it is unpacked, so a stream cut
+   short is an exit and no copy."
+  [clutch {:keys [host] :as remote} home d]
+  (when-not (re-matches #"/[A-Za-z0-9._/-]+" home)
+    (throw (ex-info (str "refusing the remote home " (pr-str home) ": not a plain absolute path") {:home home})))
+  ;; $1 the host, $2 its home, $3 the copies dir, $4 the target, $5 the clutch, $6 the manifest; then
+  ;; the ssh argv
+  (launch/exec! (into ["sh" "-c"
+                       (str/join "\n"
+                                 (concat
+                                  ["set -e"]
+                                  copies-dir-checks
+                                  ["tmp=$(mktemp -d \"$3/.$5.partial.XXXXXX\")"
+                                   "trap 'rm -rf \"$tmp\"' EXIT"
+                                   "trap 'exit 1' INT TERM HUP"
+                                   "chmod 700 \"$tmp\""
+                                   "host=$1 home=$2 to=$4 clutch=$5 manifest=$6"
+                                   "shift 6"
+                                   "\"$@\" < /dev/null > \"$tmp/copy.tar\""
+                                   "tar -xf \"$tmp/copy.tar\" -C \"$tmp\""
+                                   "rm \"$tmp/copy.tar\""
+                                   "printf '%s\\n' \"$manifest\" > \"$tmp/copy.edn\""
+                                   "chmod -R go-rwx \"$tmp\""
+                                   "if [ -e \"$to\" ]; then echo \"$to appeared meanwhile; not replaced\" >&2; exit 1; fi"
+                                   "mv \"$tmp\" \"$to\""
+                                   "trap - EXIT"
+                                   "echo copied \"$clutch\" from \"$host:$home\" to \"$to\""]))
+                       "sh" host home (copies-dir) d clutch (manifest clutch host home)]
+                      (phonehome/ssh-argv host (phonehome/remote-command remote (volume-script home))))
                 nil))
 
 (defn- copy! [{:keys [clutch host home]}]
   (when-not (and (string? clutch) (re-matches #"[a-z][a-z0-9-]*" clutch))
     (throw (ex-info (str "copy needs :clutch <name>, got " (pr-str clutch)) {:clutch clutch})))
-  (let [d (str copies-dir "/" clutch)]
+  (let [d      (str (copies-dir) "/" clutch)
+        remote (some #(when (= host (:host %)) %) (clutch/remotes))]
     (when (fs/exists? d)
       (throw (ex-info (str d " exists already; remove it to take a fresh copy") {:dir d})))
     (if host
-      (copy-remote! clutch host
-                    (or home
-                        (some #(when (= host (:host %)) (clutch/home-of (:machine %) clutch)) (clutch/remotes))
-                        (throw (ex-info (str host " is no remote this machine registers (clutches.edn :remotes); name the clutch's :home there")
-                                        {:host host})))
-                    d)
-      (do (when-not (= "mothership" clutch)
-            (throw (ex-info "only the mothership lives on this machine: copy :clutch mothership, or name the :host another clutch lives on"
+      (let [home (or home
+                     (some-> remote :machine (clutch/home-of clutch))
+                     (throw (ex-info (str host " is no remote this machine registers (clutches.edn :remotes); name the clutch's :home there")
+                                     {:host host})))]
+        ;; a home named by hand is a directory of the host's own, unless it lies on the volume
+        (if (and (:volume remote) (str/starts-with? home (str (:machine remote) "/")))
+          (copy-volume! clutch remote home d)
+          (copy-remote! clutch host home d)))
+      (do (when-not (fs/directory? (clutch/home-of (clutch/machine-dir) clutch))
+            (throw (ex-info (str "no clutch " clutch " has its home on this machine: name the :host it lives on")
                             {:clutch clutch})))
           (copy-local! clutch d)))))
 

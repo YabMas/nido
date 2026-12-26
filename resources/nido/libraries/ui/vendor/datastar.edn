@@ -1,0 +1,5 @@
+;; datastar.js beside this file, as its release has it. To take another version: its file, its
+;; hash and its version here, in one change.
+{:version "1.0.1"
+ :sha256  "54768cf34985be0229c7229f1df9469fbd32e2a0c09b4a3f1e81ad8c4d6840da"
+ :from    "https://raw.githubusercontent.com/starfederation/datastar/v1.0.1/bundles/datastar.js"}

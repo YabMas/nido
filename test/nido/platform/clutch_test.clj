@@ -190,7 +190,6 @@
       (testing "a caller that needs a clutch still refuses loudly"
         (let [refused (resolve-current {:machine m :home nil :cwd "/"})]
           (with-redefs [clutch/current (constantly refused)]
-            (is (= :no-clutch (refusal #(clutch/service-name :core))))
             (is (= :no-clutch (refusal #(clutch/child-env))))))))))
 
 (deftest a-malformed-list-is-refused-at-its-parse-point
@@ -198,13 +197,6 @@
     (fn [m]
       (spit (clutch/clutches-file m) (pr-str {:mothership "x" :clutches [{:name "a" :band [1 2]}]}))
       (is (= :malformed-clutches (refusal #(resolve-current {:machine m :home nil :cwd "/"})))))))
-
-(deftest service-names-derive-from-the-clutch
-  (with-redefs [clutch/current (constantly [:clutch {:name "brian"}])]
-    (is (= {:unit "nido-brian-core" :label "dev.nido.brian.core"} (clutch/service-name :core))))
-  (with-redefs [clutch/current (constantly [:legacy "/h"])]
-    (is (= {:unit "nido-intake" :label "dev.nido.intake"} (clutch/service-name :intake))
-        "the legacy home keeps today's names")))
 
 (deftest claim-source-takes-only-what-no-other-clutch-owns
   (with-machine
@@ -440,6 +432,43 @@
     (is (= "C:\\$1" ((clutch/relocator {"/a" "C:\\$1"}) "/a")) "a replacement is literal")
     (is (= 7 (r 7)))))
 
+(deftest a-relocator-reads-a-path-to-the-end-of-its-last-name
+  (let [r (clutch/relocator {"/work/tree"     "/nido/code/tree"
+                             "/work/tree/foo" "/nido/code/foo"})]
+    (testing "a sibling whose name goes on is its parent's, never the shorter one's"
+      (doseq [n ["foo+data" "foo@2" "foo%20bar" "foo=x" "foo#1" "foo(1)" "foo\\ bar" "fooé" "foo.bak" "foo-worktrees" "foo&co" "foo[1]"]]
+        (is (= (str "/nido/code/tree/" n "/input") (r (str "/work/tree/" n "/input"))) n)
+        (is (= (str "/nido/code/tree/" n) (r (str "/work/tree/" n))) n)))
+    (testing "what ends a path in prose, data or a list of paths still ends it"
+      (doseq [[before after] [["in " ", and"] ["(" ")"] ["\"" "\""] ["in " "; then"] ["see " "."] ["see " ". Then"] ["see " "?"]
+                              ["{\"cwd\":\"" "\"}"] ["{\"text\":\"in " ".\\n\"}"] ["{\"text\":\"in " "\\nnext\"}"] ["`" "`"] ["in " "…"]
+                              ["" ":/dst"] ["cd " "&& ls"] ["cd " " && ls"] ["src=" ",dst=/x"] ["[" "]"] ["" "/bar+baz"]]]
+        (is (= (str before "/nido/code/foo" after) (r (str before "/work/tree/foo" after))))))
+    (is (= "a+/work/tree/foo" (r "a+/work/tree/foo")) "nor does a key begin inside a longer path")
+    (is (= "+/nido/code/foo" (r "+/work/tree/foo")) "a diff's added line does")))
+
+(deftest a-relocator-reads-the-path-of-a-file-url
+  (let [r (clutch/relocator {"/x/nido" "/nido/code/nido" "/x/my app" "/nido/code/my app"})]
+    (doseq [[before after] [["file:///x/nido/a" "file:///nido/code/nido/a"] ["file:///x/nido" "file:///nido/code/nido"]
+                            ["git+file:///x/nido" "git+file:///nido/code/nido"] ["file://localhost/x/nido/a" "file://localhost/nido/code/nido/a"]
+                            ["vscode://file/x/nido/a:3" "vscode://file/nido/code/nido/a:3"] ["file:/x/nido/a" "file:/nido/code/nido/a"]
+                            ["\turl = file:///x/nido\n" "\turl = file:///nido/code/nido\n"] ["file:///x/my%20app/a" "file:///nido/code/my%20app/a"]
+                            ["file:/x/my%20app/a" "file:/nido/code/my%20app/a"] ["cursor://file/x/my%20app" "cursor://file/nido/code/my%20app"]
+                            ["file:///x/my app/a" "file:///nido/code/my app/a"]
+                            ["file:///x/nido#main" "file:///nido/code/nido#main"] ["git+file:///x/nido?ref=a" "git+file:///nido/code/nido?ref=a"]
+                            ["see file:///x/nido." "see file:///nido/code/nido."]]]
+      (is (= after (r before))))
+    (doseq [s ["//x/nido/a" "https://h/x/nido" "ssh://h/x/nido" "https://file/x/nido" "http://file/x/nido" "myfile:///x/nido" "git://file/x/nido" "ftp://file/x/nido" "svn+ssh://file/x/nido"
+               "file://host/x/nido" "file:///x/nido-worktrees" "file:///x/nido%20old" "file:///x/nido.bak"]]
+      (is (= s (r s)))))
+  (testing "a name is written encoded in a URL alone"
+    (let [r (clutch/relocator {"/w/my app" "/c/my app" "/w" "/c/archive"})]
+      (is (= "/c/archive/my%20app/input" (r "/w/my%20app/input")) "a path whose name holds the three characters %20")
+      (is (= "file:///c/my%20app/input" (r "file:///w/my%20app/input"))))
+    (let [r (clutch/relocator {"/w/my%20app" "/c/lit%20app" "/w/my app" "/c/spaced app"})]
+      (is (= ["/c/lit%20app/a" "file:///c/lit%2520app/a" "file:///c/spaced%20app/a"]
+             (map r ["/w/my%20app/a" "file:///w/my%2520app/a" "file:///w/my%20app/a"]))))))
+
 (deftest a-registry-that-cannot-be-looked-at-is-never-read-as-none
   ;; .isFile answers false behind an ancestor that denies search: read as no registry, every home
   ;; would resolve to the legacy one, and the spend model would read the wrong store as complete.
@@ -452,3 +481,72 @@
         (is (thrown? java.io.IOException (#'clutch/clutches-in m)))
         (finally (fs/set-posix-file-permissions m "rwx------")))
       (is (= [] (#'clutch/clutches-in (str m "/nowhere"))) "a machine known to have none has none"))))
+
+(deftest a-runtime-clutch-is-registered-once-and-resolves-its-home
+  (with-machine
+    (fn [m]
+      (let [a (clutch/ensure-registered! {:name "brian" :band [8800 8800]} m)]
+        (is (= (str m "/homes/brian") (:home a)))
+        (is (= a (clutch/ensure-registered! {:name "brian" :band [9000 9000]} m))
+            "registered already: answered as it is, whatever band is asked")
+        (is (= [:clutch a] (resolve-current {:machine m :home (str m "/homes/brian") :cwd "/"}))
+            "NIDO_HOME=<machine>/homes/<c> resolves the registered clutch, never the legacy home")))))
+
+(deftest a-clutch-phoning-a-remote-mothership-never-becomes-this-machines
+  (with-machine
+    (fn [m]
+      (let [remote {:host "mac" :home "/nido/machine/homes/mothership"}
+            b (clutch/register! {:name "brian" :band [8800 8800] :remote-mothership remote} m)]
+        (is (false? (:mothership? b)))
+        (is (= remote (:mothership (edn/read-string (slurp (str m "/clutches.edn"))))))
+        (is (= :bad-clutch (refusal #(clutch/register! {:name "x" :band [9000 9000] :remote-mothership {:host "h"}} m))))))))
+
+(deftest a-remote-in-the-runtime-names-its-machine-volume
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [8800 8800]} m)
+      (is (= [{:host "devbox" :machine "/nido/machine" :volume "nido-machine"}]
+             (clutch/add-remote! {:host "devbox" :machine "/nido/machine" :volume "nido-machine"} m)))
+      (is (= [{:host "devbox" :machine "/nido/machine" :volume "nido-machine"}] (:remotes (#'clutch/read-registry m))))
+      (is (= :bad-remote (refusal #(clutch/add-remote! {:host "d" :machine "/m" :volume "a b"} m)))))))
+
+(deftest the-machine-lock-is-the-volumes-own-where-its-parent-is-no-containers-to-write
+  (is (= "/usr/m/.clutches.lock" (str (#'clutch/beside-machine "/usr/m" ".clutches.lock")))
+      "/usr is unwritable, as /nido is in every container: the lock lies in the machine volume")
+  (with-machine
+    (fn [m]
+      (is (= (str (fs/canonicalize (fs/parent m)) "/" (fs/file-name m) ".clutches.lock")
+             (str (#'clutch/beside-machine m ".clutches.lock")))))))
+
+(deftest the-lock-inside-the-volume-holds-between-processes-and-goes-last
+  ;; a container's machine directory: its own to write, its parent not. Each process here stands for
+  ;; a container: both lock the one file of the one volume, in the one kernel.
+  (let [top (str (fs/create-temp-dir {:prefix "volume-"}))
+        m   (str (fs/create-dirs (fs/path top "machine")))
+        lock (str (fs/canonicalize m) "/.clutches.lock")
+        other (fn [n lo] (babashka.process/process
+                          {:out :string :err :inherit}
+                          "bb" "--config" (str (fs/absolutize "bb.edn"))
+                          "-e" (pr-str `(do (require '~'nido.platform.clutch)
+                                            (dotimes [i# 5]
+                                              ((resolve '~'nido.platform.clutch/register!)
+                                               {:name (str ~n i#) :band [(+ ~lo (* 100 i#)) (+ ~lo 99 (* 100 i#))]} ~m))))))]
+    (try
+      (fs/set-posix-file-permissions top "r-xr-xr-x")
+      (if (.canWrite (fs/file top))
+        (is true "run as root, no directory is unwritable")
+        (do
+          (is (= lock (str (#'clutch/beside-machine m ".clutches.lock"))))
+          (testing "two processes registering at once lose none of each other's clutches"
+            (let [ps [(other "a" 20000) (other "b" 30000)]]
+              (is (every? zero? (map (comp :exit deref) ps)))
+              (is (= (set (for [n ["a" "b"] i (range 5)] (str n i)))
+                     (set (map :name (#'clutch/clutches-in m)))))
+              (is (fs/exists? lock))))
+          (testing "the directory is emptied, the lock file in it too"
+            (fs/create-dirs (fs/path m "homes" "a0"))
+            (clutch/remove-machine! m)
+            (is (empty? (when (fs/exists? m) (fs/list-dir m))) "nothing of it is left but the volume's own root"))))
+      (finally
+        (fs/set-posix-file-permissions top "rwxr-xr-x")
+        (fs/delete-tree top)))))

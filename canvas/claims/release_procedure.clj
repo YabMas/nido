@@ -9,6 +9,8 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.core.release :as release]
             [canvas.coordinator.control.release :as control-release]
+            [canvas.platform.runtime :as runtime]
+            [canvas.tasks.nido-container :as nido-container]
             [canvas.platform.verdict :as verdict]
             [canvas.tasks.nido-core :as nido-core]
             [canvas.tasks.nido-release :as nido-release]
@@ -40,6 +42,10 @@
 (Claim child-cut-short-fails-the-run
   "A run of nido's own suite one of whose children exited before it ran all the test namespaces it was given exits non-zero, whatever that child exited with."
   {:evidence "test" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
+
+(Claim a-test-that-asks-docker-fails-the-run
+  "Every child of a run of nido's own suite, full or narrowed, its JVM suite included, finds first on its PATH a `docker` that reaches no daemon: it records what it was asked and fails. A run one of whose children asked it exits non-zero, whatever its tests made of the answer, prints each call beside the child that made it, and marks that child an unnamed failure in its SuiteReport. What the run itself asks Docker as it admits its children is its own, and fails nothing."
+  {:evidence "test" :owner nido-test/nido-test :reads [nido-test/run nido-test/SuiteReport] :kind "guarantee" :source "judged"})
 
 ;; ── the verification ─────────────────────────────────────────────────────────
 
@@ -261,19 +267,19 @@
   "next-tag answers release/<date>-<n>, where n is one more than the largest n among the existing tags of that date, and 1 when there are none, so it never answers an existing tag."
   {:evidence "round" :owner nido-release/next-tag :reads [nido-release/next-tag] :kind "guarantee" :source "judged"})
 
-;; ── a release, installed ─────────────────────────────────────────────────────
+;; ── a release, built ─────────────────────────────────────────────────────────
 
 (Claim release-records-its-tag
-  "A core release installed with a tag records it at install, and release-tag answers that tag; it answers nil for a release installed with none."
-  {:evidence "round" :owner release/core-release :reads [release/install-release! release/release-tag] :kind "guarantee" :source "judged"})
+  "record-release-facts!, run as a release image is built, records the release tag it is given in the release's own source, and release-tag answers that tag; it answers nil for a release built with none, and record-release-facts! refuses a tag that is no release/<yyyy-mm-dd>-<n>."
+  {:evidence "round" :owner release/core-release :reads [release/record-release-facts! release/release-tag] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-names-the-tag
-  "bb nido:core:upgrade and bb nido:core:install install a release with the release tag that names the release's base, read from the tags the checkout knows, when one names it, and with no tag otherwise."
-  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/install] :kind "guarantee" :source "judged"})
+  "An upgrade that builds its release (upgrade-run) builds it with the newest release tag that names the commit it builds, read from the origin store's tags (tag-naming), when one names it, and with no tag otherwise."
+  {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-fetches-before-the-tag
-  "bb nido:core:upgrade and bb nido:core:install fetch origin in the checkout before they read the release tag naming the release's base."
-  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/install] :kind "guarantee" :source "judged"})
+  "upgrade-run fetches nido's main and its release tags from the URL the release's image carries into the origin store before it reads what the clutch follows or the release tag naming the commit it builds."
+  {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim status-prints-the-tag
   "bb nido:core:status prints the release tag the running release records, or that it records none."
@@ -282,45 +288,33 @@
 ;; ── what a clutch follows ────────────────────────────────────────────────────
 
 (Claim follows-main-or-releases
-  "control-release's target answers main@origin for the mothership and the legacy home, and for every other clutch the greatest release/<yyyy-mm-dd>-<n> tag the checkout knows from origin — by date, then n — or nil when it knows none; it never answers main for a clutch that is not the mothership."
-  {:evidence "round" :owner control-release/target :reads [control-release/target] :kind "guarantee" :source "judged"})
+  "release-target answers nido's main for a clutch that does not follow releases, and for one that does the greatest release/<yyyy-mm-dd>-<n> tag the origin store holds — by date, then n — among those that name a commit main holds and are dated no later than today, with the commit it names, or a refusal when there is none; it never answers main for a clutch that follows releases."
+  {:evidence "round" :owner runtime/release-target :reads [runtime/release-target] :kind "guarantee" :source "judged"})
 
-(Claim update-fetches-first
-  "bb nido:core:update fetches origin in its checkout before it reads the target or rebases."
-  {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
+(Claim only-the-mothership-lands
+  "start-landing! starts no upgrader and answers a refusal for a clutch that follows release tags (follows-releases? of the current clutch), whatever commit the request names; only the mothership is put onto a landing."
+  {:evidence "round" :owner runtime/start-landing! :reads [runtime/start-landing!] :kind "guarantee" :source "judged"})
 
-(Claim update-refuses-unchanged
-  "bb nido:core:update refuses, changing nothing, when its checkout is not a jj repository."
-  {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
+(Claim only-the-mothership-follows-main
+  "follows-releases? answers false for the mothership and the legacy home and true for every other clutch, one that did not resolve included."
+  {:evidence "round" :owner runtime/follows-releases? :reads [runtime/follows-releases?] :kind "guarantee" :source "judged"})
 
-(Claim update-refuses-without-a-target
-  "bb nido:core:update refuses, changing nothing, when control-release's target resolves to nothing in its checkout."
-  {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
-
-(Claim update-refuses-its-own-release-changes
-  "bb nido:core:update refuses, changing nothing, when its checkout's commits above main@origin change a path install-release! copies into a release."
-  {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
-
-(Claim update-rebases-onto-target
-  "bb nido:core:update rebases its checkout's working copy onto control-release's target, and onto nothing else, through platform-jj's rebase-onto-main!."
-  {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
-
-(Claim update-then-upgrades
-  "bb nido:core:update runs bb nido:core:upgrade in its checkout, as a child, only once its rebase holds the target."
-  {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
+(Claim upgrade-follows-the-target
+  "upgrade-run, named no image, no commit and no landing, builds the commit release-target answers for the clutch it runs for, and nothing else; where release-target refuses, it upgrades nothing and says why."
+  {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim standing-reads-in-order
-  "standing reads the release, the base it records, the checkout it records as its source and the clutch's target there, in that order, and at the first it cannot read answers unreadable naming that part and why, never a count."
+  "standing reads the release, the base it records, nido's main in the origin store and the clutch's target there, in that order, and at the first it cannot read answers unreadable naming that part and why, never a count."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim standing-counts-to-target
-  "A read standing's :behind is the number of commits in base..<target>, counted by jj in the source checkout, and its :target names that target."
+  "A read standing's :behind is the number of commits in base..<the target's commit>, counted by git in the origin store, and its :target names that target."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim standing-fresh-within-ten-minutes
-  "A read standing is :fresh only when its checkout last fetched origin successfully within ten minutes."
+  "A read standing is :fresh only when nido's main was last fetched into the origin store successfully within ten minutes."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim standing-refetches-in-background
-  "When no fetch of origin in its checkout was started within ten minutes, standing starts one in the background and answers without waiting for it."
+  "When no fetch into the origin store was started within ten minutes, standing starts one in the background and answers without waiting for it."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})

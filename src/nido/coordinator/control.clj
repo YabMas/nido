@@ -4,13 +4,13 @@
 
    The work plane's SECOND facade, and it exists because the first one is about the wrong
    subject. `nido.coordinator.work` is the vocabulary of workstreams, tickets and runs; nothing
-   in it wants to know about a pid file or a launchd plist. Pushing halt and breakers through it
+   in it wants to know about a pid file or a service's container. Pushing halt and breakers through it
    to satisfy a dependency rule would have made `work` answer two unrelated questions, which is
    how a facade becomes a junk drawer.
 
    So: two facades over the work plane, one per question a surface actually asks. Surfaces reach
    these and not the strata beneath them; `Tasks` and `Boot` are composition roots and reach the
-   daemon directly, because installing a launchd plist is not a thing a facade should have an
+   daemon directly, because starting a clutch's containers is not a thing a facade should have an
    opinion about.
 
    The pure/impure split is deliberate and predates this namespace — it came from

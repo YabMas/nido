@@ -1,0 +1,39 @@
+;; nido session config for conversion-service (document-service's source) — in nido's runtime.
+;; The session's nREPL on all interfaces at 7888; the service itself started on it at 3100, which
+;; the dashboard serves as http://<session>.conversion-service.localhost:<dashboard port>.
+;; JAVA_HOME is the release image's JDK, so the :test/:ci commands' mise/java_home lookups go.
+;; The session image is the release's (no session.Dockerfile): it carries none of the converters
+;; document-service shells out to — pandoc, LibreOffice (soffice), chrome-headless-shell,
+;; Ghostscript, ImageMagick — so :app serves, but a conversion fails. That is as the devbox host is
+;; today (no pandoc or soffice there either), not a loss at cutover; a session that must convert
+;; needs a session.Dockerfile adding them.
+;; :ci and :docker-test do NOT pass in the runtime yet: document-service's docker rig (bb.edn's
+;; run-docker-suite!) names its containers document-service-test-<run>, where the CI gate admits ci-*
+;; names only, and probes each service on the loopback port it publishes — the runtime's loopback,
+;; which a CI Job's container does not share. Each fails at the rig's first `docker run`, naming the
+;; refusal; the steps before it (lint, format, unit tests) run. They pass once the rig can name its
+;; containers ci-… and run the suite from a container on the run's own network.
+
+{:project-commands
+ {:test        {:cwd "{{session.worktree}}" :cmd "bb test:unit"}
+  :ci          {:lock "conversion-service-docker" :ci-gate true :cwd "{{session.worktree}}" :cmd "bb ci"}
+  :docker-test {:lock "conversion-service-docker" :ci-gate true :cwd "{{session.worktree}}" :cmd "bb test:docker"}}
+
+ :setup
+ [{:name "warm-deps"
+   :command "clojure -P -Sdeps '{:aliases {:nido/nrepl {:extra-deps {nrepl/nrepl {:mvn/version \"1.7.0\"} cider/cider-nrepl {:mvn/version \"0.62.2\"}} :main-opts [\"-m\" \"nrepl.cmdline\" \"--middleware\" \"[cider.nrepl/cider-middleware]\"]}}}' -M:dev:test:nido/nrepl"
+   :timeout-ms 1800000}]
+
+ :services
+ [{:name    :repl
+   :scope   :session
+   :port    7888
+   :command "clojure -J-Xmx1g -Sdeps '{:aliases {:nido/nrepl {:extra-deps {nrepl/nrepl {:mvn/version \"1.7.0\"} cider/cider-nrepl {:mvn/version \"0.62.2\"}} :main-opts [\"-m\" \"nrepl.cmdline\" \"--middleware\" \"[cider.nrepl/cider-middleware]\" \"--bind\" \"0.0.0.0\" \"--port\" \"7888\"]}}}' -M:dev:test:nido/nrepl"
+   :ready-timeout-ms 600000}
+  {:name    :app
+   :scope   :session
+   :port    3100
+   :route   true
+   :ready-timeout-ms 120000
+   :eval    {:repl :repl
+             :form "(do (require 'document-service.core) (when @(resolve 'document-service.core/system) ((resolve 'document-service.core/stop!))) ((resolve 'document-service.core/start!) 3100) :started)"}}]}

@@ -22,7 +22,7 @@
    phone it home. :departed names, oldest first, the clutches that once lived here and moved to
    another machine (`move-away!`): their homes are still read as ones this machine's records can
    have been carried from.
-   Everything that names an instance to the machine — its home, its supervised units, its port band,
+   Everything that names an instance to the machine — its home, its port band,
    the Slack sources it owns — is derived here, so no other module knows there is more than one.
    This namespace is the only reader of NIDO_HOME and NIDO_MACHINE.
 
@@ -108,9 +108,12 @@
 
 (defn- remote?
   "A machine whose clutches phone this machine's mothership: {:host <ssh host> :machine <absolute
-   path of its machine directory there>}."
+   path of its machine directory there>}, and :volume <name> where that machine directory is a
+   volume of the machine's nido runtime (mounted at :machine in its containers), not a directory
+   ssh reaches."
   [r]
-  (and (map? r) (string? (:host r)) (not (str/blank? (:host r))) (absolute? (:machine r))))
+  (and (map? r) (string? (:host r)) (not (str/blank? (:host r))) (absolute? (:machine r))
+       (or (nil? (:volume r)) (and (string? (:volume r)) (re-matches #"[A-Za-z0-9][A-Za-z0-9_.-]*" (:volume r))))))
 
 (defn- source?
   "A Slack source: {:slack-channel <channel id>} or {:slack-app <app fingerprint>}."
@@ -138,7 +141,7 @@
         (bad (str "bad mothership " (pr-str mothership) " — a listed clutch's name, or {:host :home}")))
       (when (and (seq clutches) (not mothership)) (bad "no mothership named"))
       (when-not (or (nil? remotes) (and (vector? remotes) (every? remote? remotes)))
-        (bad ":remotes is not a vector of {:host :machine}"))
+        (bad ":remotes is not a vector of {:host :machine [:volume]}"))
       (when-not (or (nil? departed) (and (vector? departed) (every? #(and (string? %) (re-matches name-re %)) departed)))
         (bad ":departed is not a vector of clutch names"))
       (when-let [both (seq (filter (set departed) (map :name clutches)))]
@@ -150,7 +153,7 @@
       {:mothership (if (map? mothership) (select-keys mothership [:host :home]) mothership)
        :clutches   (mapv #(select-keys % [:name :band]) clutches)
        :sources    (or sources {})
-       :remotes    (mapv #(select-keys % [:host :machine]) remotes)
+       :remotes    (mapv #(select-keys % [:host :machine :volume]) remotes)
        :departed   (vec departed)})))
 
 (def ^:private cache (atom {}))
@@ -405,17 +408,6 @@
                      :else v))
                  x))
 
-(defn ^{:malli/schema [:=> [:cat :keyword] [:map [:unit :string] [:label :string]]]}
-  service-name
-  "The supervised unit and label of one of the current clutch's roles (:core :read :intake :dashboard):
-   nido-<clutch>-<role> and dev.nido.<clutch>.<role>, or today's names for the legacy home."
-  [role]
-  (let [r (name role) [tag v] (current)]
-    (when (= :refused tag) (throw (ex-info (:why v) (assoc v :refused :no-clutch))))
-    (if (= :clutch tag)
-      {:unit (str "nido-" (:name v) "-" r) :label (str "dev.nido." (:name v) "." r)}
-      {:unit (str "nido-" r) :label (str "dev.nido." r)})))
-
 (defn ^{:malli/schema [:function [:=> [:cat] [:map-of :string :string]]
                                   [:=> [:cat [:or :map :string]] [:map-of :string :string]]]}
   child-env
@@ -449,8 +441,14 @@
    outlive the directory's removal. Built from its canonical path, so every writer of one machine
    directory's list, whatever its temp directory or spelling of the path, names the same file."
   [machine suffix]
-  (let [m (io/file (canonical machine))]
-    (io/file (.getParentFile m) (str (.getName m) suffix))))
+  (let [m (io/file (canonical machine))
+        p (.getParentFile m)]
+    ;; In nido's runtime the machine directory is a volume mounted at /nido/machine, and its parent
+    ;; is each container's own, unwritable image directory: a lock there would be no container's
+    ;; but the one holding it. There the volume's root holds it, which nothing removes.
+    (if (and p (.isDirectory p) (not (.canWrite p)))
+      (io/file m suffix)
+      (io/file p (str (.getName m) suffix)))))
 
 (defn- read-mark
   "The text of the lock file open on `ch`."
@@ -502,17 +500,20 @@
   (with-machine-lock machine
     (fn []
       (let [m    (io/file (canonical machine))
-            lock (beside-machine machine ".clutches.lock")]
+            lock (beside-machine machine ".clutches.lock")
+            ;; in nido's runtime the lock lies in the directory itself: it and its directory go last
+            kept (if (= m (.getParentFile lock)) #{(.toPath lock) (.toPath m)} #{})]
         ;; Files/walk follows no symlink, so nothing outside the directory is touched
         (when (.exists m)
           (with-open [paths (Files/walk (.toPath m) (make-array java.nio.file.FileVisitOption 0))]
-            (doseq [^java.nio.file.Path p (reverse (vec (iterator-seq (.iterator paths))))]
+            (doseq [^java.nio.file.Path p (remove kept (reverse (vec (iterator-seq (.iterator paths)))))]
               (Files/deleteIfExists p))))
         (doseq [^java.io.File f (.listFiles (.getParentFile m))
                 :when (and (str/starts-with? (.getName f) (str (.getName m) ".clutches."))
                            (not= (.getName lock) (.getName f)))]
           (.delete f))
-        (.delete lock)))))
+        (.delete lock)
+        (when (seq kept) (.delete m))))))
 
 (defn- write-registry!
   "Write registry `r` as machine directory `machine`'s clutches.edn through a temp file renamed into
@@ -585,21 +586,38 @@
    child — and answer it as `clutches` does. Refuses (ex-data :refused) :bad-clutch for a malformed
    request, :name-taken, :band-overlap for a band sharing a port with another clutch's there, and
    :source-owned for a source owned there by a clutch other than the one this process acts for.
+   With :remote-mothership {:host :home}, a machine directory that names no mothership yet records
+   that one, on another machine, rather than making this clutch its mothership.
    Every other source given — one no clutch owns there, or one this process's clutch owns, as a
    split hands over its moved projects' — becomes the registered clutch's in the same write, as its
    one owner. The first clutch a machine directory registers is named its mothership; a later one
    never is, nor is any where the mothership lives on another machine."
   ([c] (register! c (machine-dir)))
-  ([{:keys [name band sources] :as c} machine]
+  ([{:keys [name band sources remote-mothership] :as c} machine]
+   (when (and remote-mothership (not (remote-mothership? remote-mothership)))
+     (refuse! :bad-clutch (str "a mothership on another machine is {:host <ssh host> :home <its home there>}: "
+                               (pr-str remote-mothership)) {:clutch c}))
    (with-machine-lock machine
      (fn []
        (let [r (registration-refusal! c machine)]
          (let [r' (-> r
                       (update :clutches conj {:name name :band band})
-                      (update :mothership #(or % name))
+                      ;; a clutch that phones a mothership on another machine never becomes this
+                      ;; machine's mothership by being registered first
+                      (update :mothership #(or % (some-> remote-mothership (select-keys [:host :home])) name))
                       (update :sources merge (zipmap sources (repeat name))))]
            (write-registry! machine r')
            (some #(when (= name (:name %)) %) (with-homes machine r'))))))))
+
+(defn ^{:malli/schema [:=> [:cat :map :string] :map]}
+  ensure-registered!
+  "Clutch {:name :band} as `clutches` answers it from machine directory `machine`'s list: the one
+   registered under that name, whatever band it was registered with, else the one `register!`
+   registers now. What bringing a clutch up in nido's runtime makes sure of before any of its
+   containers resolves its home (`nido.platform.runtime/up!`)."
+  [{:keys [name] :as c} machine]
+  (or (some #(when (= name (:name %)) %) (clutches-in machine))
+      (register! c machine)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   claim-source!
@@ -634,7 +652,7 @@
    a malformed one and :not-the-mothership where this machine registers no mothership. Adding one
    already listed changes nothing."
   ([remote] (add-remote! remote (machine-dir)))
-  ([{:keys [host machine] :as remote} dir]
+  ([{:keys [host machine volume] :as remote} dir]
    (when-not (remote? remote)
      (refuse! :bad-remote (str "a remote is {:host <ssh host> :machine <absolute machine directory>}: " (pr-str remote))
               {:remote remote}))
@@ -644,7 +662,7 @@
          (when-not (and r (string? (:mothership r)))
            (refuse! :not-the-mothership (str (clutches-file dir) " registers no mothership to phone home to")
                     {:machine dir}))
-         (let [rm {:host host :machine machine}]
+         (let [rm (cond-> {:host host :machine machine} volume (assoc :volume volume))]
            (if (some #{rm} (:remotes r))
              (:remotes r)
              (:remotes (write-registry! dir (update r :remotes (fnil conj []) rm))))))))))
@@ -680,24 +698,66 @@
 
 ;; ── carrying a clutch to another machine ─────────────────────────────────────
 
+(def ^:private path-goes-on
+  "What, right after a directory's path, says the text names another file: a character a file name
+   holds where it is written as a path — a letter, digit or mark of any script, or one of
+   _ ~ - + @ % = # $ ^ * ( [ { — an escaped space, an `&` that joins no two commands and begins no
+   entity, or full stops, `!` or `?` a sentence does not end at. Whitespace, quotes, `,` `;` `:` `|`
+   and closing brackets end a path, as prose, serialized data and lists of paths write them."
+  (str "[\\p{L}\\p{N}\\p{M}\\p{So}_~+@%=#$^*(\\[{-]"
+       "|\\\\+ "
+       "|&(?!&|\\s|$|\\w+;)"
+       "|[.!?]+(?![.!?]|\\s|$|[\\\\\"'`,;:|)\\]}<>\\p{Pf}\\p{Pi}])"))
+
+(def ^:private file-url
+  "What, right before a directory's path, says it is the path of a file URL: `file:///x`, `file:/x`,
+   `git+file:///x`, `file://localhost/x`, or an editor's `vscode://file/x`, the editors named. Any other
+   URL names a host, `git://file/x` the one called file, and a path of that host's."
+  (str "(?<=(?<![\\p{L}\\p{N}_])(?:file:|file://|file://localhost"
+       "|(?:vscode|vscode-insiders|vscodium|cursor|windsurf|zed)://file))"))
+
+(defn- url-form
+  "How a URL writes the directory `dir`: `/x/my%20app` for `/x/my app`. What is no absolute path, as it is."
+  [dir]
+  (if (str/starts-with? dir "/") (.toASCIIString (java.net.URI. nil nil dir nil)) dir))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :string]] [:vector :string]]}
+  written-forms
+  "Every way `relocator` finds a directory `moves` names written: as it is, and as a URL writes it. What
+   holds none of them it leaves, so a search for them finds all it would change. Pure."
+  [moves]
+  (vec (distinct (mapcat (juxt identity url-form) (keys moves)))))
+
+(def ^:private url-path-goes-on
+  "`path-goes-on` in a URL, where `#` and `?` begin what is no more of the path."
+  (-> path-goes-on (str/replace "=#$" "=$") (str/replace "|[.!?]+(?!" "|[.!]+(?!")))
+
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :string]] fn?]}
   relocator
   "A function answering a string with every path under a key of `moves` ({old directory → new
    directory}, each absolute) named under that key's directory instead, anywhere in it — inside
    prose, serialized data or a JSON document too, as a clutch carried to another machine must name
    that machine's checkouts and home wherever its records wrote them. A key matches only as whole
-   path components: not preceded by a character a path name holds, and followed by `/`, the end,
-   or a character no file name of nido's holds — so /x/nido never matches /x/nido-worktrees or
-   /x/nido.bak. The longest matching key wins, so a key may map a directory inside another key's
-   to itself and keep what lies there. Anything not a string is answered as it is."
+   path components: not preceded by a character a path name holds, and followed by `/`, or by what
+   ends a path where it is written (`path-goes-on` says what does not) — so /x/nido never matches
+   /x/nido-worktrees, /x/nido.bak, /x/nido+data or /x/nido%20old, and does match in `in /x/nido, and`
+   and at a sentence's end. The path of a file URL is one too (`file-url`), never that of a URL naming
+   a host, nor `//x/nido`; there alone a key is matched as a URL writes it (`url-form`), and as it is
+   where it holds no `%`, which a URL reads as an escape. A name holding a character that ends a path (an unescaped space, a
+   comma) is read up to it. The longest matching key wins, so a key may map a directory inside
+   another key's to itself and keep what lies there. Anything not a string is answered as it is."
   [moves]
-  (let [ks (sort-by count > (keys moves))]
+  (let [ks (sort-by (comp - count) (keys moves))]
     (if (empty? ks)
       identity
-      (let [re (re-pattern (str "(?<![\\w.~/-])("
-                                (str/join "|" (map #(java.util.regex.Pattern/quote %) ks))
-                                ")(?![\\w.~-])"))]
+      (let [any   (fn [ks] (str "(" (str/join "|" (map #(java.util.regex.Pattern/quote %) (sort-by (comp - count) ks))) ")"))
+            urls  (into (into {} (remove #(str/includes? (key %) "%")) moves)
+                        (map (fn [[from to]] [(url-form from) (url-form to)])) moves)
+            forms (written-forms moves)
+            re  (re-pattern (str file-url (any (keys urls)) "(?!" url-path-goes-on ")"
+                                 "|(?<![\\p{L}\\p{N}\\p{M}_.~/-])(?<![\\p{L}\\p{N}\\p{M}_.~/-][+@%])(?<!(?<![\\p{L}\\p{N}_])file:)"
+                                 (any ks) "(?!" path-goes-on ")"))]
         (fn [s]
-          (if (and (string? s) (some #(str/includes? s %) ks))
-            (str/replace s re #(get moves (second %)))
+          (if (and (string? s) (some #(str/includes? s %) forms))
+            (str/replace s re (fn [[_ url plain]] (if url (get urls url) (get moves plain))))
             s))))))

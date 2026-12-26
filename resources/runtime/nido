@@ -1,0 +1,11 @@
+#!/bin/sh
+# `nido <verb> [args…]` in every container of nido's runtime: nido's task nido:<verb>, run from the
+# current directory against the release's own bb.edn, so a task resolves the session it runs in
+# from the cwd as the host's `nido` shell function does. A verb already spelled `nido:<verb>` runs
+# the same task. With no verb, the list of nido's tasks.
+if [ $# -eq 0 ]; then
+  exec bb --config /opt/nido/src/bb.edn tasks
+fi
+verb=${1#nido:}
+shift
+exec bb --config /opt/nido/src/bb.edn "nido:$verb" "$@"

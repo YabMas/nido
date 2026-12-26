@@ -7,6 +7,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.platform.runtime :as runtime]
             [canvas.coordinator.lane.landing :as lane-landing]
             [canvas.coordinator.view.landings :as view]
             [canvas.coordinator.work :as work]
@@ -21,6 +22,7 @@
             [canvas.design.footprint :as footprint]
             [canvas.domain.model :as model]
             [canvas.review.implementation :as review]
+            [canvas.tasks.nido-container :as nido-container]
             [canvas.tasks.nido-land :as land]
             [canvas.tasks.nido-test :as nido-test]
             [canvas.tasks.nido-workstream :as nw]
@@ -137,7 +139,7 @@
 ;; ── interrupted ──────────────────────────────────────────────────────────────
 
 (Claim interruption-requeued-with-backoff
-  "An :interrupted outcome below the cap returns the change to :waiting until a delay that doubles with each interruption in a row has passed."
+  "An :interrupted outcome below the cap, save one by :never-fits, returns the change to :waiting until a delay that doubles with each interruption in a row has passed."
   {:evidence "round" :owner landing/transition :reads [landing/transition] :kind "guarantee" :source "judged"})
 
 (Claim prepare-again-waits-for-no-delay
@@ -149,7 +151,7 @@
   {:evidence "round" :owner landing/transition :reads [landing/transition] :kind "guarantee" :source "judged"})
 
 (Claim interruption-cap-asks-the-person
-  "When an interruption reaches the cap, the workstream owes the person one question: try the landing again, or send the change back."
+  "When an interruption reaches the cap, or is by :never-fits, the workstream owes the person one question: try the landing again, or send the change back."
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim interruption-retry-read-with-its-comment
@@ -395,27 +397,31 @@
   {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim full-upgrade-due-when-drained-or-late
-  "A full upgrade is due only onto a landed commit whose release has the data its readings go on from: onto the newest once no queued change is preparing, ready, landing or pushing, and, whatever the queue holds, onto the newest that has it once the oldest landing it stands for is older than the upgrade bound core-policy states. The bound is on the wait for a quiet queue, never on the data: while no landed commit's release has any, none is due, however old the oldest landing is."
+  "A full upgrade is due only onto a landed commit whose release has the data its readings go on from: onto the newest once no queued change is preparing, ready, landing or pushing, and, whatever the queue holds, onto the newest that has it once the oldest landing it stands for is older than the upgrade bound core-policy states, and in neither case before the time its last try left for the next one. The bound is on the wait for a quiet queue, never on the data: while no landed commit's release has any, none is due, however old the oldest landing is."
   {:evidence "test" :owner landing/core-landing :reads [landing/upgrade-due landing/upgrade-ready] :kind "guarantee" :source "judged"})
 
 (Claim an-owed-upgrade-makes-no-data-in-the-lane
-  "The Job that pays the upgrade the landings owe, which holds the merge lane, makes no data: it moves the services only onto a commit whose release's data it finds standing under the clutch's upgrade lock. Where it stands no longer, or was made for another commit than they go onto now, it moves nothing and tells no landing paid or failed, so the upgrade stays owed, and the core has the data made outside the lane before another is due. Data made twice in a row for one landing and deleted each time before its upgrade began is not made a third time: the upgrade failed."
+  "The Job that pays the upgrade the landings owe, which holds the merge lane, makes no data: it asks the core for the upgrade alone, which goes onto the image that made the data [a-landing-goes-onto-the-image-its-data-was-made-by] while that data stands [an-upgrade-begins-only-while-its-data-stands]. Where it stands no longer, or was made for another commit than they go onto now, nothing is moved and no landing is told paid or failed, so the upgrade stays owed, and the core has the data made outside the lane before another is due [an-upgrade-s-data-is-made-while-the-core-runs]. Data made twice in a row for one landing and deleted each time before its upgrade began is not made a third time: the upgrade failed."
   {:evidence "test" :owner land/nido-land :reads [land/upgrade-cmd land/restart-daemon!] :kind "guarantee" :source "judged"})
 
+(Claim an-upgrade-begins-only-while-its-data-stands
+  "upgrade!, told the board's data a release goes on from, looks whether it stands before it stops anything, and where it does not it stops nothing and answers that the data is what is missing."
+  {:evidence "test" :owner runtime/upgrade! :reads [runtime/upgrade!] :kind "guarantee" :source "judged"})
+
 (Claim busy-day-puts-no-upgrade-off
-  "However often changes land, and whatever each makes the readings go on from, a full upgrade onto a landed commit whose data is made is due within the upgrade bound core-policy states and one making of that data, as long as the data can be made: a landing that joins while data is being made does not start the making over."
+  "However often changes land, and whatever each makes the readings go on from, a full upgrade onto a landed commit whose data is made is due within the upgrade bound core-policy states and one making of that data, as long as the data can be made and no try is waited for: a landing that joins while data is being made does not start the making over."
   {:evidence "test" :owner landing/core-landing :reads [landing/upgrade-due landing/preparation-due] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-whose-data-cannot-be-made-failed
-  "Where the data the owed upgrade's release goes on from could not be made, that upgrade failed as one that did not serve does: the running release goes on, and no upgrade is started until a newer landing joins it."
+  "Where the making of what the owed upgrade goes onto answers that it cannot be, because a step of the release's own build or its own code failed, main does not hold the landing, or the clutch follows release tags, that upgrade failed as one that did not serve does: the running release goes on, and no upgrade is started until a newer landing joins it. What of the two a making's end is, the maker says [a-making-given-up-on-is-the-release-s-own-fault]. Where the making never started, was cut off, or is one to be tried again, that counts as a try that started no upgrade: it is tried again after the growing wait, and failed after as many in a row as core-policy bounds, its words naming the making."
   {:evidence "test" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-moved-alone-reads-the-rows-it-expects
-  "The dashboard is moved alone for landings only onto a tree in which every namespace outside the Surface band is the one the core serving it runs, since a Surface-only landing changes none and any other landing unpaid beside it makes the upgrade a full one, and the upgrade verb refuses any other tree: what defines a relation and shapes its rows lies outside Surface, so the rows it expects are of the form that core serves."
+  "The dashboard is moved alone for landings only onto a tree in which every namespace outside the Surface band is the one the core serving it runs, since a Surface-only landing changes none and any other landing unpaid beside it makes the upgrade a full one, and the upgrader moves the dashboard alone onto no other tree, a landing's upgrade that finds one being made a whole one and one asked for by hand refused [surface-landing-moves-the-dashboard-alone-read-by-the-upgrader]: what defines a relation and shapes its rows lies outside Surface, so the rows it expects are of the form that core serves."
   {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-move-due-at-once
-  "An owed upgrade of the dashboard alone is due at once."
+  "An owed upgrade of the dashboard alone is due at once, or at the time its last try left for the next one."
   {:evidence "round" :owner landing/upgrade-due :reads [landing/upgrade-due] :kind "guarantee" :source "judged"})
 
 (Claim due-upgrade-goes-before-the-next-landing
@@ -431,12 +437,36 @@
   {:evidence "round" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-outlives-the-core
-  "pay-upgrade! starts the upgrade verb through platform-kept-run, so the core restart it performs does not end it."
-  {:evidence "round" :owner reconcile/pay-upgrade! :reads [reconcile/pay-upgrade!] :kind "guarantee" :source "judged"})
+  "start-landing-upgrade! starts the upgrade verb that pays what the landings owe in a container of its own, so the core restart it performs does not end it."
+  {:evidence "round" :owner runtime/platform-runtime :reads [runtime/start-landing-upgrade! runtime/verb-argv] :kind "guarantee" :source "judged"})
 
 (Claim due-upgrade-is-started-without-a-commit
-  "The reconciler starts a due upgrade within a minute of its coming due, whether or not anything commits, save one for a commit whose upgrade runs now or was tried within the retry bound core-policy states."
+  "The reconciler starts a due upgrade within a minute of its coming due, whether or not anything commits, save one whose try runs now or waits for its next."
   {:evidence "round" :owner reconcile/start :reads [reconcile/start] :kind "guarantee" :source "judged"})
+
+(Claim a-run-that-says-how-it-went-is-no-try
+  "The core tells its reconciler of a run for the owed upgrade as one that ended without a word only where it exited neither 0 nor as one after which the upgrade stays owed; where what it exited with cannot be read, it is one without a word."
+  {:evidence "test" :owner release/core-release :reads [release/core-release] :kind "guarantee" :source "judged"})
+
+(Claim a-making-given-up-on-is-the-release-s-own-fault
+  "An upgrade's maker answers that what a landing is owed cannot be made only where a step of the release's own build, or its own code making the data, failed, where nido's main does not hold the landing, or where the clutch follows release tags. A fetch, an export, a build or a making of the data that failed for anything else, or for what cannot be told from it, is answered as one to be tried again."
+  {:evidence "test" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
+
+(Claim upgrade-tries-are-counted
+  "pay-upgrade! submits, before it starts another, every run for the owed upgrade, the making of its data among them, that did not start or ended without a word of how it went, as one more try in a row, with its reason. A run that ended well, and one that ended saying that the upgrade stays owed, because its data stands no longer or because it is now the whole clutch's, is no try [a-run-that-says-how-it-went-is-no-try]."
+  {:evidence "round" :owner reconcile/pay-upgrade! :reads [reconcile/pay-upgrade!] :kind "guarantee" :source "judged"})
+
+(Claim another-upgrade-is-awaited
+  "While an upgrade somebody else began runs, pay-upgrade! starts none and submits no try: it submits only that another was met. Once none runs, a landing the serving release already holds is submitted as paid, and any other is tried."
+  {:evidence "round" :owner reconcile/pay-upgrade! :reads [reconcile/pay-upgrade!] :kind "guarantee" :source "judged"})
+
+(Claim upgrade-tries-are-the-owed-upgrades
+  "Joining another landing to the owed upgrade changes neither how many tries in a row it has had nor when its next is due, and a landing whose upgrade failed brings it no tries."
+  {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
+
+(Claim upgrade-tries-are-bounded
+  "decide's :answer-upgrade, told of a try that started no upgrade, keeps the landings it names owed, their next try after the landings' backoff core-policy states, until the tries in a row are as many as a landing's interruptions may be; then it records their upgrade failed, with the last try's reason. Told that another upgrade was met, it puts them off without counting."
+  {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim lane-admits-in-arrival-order
   "Jobs waiting for the merge lane are admitted to it in the order they were opened."

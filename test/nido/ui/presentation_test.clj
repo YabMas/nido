@@ -8,19 +8,20 @@
             [org.httpkit.server :as httpkit]))
 
 (defn- with-world
-  "Run `f` against projects `projects` and a registry `registry`, `up` the app ports that answer."
+  "Run `f` against projects `projects` and a registry `registry`, `up` the app ports whose routes
+   answer."
   [projects registry up f]
   (with-redefs [project/get-project      (fn [p] (get projects p))
                 state/read-registry      (constantly registry)
-                presentation/answers?    (fn [port] (contains? up port))]
+                presentation/answers?    (fn [route] (contains? up (:port route)))]
     (f)))
 
 (def ^:private brian {"brian" {:directory "/x" :catalog-path "/_catalog"}})
 
 (def ^:private two-sessions
-  {"/w/a" {:project-name "brian" :session-name "old" :app-port 4001 :created-at "2026-01-01"}
-   "/w/b" {:project-name "brian" :session-name "new" :app-port 4002 :created-at "2026-02-01"}
-   "/w/c" {:project-name "other" :session-name "x"   :app-port 4003 :created-at "2026-03-01"}})
+  {"/w/a" {:project-name "brian" :session-name "old" :route {:host "a" :port 4001} :created-at "2026-01-01"}
+   "/w/b" {:project-name "brian" :session-name "new" :route {:host "b" :port 4002} :created-at "2026-02-01"}
+   "/w/c" {:project-name "other" :session-name "x"   :route {:host "c" :port 4003} :created-at "2026-03-01"}})
 
 (deftest where-a-catalog-is-served
   (testing "nido's is the dashboard's own"
@@ -39,9 +40,9 @@
   (testing "no app up, or only another project's"
     (with-world brian two-sessions #{4003}
       #(is (= :no-app (:status (presentation/target "brian"))))))
-  (testing "no port ever leaves"
+  (testing "no address ever leaves"
     (with-world brian two-sessions #{4002}
-      #(is (not-any? (fn [v] (= 4002 v)) (vals (presentation/target "brian")))))))
+      #(is (not-any? (fn [v] (= {:host "b" :port 4002} v)) (vals (presentation/target "brian")))))))
 
 (defn- echo [req]
   {:status  200
@@ -53,7 +54,7 @@
   (let [stop (httpkit/run-server echo {:port 0 :legacy-return-value? false})
         port (httpkit/server-port stop)]
     (try
-      (with-world brian {"/w" {:project-name "brian" :session-name "s" :app-port port}} #{port}
+      (with-world brian {"/w" {:project-name "brian" :session-name "s" :route {:host "localhost" :port port}}} #{port}
         (fn []
           (let [ask (fn [r] (update (presentation/forward "brian" r) :body #(read-string (String. ^bytes %))))]
             (is (= [:get "/_catalog" "block=dialog" nil nil]

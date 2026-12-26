@@ -8,40 +8,32 @@
             ["nido:project:remove"     "<name> — unregister a project"]]}
 
    {:title "Sessions  (all take :project <p> <session>)"
-    :tasks [["nido:session:up"         "Worktree (if missing) + start PG/JVM/app — idempotent"]
-            ["nido:session:down"       "Stop the session; worktree + state preserved"]
-            ["nido:session:reset"      "Nuclear: down + drop PGDATA + re-clone template + up"]
+    :tasks [["nido:session:up"         "Worktree (if missing) + its container and services — idempotent"]
+            ["nido:session:down"       "Stop the session's container; worktree + state preserved"]
+            ["nido:session:reset"      "Recovery: down + release its copies of its services + up"]
             ["nido:session:destroy"    "Down + remove the worktree"]
             ["nido:session:status"     "Show session status"]
             ["nido:session:list"       ":project <p> — list sessions for a project"]]}
-
-   {:title "Template Postgres  (per-project, long-lived clone source)"
-    :tasks [["nido:template:pg:init"    "Initialize template cluster (empty schema)"]
-            ["nido:template:pg:refresh" "Refresh from a fresh dump via :refresh-steps"]
-            ["nido:template:pg:status"  "Show template cluster status"]
-            ["nido:template:pg:destroy" "Delete the template cluster"]]}
 
    {:title "Reclaim"
     :tasks [["nido:reclaim"             "List orphan state dirs (:force? true to delete)"]]}
 
    {:title "Bench"
-    :tasks [["nido:bench:memory"        ":project <name> [:levers [kw...]] [:session <name>]"]
-            ["nido:bench:memory:levers" "List known bench levers"]]}
+    :tasks [["nido:bench:costs"         "[:kinds [:fukan :agent-run]] [:samples 3] — measure the admission cost table"]]}
 
    {:title "Project commands"
     :tasks [["nido:run" ":project <p> <session> <command-ref> — run an adopted command in the worktree"]]}
 
    {:title "Workstreams / coordination"
     :tasks [["nido:tui"                "Terminal UI — stage board + system surface"]
-            ["nido:coordinator:up"     "Start the background daemon + dashboard (:8800)"]
+            ["nido:runtime:up"         ":clutch <c> — bring a clutch's containers up, from the runtime's host"]
             ["nido:coordinator:status" "Daemon heartbeat + halt/breaker/sources"]
             ["nido:halt"               "Panic button — pause autonomous spawns"]
             ["nido:trigger:fire"       ":project <p> <trigger> :<k> <v> — fire a trigger"]
             ["nido:tickets:list"       "Triage records grouped by stage"]
             ["nido:ticket:promote"     ":project <p> :br BR-#### — gate → planning leg"]
             ["nido:runs:list"          "List autonomous runs (legacy inspection)"]
-            ["nido:facets:refresh"     "Re-sync workstream classification facets"]
-            ["nido:shared:pg:status"   "Shared Postgres cluster status"]]}
+            ["nido:facets:refresh"     "Re-sync workstream classification facets"]]}
 
    {:title "Follow-ups  (work spun out of a branch — see /spin-out)"
     :tasks [["nido:followup:add"       ":title :kind :reason :decay :cold-start [:effort :origin]"]
@@ -54,10 +46,8 @@
 
 (def ^:private examples
   ["bb nido:project:add brian ~/Code/brian"
-   "bb nido:template:pg:init :project brian"
    "bb nido:session:up :project brian feature-x"
    "bb nido:session:reset :project brian feature-x"
-   "bb nido:session:up :project brian foo :jvm-heap-max 1500m"
    "bb nido:session:list :project brian"])
 
 (defn- pad [s n]
@@ -85,4 +75,4 @@
     (doseq [ex examples]
       (println (str "  " ex)))
     (println)
-    (println "More: see CLAUDE.md for session lifecycle, PG topology, JVM tuning, and the coordination layer.")))
+    (println "More: see CLAUDE.md for session lifecycle, landing and the coordination layer, docs/reference/runtime.md for the containers nido runs.")))

@@ -1,8 +1,8 @@
 (ns canvas.session.chat
-  "Self-spec: a conversation with a session's agent, and a preview of the session's code.
+  "Self-spec: a conversation with a session's agent, and the change it makes.
 
    Both are about one session and outlive any one request, which is why they sit here rather than
-   in the dashboard: a page subscribes to a chat and frames a preview, and neither dies with it."
+   in the dashboard: a page subscribes to a chat, and it does not die with the page."
   (:refer-clojure :exclude [reset!])
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
@@ -13,18 +13,19 @@
 (Module session-chat
   "A conversation with an agent running in a session's worktree.
 
-   HIDES the conversation's lifetime: which adapter command, the deny list and permission mode
-   it starts under, where its ACP session id is kept, when its process is started, resumed or
-   stopped, when the conversation is ended, and how a change reaches whoever is watching. Where
-   its agent runs has two exclusive sources: a chat carrying :dir — a directory, or a function of
+   HIDES the conversation's lifetime: the deny list and permission mode it starts under, where its ACP session id is kept, when its agent is asked for, resumed or
+   ended, when the conversation is ended, and how a change reaches whoever is watching. Where
+   its agent works has two exclusive sources: a chat carrying :dir — a directory, or a function of
    the chat giving one at each agent start — runs there, and when that source gives none the
    start fails as an error on the conversation with no session brought up; only a chat with no
    :dir runs in its session's worktree, brought up before each agent start — by the function the
    chat's caller names for it, or on the project's defaults. A chat with no :dir is its
-   Session's: its agent runs in the Enclosure its Session records for its chat, which the
-   Session's down ends, and each conversation it starts or resumes is recorded on the Session; a
-   chat with :dir runs in its clutch's operator Enclosure, its conversation recorded on the
-   operator. nido never stores the agent's own
+   Session's, each conversation it starts or resumes recorded on the Session; one with :dir has its
+   conversation recorded on the operator. Either way its agent runs in a container of
+   its own, which the core starts for the chat's :role and this module reaches over the relay's
+   socket; there is no other place it can run. A dashboard
+   that replaced the one that sent a turn finds it running, waits for its end, and shows it by
+   loading the conversation again. nido never stores the agent's own
    transcript: a conversation whose process is gone is loaded again by id, and its history
    replays through the same fold. A chat given a :history-file keeps the history it shows there. Its ACP session id is kept in the file the chat's :id-file names when it has
    one, so a caller can keep a conversation's id beside what else it keeps for it, and otherwise
@@ -38,6 +39,10 @@
      while its load replays — or nil. Held only for the handoff, never stored."
     {:signature [:=> [:catn [:chat :map] [:digest :string]] [:maybe :map]]})
   (Operation started? "Whether the conversation has been started, here or by an earlier process."
+    {:signature [:=> [:catn [:chat :map]] :boolean]})
+  (Operation end-owed?
+    "Whether a turn of the chat's, begun by this dashboard or an earlier one, has not had its end's
+     work done: it still runs, or ended while no dashboard was there."
     {:signature [:=> [:catn [:chat :map]] :boolean]})
   (Operation send!
     "Send the person's words, with the references and images they came with, starting or resuming
@@ -56,6 +61,10 @@
      session id and empty its transcript, telling every subscriber. Answers true when done, or
      nil, changing nothing, while a turn runs or a send has not yet started its turn."
     {:signature [:=> [:catn [:chat :map]] :any] :delegates [acp/close!]})
+  (Operation stop!
+    "End the chat's agent, keeping its conversation: the next send loads it again. True when done;
+     refused — nil — while a turn runs or a send has not yet begun its turn."
+    {:signature [:=> [:catn [:chat :map]] :any] :delegates [acp/close!]})
   (Operation answer-permission!
     "Answer a permission request with one of its options. A request already answered, or one
      whose agent has gone, is left as it is."
@@ -69,38 +78,6 @@
     {:signature [:=> [:catn [:chat :map] [:text :string]] :any] :delegates [acp/fold]})
   (Operation subscribe! "Call `f` with each new transcript; a function that unsubscribes."
     {:signature [:=> [:catn [:chat :map] [:f :any]] :any]}))
-
-(Module session-preview
-  "A session's code, served as a dashboard by a process of its own.
-
-   HIDES how a preview is built — its classpath from the session's runtime checkout and the
-   serving process's dependency jars, its port, which platform-process picks in the clutch's band and
-   holds for the preview until it stops — and that a refresh is a sync of that checkout
-   followed by a restart. A caller that frames a preview inside its own page reaches it by
-   forwarding, so the page keeps one origin; a caller that opens a whole page of the preview asks
-   for its loopback URL, so the page and every request it makes are the preview's own. A preview
-   process is a dashboard that hosts no side chat.
-
-   A refresh whose sync refuses (the members' working copies conflict) throws and leaves the
-   running preview as it was; one whose new process fails to start throws and leaves none, and
-   the next forward starts one from the checkout as it then is."
-  (Operation forward!
-    "Answer a ring request as the session's preview answers it, starting the preview when it is not
-     running; a 502 saying why when it will not start or answer, and nil in a preview's own process."
-    {:signature [:=> [:catn [:project :any] [:session :string] [:req :map]] [:maybe :map]]})
-  (Operation url
-    "The loopback URL the session's preview answers on, starting it when it is not running; nil in
-     a preview's own process."
-    {:signature [:=> [:catn [:project :any] [:session :string]] [:maybe :string]]})
-  (Operation refresh! "Sync the session's runtime checkout and restart its preview."
-    {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
-  (Operation stop!
-    "Stop the session's preview, so no process serves it until the next forward or URL starts one."
-    {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
-  (Operation previewing?
-    "Whether this process is itself a preview — a dashboard serving a session's code, which drives
-     no side chat and forwards to no preview of its own."
-    {:signature [:=> [:catn] :boolean]}))
 
 (Module session-change
   "A session's unlanded change: what it is, sealing and landing it, bringing the worktree onto
@@ -223,12 +200,24 @@
     "Land a sealed revision of the session through bb nido:land run in its worktree, calling
      `on-line` with each line it prints; `{:exit :log}` — its exit code, and the path of the file
      its whole output was written to, kept outside the worktree under the home's publishes/ with
-     the session's newest ten. The landing runs in a session and scope of
-     its own, so the end of the process that publishes it — the dashboard the landing restarts or
-     ends after its push — does not end it."
-    {:signature [:=> [:catn [:project :any] [:session :string] [:rev :string] [:on-line :any]]
+     the session's newest ten. Given a runner of the :publish Job (`:job!`, what the dashboard hands
+     it in nido's runtime) the landing runs as that Job, in a container of its own the core owns,
+     and the Job itself appends its output and its exit line to the kept file, so the end of the
+     dashboard that published it — whose container the landing's own upgrade replaces — neither
+     ends the landing nor loses how it ended; without one it runs in a session and scope of its
+     own through kept-run."
+    {:signature [:=> [:catn [:project :any] [:session :string] [:rev :string] [:on-line :any]
+                         [:opts [:? [:maybe :map]]]]
                  [:map [:exit :int] [:log :string]]]
      :delegates [kept-run/start! kept-run/outcome]})
+  (Operation landing-job
+    "The Job the landing whose kept output is a file runs as, as its runner named it; nil when none
+     is recorded: it ran as no Job, or none was opened for it."
+    {:signature [:=> [:catn [:log :string]] [:maybe :map]]})
+  (Operation record-job-end!
+    "Record in a kept output that records no exit yet how the Job its landing ran as ended, then an
+     exit line of -1, saying that a landing that ran may have pushed."
+    {:signature [:=> [:catn [:log :string] [:end :map]] :nil]})
   (Operation latest-output
     "The path of the session's newest kept publish output, which a publish running now is writing,
      or nil when none is kept."

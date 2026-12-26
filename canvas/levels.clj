@@ -20,8 +20,6 @@
             [canvas.coordinator.control.release :as coordinator-control-release]
             [canvas.coordinator.daemon.brakes :as coordinator-daemon-brakes]
             [canvas.coordinator.daemon.collector :as coordinator-daemon-collector]
-            [canvas.coordinator.daemon.lifecycle :as coordinator-daemon-lifecycle]
-            [canvas.coordinator.daemon.systemd :as coordinator-daemon-systemd]
             [canvas.coordinator.lane.drain :as coordinator-lane-drain]
             [canvas.coordinator.lane.drive :as coordinator-lane-drive]
             [canvas.coordinator.lane.establish :as coordinator-lane-establish]
@@ -150,21 +148,30 @@
             [canvas.metrology.store :as metrology-store]
             [canvas.metrology.throughput :as metrology-throughput]
             [canvas.platform.admission :as platform-admission]
+            [canvas.platform.chat :as platform-chat]
+            [canvas.platform.claude-accounts :as platform-claude-accounts]
             [canvas.platform.clutch :as platform-clutch]
             [canvas.platform.core :as platform-core]
             [canvas.platform.desk :as platform-desk]
+            [canvas.platform.docker-api :as platform-docker-api]
+            [canvas.platform.docker-gate :as platform-docker-gate]
+            [canvas.platform.occupancy :as platform-occupancy]
+            [canvas.platform.plain-http :as platform-plain-http]
             [canvas.platform.desktop :as platform-desktop]
             [canvas.platform.enclosure :as platform-enclosure]
             [canvas.platform.host :as platform-host]
             [canvas.platform.io :as platform-io]
             [canvas.platform.jj :as platform-jj]
+            [canvas.platform.runtime :as platform-runtime]
             [canvas.platform.kept-run :as platform-kept-run]
             [canvas.platform.launch :as platform-launch]
             [canvas.platform.phonehome :as platform-phonehome]
             [canvas.platform.process :as platform-process]
             [canvas.platform.project :as platform-project]
             [canvas.platform.secrets :as platform-secrets]
+            [canvas.platform.shared-tmp :as platform-shared-tmp]
             [canvas.platform.test-slot :as platform-test-slot]
+            [canvas.platform.vcs-guard :as platform-vcs-guard]
             [canvas.platform.verdict :as platform-verdict]
             [canvas.requirements.admission :as requirements-admission]
             [canvas.review.implementation :as review-implementation]
@@ -175,20 +182,19 @@
             [canvas.session.briefing :as session-briefing]
             [canvas.session.casualties :as session-casualties]
             [canvas.session.chat :as session-chat]
+            [canvas.session.preview :as preview]
             [canvas.session.commit-gate :as session-commit-gate]
+            [canvas.session.container :as session-container]
+            [canvas.session.declared :as session-declared]
             [canvas.session.failure :as session-failure]
             [canvas.session.fleet :as session-fleet]
-            [canvas.session.front :as session-front]
             [canvas.session.lifecycle :as session-lifecycle]
             [canvas.session.misc :as session-misc]
-            [canvas.session.postgres :as session-postgres]
             [canvas.session.provisioning :as session-provisioning]
             [canvas.session.revive :as session-revive]
-            [canvas.session.service :as session-service]
             [canvas.session.snapshot :as session-snapshot]
             [canvas.session.state :as session-state]
             [canvas.session.support :as session-support]
-            [canvas.session.test-pg :as session-test-pg]
             [canvas.strata :as strata]
             [canvas.tasks.nido-attach :as tasks-nido-attach]
             [canvas.tasks.nido-bench :as tasks-nido-bench]
@@ -196,6 +202,7 @@
             [canvas.tasks.nido-commit-gate :as tasks-nido-commit-gate]
             [canvas.tasks.nido-coordinator :as tasks-nido-coordinator]
             [canvas.tasks.nido-core :as tasks-nido-core]
+            [canvas.tasks.nido-container :as tasks-nido-container]
             [canvas.tasks.nido-design :as tasks-nido-design]
             [canvas.tasks.nido-envision :as tasks-nido-envision]
             [canvas.tasks.nido-land :as tasks-nido-land]
@@ -217,6 +224,8 @@
             [canvas.ui.held :as ui-held]
             [canvas.ui.place :as ui-place]
             [canvas.ui.presentation :as ui-presentation]
+            [canvas.ui.person-key :as ui-person-key]
+            [canvas.ui.session-route :as ui-session-route]
             [canvas.ui.side-chat :as ui-side-chat]
             [canvas.ui.surface :as ui-surface]))
 
@@ -236,8 +245,6 @@
             coordinator-control-release/control-release
             coordinator-daemon-brakes/daemon-held-fires
             coordinator-daemon-collector/daemon-collector
-            coordinator-daemon-lifecycle/daemon-supervisor
-            coordinator-daemon-systemd/daemon-systemd
             coordinator-lane-drain/lane-drain
             coordinator-lane-drive/lane-pipeline
             coordinator-lane-establish/lane-establish
@@ -366,21 +373,29 @@
             metrology-store/metrology-store
             metrology-throughput/metrology-throughput
             platform-admission/platform-admission
+            platform-chat/platform-chat platform-chat/platform-chat-relay platform-occupancy/platform-occupancy
+            platform-claude-accounts/platform-claude-accounts
             platform-clutch/platform-clutch
             platform-core/platform-core
             platform-desk/platform-desk
+            platform-docker-api/platform-docker-api
+            platform-docker-gate/platform-docker-gate
+            platform-plain-http/platform-plain-http
             platform-desktop/platform-desktop
-            platform-enclosure/enclosure-container platform-enclosure/enclosure-darwin platform-enclosure/enclosure-systemd platform-enclosure/platform-enclosure
+            platform-enclosure/enclosure-container platform-enclosure/platform-enclosure
             platform-host/platform-host
             platform-io/platform-io
             platform-jj/platform-jj
+            platform-runtime/platform-runtime
             platform-kept-run/platform-kept-run
             platform-launch/platform-launch
             platform-phonehome/platform-phonehome
             platform-process/platform-process
             platform-project/platform-project
             platform-secrets/platform-secrets
+            platform-shared-tmp/platform-shared-tmp
             platform-test-slot/platform-test-slot
+            platform-vcs-guard/platform-vcs-guard
             platform-verdict/platform-verdict
             review-implementation/review-implementation
             review-merge/review-merge
@@ -389,21 +404,19 @@
             review-tree/review-tree
             session-briefing/session-launcher
             session-casualties/session-casualties
-            session-chat/session-change session-chat/session-chat session-chat/session-preview
+            session-chat/session-change session-chat/session-chat preview/session-preview
             session-commit-gate/session-commit-gate
+            session-container/session-container
+            session-declared/session-declared
             session-failure/session-failure
             session-fleet/session-fleet
-            session-front/session-front
             session-lifecycle/session-lifecycle
             session-misc/bench-memory session-misc/session-reclaim session-misc/session-run
-            session-postgres/services-postgresql session-postgres/session-shared-pg
             session-provisioning/session-engine
             session-revive/session-revive
-            session-service/session-service
             session-snapshot/session-snapshot
             session-state/session-state
             session-support/session-commands
-            session-test-pg/session-test-pg
             strata/record-status strata/record-vocabulary strata/ui-blocks strata/ui-visual-language
             tasks-nido-attach/nido-attach
             tasks-nido-bench/nido-bench
@@ -411,6 +424,7 @@
             tasks-nido-commit-gate/nido-commit-gate
             tasks-nido-coordinator/nido-coordinator
             tasks-nido-core/nido-core
+            tasks-nido-container/nido-container
             tasks-nido-design/nido-design
             tasks-nido-envision/nido-envision
             tasks-nido-land/nido-land
@@ -432,6 +446,8 @@
             ui-held/ui-held
             ui-place/ui-place
             ui-presentation/ui-presentation
+            ui-person-key/ui-person-key
+            ui-session-route/ui-session-route
             ui-side-chat/ui-side-chat
             ui-surface/ui-catalog ui-surface/ui-catalog-scenes ui-surface/ui-components-ask ui-surface/ui-components-chat ui-surface/ui-components-control ui-surface/ui-components-dialog ui-surface/ui-components-row ui-surface/ui-components-state ui-surface/ui-dev ui-surface/ui-registry ui-surface/ui-server ui-surface/ui-stylesheet ui-surface/ui-tui ui-surface/ui-view-state ui-surface/ui-views]})
 

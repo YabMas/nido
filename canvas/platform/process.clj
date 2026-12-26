@@ -8,12 +8,9 @@
             [canvas.platform.clutch :as clutch :refer [Band]]))
 
 (Module platform-process
-  "Spawned children, port allocation, and process measurement — and where a process sits in the
-   host's memory. HIDES how a command is placed in, or a live process adopted into, a transient
-   systemd user scope in a nido slice with properties and an oom_score_adj, whether this host
-   has a user manager that can, and how a scope's name encodes whose it is: a caller names a
-   placement (job or session), its limits and its owner, and runs the prefix it is given; any
-   reader recovers the owner from the unit name alone."
+  "Spawned children, port allocation, and process measurement. HIDES how the name of a systemd
+   scope an older release placed encodes whose it was, so a reader of the history Metrology holds
+   recovers the owner from the unit name alone; nido runs in its runtime and places none now."
   (Operation stop-live-children!
     "Stop every registered child still running, returning how many. Called from the shutdown
      hook AND directly by tests — a reaper that only runs at JVM exit is one nothing can check."
@@ -47,16 +44,6 @@
     "When the process now running under a pid started, in epoch milliseconds; :gone when nothing
      runs under it; :unknown when something does and the OS will not say when it started."
     {:signature [:=> [:catn [:pid :int]] [:or :int [:enum :gone :unknown]]]})
-  (Operation stop-process! "Stop one pid, if it is alive."
-    {:signature [:=> [:catn [:pid :int]] :any]
-     :delegates [process-alive?]})
-  (Operation stop-process-group!
-    "SIGTERM a whole process group, escalating to SIGKILL."
-    {:signature [:=> [:catn [:pgid :int]] :any]})
-  (Operation awake-ms
-    "Milliseconds on a clock that stands still while the host sleeps — the clock a timeout on a
-     process nido waits for belongs on, since a spawned process makes no progress asleep."
-    {:signature [:=> [:catn] :int]})
   (Operation port-free? "Can this port be bound?"
     {:signature [:=> [:catn [:port :int]] :boolean]})
   (Operation tcp-open? "Is something listening on this port?"
@@ -84,7 +71,7 @@
      binds. A pick for an owner the ledger already holds a usable port for takes that one again
      before any search, and one pick outside a runtime start lets go of the owner's other held
      ports nothing holds open, so a restarted server never strands its old reservation. The one way nido chooses a port for any server it starts but the dashboard, which binds
-     its band's first port: an app, an on-demand JVM, a preview, a project's REPL, fukan's explorer, a Postgres cluster."
+     its band's first port: an app, a preview, a project's REPL, fukan's explorer."
     {:signature [:=> [:catn [:preferred-port :int] [:max-attempts :int]
                   [:opts [:? [:map [:probe {:optional true} [:enum :bind :listen]]
                                   [:range {:optional true} [:tuple :int :int]]]]]] :int]
@@ -104,16 +91,6 @@
      the end of the process it was for never hands out a port in use."
     {:signature [:=> [:catn [:owner :string]] :any]
      :delegates [tcp-open?]})
-  (Operation keep-ports-for-chat!
-    "Hold the ports the ledger holds for `owner`, a runtime that stopped, for the chat still
-     running in the Enclosures `chats` instead, but those of `except`, which its runtime came up on
-     again: nobody else is handed one while that chat, which may still name it, runs. The reaper
-     lets go of them (`chat-ports`)."
-    {:signature [:=> [:catn [:owner :string] [:chats [:sequential :string]] [:except [:set :int]]] :any]})
-  (Operation chat-ports
-    "Who the ledger holds ports for on a chat's behalf: each owner, as release-ports! takes it,
-     with the ids of the Enclosures its chat runs in."
-    {:signature [:=> [:catn] [:sequential [:map [:owner :string] [:chats [:vector :string]]]]]})
   (Operation reserve-band!
     "Hold `n` consecutive ports for `owner`, the machine directory of a child the caller runs,
      and answer them as a Band, [lo hi] with both ends held: the band of that child's clutch, so
@@ -141,23 +118,16 @@
      made a git stub recurse until the core's cgroup ran out of tasks."
     {:signature [:=> [:catn [:extra [:maybe [:map-of :string :string]]]] [:map-of :string :string]]
      :delegates [child-env]})
-  (Operation log-tail "The last n lines of a file, or empty when it does not exist."
-    {:signature [:=> [:catn [:path :string] [:lines :int]] :string]})
-  (Operation rss-bytes "Resident set size of a pid in bytes, or nil."
-    {:signature [:=> [:catn [:pid :int]] [:maybe :int]]})
   (Operation human-bytes "A byte count as a short human string."
     {:signature [:=> [:catn [:v [:maybe :int]]] :string]})
   (Operation host-boot
-    "This host boot: its identity and the instant it began, or nil when it cannot be read."
+    "This boot of the runtime's kernel: its identity and the instant it began, or nil when it
+     cannot be read."
     {:signature [:=> [:catn] [:maybe :map]]})
   (Operation load-average
-    "The machine's 1-minute load average, or nil when it cannot be read. What tells a slow
+    "The runtime's 1-minute load average, or nil when it cannot be read. What tells a slow
      reading apart from a busy machine."
     {:signature [:=> [:catn] [:maybe :double]]})
-  (Operation scope-name
-    "A unit name for a transient scope of one owner — a kind and the owner's key parts — unique
-     to the call: the full encoding where it fits the unit-name limit, else a marked shortened form."
-    {:signature [:=> [:catn [:owner [:map [:kind :keyword] [:parts [:vector :string]]]]] :string]})
   (Operation scope-owner
     "The owner a unit name was built for — its kind and key parts — or, for a name shortened to fit
      the unit-name limit, its kind marked :shortened with the part prefixes and digest and no
@@ -168,58 +138,4 @@
      the nido-run-<16 hex> form runs' scopes carried before they were named for their owner, which
      scope-owner answers nil for. Pure: the name alone."
     {:signature [:=> [:catn [:unit :string]] :boolean]
-     :delegates [scope-owner]})
-  (Operation legacy-session-scope?
-    "Whether a unit name is a session-service or Postgres scope placed before scopes were named for
-     their owner (nido-session-<32 hex>, nido-pg-<32 hex>), whose name scope-owner cannot give an
-     owner back from. Pure: the name alone."
-    {:signature [:=> [:catn [:unit :string]] :boolean]})
-  (Operation placement-argv
-    "What runs in front of a command so it is placed: a job in nido-jobs.slice with a hard memory
-     cap, no swap, OOMPolicy=kill and rank 900, its JVMs sized to the cap; a session in
-     nido-sessions.slice, uncapped, OOMPolicy=continue, at rank 200. The command reaches it verbatim.
-     The scope is named for `owner` by scope-name; only the availability probe, inside this
-     namespace, passes none, and systemd names its scope."
-    {:signature [:=> [:catn [:systemd-run :string] [:placement [:enum :job :session]] [:limits :map]
-                      [:owner [:maybe [:map [:kind :keyword] [:parts [:vector :string]]]]]]
-                 [:vector :string]]
-     :delegates [scope-name]})
-  (Operation ensure-jobs-slice!
-    "Give nido-jobs.slice its ceiling — MemoryHigh=40G, MemoryMax=48G, MemorySwapMax=0 — at runtime."
-    {:signature [:=> [:catn] :boolean]})
-  (Operation placement-available?
-    "Whether a user manager places jobs here: the slice takes its ceiling and a job scope with
-     every property a job is placed with starts `true`. None where there is no systemd-run."
-    {:signature [:=> [:catn [:systemd-run [:maybe :string]] [:limits :map]] :boolean]
-     :delegates [ensure-jobs-slice! placement-argv]})
-  (Operation host-systemd-run
-    "systemd-run's path on a Linux host that has one; nil elsewhere."
-    {:signature [:=> [:catn] [:maybe :string]]})
-  (Operation place
-    "The prefix placing a command at a placement on this host: through the systemd-run the limits
-     carry, where a caller probed one itself, else the host's, probed once per process; empty where
-     neither places, and the command starts where its caller is, as before."
-    {:signature [:=> [:catn [:placement [:enum :job :session]] [:limits :map]
-                      [:owner [:map [:kind :keyword] [:parts [:vector :string]]]]]
-                 [:vector :string]]
-     :delegates [host-systemd-run placement-available? placement-argv]})
-  (Operation adopt!
-    "Move live processes into a session scope of their own at rank 200, naming each the manager
-     would not move."
-    {:signature [:=> [:catn [:pids [:sequential :int]] [:placement [:enum :session]] [:owner :map]] :map]
-     :delegates [scope-name process-alive?]})
-  (Operation cgroup-of
-    "The cgroup a pid is in."
-    {:signature [:=> [:catn [:pid :int]] [:maybe :string]]})
-  (Operation cgroup-pids
-    "The processes in a cgroup, its own members only."
-    {:signature [:=> [:catn [:cgroup :string]] [:vector :int]]})
-  (Operation unit-cgroup
-    "The cgroup of a user unit as the user manager names it, or nil."
-    {:signature [:=> [:catn [:unit :string]] [:maybe :string]]})
-  (Operation memory-floor-blocker
-    "Why a cgroup's MemoryLow does not hold in full now — the first ancestor holding less than it
-     asks for, and what it holds, derived as the kernel derives effective protection — or nil
-     when it does."
-    {:signature [:=> [:catn [:cgroup :string] [:root [:? :string]] [:recursive? [:? :boolean]]]
-                 [:maybe :map]]}))
+     :delegates [scope-owner]}))

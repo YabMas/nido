@@ -14,7 +14,7 @@ description: Land the current session's stack — mark every layer ready for rev
 
 The branch's meeting with GitHub. Everything before this happened on your
 machine: `/align` reconciled with trunk, `/local-ci` ran the Docker CI, `/squash`
-shaped the commits, and the **review rounds** (`bb nido:review:loop`) already
+shaped the commits, and the **review rounds** (`nido review:loop`) already
 judged the diff — the code arrives here reviewed. **Marking ready is what starts
 the PR's own checks** (e2e, integration shards, staging deploy), which run for
 the first time. This skill marks ready, answers what comes back, **collapses the
@@ -449,7 +449,7 @@ notion comment list "$PAGE" --all
 nido — never one you compose.** Read it first:
 
 ```bash
-bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:workstream:show   # from the worktree; or :project brian :ws-id <id>
+nido workstream:show   # from the worktree; or :project brian :ws-id <id>
 ```
 
 Its `qa:` line is the workstream's QA reading, and the section under
@@ -469,7 +469,7 @@ before landing` with its `Step results` toggle, each step's screenshots
 already uploaded:
 
 ```bash
-bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:workstream:qa:notion > /tmp/qa-brief.json   # exits 2 when there is no brief
+nido workstream:qa:notion > /tmp/qa-brief.json   # exits 2 when there is no brief
 ```
 
 Change none of it: no words, no blocks, no order. A screenshot that would not
@@ -549,13 +549,13 @@ enqueue.
 #### Merge and watch — one PR
 
 ```bash
-bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:workstream:pr:land :pr "<owner/repo>#<top-pr-number>"
+nido workstream:pr:land :pr "<owner/repo>#<top-pr-number>"
 ```
 
 **Land through nido, not through `gh`.** The verb lands only a PR the workstream
 records as its own (a `:github` ref, as `/prepare-draft-pr` stamps one per
 layer), by the landing its project declares (`:landing` in
-`~/.nido/projects.edn`). Undeclared, that is `:pr-auto`: it runs
+`$NIDO_HOME/projects.edn`). Undeclared, that is `:pr-auto`: it runs
 `gh pr merge --auto`, and where the repository refuses auto-merge enqueues it on
 the merge queue itself — so the two paths below are what it does for you, and
 their refusals reach you in its output. A `:pr-squash` project is squash-merged
@@ -765,7 +765,7 @@ it, `/drive-home` records the outcome — `:implementation-completed` or
   them and stamps the `:github` ref the merge poller correlates on.
 - **No rebasing, no CI run, no commit reshaping.** Those are `/align`,
   `/local-ci` and `/squash`, and this skill assumes all three already passed.
-- **No GitHub-side code review.** The review rounds (`bb nido:review:loop`) judge
+- **No GitHub-side code review.** The review rounds (`nido review:loop`) judge
   the diff before this runs, so `/land` waits on no reviewer and parses no bot.
   It answers the PR's checks, and whatever thread a person happened to leave.
 - **No other Notion writes.** The QA brief (§6), its Follow-up and cleanup, and

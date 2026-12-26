@@ -20,20 +20,19 @@
   0.10)
 
 (def disk-free-floor
-  "Below this fraction of the ~/.nido volume free, the host needs a person: run logs, PGDATA clones
-   and transcripts all grow there and nothing prunes them in time."
+  "Below this fraction of the ~/.nido volume free, the host needs a person: run logs and transcripts
+   grow there and nothing prunes them in time."
   0.10)
 
 (def kinds
   "The groups, in the order the card shows them."
-  [:claude :mcp :repl :postgres :other])
+  [:claude :mcp :repl :other])
 
 (defn- basename [s] (last (str/split (str s) #"/")))
 
 (defn- own-kind
   "The kind a process is by its own command line, or nil when it is none of them. The first token
-   of argv0 rather than argv0 whole: npm rewrites its title to `npm exec <package>` in one string,
-   and a postgres backend to `postgres: checkpointer`."
+   of argv0 rather than argv0 whole: npm rewrites its title to `npm exec <package>` in one string."
   [{:keys [argv]}]
   (let [a0  (str (first argv))
         exe (basename (first (str/split a0 #"\s+")))]
@@ -42,7 +41,6 @@
       (#{"node" "npm" "npx"} exe)                                  :mcp
       (or (= "java" exe)
           (and (= "bb" exe) (some #(str/includes? (str %) "nrepl") (rest argv)))) :repl
-      (or (#{"postgres" "postmaster"} exe) (str/starts-with? a0 "postgres:")) :postgres
       :else nil)))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] :ProcessKind]}

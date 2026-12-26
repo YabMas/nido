@@ -29,16 +29,16 @@
                "work itself. A light verb waits for nothing; any other waits at the host's "
                "admission gate as its process starts [admission-at-process-entry].")))))
 
-(deftest a-verb-that-starts-a-session-in-its-own-process-is-admitted-as-a-session-start
-  (doseq [n '[nido:session:up nido:session:reset nido:session:sync
-              nido:session:isolate nido:session:share nido:session:revive nido:shared:pg:up
-              nido:shared:pg:reset nido:template:pg:init nido:template:pg:refresh nido:test-pg:reset
-              nido:recovery:restore]]
-    (is (= :session-start (:admission (get (tasks) n))) (str n))))
+(deftest a-session-is-started-in-a-verb-container-that-is-admitted-as-a-session-start
+  (testing "the verbs that ask for a session start only hand it to a verb container: light"
+    (doseq [n '[nido:session:up nido:session:reset nido:session:revive nido:recovery:restore]]
+      (is (= :light (:admission (get (tasks) n))) (str n))))
+  (testing "the verb container's own task enters admission itself, as a session start"
+    (is (= :self (:admission (get (tasks) 'nido:session:exec))))
+    (is (str/includes? (slurp "src/tasks/nido_session.clj") ":session-start"))))
 
 (deftest the-long-running-services-and-the-wrapper-are-light
-  (doseq [n '[nido:ui nido:tui nido:intake:run nido:core:start nido:session:front
-              nido:admission:run nido:desk]]
+  (doseq [n '[nido:ui nido:tui nido:intake:run nido:core:start nido:admission:run nido:desk]]
     (is (= :light (:admission (get (tasks) n))) (str n))))
 
 (deftest the-core-s-session-verb-enters-admission-itself-only-to-bring-a-session-up

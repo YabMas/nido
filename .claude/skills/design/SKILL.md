@@ -52,7 +52,7 @@ becomes a *part* of the goal, and the design must meet every part.
 Name the namespaces the change touches and ask:
 
 ```bash
-bb nido:design:affirm :scope '[nido.coordinator.lane.pipeline nido.review.envision]'
+nido design:affirm :scope '[nido.coordinator.lane.pipeline nido.review.envision]'
 ```
 
 For each namespace it prints the design elements its code realizes and the
@@ -70,7 +70,7 @@ they are the survey. There is no separate survey record.
    Operation, Kind or Role form, with no `:owner` (the form fills it) and no
    `:reads` when it reads only its owner. An area whose claims still sit in
    `canvas/claims/<area>.clj` moves them in when a change touches it — never as
-   a sweep — and the session that moves them runs `bb nido:fabric:retrace`
+   a sweep — and the session that moves them runs `nido fabric:retrace`
    before its review, so what was judged of them carries to their new ids. A
    docstring carries no weight: say what must hold in a claim, never in an
    element's docstring, and cite no claim there. Establish every NOT COVERED namespace in scope: its element,
@@ -86,7 +86,7 @@ Then append the record (§4) and converge.
 ### Converge — until it clears
 
 ```bash
-bb nido:review:design
+nido review:design
 ```
 
 It reads the design, routes every open item to exactly one actor, lets the judge
@@ -100,7 +100,7 @@ judge. Then it clears the design (exit 0) or tells you who owes what:
 | `argue it` | a part's obligation has no argument | add the `:argue` entry |
 | `place it` | no element serves a part | add the element to `:serves`, establishing it if needed |
 | `declare it … or make it private` | a public function in scope realizes no element | add its operation to the design, or make it private |
-| `owed by the person` (exit 3) | assumptions the design rests on await acceptance | put each to the person; on their word, `bb nido:design:accept :claim <id>` |
+| `owed by the person` (exit 3) | assumptions the design rests on await acceptance | put each to the person; on their word, `nido design:accept :claim <id>` |
 
 Edit, supersede the record if the record changed (§5), and run it again. **Only
 what moved is asked again**: every judgement is traced at what it read — the
@@ -227,7 +227,7 @@ it, not what is read.
 cat > /tmp/design.edn <<'EDN'
 …
 EDN
-bb nido:workstream:entry:add :kind design :file /tmp/design.edn
+nido workstream:entry:add :kind design :file /tmp/design.edn
 ```
 
 **What is not in it:** file lists, step lists, ordering. If it would be stale
@@ -247,7 +247,7 @@ On a workstream that already states a goal, say how the new one stands to it:
 `:supersedes {:seq <n> :why "…"}` or `:independent true`. If the description
 cannot carry a falsifiable `:done-when`, do not invent one: halt on a `:blocker`
 naming what you need, and record the answer with
-`bb nido:workstream:blocker:answer :answer "<their words>"`. In a turn nido runs, ask through
+`nido workstream:blocker:answer :answer "<their words>"`. In a turn nido runs, ask through
 nido's ask tool instead: nido records the answer, and the commit gate refuses that verb.
 
 **A design is immutable once written.** When it turns out wrong — the converge

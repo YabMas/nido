@@ -9,7 +9,6 @@
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.daemon.held-fires :as held]
-   [nido.coordinator.daemon.supervisor :as sup]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.state :as sst]
    [nido.coordinator.work.core :as wcore]
@@ -80,12 +79,6 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   status [& _args]
-  (doseq [k [:core :intake :dashboard]]
-    (let [{:keys [manager installed? running?]} (sup/with-service k sup/status)]
-      (println (format "%-11s %s: %s" (str (name k) ":") (name manager)
-                       (cond (and installed? running?) "installed (running)"
-                             installed?                "installed (not running)"
-                             :else                     "not installed")))))
   (println "Core socket:" (if (try (wcore/request! {:op :state :ws "status/probe"}) true
                                    (catch Exception _ false))
                             "answering" "NOT answering"))

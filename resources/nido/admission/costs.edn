@@ -9,6 +9,14 @@
     :samples 3,
     :bench
     "bb nido:bench:costs — claude -p over nido's checkout, reading two files with its tools; peaks 481800192, 479977472, 486952960"}}
+  {:kind :explorer,
+   :peak-bytes 2528768000,
+   :measured
+   {:at "2026-12-22T20:34:56Z",
+    :host "mac (OrbStack VM, 14 cores, 23.5 GiB)",
+    :samples 2,
+    :bench
+    "read off its container's memory.peak by hand, over nido's own model: the structure explorer after its views and 10 drawings, the domain explorer after 6; peaks 1534955520, 2528768000"}}
   {:kind :fukan,
    :peak-bytes 3709313024,
    :measured
@@ -17,11 +25,19 @@
     :samples 3,
     :bench
     "bb nido:bench:costs — fukan check over nido's canvas (/home/yabmas/Code/nido-worktrees/memory-aware-executor); peaks 3535740928, 3709313024, 3635183616"}}
-  {:kind :session-start,
-   :peak-bytes 2385907712,
+  {:kind :preview,
+   :peak-bytes 178520064,
    :measured
-   {:at "2026-11-28T10:20:16.153080124Z",
+   {:at "2026-12-24T16:24:00Z",
+    :host "mac (bb on the host, no container)",
+    :samples 1,
+    :bench
+    "read off time -l by hand: a dashboard started as a preview over a home of its own that holds no project, after 25 rounds of its catalog, its frame and four pages asked for at once; peak resident 178520064"}}
+  {:kind :session-start,
+   :peak-bytes 3040337920,
+   :measured
+   {:at "2026-12-19T09:46:04.401822048Z",
     :host "devbox",
     :samples 2,
     :bench
-    "bb nido:bench:costs — nido:session:up of brian/cost-bench (worktree, shared PG attach, repl JVM, app), to the end of its start; peaks 2365403136, 2385907712"}}]}
+    "bb nido:bench:costs — nido session:up of a fresh brian session in nido's runtime (its worktree, its container from the project's session image, its copy of each service), the session container's memory peak at the end of its bring-up; peaks 2653052928, 3040337920"}}]}

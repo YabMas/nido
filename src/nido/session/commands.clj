@@ -6,8 +6,11 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.docker-gate :as docker-gate]
+   [nido.platform.host :as host]
    [nido.platform.io :as io]
    [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
@@ -60,6 +63,40 @@
 (def ^:private command-ms
   "The deadline of a project-command whose definition names none: a dump, a restore or a CI run."
   14400000)
+
+(def ^:private at-once-env
+  "The variable a command that declares `:each` finds how many of its parts may run at once in."
+  "NIDO_AT_ONCE")
+
+(defn- share-of
+  "What command `ref`, declared `cmd-def`, is told of the machine's room and asks of it: {:env
+   :memory}. :env says in `at-once-env` how many of its parts may run at once, where it declares what
+   an ordinary one takes, `:each` ({:cores n :memory \"9g\"}) — beside the largest, `:cap`. :memory,
+   for a project's CI (`:ci-gate true`), is what its containers take together, in bytes: the
+   `:memory` it declares, else what all of those take at their caps. They are the runtime's, in no
+   Enclosure of its Job's, so its Job requests them, and nothing else asks for them too. The count
+   and the caps are one answer of the gate's (`admission/at-once`), said in the log with what it came
+   from."
+  [ref {:keys [each cap ci-gate] :as cmd-def}]
+  (let [{:keys [cores memory]} (when (map? each) each)
+        declared (when ci-gate (memory-bytes ref cmd-def))]
+    (when (and each (not (and (or cores memory) (or (nil? cores) (pos-int? cores)) (or (nil? memory) (host/size-bytes memory)))))
+      (throw (ex-info (str "Command " ref "'s :each is {:cores <n> :memory \"<n>g\"}, either left out, not " (pr-str each))
+                      {:ref ref :each each})))
+    (when (and cap (not (host/size-bytes cap)))
+      (throw (ex-info (str "Command " ref "'s :cap is \"<n>g\" or \"<n>m\", not " (pr-str cap)) {:ref ref :cap cap})))
+    (if-not (or each (and ci-gate (not declared)))
+      (when declared
+        (core/log-step (str ref " asks the machine for the " (:memory cmd-def) " it declares"))
+        {:memory declared})
+      (let [{:keys [count bytes line]} (admission/at-once {:cores cores :bytes (host/size-bytes memory)
+                                                           :cap   (or (host/size-bytes cap) (when ci-gate docker-gate/ci-memory))})]
+        (core/log-step (if each
+                         (str at-once-env "=" count " for " ref ": " line)
+                         (str ref " asks the machine for " (quot bytes 1048576) " MiB, one container at its cap")))
+        (cond-> {}
+          each    (assoc :env {at-once-env (str count)})
+          ci-gate (assoc :memory (or declared bytes)))))))
 
 (defn- valid-java-home?
   "A JDK home is usable only if it actually contains bin/java."
@@ -118,8 +155,9 @@
                              standard output alone is echoed as it runs, so an inherited :err is
                              written there, in order with the rest, and needs :out inherited too
                   :memory-reserved? true from the caller that has reserved the command's
-                             :memory with the machine's gate, and holds it; without it, a
-                             command declaring one is refused, never started}
+                             :memory with the machine's gate, and holds it, or runs it as the
+                             CI Job that requests it; without it, a command declaring one is
+                             refused, never started}
 
    The command def looks like:
      {:cmd \"bb db:dump staging\"   ; shell command, may contain {{refs}}
@@ -129,8 +167,16 @@
       :lock-wait-ms 3600000        ; how long to queue for it (default: forever-ish)
       :timeout-ms 14400000         ; its deadline once started (default 4h)
       :memory \"8g\"                ; session commands only: the most its containers use together
+                                   ; what :ci-gate's Job requests; any other command waits for it
       :checkout :committed         ; session commands only: see nido.session.run
-      :keep [\"e2e-results\"]}       ; with :checkout, outputs copied back to the worktree
+      :keep [\"e2e-results\"]       ; with :checkout, outputs copied back to the worktree
+      :each {:cores 3 :memory \"9g\"} ; what an ordinary part it runs side by side takes:
+                                   ; $NIDO_AT_ONCE then says how many the host holds, for :cmd to
+                                   ; pass on
+      :cap \"20g\"                  ; what the largest part takes; with :ci-gate, the most the CI
+                                   ; gate lets one container take (12g where none is declared)
+      :ci-gate true}               ; session commands only: the project's CI, run as a CI Job
+                                   ; (nido.session.run/ci-job)
 
    :lock is what a project uses to say \"only one of these may run on this
    machine at a time\". nido is the only layer that knows a laptop hosts many
@@ -173,28 +219,33 @@
            ;; names the command.
            ;; A cleared environment, not an added one — see proc/project-shell-env
            ;; for why the caller's BASH_ENV must not reach the command.
-           shell-opts (cond-> {:timeout-ms (or timeout-ms command-ms)
-                               :clear-env? true :env (proc/project-shell-env env)}
-                        (= :inherit out) (assoc :out :inherit)
-                        (= :inherit err) (assoc :err :inherit)
-                        cwd (assoc :dir cwd))
-           invoke (if runner
+           opts-with (fn [told]
+                       (cond-> {:timeout-ms (or timeout-ms command-ms)
+                                :clear-env? true :env (proc/project-shell-env (merge told env))}
+                         (= :inherit out) (assoc :out :inherit)
+                         (= :inherit err) (assoc :err :inherit)
+                         cwd (assoc :dir cwd)))
+           invoke* (if runner
                     ;; As a Job: its environment is the shell's alone, every variable of this
                     ;; process's it does not name removed, as :clear-env? would.
-                    #(let [penv (:env shell-opts)
+                    (fn [shell-opts memory]
+                     (let [penv (:env shell-opts)
                            r (runner (cond->> shell
                                        ;; only a Job's standard output is echoed as it runs
                                        (= :inherit err) (into ["bash" "-c" "exec \"$@\" 2>&1" "bash"]))
-                                     {:dir cwd :echo? (= :inherit out) :timeout-ms (:timeout-ms shell-opts)
-                                      :env (merge (zipmap (keys (System/getenv)) (repeat nil)) penv)})]
+                                     (cond-> {:dir cwd :echo? (= :inherit out) :timeout-ms (:timeout-ms shell-opts)
+                                              :env (merge (zipmap (keys (System/getenv)) (repeat nil)) penv)}
+                                       memory (assoc :memory memory)))]
                        (cond (:timed-out r)   {:exit 124 :out "" :err (str cmd " did not end within "
                                                                            (:timeout-ms shell-opts) " ms")
                                                :timed-out true}
                              (:not-started r) {:exit 127 :out "" :err (str (:message r))}
                              ;; inherited, the command's error output went out with its output, so
                              ;; an :err here is why its Job did not start it or did not see it end
-                             :else            r))
-                    #(launch/sh! shell-opts shell))
+                             :else            r)))
+                    (fn [shell-opts _] (launch/sh! shell-opts shell)))
+           ;; read once its turn came: what the machine holds is another run's while it waits
+           invoke #(let [{told :env :keys [memory]} (share-of ref resolved)] (invoke* (opts-with told) memory))
            result (if lock
                     (lock/with-lock*
                       lock

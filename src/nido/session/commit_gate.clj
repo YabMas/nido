@@ -33,6 +33,7 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.launch :as launch]
+   [nido.platform.vcs-guard :as vcs-guard]
    [nido.session.commands :as commands]))
 
 ;; ── reading a shell command ─────────────────────────────────────────────────
@@ -517,33 +518,96 @@
   (let [r (run dir (vec cmd))]
     (when (= 0 (:exit r)) (str/trim (:out r)))))
 
+(defn- told
+  "What git or jj answers the question `cmd` run in `dir`, trimmed, or nil where its failure is an answer:
+   it says what `none` matches, or, where `none` is an exit code, ends with it. Throws, ::unanswered saying
+   why, for anything else — refused, out of time, failed for a reason of its own: whether the project has a
+   hook is not known then, and that is not that it has none."
+  [none dir & cmd]
+  (let [{:keys [exit out err timed-out message]} (launch/call! (mapv str cmd) {:dir dir :timeout-ms timeout-ms :env {"LC_ALL" "C"}})]
+    (cond
+      (= 0 exit) (str/trim (str out))
+      (and (int? exit) (if (int? none) (= none exit) (re-find none (str err)))) nil
+      :else (let [why (str "`" (str/join " " (take 3 cmd)) "` gave no answer: "
+                           (cond timed-out "it ran out of time"
+                                 (int? exit) (str "exit " exit " " (str/trim (str err)))
+                                 :else (or message "it did not run")))]
+              (throw (ex-info why {::unanswered why}))))))
+
+(def ^:private no-repo
+  "How jj, then git, says that there is no repository."
+  #"There is no jj repo in|not backed by a git repo|\Afatal: not a git repository\b")
+
+(defn- git-dir-of
+  "The git directory of the repository behind `dir`: the one holding a jj workspace's store (`jj git
+   root`), else the one `dir` is in; nil for neither. With whether it is a jj workspace's."
+  [dir]
+  (if-let [jj (told no-repo dir "jj" "--ignore-working-copy" "git" "root")]
+    [jj true]
+    [(told no-repo dir "git" "rev-parse" "--absolute-git-dir") false]))
+
+(defn- set-hooks-path
+  "The `core.hooksPath` the configuration behind `git-dir` sets, or nil. Read as configuration, which
+   runs nothing, and never from a setting made for one command (git's `command` scope): in nido's
+   runtime every git nido runs is given one there that names no hook, so that git itself runs none
+   (`nido.platform.vcs-guard`)."
+  [dir git-dir]
+  ;; git ends with 1 where nothing sets it
+  (some->> (told 1 dir "git" (str "--git-dir=" git-dir) "config" "--show-scope" "--type=path"
+                   "--get-all" "core.hooksPath")
+           str/split-lines
+           (keep #(let [[scope v] (str/split % #"\t" 2)] (when-not (= "command" scope) (not-empty v))))
+           last))
+
+(defn- hook-at
+  "The `commit-msg` hook git would run for the repository behind `dir`: {:hook path}, or {:problem
+   why} where one is configured or there and cannot be run, or nil where the project has none. Throws where git or jj gave no
+   answer (`told`)."
+  [dir]
+  (when (fs/directory? dir)
+    (let [[git-dir jj?] (git-dir-of dir)
+          set-to  (when git-dir (set-hooks-path dir git-dir))
+          hooks   (cond
+                    (nil? git-dir) nil
+                    (nil? set-to)  (some-> (told no-repo dir "git" (str "--git-dir=" git-dir) "rev-parse"
+                                                   "--path-format=absolute" "--git-common-dir")
+                                           (fs/path "hooks"))
+                    ;; git runs its hooks from the top of the working tree
+                    :else          (some-> (if jj?
+                                             (told no-repo dir "jj" "--ignore-working-copy" "root")
+                                             (told no-repo dir "git" "rev-parse" "--show-toplevel"))
+                                           (fs/path set-to)))
+          hook    (some-> hooks (fs/path "commit-msg"))]
+      (cond
+        (nil? hook)                                   nil
+        (and set-to (not (fs/directory? hooks)))      {:problem (str "the repository's core.hooksPath names " hooks ", which is not there")}
+        (not (fs/exists? hook {:nofollow-links true})) nil
+        (not (fs/regular-file? hook))                 {:problem (str "its commit-msg hook " hook " is no file that can be read")}
+        (not (and (fs/readable? hook) (fs/executable? hook)))
+        {:problem (str "its commit-msg hook " hook " cannot be read and run by this user")}
+        :else                                         {:hook (str (fs/canonicalize hook))}))))
+
+(defn- find-hook
+  "`hook-at`, and {:problem why :unknown true} where it is not known whether there is one."
+  [dir]
+  (try (hook-at dir)
+       (catch clojure.lang.ExceptionInfo e
+         (if-let [why (::unanswered (ex-data e))]
+           {:problem (str "whether the project has a commit-msg hook is not known, " why) :unknown true}
+           (throw e)))))
+
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
   commit-msg-hook
   "The executable `commit-msg` hook of the git repository behind `dir`, or nil.
 
    Behind a jj workspace that is the repository holding its store (`jj git
-   root`); otherwise the git repository `dir` is in. Resolved through
-   `--git-path`, so a `core.hooksPath` the repository sets is honoured — a
-   relative one from the top of the working tree `dir` is in, where git runs its
-   hooks. A hook that is not executable is one git would skip, and so does this."
+   root`); otherwise the git repository `dir` is in. It is where git would look:
+   the `core.hooksPath` the repository sets — a relative one from the top of the
+   working tree `dir` is in — else the repository's own hooks directory. nil too for
+   a hook that is there and not executable: git would skip it in silence, and the
+   gate says it could not be run (`judgement`)."
   [dir]
-  (when (fs/directory? dir)
-    (let [jj-dir  (sh-out dir "jj" "git" "root")
-          git-dir (or jj-dir (sh-out dir "git" "rev-parse" "--absolute-git-dir"))
-          set-to  (when git-dir
-                    (not-empty (sh-out dir "git" (str "--git-dir=" git-dir) "config" "--type=path" "core.hooksPath")))
-          hooks   (cond
-                    (nil? git-dir)              nil
-                    (nil? set-to)               (sh-out dir "git" (str "--git-dir=" git-dir) "rev-parse" "--git-path" "hooks")
-                    (fs/absolute? set-to)       set-to
-                    :else                       (some-> (if jj-dir
-                                                          (sh-out dir "jj" "root")
-                                                          (sh-out dir "git" "rev-parse" "--show-toplevel"))
-                                                        (fs/path set-to)))
-          ;; git answers the default hooks path from where it was asked, or absolute
-          hook    (when hooks (fs/path dir hooks "commit-msg"))]
-      (when (and hook (fs/regular-file? hook) (fs/executable? hook))
-        (str (fs/canonicalize hook))))))
+  (:hook (find-hook dir)))
 
 (defn- run-hook
   "Run `hook` on `message` as git would — the message in a file, its path the
@@ -681,15 +745,17 @@
               (some #(re-find #"^[^=]*=@" (text %)) fields)) (assoc :unread? true))))))
 
 (defn- nido-task
-  "`{:task t :args [word …]}` when `words` run a nido task — `bb … nido:<verb>` or the `nido`
-   shell wrapper's `nido <verb>` — else nil."
+  "`{:task t :args [word …]}` when `words` run a nido task — `bb … nido:<verb>`, or the `nido`
+   command's `nido <verb>` (nido's runtime images carry it; a host's shell wrapper is the same),
+   whatever the verb, with or without its `nido:` — else nil."
   [words]
   (let [strs (filterv string? words)]
     (or (when (= "bb" (first strs))
           (when-let [i (first (keep-indexed (fn [i w] (when (str/starts-with? w "nido:") i)) strs))]
             {:task (nth strs i) :args (subvec (vec words) (inc (.indexOf ^java.util.List (vec words) (nth strs i))))}))
-        (when (and (= "nido" (first words)) (string? (second words)) (re-matches #"[a-z][a-z:-]*" (second words)))
-          {:task (str "nido:" (second words)) :args (vec (drop 2 words))}))))
+        (when (and (= "nido" (first words)) (string? (second words))
+                   (re-matches #"[a-z][a-z0-9:-]*" (second words)))
+          {:task (str "nido:" (str/replace-first (second words) #"^nido:" "")) :args (vec (drop 2 words))}))))
 
 (defn- gh-pr
   "`{:verb v}` when `words` are a `gh pr <verb>`, its path read as gh binds it (`command-path`),
@@ -1881,38 +1947,73 @@
               (lines-run (:command tool_input) cwd))))
     (catch Throwable _ nil)))
 
-(defn- check-rejection
-  "The first rejection `check` meets, as `{:subject s :output o :hook h}`, or nil."
+(defn- first-said
+  "What `f` says of each of `coll` in turn, up to the first rejection (:hook), which is answered;
+   or the first of which it is not known whether there is a hook (:unknown); else the first {:unheld …}, or nil."
+  [f coll]
+  (reduce (fn [held x] (let [r (f x)] (if (or (:hook r) (:unknown r)) (reduced r) (or held r)))) nil coll))
+
+(defn- judge-check
+  "What the project's hook says of `check`: {:subject s :output o :hook h} for the first message it
+   rejects; {:unheld why} where the project has a hook and it could not judge, with :unknown where git or
+   jj did not say whether it has one; else nil."
   [{:keys [kind dir args title]}]
-  (when-let [hook (commit-msg-hook dir)]
-    (case kind
-      :push  (some (fn [{:keys [change description]}]
-                     (let [r (run-hook hook dir description)]
-                       (when (:rejected? r)
-                         {:hook hook :output (:output r)
-                          :subject (str "commit " change " (\"" (first (str/split-lines description)) "\")")})))
-                   (push-range dir args))
-      :title (let [r (run-hook hook dir title)]
-               (when (:rejected? r)
-                 {:hook hook :output (:output r) :subject (str "PR title \"" title "\"")})))))
+  (let [{:keys [hook problem unknown]} (find-hook dir)]
+    (cond
+      unknown                         {:unheld problem :unknown true}
+      problem                         {:unheld problem}
+      (nil? hook)                     nil
+      (vcs-guard/holds-secrets?)                {:unheld (str "its commit-msg hook " hook " is run only in a session's or a Job's container, "
+                                                    "and this one holds the clutch's credentials")}
+      :else
+      (let [says (fn [subject message]
+                   (let [r (run-hook hook dir message)]
+                     (cond (nil? r)       {:unheld (str "its commit-msg hook " hook " gave no answer on the " subject)}
+                           (:rejected? r) {:hook hook :output (:output r) :subject subject})))]
+        (case kind
+          :push  (if-let [commits (push-range dir args)]
+                   (first-said (fn [{:keys [change description]}]
+                                 (says (str "commit " change " (\"" (first (str/split-lines description)) "\")") description))
+                               commits)
+                   {:unheld (str "what the push would publish could not be read, so its commit-msg hook " hook " was asked of nothing")})
+          :title (says (str "PR title \"" title "\"") title))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe [:map [:blocked {:optional true} :string] [:unheld {:optional true} :string]]]]}
+  judgement
+  "What the gate says of the command in a Claude Code `PreToolUse` input: {:blocked reason} where the
+   project's hook rejects what it would publish — naming what was rejected, the hook that rejected
+   it, and the hook's own output, which the agent reads instead of a push; {:unheld note} where the
+   project has a hook and it could not be found, read or run, so the command goes through unjudged
+   and the note says so — as it does where the gate itself failed; {:blocked reason} too where git or jj
+   did not say whether there is one, which the same command may be told a moment later; nil for
+   anything else."
+  [{:keys [tool_name tool_input cwd]}]
+  (try
+    (when (and (= "Bash" tool_name) (string? (:command tool_input)) (string? cwd))
+      (let [{:keys [subject hook output kind unheld unknown]}
+            (first-said (fn [c] (some-> (judge-check c) (assoc :kind (:kind c)))) (checks (:command tool_input) cwd))]
+        (cond
+          hook {:blocked (str "Blocked by nido's commit gate: the project's commit-msg hook (" hook
+                              ") rejects the " subject ".\n\n" output "\n\n"
+                              "Reword it to the project's convention"
+                              (when (= :push kind) " (`jj describe -r <change> -m …`)")
+                              " and run the command again.")}
+          unknown {:blocked (str "Blocked by nido's commit gate: " unheld ".\n\nNothing is known against the command. "
+                                 "Run it again; if it is refused again, repair what is named here first.")}
+          unheld {:unheld (str "nido's commit gate did not check this against the project's commit convention: "
+                                   unheld ".")})))
+    (catch Throwable e
+      ;; said only where there is a hook to have asked, or no telling whether there is
+      (when (try (let [{:keys [hook problem]} (find-hook (str cwd))] (or hook problem)) (catch Throwable _ true))
+        {:unheld (str "nido's commit gate did not check this against the project's commit convention: it failed on the command ("
+                      (or (ex-message e) (.getName (class e))) ").")}))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
   verdict
   "Why the command in a Claude Code `PreToolUse` input must not run, or nil to
-   let it. The reason names what was rejected, the hook that rejected it, and
-   the hook's own output — it is what the agent reads instead of a push."
-  [{:keys [tool_name tool_input cwd]}]
-  (try
-    (when (and (= "Bash" tool_name) (string? (:command tool_input)) (string? cwd))
-      (some (fn [c]
-              (when-let [{:keys [subject hook output]} (check-rejection c)]
-                (str "Blocked by nido's commit gate: the project's commit-msg hook (" hook
-                     ") rejects the " subject ".\n\n" output "\n\n"
-                     "Reword it to the project's convention"
-                     (when (= :push (:kind c)) " (`jj describe -r <change> -m …`)")
-                     " and run the command again.")))
-            (checks (:command tool_input) cwd)))
-    (catch Throwable _ nil)))
+   let it (`judgement`)."
+  [input]
+  (:blocked (judgement input)))
 
 ;; ── installing it ───────────────────────────────────────────────────────────
 

@@ -66,12 +66,14 @@
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
    [nido.platform.io :as io]
+   [nido.platform.enclosure.container :as container]
+   [nido.platform.runtime :as runtime]
    [nido.platform.launch :as launch]
    [nido.platform.project :as project]
+   [nido.platform.shared-tmp :as shared-tmp]
    [nido.review.envision :as envision]
    [nido.review.implementation :as review-impl]
    [nido.review.tree :as review-tree]
-   [nido.session.engine :as engine]
    [nido.session.reclaim :as reclaim]
    [nido.slack.socket :as slack-socket]))
 
@@ -85,6 +87,8 @@
    ;; caller has read it by then, and fukan-gate remembers the readings worth keeping.
    :outputs-interval-ms     (* 60 60 1000)
    :outputs-keep-ms         (* 24 60 60 1000)
+   ;; how long what a process handed its Jobs is kept once the process was seen gone
+   :handed-gone-ms          (* 30 60 1000)
    ;; Review loop streams no claim names are ended (`review-impl/end-dead-loops!`) every quarter
    ;; hour: a dead review's claim can still be unexpired at one sweep (its lease, minutes), and the
    ;; next must still fall within the hour of its death.
@@ -133,7 +137,7 @@
    :run?                true
    :session-profile     :full
    :session-name-prefix "recover-"
-   :payload             "Cause {{event/cause}}: {{event/count}} session start(s) failed, first {{event/project}}/{{event/session}} — {{event/message}}\n\nFailures: {{event/failures}}\n\nRead them with `bb nido:recovery:failures :cause {{event/cause}}`."
+   :payload             "Cause {{event/cause}}: {{event/count}} session start(s) failed, first {{event/project}}/{{event/session}} — {{event/message}}\n\nFailures: {{event/failures}}\n\nSessions: {{event/sessions}}\n\nRead them with `bb nido:recovery:failures :cause {{event/cause}}`."
    :payload-key         :id
    :limits              {:budget "4h" :max-failures 3}
    :max-in-flight       2
@@ -160,7 +164,8 @@
 ;; carries that would read as one is dropped, and the suite's exit is the command's, whatever the
 ;; filter its output passes through exits with. Workspaces an
 ;; earlier run could not forget (a kill -9) are forgotten before the fetch: :max-in-flight 1, so
-;; none is another run's.
+;; none is another run's. In nido's runtime the workspace lies on the machine volume: a Job the suite
+;; opens in it is a container of its own, which mounts that volume and not this one's /tmp.
 (def ^:private nightly-script
   "set -u -o pipefail
 tip=$(jj --ignore-working-copy log -r 'main@origin' --no-graph -T commit_id 2>/dev/null)
@@ -170,7 +175,9 @@ jj --ignore-working-copy workspace list -T 'name ++ \"\\n\"' 2>/dev/null | grep 
 jj --ignore-working-copy git fetch --remote origin || { echo 'nightly: the fetch of origin failed'; exit 2; }
 tip=$(jj --ignore-working-copy log -r 'main@origin' --no-graph -T commit_id) || exit 2
 echo \"NIDO-REPORT {:subject \\\"$tip\\\"}\"
-root=$(mktemp -d \"${TMPDIR:-/tmp}/nido-nightly.XXXXXX\") || exit 2
+base=${TMPDIR:-/tmp}
+if [ \"${NIDO_RUNTIME:-}\" = 1 ]; then base=$NIDO_HOME/nightly; mkdir -p \"$base\" && rm -rf \"$base\"/nido-nightly.*; fi
+root=$(mktemp -d \"$base/nido-nightly.XXXXXX\") || exit 2
 name=\"nido-nightly-$(basename \"$root\")\"
 here=$(pwd)
 forget() { (cd \"$here\" && jj workspace forget \"$name\" >/dev/null 2>&1); rm -rf \"$root\"; }
@@ -1092,7 +1099,11 @@ exit \"${PIPESTATUS[0]}\"")
                   #(let [{:keys [files bytes]} (launch/expire-outputs! "fukan-check" (:outputs-keep-ms defaults) now-ms)]
                      (when (pos? files)
                        (println "nido intake: expired the output of" files "finished fukan check(s),"
-                                (quot bytes (* 1024 1024)) "MB"))))))
+                                (quot bytes (* 1024 1024)) "MB"))
+                     (let [n (shared-tmp/sweep! (partial container/live-jobs-text launch/call!)
+                                                (:handed-gone-ms defaults) now-ms)]
+                       (when (pos? n)
+                         (println "nido intake: removed the temporary paths" n "ended process(es) left for their Jobs")))))))
 
 (defn- settle-project!
   "Bring what the core holds of `project` up to its ledgers: each drain's wakes, each close only a
@@ -1147,7 +1158,9 @@ exit \"${PIPESTATUS[0]}\"")
   (when (due? :attention now-ms (:attention-interval-ms defaults))
     (let [current (attention/items {:gates (work/all-gates) :halt (halt/read-halt-info)
                                     :breakers (breakers/auto-tripped-triggers)
-                                    :casualties (:casualties (work/owed-revivals))})]
+                                    :casualties (:casualties (work/owed-revivals))
+                                    :failed-upgrade (work/failed-upgrade)
+                                    :cut-off-upgrade (runtime/recovery-given-up)})]
       (doseq [n (attention/coalesce (attention/arrivals @!attention-seen current))]
         (desk/request! (assoc n :kind :notify)))
       (reset! !attention-seen (set (keys current))))))
@@ -1192,83 +1205,14 @@ exit \"${PIPESTATUS[0]}\"")
       (off-the-loop :dispatch #(do (dispatch-claims! tbp) (retry-pass! tbp) (held-pass! tbp)))
       (off-the-loop :titles #(when (due? :titles now-ms (:titles-interval-ms defaults))
                                (let [ps (registered-projects)]
-                                 (doseq [p ps] (titles/refresh-project! p))
-                                 (titles/write-tab-titles! ps))))
+                                 (doseq [p ps] (titles/refresh-project! p)))))
       (off-the-loop :phoned-home #(when (due? :phoned-home now-ms (:phoned-home-interval-ms defaults))
                                     (restore/hand-off-phoned-home!)))
       (off-the-loop :hygiene #(hygiene! now-ms)))))
 
-(defn- pg-service-clusters
-  "Each cluster a :postgresql service `svc` can run on, as {home role}: shared — where it declares
-   :mode :shared — whose clusters are clones of the template, so its `tmpl` role; and state, for
-   every service, since a private mode puts it there and `session:isolate` overrides any session's
-   service to :isolated — the template's role where it is cloned from it, else the service's own
-   :db-user."
-  [svc tmpl]
-  (cond-> {"state" (if (:clone-from-template svc) tmpl (or (:db-user svc) "user"))}
-    (= :shared (:mode svc)) (assoc "shared" tmpl)))
-
-(defn- home-db-users
-  "The role each cluster home's clusters are initialized with, for every cluster one project's
-   session.edn can put there: templates — its template's :db-user; shared and state — its
-   :postgresql services' (`pg-service-clusters`), the first service's where several are declared;
-   test-pg — its :test-pg service's :db-user. A home the project can put no cluster in is absent;
-   an undeclared :db-user is \"user\", the default each home's initdb takes."
-  [sedn]
-  (let [svcs (:services sedn)
-        tmpl (or (get-in sedn [:templates :pg :db-user]) "user")
-        test-pg (first (filter #(= :test-pg (:type %)) svcs))]
-    (cond-> (apply merge-with (fn [a _] a) {}
-                   (for [svc svcs :when (= :postgresql (:type svc))] (pg-service-clusters svc tmpl)))
-      (get-in sedn [:templates :pg]) (assoc "templates" tmpl)
-      test-pg (assoc "test-pg" (or (:db-user test-pg) "user")))))
-
-(defn- declared-db-users
-  "Each project's {home :db-user} (`home-db-users`), as [project homes] pairs in project-name
-   order; a project whose session.edn does not read is left out."
-  []
-  (for [p (sort (map name (keys (project/list-projects))))
-        :let [sedn (try (engine/read-session-edn p) (catch Exception _ nil))]
-        :when sedn]
-    [p (home-db-users sedn)]))
-
-(defn- cluster-db-users
-  "The :db-user the collector logs in to each cluster home's clusters as — one login per home —
-   from `declared` ([project homes] pairs in name order): the first project by name that
-   declares a cluster in the home; a home no project declares a cluster in gets \"user\", the
-   default every home's initdb takes."
-  ([] (cluster-db-users (declared-db-users)))
-  ([declared]
-   (merge (zipmap ["state" "shared" "templates" "test-pg"] (repeat "user"))
-          (apply merge-with (fn [a _] a) {} (map second declared)))))
-
-(defn- db-user-conflicts
-  "Each cluster home whose projects in `declared` declare more than one :db-user, as {:home :login
-   :by} — the login the collector uses there (`cluster-db-users`), and {db-user [project …]} — in
-   home order. One login per home cannot reach both: a cluster that refuses it goes unmeasured."
-  [declared]
-  (let [login (cluster-db-users declared)]
-    (for [home ["state" "shared" "templates" "test-pg"]
-          :let [by (reduce (fn [m [p homes]] (if-let [u (get homes home)] (update m u (fnil conj []) p) m))
-                           (sorted-map) declared)]
-          :when (< 1 (count by))]
-      {:home home :login (login home) :by by})))
-
-(defn- warn-db-user-conflicts!
-  "Warn, once at start, of each cluster home whose projects declare different :db-users, naming
-   the login the collector uses there and the projects whose clusters may refuse it."
-  [declared]
-  (doseq [{:keys [home login by]} (db-user-conflicts declared)]
-    (warn "cluster home " home " — projects declare different :db-users ("
-          (str/join "; " (for [[u ps] by] (str u ": " (str/join ", " ps))))
-          "); the collector logs in to every cluster there as " login
-          ", so a cluster of " (str/join ", " (mapcat val (dissoc by login)))
-          " that refuses it is not measured")))
-
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run!
-  "Run the intake host until the process ends: register the source plugins, warn of any cluster
-   home whose projects declare different :db-users (`db-user-conflicts`), start the collector
+  "Run the intake host until the process ends: register the source plugins, start the collector
    (`nido.coordinator.daemon.collector/start!`) on threads of its own, then tick every `:poll-ms`."
   [& {:keys [poll-ms] :or {poll-ms (:poll-ms defaults)}}]
   (cstate/ensure-dirs!)
@@ -1277,9 +1221,7 @@ exit \"${PIPESTATUS[0]}\"")
   (core-client/send-in-background!)
   (register-sources!)
   ;; Measurement runs beside the loop on threads of its own: nothing in tick! or the halt stops it.
-  (let [declared (declared-db-users)
-        _ (warn-db-user-conflicts! declared)
-        stop-collector! (collector/start! {:db-user-by-home (cluster-db-users declared)})]
+  (let [stop-collector! (collector/start! {})]
     (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop-collector!)))
   (retry/register-settled! :triage-bug work/triage-settled?)
   (.addShutdownHook (Runtime/getRuntime) (Thread. #(stop-sources! (keys @!sources) (fn []) 5000)))

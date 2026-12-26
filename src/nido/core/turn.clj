@@ -39,9 +39,11 @@
    was last read is asked the executor's :settled?, and one that has read settled for :settle-ms is
    ended, whatever is still written to its output meanwhile, its outcome the one that output carries.
 
-   Its Launcher is this process. A Job whose Attempt this process started is not taken back by a
-   process that starts later: once this one no longer runs, the reaper (core-reconcile) ends the
-   Job and its Enclosure. An Attempt a core before the factory design launched — it keeps a
+   Its Launcher is this process. An Attempt that runs apart from every process — a Job's
+   container, started detached — outlives its Launcher: once that no longer runs, the core that
+   starts next takes it back (`adopt!`, asked by the reaper) and awaits it to the outcome it ends
+   with, removing its container once that is recorded. Any other Attempt is not taken back: once
+   its Launcher no longer runs, the reaper (core-reconcile) ends the Job and its Enclosure. An Attempt a core before the factory design launched — it keeps a
    `run-<n>` directory and no record — is ended the same way, here, the first time its Job is seen.
 
    A finished Attempt that failed while the host refused it resources — its stderr says so, or
@@ -55,6 +57,7 @@
             [nido.core.domain :as d]
             [nido.core.policy :as policy]
             [nido.platform.admission :as admission]
+            [nido.platform.claude-accounts :as accounts]
             [nido.platform.clutch :as clutch]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch])
@@ -213,7 +216,7 @@
    through the core's writer, with `executor-state`; it answers :committed with the commit's time,
    :refused with the core's reason, or :unreachable; its :began says on the gate that the
    Attempt's top process was started in its Enclosure, so its Job's lease holds from then on only
-   while that process or the Enclosure lives (`admission/began!`). Its key names how many unknowns
+   while the Enclosure has a process, but for a minute's grace (`admission/began!`). Its key names how many unknowns
    the Job's unit has had settled, `settled`, so a record refused while an unknown held the unit
    is asked for again once it settles, never answered by that cached refusal
    [effects-recorded-before-attempted-conductor-settles]."
@@ -232,8 +235,8 @@
                   (:refused o)     {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
                   (:at e)          {:recorded :committed :position (or (:position o) 0) :committed-at (:at e)}
                   :else            {:recorded :unreachable :cause (pr-str (or (:error o) o))})))
-   :began   (fn [{:keys [enclosure process]}]
-              (admission/began! enclosure process)
+   :began   (fn [{:keys [enclosure]}]
+              (admission/began! enclosure)
               {:recorded :committed})
    :owner   (fn [_] {:recorded :refused :reason :not-an-owned-process})})
 
@@ -253,14 +256,82 @@
             str/replace #"\{\{path/([^}]+)\}\}" (fn [[m n]] (or (some-> (get paths n) str) m)))
     spec))
 
-(defn- enclosure-ended?
-  "End what is left in Enclosure `id`, and whether it is confirmed to hold no process: a reading or
-   an end not answered confirms nothing."
+(defn- still-held
+  "End what is left in Enclosure `id`: nil once it is confirmed to hold no process, else why it is
+   not — a reading or an end not answered confirms nothing."
   [id]
   (try (let [m (enclosure/members launch/call! id)]
-         (or (and (not (:unavailable m)) (empty? (:members m)))
-             (true? (:ended (enclosure/end! launch/call! id)))))
-       (catch Throwable t (report! (str "ending Enclosure " id) t) false)))
+         (when-not (and (not (:unavailable m)) (empty? (:members m)))
+           (let [e (enclosure/end! launch/call! id)]
+             (when-not (true? (:ended e)) (str (or (:why e) "its end was not confirmed"))))))
+       (catch Throwable t (or (ex-message t) (str t)))))
+
+(defn- tell-held!
+  "Say in the core's log what holds Attempt `k`, in Enclosure `id`, for `why` — once, and again when
+   the reason is another than `told`, the last one said. Answers `why`."
+  [told k id why]
+  (when (not= told why)
+    (binding [*out* *err*] (println "nido.core.turn:" (str k) "-" (launch/held-for (str id) why))))
+  why)
+
+(defn- converge-again!
+  "Converge stream `ws` now, on the newest state handed for it: what `live` holds of it changed with
+   no commit to bring a pass. A stream no state was handed for yet is passed over."
+  [{:keys [queue]} ws]
+  (.put ^LinkedBlockingQueue queue [{:ws ws ::retry true}])
+  nil)
+
+(defn- let-go!
+  "Attempt `k` is over, confirmed: it holds its unit no longer. Where its Job was cancelled, a Job
+   its unit waits to start needs no commit to be looked at again: its stream is converged on now
+   (`held-beside?`)."
+  [{:keys [live states] :as runner} [ws job _ :as k]]
+  (swap! live dissoc k)
+  (when (= :cancelled (some-> states deref (get-in [ws :jobs job :status])))
+    (converge-again! runner ws))
+  nil)
+
+(declare release-once-recorded! await-gone! unwatched)
+
+(defn- account-file
+  "Where the core records which Claude account it handed Attempt `n` of Job `job` of stream `ws` —
+   on the clutch's control volume (beside the control socket), which no Job or session mounts, so
+   an Attempt cannot rename the account its refusal charges; a core started again reads it for an
+   Attempt it takes back. nil outside the runtime (no control socket), where no Attempt is handed
+   an account."
+  ^File [ws job n]
+  (when-let [ctl (some-> (System/getenv "NIDO_CTL_SOCKET") not-empty io/file .getParentFile)]
+    (let [k (str (launch-key ws job) "#" n)
+          h (->> (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes k "UTF-8"))
+                 (map #(format "%02x" %)) (apply str))]
+      (io/file ctl "claude-accounts" "handed" h))))
+
+(defn- handed-account
+  "The account the core recorded handing Attempt `n` of Job `job` of stream `ws`, or nil."
+  [ws job n]
+  (try (some-> (account-file ws job n) (#(when (.exists ^File %) (not-empty (str/trim (slurp %))))))
+       (catch Exception _ nil)))
+
+(defn- forget-account!
+  "Remove the record of the account handed Attempt `n` of Job `job` of stream `ws`: once its refusal
+   is charged, or once the Attempt is known never to have started — a launch refused or thrown —
+   so no record outlives its Attempt on the control volume (r8-sessions N4)."
+  [ws job n]
+  (try (some-> (account-file ws job n) io/delete-file) (catch Exception _ nil)))
+
+(defn- charge-account!
+  "Where the Attempt ran under a Claude account — `account`, the one the core handed it — and its
+   output says the account refused it (`nido.platform.claude-accounts/refusal-of`, which reads
+   only the API error the CLI itself reported), mark that account spent, so the next container's
+   agent runs under the next one; then forget the record. Best effort: an executor that reads no
+   report, or a report that cannot be read, charges nothing."
+  [executor ws job n account kept]
+  (try
+    (when (and account (:report executor))
+      (when-let [r (accounts/refusal-of ((:report executor) (or (:stdout kept) "")))]
+        (accounts/spent! account (:until r) (:why r))))
+    (catch Throwable e (report! (str "charging the account of " ws "/" job "#" n) e))
+    (finally (forget-account! ws job n))))
 
 (defn- submit-stuck!
   "Report Attempt `n` of Job `job` of stream `ws` stuck: ended by the runner, yet its process has
@@ -270,16 +341,18 @@
            :command {:command :record-stuck :job job :attempt n :reason :will-not-exit}}))
 
 (defn- await!
-  "On a thread of its own, await the started Attempt `started`, in Enclosure `enc-id`, of Job `job`
+  "On a thread of its own, await the started Attempt `started`, in Enclosure `enc-id`, of Job `turn`
    of stream `ws` and report its outcome. One that was ended — by a clock, or because its Job was
    cancelled or it settled — has its Enclosure ended too: the launcher ends only the members it
    could read; so has one that exited having asked, whose call then waits with nothing of it
    running [ask-ends-the-turn]. When the first try does not confirm that Enclosure holds no process, the Attempt is
    reported stuck (`:record-stuck`, once) and the end is tried again every reaper :retry-ms until
    it is confirmed; only then is its outcome recorded, which clears the stuck report
-   [a-run-that-will-not-end-reads-stuck]."
-  [{:keys [live] :as runner} executor ws job n dir enc-id started]
+   [a-run-that-will-not-end-reads-stuck]. Where this thread throws before that, nobody awaits it any
+   more: it is ended, and failed once it is confirmed gone (`await-gone!`)."
+  [{:keys [live] :as runner} executor ws {job :id :as turn} n dir enc-id started account]
   (let [k [ws job n]
+        submitted? (volatile! false)
         t (Thread. ^Runnable
                    (fn []
                      (try
@@ -291,28 +364,186 @@
                              exited (when (= :exited (:ended ended)) (read))
                              ;; What it left running when it exited on its own stays, but for a turn
                              ;; that asked: nothing of it runs on while its call waits [ask-ends-the-turn].
-                             left? (and (or (nil? exited) (= :asked (:outcome exited)))
-                                        (not (enclosure-ended? enc-id)))]
-                         (when left?
+                             why   (when (or (nil? exited) (= :asked (:outcome exited)))
+                                     (still-held enc-id))]
+                         (when why
                            (submit-stuck! runner ws job n)
                            ;; an end asked for meanwhile (a settle reading, a cancel) interrupts a
                            ;; wait, never the retries
-                           (loop []
+                           (loop [told (tell-held! nil k enc-id why)]
                              (try (Thread/sleep (long (policy/of [:reaper :retry-ms])))
                                   (catch InterruptedException _ nil))
-                             (when-not (enclosure-ended? enc-id) (recur))))
+                             (when-let [why (still-held enc-id)] (recur (tell-held! told k enc-id why)))))
                          (let [outcome (or exited (read))]
-                           (swap! live dissoc k)
+                           (let-go! runner k)
                            ;; an end asked for during the tries has nothing left to interrupt
                            (Thread/interrupted)
-                           (submit-outcome! runner ws job n outcome)))
-                       (catch Throwable e (report! (str "awaiting " k) e))))
+                           (charge-account! executor ws job n account
+                                            (launch/kept-record (launch-key ws job) n))
+                           (let [answer (submit-outcome! runner ws job n outcome)]
+                             (vreset! submitted? true)
+                             (release-once-recorded! ws job n answer))))
+                       (catch Throwable e
+                         (report! (str "awaiting " k) e)
+                         (when-not @submitted?
+                           (await-gone! runner ws job n enc-id
+                                        (unwatched turn {:outcome :failed
+                                                         :detail {:reason :await-failed :message (or (ex-message e) (str e))}}))))))
                    (str "nido-attempt-" job "-" n))]
     (.setDaemon t true)
     (let [now (swap! live update k assoc :thread t :executor executor :dir dir)]
       (.start t)
       ;; An end asked for while it was being started reaches it now.
       (when (get-in now [k :ended-by]) (.interrupt t)))))
+
+(defn- release-once-recorded!
+  "Let the launcher go of what it keeps of Attempt `n` of Job `job` of stream `ws` past its end — a
+   Job's container, kept for its exit — once `answer`, the writer's promise for its outcome,
+   says the outcome is held: recorded now, or refused as one already recorded. Not decided within
+   a minute, it is left for the reaper's sweep."
+  [ws job n answer]
+  (let [o (if (instance? clojure.lang.IDeref answer) (deref answer 60000 ::timeout) answer)]
+    (when (and (map? o) (or (seq (:events o)) (:refused o)))
+      (launch/release! (launch-key ws job) n))))
+
+(defn- start-or-later!
+  "Run `f` on a daemon thread called `name`; where the host starts none now, again after the check
+   interval, from the timer, for as long as this executor runs."
+  [{:keys [timer check-ms] :as runner} name f]
+  (try (.start (doto (Thread. ^Runnable f ^String name) (.setDaemon true)))
+       (catch Throwable e
+         (report! (str "starting " name) e)
+         (try (.schedule ^ScheduledExecutorService timer ^Runnable (fn [] (start-or-later! runner name f))
+                         (long check-ms) TimeUnit/MILLISECONDS)
+              ;; stopped: the next core holds it (`adopt!`)
+              (catch Exception _ nil))))
+  nil)
+
+(defn- await-gone!
+  "Hold Attempt `n` of Job `job` of stream `ws`, whose start was never answered for, until it is
+   confirmed that nothing of it runs or will (`launch/end-unanswered!`), and only then submit
+   `outcome`: until then its Job is not over and bars its unit. Ended and asked again every reaper
+   :retry-ms, on a thread of its own; reported stuck, once, when the first try confirms nothing, and
+   what holds it said in the log then and whenever the reason changes. An
+   end asked for meanwhile has nothing more to do: this is it. `enclosure` is the id of the one it
+   was started in, where one is known."
+  [{:keys [live] :as runner} ws job n enclosure outcome]
+  (let [k [ws job n]]
+    (swap! live assoc k {:unanswered true})
+    (start-or-later!
+     runner (str "nido-unanswered-" job "-" n)
+     (fn []
+       (loop [told nil stuck? false]
+         (let [r (try (launch/end-unanswered! (launch-key ws job) n enclosure)
+                      (catch Throwable e {:over false :enclosure enclosure :why (or (ex-message e) (str e))}))]
+           (when-not (:over r)
+             (let [told   (tell-held! told k (:enclosure r) (:why r))
+                   stuck? (or stuck? (try (submit-stuck! runner ws job n) true
+                                          (catch Throwable e (report! (str "reporting " k " stuck") e) false)))]
+               (try (Thread/sleep (long (policy/of [:reaper :retry-ms])))
+                    (catch InterruptedException _ nil))
+               (recur told stuck?)))))
+       (try (let-go! runner k)
+            (forget-account! ws job n)
+            (submit-outcome! runner ws job n outcome)
+            (catch Throwable e (report! (str "recording " k) e)))))))
+
+(defn- landing-step?
+  "Whether Job `t` is a step of a queued landing, which is safe to repeat: it works in a copy, its
+   push is on the log before it begins, and the next attempt reads main for one nobody answered."
+  [t]
+  (boolean (and (:unit t) (#{:landing-prepare :landing} (some-> (get-in t [:spec :job-type]) keyword)))))
+
+(defn- unwatched
+  "`outcome` of Job `t`'s Attempt, which may have worked with nothing watching it to its end: its
+   actions are unknown [effects-recorded-before-attempted-unknown-on-recovery] — but for a landing
+   step's, which the queue tries again. The core's own rebase needs no exception here: its try is
+   settled by its outcome alone, whatever this says (`nido.core.domain`)."
+  [t outcome]
+  (cond-> outcome (not (landing-step? t)) (assoc :actions-unknown? true)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]} launcher-gone-outcome
+  "The outcome of Job `t`'s Attempt whose Launcher went before its end was seen: failed, its actions
+   unknown but for a landing step's (`unwatched`)."
+  [t]
+  (unwatched t {:outcome :failed :detail {:reason :launcher-gone}}))
+
+(defn- await-adopted-client!
+  "On a thread of its own, await Attempt `started` of client Job `job` of stream `ws` — one its
+   opener started and no longer awaits, its Launcher gone — and record the Outcome it ends with:
+   :completed where it exited 0, :cancelled where a clock ran out, else :failed; the opener's own
+   reading of its output is gone with it."
+  [{:keys [live] :as runner} ws job n started]
+  (let [k [ws job n]
+        t (Thread. ^Runnable
+                   (fn []
+                     (try
+                       (let [ended (launch/await-outcome! started)
+                             kept  (launch/kept-record (launch-key ws job) n)
+                             outcome (cond (= :clock (:ended ended))
+                                           {:outcome :cancelled :detail {:reason :deadline :adopted true}}
+                                           (and (= :exited (:ended ended)) (= 0 (:exit ended)))
+                                           {:outcome :completed}
+                                           :else
+                                           {:outcome :failed :detail (cond-> {:reason :exited :adopted true}
+                                                                       (stderr-tail (:stderr kept))
+                                                                       (assoc :stderr (stderr-tail (:stderr kept))))})]
+                         (release-once-recorded! ws job n
+                                                 (submit-outcome! runner ws job n
+                                                                  (assoc outcome :launched ended
+                                                                         :measured (cond-> {:tokens {}}
+                                                                                     (seq (:usage kept)) (assoc :usage (:usage kept))))))
+                         (swap! live dissoc k))
+                       (catch Throwable e (swap! live dissoc k) (report! (str "awaiting adopted " k) e))))
+                   (str "nido-adopted-" job "-" n))]
+    (.setDaemon t true)
+    (swap! live assoc k {:thread t :adopted true})
+    (.start t)))
+
+(defn ^{:malli/schema [:=> [:cat :map :string :map] :boolean]} adopt!
+  "Take back Job `t` of stream `ws`, whose current Attempt is recorded and whose Launcher no longer
+   runs — a core that stopped while it ran, or an opener that died — where that Attempt runs apart
+   from any process (a Job's container) and so outlived it: this executor awaits it from now on and
+   records the outcome it ends with, as it would have for an Attempt it started — read by its
+   executor for a turn, from its exit for a client Job. Answers whether it is awaited here now: true
+   for one already awaited, false for one that cannot be taken back (its processes were this
+   host's), which the reaper then fails as before. One whose start was never answered for is held
+   here too, until nothing of it is left: a listing that does not name its container is no word
+   that the start is over. Where the runtime does not say whether such a one runs, nothing is
+   decided — it is neither ended nor failed — and the reaper's next pass asks again. One whose Job
+   was cancelled before it was taken back is ended once it is: no commit need come to say so."
+  [{:keys [live root unread] :as runner} ws t]
+  (let [{job :id} t
+        n   (get-in t [:launch :attempt])
+        k   [ws job n]
+        started {:job (launch-key ws job) :attempt n :started-at (get-in t [:launch :at])}
+        open?   (when-not (contains? @live k)
+                  (if (int? n) (launch/unanswered? (launch-key ws job) n) false))]
+    (cond
+      (contains? @live k) true
+      (nil? open?)
+      (let [[before] (swap-vals! unread conj k)]
+        (when-not (contains? before k)
+          (tell-held! nil k (get-in t [:launch :enclosure]) "the runtime did not say whether it runs"))
+        true)
+      open?
+      (do (await-gone! runner ws job n (get-in t [:launch :enclosure]) (launcher-gone-outcome t)) true)
+      (not (and (int? n) (launch/apart-attempt? (launch-key ws job) n))) false
+      (some? (:owner t)) (do (await-adopted-client! runner ws job n started)
+                              (converge-again! runner ws)
+                              true)
+      :else
+      (if-let [executor (executor-of runner t)]
+        (do (swap! live assoc k {:adopted true})
+            (try (await! runner executor ws t n (attempt-dir (job-dir root ws job) n)
+                         (get-in t [:launch :enclosure]) started (handed-account ws job n))
+                 (converge-again! runner ws)
+                 ;; no thread to await it on, say
+                 (catch Throwable e
+                   (report! (str "taking back " k) e)
+                   (await-gone! runner ws job n (get-in t [:launch :enclosure]) (launcher-gone-outcome t))))
+            true)
+        false))))
 
 (defn- previous-stdout
   "What the Attempt before Attempt `n` of Job `job` of stream `ws` wrote to its stdout, as the
@@ -363,7 +594,8 @@
         spec     (with-paths (:spec t))
         executor (executor-of runner t)
         jdir     (job-dir root ws job)
-        dir      (attempt-dir jdir n)]
+        dir      (attempt-dir jdir n)
+        begun    (volatile! nil)]
     (swap! live assoc k {:launching true})
     (try
       (if-not executor
@@ -384,43 +616,59 @@
               ;; workstream: it has none to write to. NIDO_CORE_DEADLINE is the epoch millisecond its
               ;; start-to-close runs out at, read before its start is committed, so never late. And
               ;; the clutch this core acts for: the Attempt works in a worktree outside the home.
+              ;; a container reads no Keychain: its agent is handed the current account's token
+              acct (when (= :container (:driver enc)) (accounts/for-call (System/currentTimeMillis)))
               env (merge env (clutch/child-env)
                          (cond-> {(if (:unit-of-work t) "NIDO_CORE_WORK" "NIDO_CORE_WS") ws
                                   "NIDO_CORE_JOB" job
                                   "NIDO_CORE_DEADLINE" (str (+ (System/currentTimeMillis) deadline-ms))}
-                           (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))))
+                           (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))
+                           acct (assoc "NIDO_CLAUDE_ACCOUNT" (:account acct)
+                                       "CLAUDE_CODE_OAUTH_TOKEN" (:token acct))))
+              _   (when-let [f (and acct (account-file ws job n))] (io/make-parents f) (spit f (:account acct)))
               refusal (volatile! nil)
               started (binding [launch/*recorder* (noting-refusal (recorder runner ws job n (or (:unknowns-settled t) 0) executor-state) refusal)]
                         (launch/start-attempt! {:id (launch-key ws job) :attempt n :argv (vec argv)
                                                 :dir (str (or (:cwd spec) dir))
                                                 :env (update-keys env str)
                                                 :timeouts {:start-to-close deadline-ms}}
-                                               enc))]
+                                               enc))
+              _ (vreset! begun started)]
           (cond
             (:started started)
-            (await! runner executor ws job n dir (:id enc) started)
+            (await! runner executor ws t n dir (:id enc) started (:account acct))
 
             ;; The host's gate did not admit it before its record: nothing was committed, and the
             ;; Job, admitted and unrecorded, gives its admission back to wait at the gate, rather
             ;; than being left running with no process.
             (and (= :unrecorded (:refused started)) (= :not-admitted @refusal))
-            (unadmit! runner ws t)
+            (do (forget-account! ws job n)
+                (unadmit! runner ws t))
 
             :else
-            (do (swap! live dissoc k)
-                ;; A record the core refused is the core's word that the Job is no longer this
-                ;; Attempt's to start; any other refusal is the Attempt's outcome.
-                (when-not (= :unrecorded (:refused started))
-                  (submit-outcome! runner ws job n
-                                   (classify-exhaustion
-                                    {:outcome :failed :detail {:reason :launch-failed :refused (:refused started)
-                                                               :message (:because started)}}
-                                    (:because started) nil (System/currentTimeMillis))))))))
+            ;; A record the core refused is the core's word that the Job is no longer this
+            ;; Attempt's to start; any other refusal is the Attempt's outcome — at once where it
+            ;; says nothing started, else once nothing of it is left.
+            (let [outcome (when-not (= :unrecorded (:refused started))
+                            (classify-exhaustion
+                             {:outcome :failed :detail {:reason :launch-failed :refused (:refused started)
+                                                        :message (:because started)}}
+                             (:because started) nil (System/currentTimeMillis)))]
+              (if-let [enc-id (:may-run started)]
+                (await-gone! runner ws job n enc-id (unwatched t outcome))
+                (do (swap! live dissoc k)
+                    (forget-account! ws job n)
+                    (when outcome (submit-outcome! runner ws job n outcome))))))))
       (catch Throwable e
-        (swap! live dissoc k)
         (report! (str "launching " k) e)
-        (submit-outcome! runner ws job n {:outcome :failed
-                                          :detail {:reason :launch-failed :message (or (ex-message e) (str e))}})))))
+        (let [outcome {:outcome :failed :detail {:reason :launch-failed :message (or (ex-message e) (str e))}}]
+          ;; thrown once it had started, or may have — no thread to await it on, say — it is ended
+          ;; before it is over; thrown before any start was made, it is over now
+          (if (or (:started @begun) (:may-run @begun) (launch/start-open? (launch-key ws job) n))
+            (await-gone! runner ws job n (or (:enclosure @begun) (:may-run @begun)) (unwatched t outcome))
+            (do (swap! live dissoc k)
+                (forget-account! ws job n)
+                (submit-outcome! runner ws job n outcome))))))))
 
 (defn- end!
   "Ask the launcher to end live Attempt `k` ([ws job n]) because of `why` — the store cancelled its
@@ -430,7 +678,8 @@
   (let [[old _] (swap-vals! live #(if (and (contains? % k) (not (get-in % [k :ended-by])))
                                     (assoc-in % [k :ended-by] why)
                                     %))]
-    ;; One still being started is interrupted once it is awaited (`await!`).
+    ;; One still being started is interrupted once it is awaited (`await!`); one whose start was
+    ;; never answered for is being ended already (`await-gone!`).
     (when (and (get-in old [k :thread]) (not (get-in old [k :ended-by])))
       (.interrupt ^Thread (get-in old [k :thread])))))
 
@@ -511,6 +760,20 @@
           ;; stopped: the next core's start is its next pass
           (swap! retrying disj ws))))))
 
+(defn- held-beside?
+  "Whether a cancelled Job of the unit Job `t` works in — or of the conductor, for its own — has an
+   Attempt that may run yet, though a cancelled Job bars no other's admission: this executor still
+   holds it — awaits it, or ends it and has no confirmation (`let-go!`) — or its start was never
+   answered for, by the record and the run directory, so a core started again reads the same."
+  [live ws state t]
+  (some #(and (not= (:id t) (:id %)) (= (:unit t) (:unit %)) (nil? (:owner %)) (= :cancelled (:status %))
+              (or (when-let [held (get live [ws (:id %) (:attempt %)])]
+                    ;; an admission being given back started nothing
+                    (not (:unadmitted held)))
+                  (and (d/attempt-awaited? %) (d/attempt-recorded? %)
+                       (launch/start-open? (launch-key ws (:id %)) (get-in % [:launch :attempt])))))
+        (vals (:jobs state))))
+
 (defn- converge!
   "Start or end what stream `ws`'s committed `state` says, that this executor has not."
   [{:keys [root live] :as runner} ws state]
@@ -539,9 +802,11 @@
           ;; its conductor settles it, the commit that says so starts it
           ;; [effects-recorded-before-attempted-conductor-settles]
           (empty? (get-in state [:units (:unit t) :unknowns]))
-          (launch! runner ws (cond-> (assoc t :unknowns-settled
-                                            (or (get-in state [:units (:unit t) :unknowns-settled]) 0))
-                               (:unit-of-work state) (assoc :unit-of-work true)))))
+          (if (held-beside? @live ws state t)
+            (retry-converge! runner ws)
+            (launch! runner ws (cond-> (assoc t :unknowns-settled
+                                              (or (get-in state [:units (:unit t) :unknowns-settled]) 0))
+                                 (:unit-of-work state) (assoc :unit-of-work true))))))
 
       (and (= :cancelled (:status t)) (:ended-by t) (contains? @live k))
       (end! runner k (:ended-by t)))))
@@ -588,6 +853,7 @@
   (let [runner {:root root :executors executors :default-executor default-executor :submit submit
                 :default-deadline-ms default-deadline-ms :settle-ms settle-ms :check-ms check-ms
                 :live (atom {})
+                :unread (atom #{})        ; Attempts to take back whose reading did not answer, told once
                 :states (atom {})         ; ws -> the newest state converged on
                 :retrying (atom #{})      ; ws with a converge pass scheduled (`retry-converge!`)
                 :seen (atom {})           ; ws -> the newest position converged on

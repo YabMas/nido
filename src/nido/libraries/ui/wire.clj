@@ -1,20 +1,58 @@
 (ns nido.libraries.ui.wire
   "The Datastar wire: the runtime a page loads, and the server-sent events a stream sends it.
 
-   HIDES which bundle — which pinned version, from where — and how an event is spelled. Named
+   HIDES which bundle — which pinned version, kept in this library with its hash and its licence,
+   so no page loads a script of another origin — and how an event is spelled. Named
    once because a block's data- attributes are written against one version's semantics: two
    chromes naming two bundles would be two runtimes, and a tag that floats would change how every
    block behaves without any of them changing."
-  (:require [clojure.string :as str]))
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]))
 
-(def ^:private bundle
-  "https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.1/bundles/datastar.js")
+(def bundle-path
+  "The path of the origin a page's `script` is loaded from, which its server answers with `bundle`."
+  "/_wire/datastar.js")
+
+(def ^:private bundle-text
+  (delay (slurp (io/resource "nido/libraries/ui/vendor/datastar.js"))))
+
+(defn ^{:malli/schema [:=> [:cat] :map]}
+  bundle
+  "The response to a request of `bundle-path`: Datastar's script. Readable by any origin: a page in a
+   sandboxed frame has none of its own, and a browser asks a module's leave of whoever serves it."
+  []
+  {:status 200
+   :headers {"Content-Type" "text/javascript; charset=utf-8" "Cache-Control" "no-cache"
+             "Access-Control-Allow-Origin" "*"}
+   :body @bundle-text})
+
+(defn- script-hash [text]
+  (str "'sha256-"
+       (.encodeToString (java.util.Base64/getEncoder)
+                        (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes ^String text "UTF-8")))
+       "'"))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :any]] :string]}
+  script-policy
+  "The Content-Security-Policy of a page whose inline scripts are `scripts`, script elements as
+   hiccup: it runs those, by their hashes, and what its own origin serves, and nothing else.
+   'unsafe-eval' is Datastar's, which compiles the expressions of the data- attributes as it reads
+   them. Pure."
+  [scripts]
+  (str/join " " (concat ["script-src 'self' 'unsafe-eval'"]
+                        (map #(script-hash (str (last %))) scripts))))
+
+(def inert-headers
+  "What an answer that is no page carries: a browser that opens it by itself runs nothing of it, loads
+   nothing for it, gives it no origin, and takes it for the type it is said to be."
+  {"Content-Security-Policy" "sandbox; default-src 'none'"
+   "X-Content-Type-Options"  "nosniff"})
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   script
   "The script element a page loads Datastar with, as hiccup for its <head>."
   []
-  [:script {:type "module" :src bundle}])
+  [:script {:type "module" :src bundle-path}])
 
 (defn ^{:malli/schema [:=> [:cat :string [:? :map]] :string]}
   patch-elements-event

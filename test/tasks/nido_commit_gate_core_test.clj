@@ -25,6 +25,7 @@
 (defn- bash [command cwd] {:tool_name "Bash" :tool_input {:command command} :cwd cwd})
 
 (def ^:private land "bb --config /n/bb.edn nido:workstream:pr:land")
+(def ^:private runtime-lands ["nido workstream:pr:land" "nido nido:workstream:pr:land" "/usr/local/bin/nido workstream:pr:land"])
 
 ;; The unit's working copy, a directory on disk: the gate follows links to where a command runs.
 (def ^:dynamic *wt* nil)
@@ -47,6 +48,9 @@
         (fake-core/seed! c :brian "ws-1" [{:command :give-grant :grant :merge :by "person"}])
         (testing "under the person's :merge grant, the unit's turn lands from its own working copy"
           (is (nil? (gate/refusal (bash land *wt*) unit-env)))
+          (doseq [cmd runtime-lands]
+            (is (nil? (gate/refusal (bash cmd *wt*) unit-env)) cmd)
+            (is (some? (gate/refusal (bash cmd "/elsewhere") unit-env)) cmd))
           (is (some? (gate/refusal (bash land "/elsewhere") unit-env)) "not from another directory")
           (let [other (str (fs/create-dirs (fs/path (fs/parent *wt*) "other" "sub")))
                 sub   (str (fs/create-dirs (fs/path *wt* "src")))
@@ -140,7 +144,7 @@
           (is (re-find #"person's to do" (or (gate/refusal (bash cmd *wt*) env) "")) cmd))
         (fake-core/seed! c :nido "ws-f" [{:command :give-grant :grant :merge :by "person"}])
         (is (nil? (gate/refusal (bash land *wt*) env)) "once they press Land it lands")
-        (is (re-find #"nido:workstream:pr:land" (or (gate/refusal (bash "bb nido:land" *wt*) env) "")) "by that verb alone")))))
+        (is (re-find #"nido workstream:pr:land" (or (gate/refusal (bash "bb nido:land" *wt*) env) "")) "by that verb alone")))))
 
 (deftest a-landing-refused-without-a-grant-says-how-one-comes
   ;; A unit still reading a skill from before landings waited for Land runs nido:land itself: the
@@ -151,7 +155,7 @@
       (doseq [cmd ["bb nido:land" "bb nido:ship" "gh pr merge 7 --squash" land]
               :let [why (str (gate/refusal (bash cmd *wt*) {"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_UNIT" "u"}))]]
         (is (str/includes? why "Land button") cmd)
-        (is (str/includes? why "nido:workstream:pr:land") cmd)
+        (is (str/includes? why "nido workstream:pr:land") cmd)
         (is (str/includes? why "Do not ask them") cmd)))))
 
 (defn- with-pending-claim
@@ -310,14 +314,14 @@
         (is (re-find #"in the command itself" (why env)))
         (is (re-find #"in the command itself" (why {"NIDO_CORE_WORK" "work:brian/r"})))
         (fake-core/seed! c :brian "ws-1" [{:command :give-grant :grant :merge :by "person"}])
-        (is (re-find #"(?s)in the command itself.*nido:workstream:pr:land" (why env))
+        (is (re-find #"(?s)in the command itself.*nido workstream:pr:land" (why env))
             "and, under a grant, how it lands")
         (doseq [cmd ["sh -c 'R=\"o/r/pulls/1/merge -X PUT\"; gh api repos/$R'"
                      (str "for R in " (str/join " " (map #(str "'o/r pr view " % "'") (range 64)))
                           " 'o/r pr merge 1'; do gh -R $R; done")
                      (str "for R in " (str/join " " (for [a "abcdefghi" b "abcdefghi"] (str "o/" a b)))
                           " 'o/r/pulls/7/merge -X PUT'; do gh api repos/$R; done")]]
-          (is (re-find #"nido:workstream:pr:land" (or (gate/refusal (bash cmd *wt*) env) ""))
+          (is (re-find #"nido workstream:pr:land" (or (gate/refusal (bash cmd *wt*) env) ""))
               "a merge spelled out in a nested line or a long list is refused under a grant"))))))
 
 (deftest what-a-command-spells-out-is-read-or-refused
@@ -441,6 +445,11 @@
                          (str land "; cd /other && bb nido:workstream:'pr':land") (str land " {:pr,8}") (str land " :pr \"$P\"")
                          "bb --config \"$(cat c)\" nido:workstream:pr:land" "bb --config \"$@\" nido:workstream:pr:land" "bb -e x nido:workstream:pr:land"]]
               (is (re-find #"^Blocked: the person granted this landing" (str (refused cmd))) cmd)))
+          (testing "nor by another program of that name, or with what is set for it"
+            (doseq [cmd ["/tmp/nido workstream:pr:land" "./nido workstream:pr:land" "bin/nido workstream:pr:land" "PATH=/x nido workstream:pr:land"
+                         "nido  workstream:pr:land" "nido workstream:pr:land; cd /other && nido workstream:pr:land"
+                         "nido \"workstream:pr:land\"" "/usr/local/bin/../nido workstream:pr:land"]]
+              (is (some? (refused cmd)) cmd)))
           (testing "`..` in the cd's directory is read as the shell reads it, not through a link"
             (doseq [d [(fs/path *wt* "a" "b") (fs/path *wt* "other") (fs/path (fs/parent *wt*) "other")]] (fs/create-dirs d))
             (let [l (str (fs/create-sym-link (fs/path *wt* "l") (fs/path *wt* "a" "b")))]
@@ -454,19 +463,21 @@
               (is (re-find #"^Blocked: the person granted this landing" (str (refused (str land after)))) after))
             (is (nil? (refused (str land " :pr 7 >/tmp/l 2>&1")))))
           (testing "as nido's own words write it"
-            (doseq [cmd [(str domain/nido-cli " nido:workstream:pr:land") (str domain/nido-cli " nido:workstream:pr:land :pr \"o/r#7\" 2>&1")
+            (doseq [cmd [(str domain/nido-cli " workstream:pr:land") (str domain/nido-cli " workstream:pr:land :pr \"o/r#7\" 2>&1")
+                         "nido nido:workstream:pr:land :pr 7"
+                         "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:workstream:pr:land :pr 7"
                          "bb --config ~/Code/nido/bb.edn nido:workstream:pr:land :pr 7"
                          "bb nido:workstream:pr:land" (str land " :project brian :ws-id ws-1")]]
               (is (nil? (refused cmd)) cmd)))
           (testing "what is refused under a grant says how the grant lands"
             (doseq [cmd ["T=nido:landx; bb ${T%x}" "python3 -c 'run(\"gh pr merge 7\")'" "gh pr merge 7"]]
-              (is (re-find #"nido:workstream:pr:land" (str (refused cmd))) cmd))))))))
+              (is (re-find #"`nido workstream:pr:land`" (str (refused cmd))) cmd))))))))
 
 (defn- admitted-landings
   "Landings the gate admits under a grant, run in the working copy `wt` with their output kept in `log`."
   [wt log]
   [(str "cd " wt " && NIDO_HOME='/m/h' NIDO_MACHINE=/m bb --config '/n/bb.edn' nido:workstream:pr:land :pr \"o/r#7\" > " log " 2>&1; echo \"EXIT=$?\" >> " log "; tail -3 " log)
-   (str "cd '" wt "' && " domain/nido-cli " nido:workstream:pr:land :pr 7 :ws-id ws-1 2>&1 | tee " log " | tail -40; echo rc=$?")])
+   (str "cd '" wt "' && " domain/nido-cli " workstream:pr:land :pr 7 :ws-id ws-1 2>&1 | tee " log " | tail -40; echo rc=$?")])
 
 (deftest a-landing-line-holds-no-character-but-its-own
   (let [read-as #(#'gate/plain-landing % "/w")
@@ -489,9 +500,13 @@
           runs    (str (fs/path d "runs"))
           bb      (str (fs/path (fs/create-dirs (fs/path d "bin")) "bb"))
           env     {"NIDO_HOME" "/m/h" "NIDO_MACHINE" "/m"}
-          dropped (fn [args] (vec (if (= "--config" (first args)) (drop 2 args) args)))]
+          nido    (str (fs/path d "bin" "nido"))
+          ;; the nido command takes the verb with or without its nido:
+          dropped (fn [args] (let [[v & more] (if (= "--config" (first args)) (drop 2 args) args)]
+                               (into [(str "nido:" (str/replace-first (str v) #"^nido:" ""))] more)))]
       (spit bb (str "#!/bin/sh\n{ printf '%s\\n' \"$PWD\" \"$NIDO_HOME\" \"$NIDO_MACHINE\" \"$@\"; echo .; } >> \"$RUN\"\n"))
-      (fs/set-posix-file-permissions bb "rwxr-xr-x")
+      (fs/copy bb nido)
+      (doseq [f [bb nido]] (fs/set-posix-file-permissions f "rwxr-xr-x"))
       (fs/create-dirs runs)
       (with-redefs [clutch/child-env (constantly env)]
         (let [lines  (vec (distinct (for [line (admitted-landings wt (str d "/log")), i (range (inc (count line)))
@@ -528,7 +543,7 @@
           (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}
                                             {:command :give-grant :grant :merge :by "person"}])
           (let [refused #(gate/refusal (bash % *wt*) {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"})
-                named   (fn [text] (filter #(str/includes? % "bb ") (map second (re-seq #"`([^`]*nido:workstream:pr:land[^`]*)`" text))))
+                named   (fn [text] (filter #(re-find #"(?:^|&& )nido " %) (map second (re-seq #"`([^`]*workstream:pr:land[^`]*)`" text))))
                 held    {:units  {}
                          :ledger [{:seq 1 :kind :activated} {:seq 2 :kind :design} {:seq 3 :kind :design-cleared} {:seq 4 :kind :review}]
                          :grants {:merge {:by "person" :occurrence 1}}}
@@ -537,9 +552,9 @@
                           (buffer/brief "nido/ws-1" held heard
                                         (assoc owed :at at :stage stage :refusal {:words "main moved" :in-a-row 1 :row [{:words "main moved"}]})))
                 skills  (for [f (fs/glob ".claude/skills" "*/SKILL.md"), l (str/split-lines (slurp (str f)))
-                              :when (re-find #"^\s*(?:cd .*)?bb .*nido:workstream:pr:land" l)]
+                              :when (re-find #"^\s*(?:cd .*)?nido workstream:pr:land" l)]
                           (str/replace l "<owner/repo>#<top-pr-number>" "o/r#7"))
-                told    (named (str/replace (str (refused (str "true; " land))) "<nido>" "/n"))]
+                told    (named (str (refused (str "true; " land))))]
             (with-redefs [ws/read-ws (constantly {:id "ws-1" :external-refs [{:adapter :github :id "o/r#7"}]})]
               (doseq [[from cmds] {"a brief" (mapcat named briefs) "a skill" skills "the gate's own refusal" told
                                    "a briefing's way of writing a command" [(#'launcher/nido-task "nido:workstream:pr:land")
@@ -562,11 +577,12 @@
                     "gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'"
                     "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}){clientMutationId}}'"]
                    "a-drains-claim-is-approved-by-the-persons-answer"
-                   ["bb nido:drain:claim :project brian :drain ws-1 :design 3" "bb --config /n/bb.edn nido:drain:claim :design 3"]
+                   ["nido drain:claim :project brian :drain ws-1 :design 3"
+                    "bb nido:drain:claim :project brian :drain ws-1 :design 3" "bb --config /n/bb.edn nido:drain:claim :design 3"]
                    "a-written-start-of-a-review-apply-is-refused"
-                   (for [bb ["bb" "bb --config /n/bb.edn"] verb ["nido:trigger:fire" "nido:trigger:held:fire"]
+                   (for [bb ["bb nido:" "bb --config /n/bb.edn nido:" "nido "] verb ["trigger:fire" "trigger:held:fire"]
                          args [":project brian review-queue-apply" "review-queue-apply :id x" ":project brian \"$T\""]]
-                     (str bb " " verb " " args))}
+                     (str bb verb " " args))}
             env   {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"}]
         (doseq [[claim cmds] forms, cmd cmds
                 as [identity #(str "cd " *wt* " && " %) #(str "echo a; " %) #(str "true && " %) #(str "echo a\n" %)
@@ -580,7 +596,7 @@
                   sep   ["; " " && " "\n"]
                   whole [(str other sep cmd) (str cmd sep other)]
                   turn  [env (dissoc env "NIDO_CORE_UNIT")]]
-            (is (re-find #"^Blocked: (?s:.*)nido:workstream:pr:land" (str (gate/refusal (bash whole *wt*) turn)))
+            (is (re-find #"^Blocked: (?s:.*)nido workstream:pr:land" (str (gate/refusal (bash whole *wt*) turn)))
                 whole)))))))
 
 (deftest a-text-handed-to-another-program-is-refused-when-it-names-a-persons-act
@@ -607,6 +623,7 @@
                        "python3 -c 'import os; os.system(\"gh -R o/r -R o/r pr merge 7 --squash\")'"
                        "python3 - <<'E'\ncmd = ['gh', '-R', repo]\ncmd += ['pr']\nrun(cmd + ['merge', n])\nE"
                        "python3 -c 'run([\"nido\",   \"land\"])'"
+                       "python3 -c 'run(\"nido nido:land\")'"
                        "node -e 'run([\"gh\", \"api\", \"-X\", \"PUT\", \"repos/o/r/pulls/7/merge\"])'"
                        "perl -e 'system(\"gh api graphql -f query=mutation{enqueuePullRequest(input:{})}\")'"
                        "bb -e '(shell \"bb nido:land\")'"

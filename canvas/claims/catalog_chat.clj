@@ -5,7 +5,8 @@
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.integration.acp :refer [acp-transcript]]
-            [canvas.session.chat :refer [session-chat session-preview]]
+            [canvas.session.chat :refer [session-chat]]
+            [canvas.session.preview :refer [session-preview]]
             [canvas.strata :refer [ui-blocks]]
             [canvas.ui.catalog-chat :refer [ui-catalog-chat]]
             [canvas.ui.surface :refer [ui-catalog ui-catalog-scenes ui-components-chat ui-server]]))
@@ -59,12 +60,12 @@
   {:evidence "round" :owner ui-catalog :reads [ui-catalog] :kind "guarantee" :source "judged"})
 
 (Claim preview-is-the-sessions-code
-  "Once the catalog has a design session, its frame shows that session's runtime checkout, served by session-preview's process started from it; after each agent turn's preview refresh every open frame reloads from it, and when the refresh's sync refuses or the process does not start, the frame stays on what it showed and the conversation says, under the turn, that the preview was not refreshed and why."
+  "Once the catalog has a design session, its frame shows that session's worktree, served by session-preview's process started from it; after each agent turn's preview refresh every open frame reloads from it, and when the process does not start, the conversation says, under the turn, that the preview was not refreshed and why."
   {:evidence "round" :owner ui-catalog-chat :reads [canvas.ui.catalog-chat/page canvas.ui.catalog-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim preview-is-the-sessions-code-refresh
-  "Each agent turn of the catalog's design session ends with refresh!, a sync of the session's runtime checkout and a restart of the preview process started from it."
-  {:evidence "round" :owner session-preview :reads [canvas.session.chat/refresh! canvas.session.chat/url] :kind "guarantee" :source "judged"})
+  "Each agent turn of the catalog's design session ends with refresh!, a restart of the preview process on the session's worktree as the turn left it; nothing is synced or copied."
+  {:evidence "round" :owner session-preview :reads [canvas.session.preview/refresh! canvas.session.preview/url] :kind "guarantee" :source "judged"})
 
 (Claim streams-are-scoped-to-a-panel
   "The dashboard's open responses are a chat panel's stream and a page's one live stream (/_live, nido.ui.live), which pushes the fragments the page names and a heartbeat; every other response is a finished body."

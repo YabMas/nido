@@ -1,1 +1,1 @@
-/Users/yabmas/Code/brian/.claude/agents/statechart-dev.md
+/nido/code/brian/.claude/agents/statechart-dev.md

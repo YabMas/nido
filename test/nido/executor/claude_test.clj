@@ -81,6 +81,25 @@
           (is (= (:Stop own) (:Stop all)))))
       (finally (fs/delete-tree dir)))))
 
+(deftest a-turn-in-a-session-worktree-is-briefed-on-its-session
+  ;; A unit's turn works in its session's worktree, where the session's bring-up wrote its briefing
+  ;; (services, ports, exports, rules); Codex reads it there itself, Claude is handed it.
+  (let [dir (str (fs/create-temp-dir))
+        wt  (str (fs/create-temp-dir))]
+    (try
+      (let [argv (fn [spec] (:argv ((:launch (claude/executor {:src "/src"}))
+                                    {:job-dir dir :dir dir :attempt 1 :spec (merge {:instructions "go"} spec)})))
+            file (str (fs/path wt "AGENTS.override.md"))]
+        (is (not-any? #{"--append-system-prompt-file"} (argv {:cwd wt})) "no briefing written: none handed")
+        (is (not-any? #{"--append-system-prompt-file"} (argv {})) "no working directory: none handed")
+        (spit file "# Nido-managed session\nrepl on 7888\n")
+        (let [a (argv {:cwd wt})
+              i (.indexOf ^java.util.List a "--append-system-prompt-file")]
+          (is (pos? i))
+          (is (= file (nth a (inc i))))
+          (is (= ["--" "go"] (take-last 2 a)) "the prompt stays last")))
+      (finally (fs/delete-tree dir) (fs/delete-tree wt)))))
+
 (deftest a-read-only-turn-may-not-edit-its-working-copy
   (let [dir (str (fs/create-temp-dir))]
     (try

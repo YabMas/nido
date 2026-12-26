@@ -1,0 +1,31 @@
+#!/bin/sh
+# Run a command with a passwd entry for the uid it runs as. Every container of nido's runtime runs
+# as the person's uid (`:user $(id -u):$(id -g)`), which the image's /etc/passwd names only where it
+# happens to be 1000 (ubuntu): on the Mac it is 501, and OpenSSH's tools refuse a uid with no entry
+# ("No user exists for uid 501"). Where the uid has none, this writes a passwd and group of the
+# image's own plus one entry for it (HOME as its directory) into $HOME/.nido-nss and runs the
+# command under nss_wrapper (libnss-wrapper) — the command alone, never the container: /etc/passwd
+# stays the image's and unwritable.
+#
+# Installed as /usr/local/bin/nido-nss and linked as ssh, scp, sftp and ssh-keygen there, ahead of
+# /usr/bin on PATH: called by one of those names it runs /usr/bin/<name>; as nido-nss, its arguments.
+set -e
+name=$(basename "$0")
+if [ "$name" = nido-nss ]; then
+  [ $# -gt 0 ] || { echo "usage: nido-nss <command> [args…]" >&2; exit 2; }
+else
+  set -- "/usr/bin/$name" "$@"
+fi
+uid=$(id -u); gid=$(id -g)
+getent passwd "$uid" >/dev/null 2>&1 && exec "$@"
+lib=$(ls /usr/lib/*/libnss_wrapper.so 2>/dev/null | head -n 1)
+[ -n "$lib" ] || exec "$@"
+home=${HOME:-/nido/user}
+d="$home/.nido-nss"
+mkdir -p "$d" 2>/dev/null && [ -w "$d" ] || d=$(mktemp -d)
+tmp=$(mktemp "$d/.passwd.XXXXXX")
+{ cat /etc/passwd; echo "nido:x:$uid:$gid:nido:$home:/bin/bash"; } >"$tmp" && mv -f "$tmp" "$d/passwd"
+tmp=$(mktemp "$d/.group.XXXXXX")
+{ cat /etc/group; getent group "$gid" >/dev/null 2>&1 || echo "nido:x:$gid:"; } >"$tmp" && mv -f "$tmp" "$d/group"
+LD_PRELOAD="$lib${LD_PRELOAD:+ $LD_PRELOAD}" NSS_WRAPPER_PASSWD="$d/passwd" NSS_WRAPPER_GROUP="$d/group" \
+  exec "$@"

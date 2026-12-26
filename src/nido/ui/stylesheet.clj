@@ -443,6 +443,13 @@
      .rail-badge.unread { background:var(--neutral-bg); color:var(--accent-strong); font-style:italic; }
      .rail-health { margin-top:auto; padding-top:var(--space-14); font-size:var(--fs-xs); color:var(--text-muted); }
      .rail-health-btn { display:flex; }
+     .act-refused-at { position:fixed; right:14px; bottom:14px; z-index:70; max-width:min(440px, 92vw); }
+     .act-refused { display:flex; gap:var(--space-10); align-items:flex-start; padding:var(--space-12) var(--space-14);
+                    background:var(--surface-raised); color:var(--text); border:1px solid var(--warning);
+                    border-radius:var(--radius-5); box-shadow:var(--shadow-side); font-size:var(--fs-sm); }
+     .act-refused strong { color:var(--text-strong); }
+     .act-refused p { margin:var(--space-4) 0 0; }
+     .act-refused code { user-select:all; overflow-wrap:anywhere; }
      .ops-wrap { position:fixed; left:14px; bottom:14px; width:340px; max-width:360px;
                  max-height:70vh; overflow-y:auto; z-index:50; }
      .ops-panel .card { background:var(--surface); }
@@ -765,8 +772,9 @@
         /* The role a chat's agent is in, named on its row; and the choice of it where a chat starts. */
         .chat-row-role { flex:none; color:var(--text-muted); font-size:var(--fs-xs); }
         .chat-role { flex:none; }
-        /* The link opening a UI chat's preview, above its log. */
-        .chat-preview { margin:0; display:flex; justify-content:flex-end; }
+        /* The button opening a UI chat's preview, above its log, beside what it can do. */
+        .chat-preview { margin:0; display:flex; justify-content:flex-end; align-items:center; gap:var(--space-8); }
+        .chat-preview span { color:var(--text-muted); font-size:var(--fs-xs); }
         .chat-pin, .chat-close { flex:none; }
         .chat-dot { width:8px; height:8px; border-radius:50%; background:var(--accent, var(--working)); flex:none; }
         /* A needs kind's mark (state/kind-mark): every kind is a move the person owes. Sized by

@@ -176,17 +176,17 @@
       (is (= (k 'nido.core.fold)
              ((ck/code-keys (update srcs 'nido.ui.catalog str "\n(def changed 1)") (ck/pins ".")) 'nido.core.fold))))))
 
-(deftest a-release-records-its-code-keys-at-install
+(deftest a-release-records-its-code-keys-as-its-image-is-built
   (let [from (str (fs/create-temp-dir))
-        home (str (fs/create-temp-dir))
         _ (spit (str (fs/path from "deps.edn")) "{:deps {a/b {:mvn/version \"1\"}}}")
         _ (fs/create-dirs (fs/path from "src/nido"))
         _ (spit (str (fs/path from "src/nido/x.clj")) "(ns nido.x (:require [nido.y]))")
         _ (spit (str (fs/path from "src/nido/y.clj")) "(ns nido.y)")
         _ (fs/create-dirs (fs/path from "libraries/l/src/nido/libraries"))
         _ (spit (str (fs/path from "libraries/l/src/nido/libraries/l.clj")) "(ns nido.libraries.l)")
-        rel (release/install-release! (release/paths home) from "r1" nil)]
-    (is (= (ck/of-tree from) (release/release-code-keys rel)))
+        expected (ck/of-tree from)
+        rel (release/record-release-facts! from)]
+    (is (= expected (release/release-code-keys rel)))
     (is (= '#{nido.x nido.y nido.libraries.l} (set (keys (release/release-code-keys rel))))
         "a library the release carries is keyed with the rest")
     (testing "a release from before releases recorded them answers nil"

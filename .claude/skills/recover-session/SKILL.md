@@ -19,7 +19,7 @@ you do not relax.
 
 ## The rules that are not yours to relax
 
-1. **Diagnose before you act.** `bb nido:recovery:restore` refuses for a run
+1. **Diagnose before you act.** `nido recovery:restore` refuses for a run
    that has recorded no `:session-diagnosis`, and a recovery run that ends
    without one is failed whatever it reports.
 2. **You never push, and you never change nido's source.** A defect in nido's
@@ -29,12 +29,15 @@ you do not relax.
    nido drives) ends in a ready-for-review PR in that project. Merging it —
    locally, with `gh pr merge`, or with `nido ship` — is not yours.
 4. **Destroy only what belongs to the failed session.** You may clear a failed
-   session's own stale pid files, its own orphaned processes, its own private
-   PGDATA (`bb nido:session:reset` on an `:isolated`/`:clone` session), or
-   recreate its own worktree when `jj st` there shows no changes. You may NOT
-   reset or refresh a shared cluster or a template, touch another session, or
+   session's own container, its own copies of its project's services
+   (`nido session:reset`), or recreate its own worktree when `jj st` there
+   shows no changes. You may NOT refresh or advance a project service (its data
+   or template is every session's), touch another session, or
    discard uncommitted work anywhere. If restoring needs any of that, **park**
-   (§6).
+   (§6). The core holds you to the first half: it lets this run `reset`,
+   `down` and `destroy` exactly the sessions the payload's `Sessions:` names
+   (every session the cause failed to start) and their probes (§3), and
+   refuses any other session but an `up`.
 5. **Paths.** Your cwd is a nido worktree. Write the status file and artifacts
    to the absolute paths your instructions name — a relative `_run-status.edn`
    or `artifacts/` lands in the worktree and gets committed.
@@ -46,13 +49,13 @@ you do not relax.
 Your instructions name this run's status file and artifacts directory. Write
 `{:phase :investigating :note "Reading the kept failures"}` to the status file.
 This run has no workstream: what it does is recorded on the run itself, by
-`bb nido:run:record` and the recovery verbs, which find the run from the turn
+`nido run:record` and the recovery verbs, which find the run from the turn
 they are called in. `<project>` below is the project this run was fired under —
 `{{event/project}}` in the payload, the project of the cause's earliest owed
 failure. The clutch has one built-in recovery trigger, and one source runs it
 over the kept failures of every project the clutch registers. A cause may
 therefore cover failures of more than one project. Read each failure's own
-project from `bb nido:recovery:failures`, and don't assume they all share
+project from `nido recovery:failures`, and don't assume they all share
 `<project>`.
 
 ## 2. Read the evidence
@@ -60,7 +63,7 @@ project from `bb nido:recovery:failures`, and don't assume they all share
 The payload names the cause and every failure it covers. Read them whole:
 
 ```bash
-bb nido:recovery:failures :cause <cause>
+nido recovery:failures :cause <cause>
 ```
 
 Each failure shows what was started (`:verb`, `:session`, `:project`, `:opts`),
@@ -81,13 +84,20 @@ Go to the code that threw — nido's source for the session substrate
 (`src/nido/session/**`), the project's own config and code for what nido ran
 on its behalf. Then look at the environment as it is **now**, not as it was:
 
-- `bb nido:session:status :project <p> <session>` — is it already up again?
-- `bb nido:shared:pg:status :project <p>` — a shared cluster's state.
-- `lsof -i :<port>`, `ps -p <pid>` — ports and processes the error names.
+- `nido session:status :project <p> <session>` — is it already up again?
+- `nido session:containers :project <p> <session>` — the state of the session's
+  container, its project's service containers and any verb container working
+  on it, as the core reads them (you reach no Docker yourself);
+  `nido session:containers :project <p>` lists every one of the project's. The
+  services' logs are under `<state>/logs/`.
 - `jj log` in the project repo — did main move under the session?
 
 When the failure is not obvious, reproduce it with a probe session you own and
-destroy afterwards: `bb nido:session:up :project <p> recover-probe-<n>`.
+destroy afterwards: `nido session:up :project <p> <failed-session>-probe-<n> :wait true`
+(`<n>` letters and digits), then `nido session:destroy :project <p>
+<failed-session>-probe-<n>`. The core counts a session named so as this run's
+own; a probe named any other way can be brought up but not destroyed, and
+leaks its container and its service copies.
 
 Classify, by what would have to change for it never to happen again:
 
@@ -110,7 +120,7 @@ cat > <run-artifacts-dir>/diagnosis.edn <<'EDN'
  :evidence ["the log line, file:line or observation it rests on" …]
  :remedy   "what you are about to do about it"}
 EDN
-bb nido:run:record :project <project> :kind session-diagnosis :file <run-artifacts-dir>/diagnosis.edn
+nido run:record :project <project> :kind session-diagnosis :file <run-artifacts-dir>/diagnosis.edn
 ```
 
 A recovery run that ends without recording one is failed whatever its status
@@ -125,7 +135,7 @@ which holds the nido project. Record the diagnosis with `:verdict :nido-defect`
 (§4), then phone the defect home:
 
 ```bash
-bb nido:phonehome :kind defect :body "$(cat <run-artifacts-dir>/defect.md)"
+nido phonehome :kind defect :body "$(cat <run-artifacts-dir>/defect.md)"
 ```
 
 `nido:phonehome` acts for your recovery run — the run your turn runs in (its
@@ -156,12 +166,12 @@ jj workspace add ../<project>-recover-<slug> -r main@origin
 Run the project's own focused tests, push a branch, and open a **ready** PR
 (`gh pr create -R <owner/repo>`) whose body leads with the failed starts it
 answers. Record it: write `{:url "<url>" :title "…"}` to
-`<run-artifacts-dir>/pr.edn` and `bb nido:run:record :project <project> :kind
+`<run-artifacts-dir>/pr.edn` and `nido run:record :project <project> :kind
 pr-opened :file <run-artifacts-dir>/pr.edn`. Forget the jj workspace when done.
 
 Then find a way the failed sessions can start without the fix merged, within
-rule 4 — typically moving a failed session off shared state onto its own
-(`bb nido:session:isolate`). If there is none, park (§6) naming the PR.
+rule 4 — typically `nido session:reset`, which gives a session fresh copies of its project's
+services. If there is none, park (§6) naming the PR.
 
 ### A one-off
 
@@ -171,7 +181,7 @@ change in code.
 ## 6. Restore
 
 ```bash
-bb nido:recovery:restore
+nido recovery:restore
 ```
 
 It covers every still-owed failure of this cause, starts each session a person
@@ -194,7 +204,7 @@ cat > <run-artifacts-dir>/blocker.edn <<'EDN'
  :options [{:label "…" :summary "…" :consequence "…" :recommended? true}
            {:label "…" :summary "…"}]}
 EDN
-bb nido:run:record :project <project> :kind blocker :file <run-artifacts-dir>/blocker.edn
+nido run:record :project <project> :kind blocker :file <run-artifacts-dir>/blocker.edn
 ```
 
 then write `{:phase :complete :note "parked: …"}` to the status path and stop.
@@ -213,6 +223,6 @@ A second defect, the other half of a both-sided cause, a brake that should have
 caught it:
 
 ```bash
-bb nido:followup:add :project nido :title "…" :kind bug-found-not-caused \
+nido followup:add :project nido :title "…" :kind bug-found-not-caused \
   :reason "…" :decay compounding :cold-start cheap :effort S
 ```

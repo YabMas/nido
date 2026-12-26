@@ -458,7 +458,7 @@
         (is (re-find #"Owed now: implement — at design-cleared" t))
         (is (re-find #":layer-completed" t))
         (is (re-find #":implementation-completed citing the design the :design-cleared names" t))
-        (is (re-find #"nido:workstream:entry:add :project brian :ws-id ws-1" t))))
+        (is (re-find #"`nido workstream:entry:add :project brian :ws-id ws-1" t))))
     (testing "held by a run: it watches for the release rather than looking again later"
       (let [t (brief (assoc (owed :implemented :review-implementation :mechanical) :held-by "impl-1"))]
         (is (re-find #"A run holds the workstream \(impl-1\)" t))
@@ -467,7 +467,7 @@
     (testing "implemented: the implementation review is owed, run by the unit"
       (let [t (brief (owed :implemented :review-implementation :mechanical))]
         (is (re-find #"Owed now: the implementation review — at implemented" t))
-        (is (re-find #"nido:review:loop" t))
+        (is (re-find #"`nido review:loop" t))
         (is (not (re-find #"Owed now: implement —" t)))))
     (testing "the review's direction calls no converged review a candidate by itself"
       (let [t (brief (owed :implemented :review-implementation :mechanical))]
@@ -479,10 +479,10 @@
             fix  (brief (owed :qa-failed :address-qa :working-copy))]
         (is (re-find #"Owed now: the QA walk — at qa-owed" walk))
         (is (re-find #"agent-browser" walk))
-        (is (re-find #"nido:workstream:screenshot:add" walk))
+        (is (re-find #"`nido workstream:screenshot:add" walk))
         (is (re-find #"Owed now: the QA plan — at qa-unplanned" plan))
         (is (re-find #":kind :qa-plan" plan))
-        (is (re-find #"~/Code/nido/docs/reference/qa-brief\.md" plan))
+        (is (re-find #"/opt/nido/src/docs/reference/qa-brief\.md" plan))
         (is (re-find #"Every step, and everything its Before you start asks for, must be something the walk can do in the session's own running web app" plan))
         (is (re-find #"no step or precondition may need the Student App: a check that would is left out of the plan" plan))
         (is (re-find #"Naming a visual the web app draws after the Student App is not needing it" plan))
@@ -514,7 +514,7 @@
       (is (re-find #"it is the person's to do"
                    (brief (assoc (owed :blocked :answer-blocker :human) :person :answer-blocker)))))
     (testing "unread, the brief still names the order the recipe owes"
-      (is (re-find #"could not be read now.*implement.*nido:review:loop" (brief nil))))))
+      (is (re-find #"could not be read now.*implement.*nido review:loop" (brief nil))))))
 
 (deftest the-spec-asks-what-is-owed-only-past-clearance
   (let [s       (state-after [{:command :create-workstream :identity {:project :brian :external-refs [] :created-at "2026-11-24T00:00:00Z"}}])
@@ -572,7 +572,7 @@
   (-> (state-after [{:command :post-notice :notice "wake:charter:1" :text "Drain chartered: propose one."}])
       (assoc :ledger [{:seq 1 :kind :drain}])))
 
-(def ^:private coord-brief "You coordinate drain ws-d of brian.\nYour levers, each run as printed:\n- bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:drain:propose")
+(def ^:private coord-brief "You coordinate drain ws-d of brian.\nYour levers, each run as printed:\n- nido drain:propose")
 
 (deftest a-drain-s-conductor-is-told-its-coordinator-brief-and-the-asking-rules
   (let [asked (atom [])
@@ -811,16 +811,16 @@
           (is (str/includes? b (if (= :published (:at owed))
                                  "Owed now: the implementation review, then the landing the person granted with Land"
                                  "Owed now: the landing the person granted with Land")))
-          (is (= (= :published (:at owed)) (str/includes? b "nido:review:loop` first")))
-          (is (str/includes? b "nido:workstream:pr:land"))
+          (is (= (= :published (:at owed)) (str/includes? b "nido review:loop` first")))
+          (is (str/includes? b "nido workstream:pr:land"))
           (is (not (str/includes? b "the person lands it with Land")))
           (is (not (str/includes? b "Direct no unit to do it")))))
       (testing (str (:at owed) " with no Land held directs no landing")
-        (is (not (str/includes? (b/brief "nido/ws-1" state ended owed) "nido:workstream:pr:land")))))
+        (is (not (str/includes? (b/brief "nido/ws-1" state ended owed) "nido workstream:pr:land")))))
     (testing "a Land held directs no landing where something else is owed first"
       (is (not (str/includes? (b/brief "nido/ws-1" held ended {:at :qa-owed :stage :walk-qa :mode :working-copy
                                                               :project :nido :ws-id "ws-1"})
-                              "nido:workstream:pr:land"))))))
+                              "nido workstream:pr:land"))))))
 
 (deftest every-conductor-is-told-a-design-run-s-question-is-the-loop-s
   (let [rule  #"A design review run's question reaches the person only on the blocker that run appends when it stops\. An ask a unit raises over a design run's question is returned with return_call naming that blocker's entry, never answered by you and never raised to the person\."
@@ -1077,11 +1077,11 @@
     (is (re-find #"start_unit_job with rebase: true" t))
     (is (re-find #"never ask them whether to rebase" t))
     (testing "the job's instructions carry the whole contract"
-      (doseq [re [#"nido:workstream:rebase`" #"Resolve every conflict yourself" #"Check only that each file whose conflict you resolved still loads or compiles; run nothing else"
+      (doseq [re [#"`nido workstream:rebase`" #"Resolve every conflict yourself" #"Check only that each file whose conflict you resolved still loads or compiles; run nothing else"
                   #":record true" #":abandon true :reason" #"not tried onto this commit again"
                   #"only when you can name, by id, the intent's done-when condition or the design claim"]]
         (is (re-find re t) (str re))))
-    (is (not (re-find #"nido:test|project's checks" t)) "no check of the project is asked for")
+    (is (not (re-find #"nido[ :]test|project's checks" t)) "no check of the project is asked for")
     (testing "the handed-over item says what it is and points at the rebase"
       (let [s (rebasing-ws)
             t (b/brief "nido/ws" s (vals (:inbox s)))]
@@ -1108,7 +1108,7 @@
         (is (not (re-find rebases t)))
         (is (re-find nidos t))
         (is (re-find #"entry_kind: rebased, after: \d+" t) "a rebase the core makes wakes nobody, so it is watched")
-        (is (re-find #"nido:workstream:pr:land` again" t) "the refusal is still cleared and landed again")))
+        (is (re-find #"nido workstream:pr:land` again" t) "the refusal is still cleared and landed again")))
     (testing "beside a unit whose rebase is not the core's, only the core's is excepted"
       (let [[_ t] (said newer other)]
         (is (re-find rebases t))
@@ -1163,7 +1163,7 @@
       (let [refused {:at :landing-refused :stage :review-implementation :mode :mechanical
                      :refusal {:words "red" :in-a-row 1 :row [{:words "red"}] :review-passed? false}}
             told    (fn [& more] (b/brief "nido/ws" (dissoc (apply cleared more) :grants) [] refused))
-            review  #"Direct the unit holding the change to run `[^`]*nido:review:loop`"]
+            review  #"Direct the unit holding the change to run `nido review:loop`"]
         (is (re-find review (told)))
         (is (not (re-find review (told busy))))
         (is (re-find #"not to be directed now: unit u1 has a job active" (told busy)))
@@ -1171,7 +1171,7 @@
         (is (re-find excepts (told busy other)))
         (doseq [t [(told) (told busy) (told busy other)]]
           (is (re-find #"Direct no landing" t))
-          (is (not (re-find #"nido:workstream:pr:land" t))))))
+          (is (not (re-find #"workstream:pr:land" t))))))
     (testing "unread, or with the design not cleared, the recipe's lines except it too"
       (doseq [s [(cleared busy) (reduce add (rebasing-ws busy) [:activated])]
               line (str/split-lines (b/brief "nido/ws" s []))
@@ -1220,7 +1220,7 @@
         review   (told :review-owed)]
     (is (str/includes? findings ":findings-resolved") "open findings are settled by recording their resolution")
     (is (not (str/includes? findings "missing claim")) "and are never told the review's gaps")
-    (is (str/includes? review "nido:review:loop") "a review that owes the agent is settled, then run again")
+    (is (str/includes? review "`nido review:loop") "a review that owes the agent is settled, then run again")
     (is (str/includes? review "missing claim"))
     (is (not (str/includes? review ":findings-resolved")))))
 
@@ -1303,7 +1303,7 @@
   ;; [a-slices-conductor-is-told-its-recipe] the question is the core's alone: the position names none
   (let [owed    {:at :slice-landing :stage :land :mode :working-copy}
         granted [{:kind :landing-granted :by "nido"}]
-        lands?  #(str/includes? % "nido:workstream:pr:land")]
+        lands?  #(str/includes? % "nido workstream:pr:land")]
     (doseq [items [[] granted]
             state [{} {:queued-landing {:unit "u" :step :needs-work}}]
             :let [t (slice-brief (assoc state :operator-asks asked) items owed)]]
@@ -1328,7 +1328,7 @@
         (testing (str step " " at)
           (is (str/includes? t (str "Owed now: " (name stage) " — at " (name at) "; then its landing, under the grant")))
           (is (not (str/includes? t "Owed: nothing")))
-          (is (not (str/includes? t "nido:workstream:pr:land")))
+          (is (not (str/includes? t "nido workstream:pr:land")))
           (is (str/includes? t "settled in Notion"))))
       (let [ready {:at :release-candidate :stage :land :mode :release}]
         (is (not (str/includes? (told step {} ready) "Owed: nothing")))
@@ -1339,18 +1339,18 @@
   (let [owed   {:at :review-owed :stage :address-findings :mode :working-copy :project :nido :ws-id "ws"}
         ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) [:activated :intent :design :design-cleared :review]))]
     (doseq [step [:waiting :preparing :ready :landing :asks-person]
-            [state settled other] [[{:ledger ledger} "add each missing claim to the design" "nido:drain:misfit"]
-                                   [{} "nido:drain:misfit" "add each missing claim to the design"]]
+            [state settled other] [[{:ledger ledger} "add each missing claim to the design" "nido drain:misfit"]
+                                   [{} "nido drain:misfit" "add each missing claim to the design"]]
             :let [t (slice-brief (assoc state :queued-landing {:unit "u" :step step}) [] owed)]]
       (testing (str step " " settled)
         (is (str/includes? t "Have no unit repair it before then"))
         (is (str/includes? t "Once it is handed back, direct the unit holding the change to settle what its :review names"))
         (is (str/includes? t settled))
         (is (not (str/includes? t other)))
-        (is (str/includes? t "nido:review:loop` again"))
+        (is (str/includes? t "nido review:loop` again"))
         (is (str/includes? t "Direct no landing before that review passes"))
         (is (not (str/includes? t ":findings-resolved")))
-        (is (not (str/includes? t "nido:workstream:pr:land")))))))
+        (is (not (str/includes? t "nido workstream:pr:land")))))))
 
 (deftest a-land-heard-over-a-settled-ticket-waits-for-what-is-owed-first
   ;; [a-landing-held-over-a-settled-ticket-is-told]
@@ -1369,7 +1369,7 @@
     (let [t (told {:operator-asks asked} ready)]
       (is (not (now? t)))
       (is (str/includes? t "then the landing the person granted with Land"))
-      (is (not (str/includes? t "nido:workstream:pr:land"))))
+      (is (not (str/includes? t "nido workstream:pr:land"))))
     (is (str/includes? (told {:operator-asks asked} refused) "start that job only once you hear the answer"))
     (is (not (str/includes? (told {} refused) "start that job only once")))))
 
@@ -1403,7 +1403,7 @@
       (doseq [[at stage mode said] [[:slice-started :implement :working-copy "the batch its brief names"]
                                     [:qa-unplanned :plan-qa :authoring "a slice's plan cites its batch and no design"]
                                     [:qa-owed :walk-qa :authoring "citing the same batch without that step"]
-                                    [:review-owed :address-findings :working-copy "nido:drain:misfit"]
+                                    [:review-owed :address-findings :working-copy "nido drain:misfit"]
                                     [:findings-open :address-findings :working-copy ":findings-resolved"]]
               :let [t (slice-brief l granted {:at at :stage stage :mode mode})]]
         (is (str/includes? t said) (str at))

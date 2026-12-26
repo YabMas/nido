@@ -32,6 +32,7 @@
             [clojure.string :as str]
             [hiccup2.core :as h]
             [nido.session.chat :as chat]
+            [nido.libraries.ui.action :as action]
             [nido.libraries.ui.block :as block]
             [nido.libraries.ui.names :as names]
             [nido.libraries.ui.wire :as wire]
@@ -80,8 +81,7 @@
    `permission/<item>/<option>`, `unpick/<index>`, `unattach/<digest>`, `image/<digest>`."
   [base]
   (fn [action params]
-    (str base "/" (name action)
-         (apply str (for [[_ v] (sort-by key params)] (str "/" v))))))
+    (str base (action/url (into [action] (map val) (sort-by key params))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword :map] :any]}
   part
@@ -261,6 +261,7 @@
    req
    {:on-open  (fn [ch]
                 (http/send! ch {:status 200 :headers {"Content-Type"  "text/event-stream"
+                                                      "X-Content-Type-Options" "nosniff"
                                                       "Cache-Control" "no-cache"}} false)
                 (let [read #((via chat :transcript chat/transcript) chat)]
                   ;; Subscribed before anything is read or written: subscribing is what loads a
@@ -348,16 +349,28 @@
           {:status 409 :headers {"Content-Type" "text/plain; charset=utf-8"}
            :body (str "A message carries at most " max-staged " images.")})))))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:enum :public :private]] :map]}
+  image-answer
+  "The answer that serves kept image `image` ({:data <base64>}), cacheable for good — a digest names
+   its bytes — or 404 for none. Its media type is its bytes' own (`sniff`), never the one kept beside
+   it: the files are any session's to write, and anything but the four types an upload may have,
+   an SVG or a page, is answered 404. It runs nothing in a browser that opens it by itself."
+  [image cache]
+  (let [bs (try (some->> (:data image) str (.decode (Base64/getDecoder))) (catch IllegalArgumentException _ nil))]
+    (if-let [mime (some-> bs sniff)]
+      {:status 200
+       :headers (merge wire/inert-headers
+                       {"Content-Type" mime "Cache-Control" (str (name cache) ", max-age=31536000, immutable")})
+       :body (java.io.ByteArrayInputStream. bs)}
+      {:status 404 :headers wire/inert-headers :body ""})))
+
 (defn- image
-  "A staged or sent image's bytes by digest, cacheable for good: a digest names its bytes. A sent
+  "A staged or sent image's bytes by digest (`image-answer`). A sent
    one is the chat's to answer — from its acceptance on, so none falls between the stage and it."
   [{:keys [chat staged]} digest]
-  (if-let [{:keys [mime data]} (or (some #(when (= digest (:digest %)) %) @staged)
-                                   ((via chat :image chat/image) chat digest))]
-    {:status 200
-     :headers {"Content-Type" mime "Cache-Control" "private, max-age=31536000, immutable"}
-     :body (java.io.ByteArrayInputStream. (.decode (Base64/getDecoder) ^String data))}
-    {:status 404}))
+  (image-answer (or (some #(when (= digest (:digest %)) %) @staged)
+                    ((via chat :image chat/image) chat digest))
+                :private))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:maybe :map]]}
   handle!
@@ -369,7 +382,8 @@
    one through its stream, the images it had staged dropped with it."
   [{:keys [chat prefix view staged] :as host} {:keys [uri request-method] :as req}]
   (let [segs (vec (remove str/blank? (str/split (str uri) #"/")))
-        n    (count prefix)]
+        n    (count prefix)
+        arg  (fn [i] (some-> ^String (get segs (+ n i)) (java.net.URLDecoder/decode "UTF-8")))]
     (when (= prefix (take n segs))
       (case [request-method (get segs n)]
         [:get "stream"]      (stream host req)
@@ -383,14 +397,14 @@
                                      (broadcast! host (attachments-event host))))
                                  {:status 204})
         [:post "permission"] (do (when (= (+ n 3) (count segs))
-                                   ((via chat :answer-permission! chat/answer-permission!) chat (get segs (inc n)) (get segs (+ n 2))))
+                                   ((via chat :answer-permission! chat/answer-permission!) chat (arg 1) (arg 2)))
                                  {:status 204})
         (when (:attach? view)
           (case [request-method (get segs n)]
             [:post "attach"]   (attach host req)
             [:post "unattach"] (do (locking staged
-                                     (swap! staged (fn [xs] (vec (remove #(= (get segs (inc n)) (:digest %)) xs))))
+                                     (swap! staged (fn [xs] (vec (remove #(= (arg 1) (:digest %)) xs))))
                                      (broadcast! host (attachments-event host)))
                                    (sse))
-            [:get "image"]     (image host (get segs (inc n)))
+            [:get "image"]     (image host (arg 1))
             nil))))))

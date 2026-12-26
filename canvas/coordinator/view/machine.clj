@@ -122,8 +122,8 @@
    [:cpu-seconds Figure] [:io-read Figure] [:io-write Figure] [:mean-mem Figure]])
 
 (Kind Labelled
-  "One series-holding member of a unit, by its label: a JVM by its pid, a database by its name,
-   with that member's figures."
+  "One series-holding member of a unit, by its label: a JVM by its pid, with that member's
+   figures."
   [:map [:unit :string] [:owner Owner] [:label :string] [:figures [:map-of :keyword Figure]]])
 
 (Kind Section
@@ -145,7 +145,7 @@
                                [:p50 Figure] [:p95 Figure] [:max Figure]
                                [:spikes [:vector [:map [:t :int] [:v number?] [:events [:vector :map]]]]]]]]]]
     [:owners [:vector UnitFigures]]
-    [:jvms [:vector Labelled]] [:databases [:vector Labelled]]
+    [:jvms [:vector Labelled]]
     [:rollups [:map [:workstreams Section] [:lanes [:vector Rollup]] [:stages Section]]]
     [:landed Section]
     [:waste [:map [:idle Section] [:failed-or-redone Section] [:failed-or-redone-cpu Figure]]]
@@ -159,7 +159,7 @@
     [:unattributed [:map [:units :int] [:mem-now Figure] [:cpu-seconds Figure]]]]])
 
 (Module view-machine
-  "The machine as nido's work used it: what each session, run, review loop, JVM and database
+  "The machine as nido's work used it: what each session, run, review loop and JVM
    held and spent, rolled up per workstream, lane and stage; the cost of each landed change;
    waste and saturation — one model a person and an agent both read.
 
@@ -168,6 +168,11 @@
    what makes a figure partial or unavailable."
   {:child [Figure Lane Owner MachineWindow Unreadable SeriesPoint WorkFacts FleetRow MachineInput UnitFigures
            Rollup Labelled Section MachineModel]}
+  (Operation container-usage
+    "What each container of the runtime holds now, {container-name bytes}: the newest
+     :unit/mem-bytes of each in the two minutes before now, nil where the store cannot be read —
+     the usage a fleet snapshot is handed by a reader that may not read Metrology."
+    {:signature [:=> [:catn [:root :string] [:now :int]] [:maybe [:map-of :string number?]]]})
   (Operation gather
     "Read what one window's model needs: the window's series and every series' history through
      read-span, the lifecycle events, and the records of the work that ran or why they could not be

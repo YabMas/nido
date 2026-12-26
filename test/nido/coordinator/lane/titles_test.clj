@@ -57,39 +57,3 @@
   (is (= "Drift in the session index" (#'titles/clean "\"Drift in the session index.\"\n")))
   (is (nil? (#'titles/clean "")))
   (is (nil? (#'titles/clean (apply str (repeat 100 "x"))))))
-
-(deftest tab-titles-names-each-session-home-and-worktree-by-the-board-label
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root              (constantly (str tmp))
-                    core/nido-home              (constantly (str tmp))
-                    ws/sessions                 (fn [_ _] [{:name "rag-raptor-index"}])
-                    session-state/read-registry (constantly {"/wt/rag-raptor-index"
-                                                             {:instance-id  "brian--ws-1"
-                                                              :project-name "brian"
-                                                              :session-name "rag-raptor-index"}})]
-        (let [w (notion-ws! "fix the drift")]
-          (ws/set-title! :brian (:id w) "Drift in\tthe index" "fix the drift")
-          (is (= [[(str tmp "/sessions/brian/rag-raptor-index") "Drift in the index"]
-                  ["/wt/rag-raptor-index" "Drift in the index"]]
-                 (titles/tab-titles :brian)))
-          (is (true? (titles/write-tab-titles! [:brian])))
-          (is (false? (titles/write-tab-titles! [:brian])) "unchanged content is not rewritten")
-          (is (= (str tmp "/sessions/brian/rag-raptor-index\tDrift in the index\n"
-                      "/wt/rag-raptor-index\tDrift in the index\n")
-                 (slurp (titles/tab-titles-path))))))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest generation-is-a-one-shot-call-on-the-light-tier-with-no-tools
-  ;; Which flags that is, and that it loads no local settings, is the adapter's: its tests pin it.
-  (let [call (atom nil)]
-    (with-redefs [nido.coordinator.agent/launch! (launches/as-answer (fn [c] (reset! call c)
-                                                   {:status :answered :result-text "A title\n"}))]
-      (is (= "A title" (titles/generate "basis"))))
-    (is (= :none (:tools @call)))
-    (is (= :light (:model @call)))
-    (is (nil? (:agent @call)) "no provider named: the default runs it")
-    (is (string? (:budget @call))))
-  (with-redefs [nido.coordinator.agent/launch! (fn [_] {:answer :ended :job "j" :state :aborted
-                                                        :outcome {:ended :clock :clock :start-to-close}})]
-    (is (nil? (titles/generate "basis")) "a call that did not answer gives no title")))

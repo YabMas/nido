@@ -73,11 +73,41 @@
                 jj/jj!              (fn [& _] {:exit 1 :out "" :err "no such revision"})]
     (is (= {:status :no-main} (structure/ensure! "p")))))
 
-(deftest forwarding-before-anything-started-starts-nothing
-  (testing "a page left open never restarts an explorer; only a visit to the slice does"
+(deftest a-frame-s-request-starts-an-explorer-that-has-ended-or-was-never-started
+  (let [commit  (atom "c1")
+        address (atom {:status :starting})
+        started (atom [])
+        stopped (atom [])]
+    (with-redefs-fn (world commit address started stopped)
+      (fn []
+        (testing "none started here: a page left open across a dashboard's restart"
+          (let [resp (structure/forward "p" "api/drawing" "nest=child")]
+            (is (= 503 (:status resp)) "answered that it is starting, never an error")
+            (is (= 1 (count @started)))))
+        (testing "while it starts, asking again starts no second"
+          (structure/forward "p" "" nil)
+          (is (= 1 (count @started))))
+        (testing "ended, by idling or for a waiting start's room"
+          (reset! address {:status :ended :why :room})
+          (let [resp (structure/forward "p" "api/drawing" "nest=child")]
+            (is (= 503 (:status resp)))
+            (is (str/includes? (:body resp) "http-equiv=\"refresh\""))
+            (is (= 2 (count @started)) "started again")
+            (is (= [(first @started)] @stopped) "the ended one let go of")))
+        (testing "one that failed is not started by a request: its reason stays to be read"
+          (reset! address {:status :failed :error "no canvas"})
+          (let [resp (structure/forward "p" "" nil)]
+            (is (= 502 (:status resp)))
+            (is (str/includes? (:body resp) "no canvas"))
+            (is (= 2 (count @started)))))
+        (doseq [d @started] (fs/delete-tree d))))))
+
+(deftest a-request-where-there-is-nothing-to-draw-says-why
+  (with-redefs [project/get-project (constantly {:directory "/repo"})
+                jj/jj!              (fn [& _] {:exit 1 :out "" :err "no such revision"})]
     (let [resp (structure/forward "p" "api/views" nil)]
       (is (= 502 (:status resp)))
-      (is (str/includes? (:body resp) "Open the Structure page")))))
+      (is (str/includes? (:body resp) "no main bookmark")))))
 
 (deftest a-starting-explorer-asks-the-frame-to-try-again
   (reset! @#'structure/held {"p" {:handle :h}})
@@ -106,7 +136,8 @@
 (deftest the-slice-frames-the-explorer-edge-to-edge
   (let [html (views/structure-page ctx {:status :starting} "embed=1&nest=child")]
     (is (str/includes? html "content bleed"))
-    (is (str/includes? html "src=\"/structure/explorer/nido/?embed=1&amp;nest=child\""))))
+    (is (re-find #"src=\"/_framed/[0-9a-f]{40}/structure/explorer/nido/\?embed=1&amp;nest=child\"" html)
+        "at an address of the frame's own")))
 
 (deftest a-slice-with-nothing-to-draw-says-why
   (is (str/includes? (views/structure-page ctx {:status :unmodelled} "") "declares no design on main"))

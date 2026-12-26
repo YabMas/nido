@@ -10,9 +10,9 @@
 
    In its OWN root rather than beside the session's machine state, and the
    distinction is the whole point: `~/.nido/state/<instance-id>/` holds what can
-   be rebuilt — PGDATA, logs, session.edn — and reclaim exists to delete it once
+   be rebuilt — logs, session.edn — and reclaim exists to delete it once
    no registry entry claims it. `down` deregisters, so an hour later the sweep
-   took the links with the cluster. The session-home is no better: it is
+   took the links with it. The session-home is no better: it is
    regenerated on every `up`.
 
    Links are the one thing here that cannot be rebuilt — a person decided this

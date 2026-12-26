@@ -115,11 +115,11 @@
         (is (not (:read-only? sp)))
         (is (= "c1" (:rebase-onto sp)))
         (is (re-find #"owed rebase" (:instructions sp)))
-        (is (re-find #"nido:workstream:rebase" (:instructions sp)))))
+        (is (re-find #"`nido workstream:rebase" (:instructions sp)))))
     (testing "an unmarked held job stays read-only, and its preamble names the verb as allowed"
       (let [sp (started s {})]
         (is (:read-only? sp))
-        (is (re-find #"nido:workstream:rebase" (:instructions sp)))))
+        (is (re-find #"`nido workstream:rebase" (:instructions sp)))))
     (testing "a job marked as the rebase on a unit that owes none is read-only"
       (is (:read-only? (started (held (ws)) {:rebase? true}))))
     (testing "the command cannot mark itself :read-only? false or name its own rebase"

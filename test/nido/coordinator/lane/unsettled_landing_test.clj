@@ -116,7 +116,7 @@
             (settle! id add! q n)
             (testing "settled"
               (is (= [:landing-refused :clear-refusal] ((juxt :at (comp :stage :next)) (pipeline/of :brian id))))
-              (is (re-find #"nido:workstream:pr:land` again" (conductor-told id)) "its unit is directed to land again")
+              (is (re-find #"nido workstream:pr:land` again" (conductor-told id)) "its unit is directed to land again")
               (is (re-find #"Their Land still stands" (conductor-told id)) "with no second press")
               (is (nil? (last-look id)))
               (is (= :ok (pr-land! id calls)))
@@ -196,7 +196,7 @@
               (is (not (re-find #"Owed: nothing" told))))
             (settle! id add! q n)
             (is (= :shipped (:at (pipeline/of :brian id))) "the ticket still settled")
-            (is (re-find #"nido:workstream:pr:land` again" (conductor-told id)) "then told to land")
+            (is (re-find #"nido workstream:pr:land` again" (conductor-told id)) "then told to land")
             (is (granted? id))
             (is (= :ok (pr-land! id calls)) "with no second press")
             (is (= 1 @calls))))))))
@@ -219,7 +219,7 @@
           (is (re-find #"review has not passed" (str (:message (pipeline/landing-held :brian id)))))
           (let [told (conductor-told id)]
             (is (re-find #"Owed now: the implementation review, then the landing the person granted" told))
-            (is (re-find #"(?s)nido:review:loop.*nido:workstream:pr:land" (subs told (str/index-of told "Owed now:")))
+            (is (re-find #"(?s)nido review:loop.*nido workstream:pr:land" (subs told (str/index-of told "Owed now:")))
                 "the review first")
             (is (re-find #"settled in Notion" told))))))))
 
@@ -234,8 +234,8 @@
         (is (= [:published ["canvas.x/holds"]] ((juxt :at :review-asks) (pipeline/of :brian id))))
         (let [told (conductor-told id)
               owed (subs told (str/index-of told "Owed now:"))]
-          (is (re-find #"(?s)canvas\.x/holds.*Ask the person first.*nido:design:accept.*nido:review:loop" owed))
-          (is (not (re-find #"nido:workstream:pr:land" owed))))
+          (is (re-find #"(?s)canvas\.x/holds.*Ask the person first.*nido design:accept.*nido review:loop" owed))
+          (is (not (re-find #"nido workstream:pr:land" owed))))
         (reviews/review! :brian id :converged)
         (is (nil? (last-look id)))
         (is (granted? id) "under the same press")))))
@@ -249,8 +249,8 @@
 
 (defn- put-to-the-person? [told]
   (let [owed (subs told (str/index-of told "Owed now:"))]
-    (and (re-find #"(?s)canvas\.x/holds.*Ask the person first.*accept it and one to reject it.*only on their word.*nido:design:accept.*only once they answered runs.*nido:review:loop" owed)
-         (not (re-find #"nido:workstream:pr:land" told)))))
+    (and (re-find #"(?s)canvas\.x/holds.*Ask the person first.*accept it and one to reject it.*only on their word.*nido design:accept.*only once they answered runs.*nido review:loop" owed)
+         (not (re-find #"nido workstream:pr:land" told)))))
 
 (deftest what-the-review-left-the-person-is-asked-at-a-refused-landing-too
   ;; [what-a-review-leaves-the-person-reaches-them]: the landing verb's own review can end so, and that refusal is recorded
@@ -270,7 +270,7 @@
             (reviews/review! :brian id :converged)
             (is (nil? (:review-asks (pipeline/of :brian id))))
             (when (= [true 1] [granted refusals])
-              (is (re-find #"nido:workstream:pr:land` again" (conductor-told id)) "passed, the refusal is cleared"))))))))
+              (is (re-find #"nido workstream:pr:land` again" (conductor-told id)) "passed, the refusal is cleared"))))))))
 
 (deftest what-the-review-left-the-person-is-named-whatever-else-waits
   ;; [what-a-review-leaves-the-person-reaches-them]: a question open, or the change in the landing queue

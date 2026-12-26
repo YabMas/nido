@@ -1,8 +1,12 @@
 (ns nido.core.release-start-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [babashka.fs :as fs]
+            [clojure.test :refer [deftest is testing]]
+            [nido.core.domain :as d]
+            [nido.core.policy]
             [nido.core.release :as release]
             [nido.core.turn :as turn]
-            [nido.platform.launch :as launch]))
+            [nido.platform.launch :as launch]
+            [nido.platform.runtime]))
 
 (deftest a-start-hands-the-executor-a-job-running-on-a-closed-workstream
   ;; A landing job's own land:record closes its workstream while the job still runs; a start
@@ -50,40 +54,6 @@
              {:ws "cancelled-exited" :state {:jobs {"t" {:status :cancelled :ended-by :takeover :attempt 1 :exited 1}}}}
              {:ws "deadline"         :state {:jobs {"t" {:status :cancelled :attempt 1 :exited 1}}}}]]
     (is (= ["cancelled-live"] (map :ws (#'release/with-awaited-attempts wss))))))
-
-;; ── the start sweep ──────────────────────────────────────────────────────────
-
-(deftest the-sweep-takes-only-what-nothing-claims
-  (let [tree {10 [11 12] 20 [21] 30 [] 40 [41] 50 []}]
-    (is (= [30 50]
-           (release/leftovers {:own 10 :in-cgroup [10 11 12 20 21 30 40 41 50]
-                               :claimed [20 40] :descendants #(get tree % [])}))
-        "the core and its children, a running run's wrapper and a live session's service with
-         theirs are spared; the rest — a renderer, a stale shell — are taken")
-    (is (= [] (release/leftovers {:own 10 :in-cgroup [10] :claimed [] :descendants (constantly [])})))))
-
-(deftest a-live-sessions-services-and-every-cluster-are-claimed
-  (let [home (str (java.nio.file.Files/createTempDirectory "sweep-home" (make-array java.nio.file.attribute.FileAttribute 0)))
-        put! (fn [rel s] (let [f (java.io.File. (str home "/" rel))] (.mkdirs (.getParentFile f)) (spit f s)))]
-    (put! "state/brian--a/session.edn" (pr-str {:service-states {:repl {:pid 101 :pid-file "x"} :pg {}}
-                                               :member-states {"/w" {:local-edn {:path "p"}}}}))
-    (put! "state/brian--b/session.edn" "not edn {")
-    (put! "state/brian--c/worktree.edn" (pr-str {:pid 999}))
-    (put! "state/brian--c/pg-data/postmaster.pid" "202\n/data\n")
-    (put! "shared/brian/pg-data/postmaster.pid" "303\n/data\n")
-    (put! "test-pg/brian/pg-data/postmaster.pid" "404\n/data\n")
-    (is (= #{101 202 303 404} (release/session-claimed-pids home))
-        "a record's service pids and every postmaster; a down session's worktree.edn claims nothing")
-    (is (= {101 {:kind :service :parts ["brian--a" "repl"]}
-            202 {:kind :pg :parts ["state" "brian--c"]}
-            303 {:kind :pg :parts ["shared" "brian"]}
-            404 {:kind :pg :parts ["test-pg" "brian"]}}
-           (release/session-claims home))
-        "each claimed root with the owner its claiming record names")))
-
-(deftest a-core-outside-its-unit-sweeps-nothing
-  ;; This JVM is no nido-core.service: its cgroup is a test runner's, which the sweep must never take.
-  (is (nil? (release/sweep! {:home "/nonexistent"} []))))
 
 (deftest an-attempt-s-end-is-metered-from-its-conversation-s-transcript
   ;; [every-attempt-is-metered]
@@ -211,3 +181,131 @@
              (distinct (map :command @sent)))
           "once its pid reads and its group is gone, its next pass records it failed")
       (finally (turn/stop! runner)))))
+
+(deftest a-recoverys-turn-is-granted-the-sessions-its-unit-of-work-names
+  ;; r3-sessions I1: a recovery's turn may reset or destroy the sessions its cause failed to start,
+  ;; which belong to other workstreams; the start-failures source names them in the payload
+  (let [sessions #'release/state-sessions]
+    (is (= #{"brian/recover-1a2b" "brian/feat-a" "fukan/x"}
+           (sessions {:unit-of-work {:id "r" :payload {:sessions "brian/feat-a,fukan/x"}}
+                      :units {"u" {:id "u" :project "brian" :session {:name "recover-1a2b"}}}})))
+    (is (= #{"brian/impl-1"} (sessions {:units {"u" {:id "u" :project "brian" :session {:name "impl-1"}}}}))
+        "a workstream: its units' sessions alone")
+    (is (= #{} (sessions {:unit-of-work {:id "n" :payload {:title "no sessions named"}}})))))
+
+(deftest only-a-refusal-the-store-names-keeps-a-core-from-trying-again
+  ;; r11-core 4: a full disk under the open parked the core for good, saying its store refused it
+  (is (release/store-refusal? (ex-info "never migrated" {:refused :unmigrated})))
+  (is (release/store-refusal? (ex-info "cannot fold" {:refused :unfoldable} (IllegalArgumentException. "No matching clause: :x"))))
+  (is (release/store-refusal? (ex-info "a per-group store" {:murmur/rule :store-in-log})))
+  (is (not (release/store-refusal? (java.io.IOException. "No space left on device"))))
+  (is (not (release/store-refusal? (ex-info "disk I/O error" {})))))
+
+(deftest the-pass-before-the-core-serves-removes-and-stops-no-session
+  ;; an ended workstream whose session is still up: its down and its removal are both owed
+  (let [step   (fn [s c] (let [[s' _ r] (d/step s c)] (assert (nil? r) (pr-str r)) s'))
+        st     (reduce step d/empty-state
+                       [{:command :open-unit :unit "u" :project "p" :goal "g"}
+                        {:command :record-provision-outcome :unit "u" :attempt "a" :want :up :outcome :done :cwd "/w/u"}
+                        {:command :close-workstream :stop? true}])
+        calls  (atom [])
+        {:keys [before-serving serving]}
+        (#'release/reaper-passes
+         {:states (constantly {"p/w" st}) :submit (fn [_] (doto (promise) (deliver {:events []})))
+          :alive? (constantly false) :live (constantly {:live #{}}) :exited (constantly {:exited #{}}) :retry-ms 1
+          :remove! (fn [a] (swap! calls conj [:remove (:unit a)])
+                     {:key "k" :ws "p/w" :command {:command :record-provision-outcome :unit "u" :attempt (:attempt a)
+                                                   :want :destroyed :outcome :done}})
+          :stop! (fn [a] (swap! calls conj [:stop (:unit a)]) {:stopped true :session nil})})]
+    (is (seq (d/sessions-owed st)) "it owes one")
+    (before-serving (constantly false))
+    (is (= [] @calls))
+    (serving)
+    (is (seq @calls) "the next one makes what is owed")))
+
+(deftest the-upgrade-the-landings-owe-runs-once-and-is-not-repeated-at-once
+  (let [core    (java.nio.file.Files/createTempDirectory "upgrade-port" (make-array java.nio.file.attribute.FileAttribute 0))
+        started (atom []) up? (atom true)
+        owed    {:commit "0123456789abcdef"}
+        port    #(#'release/upgrade-port {:core (.toFile core)} %)]
+    (with-redefs [nido.platform.runtime/start-landing-upgrade! (fn [_ req] (swap! started conj req) {:started "0123456789ab" :dir "/d"})
+                  nido.platform.runtime/verb-running? (fn [id] (and @up? (= "0123456789ab" id)))]
+      (let [{:keys [running? start! ended]} (port :upgrade)]
+        (is (= [false nil] [(running? owed) (ended)]) "none was started yet")
+        (start! owed)
+        (is (= [{:commit "0123456789ab" :run :upgrade}] @started))
+        (is (true? (running? {:commit "fedcba9876543210"})) "one runs, whatever commit it is for")
+        (is (true? ((:running? (port :upgrade)) owed)) "a core that starts in the middle of it leaves it alone")
+        (is (nil? (ended)) "what runs has not ended")
+        (reset! up? false)
+        (is (false? (running? owed)))
+        (is (= ["0123456789ab" "it ended without saying how it went"] ((juxt :commit :words) ((:ended (port :upgrade)))))
+            "ended: a core started since reads the same run, to count it"))
+      (testing "a run that only reads main for an unanswered push withholds no upgrade"
+        (reset! up? true)
+        ((:start! (port :settle)) owed)
+        (is (= {:commit "0123456789ab" :run :settle} (last @started)))
+        (reset! up? false)
+        (is (true? ((:running? (port :settle)) owed)) "nor is it repeated at once for the same push")
+        (with-redefs [nido.core.policy/of (constantly -1)]
+          (is (false? ((:running? (port :settle)) owed)) "but after its wait"))
+        (is (false? ((:running? (port :upgrade)) {:commit "fedcba9876543210"})))))
+    (testing "one that makes the board's data is a run of its own, and what did not start says it was the making"
+      (reset! up? false)
+      (with-redefs [nido.platform.runtime/start-landing-upgrade! (fn [_ req] (swap! started conj req) {:refused "no settings"})]
+        (let [{:keys [start! ended]} (port :prepare)]
+          ((:start! (port :prepare)) owed)
+          (is (= {:commit "0123456789ab" :run :prepare} (last @started)))
+          (is (= "the board's data could not be prepared: it did not start: no settings" (:words (ended))))
+          (is (not= (:words (ended)) (:words ((:ended (port :upgrade)))))))))
+    (testing "a run whose file cannot be written is counted all the same, or the queue would wait for ever"
+      (let [full (java.io.File/createTempFile "upgrade-port" "")
+            _    (.delete full)
+            _    (.mkdirs full)
+            ;; a file where the runs' directory belongs: nothing can be written under it
+            _    (spit (java.io.File. full "landing-upgrades") "")
+            {:keys [running? start! ended]} (#'release/upgrade-port {:core full} :upgrade)]
+        (doseq [[answer up words] [[{:refused "no settings"} false #"it did not start: no settings; and its record could not be written: .+"]
+                                   [{:started "0123456789ab"} true #"it ended without saying how it went; and its record .+"]]]
+          (with-redefs [nido.platform.runtime/start-landing-upgrade! (constantly answer)
+                        nido.platform.runtime/verb-running? (fn [_] @up?)]
+            (reset! up? up)
+            (start! owed)
+            (is (= up (running? owed)))
+            (is (= up (nil? (ended))))
+            (reset! up? false)
+            (is (= "0123456789ab" (:commit (ended))))
+            (is (re-matches words (:words (ended))))))
+        (with-redefs [nido.platform.runtime/start-landing-upgrade! (fn [& _] (throw (java.io.IOException. "No space left on device")))]
+          (start! owed)
+          (is (re-find #"it did not start: No space left on device" (:words (ended)))))))
+    (with-redefs [nido.platform.runtime/start-landing-upgrade! (constantly {:refused "no settings"})]
+      (let [{:keys [running? start! ended]} (port :upgrade) other {:commit "aaaaaaaaaaaaaaaa"}]
+        (start! other)
+        (is (false? (running? other)))
+        (is (= ["aaaaaaaaaaaa" "it did not start: no settings"] ((juxt :commit :words) (ended)))
+            "one the runtime would not start is kept too, with why, so it is counted")))))
+
+(deftest a-core-s-word-on-its-readings-is-told-by-its-mark-and-never-its-pid
+  ;; two cores in containers of their own both run as pid 1
+  (let [home (str (fs/create-temp-dir {:prefix "nido-mark"})) core (str home "/core")
+        ps   {:home home :core core :release-file (str core "/release.edn") :rev "r2"}
+        says (fn [release derivation]
+               (spit (str core "/release.edn") (pr-str release))
+               (if derivation (spit (str core "/derivation.edn") (pr-str derivation)) (fs/delete-if-exists (str core "/derivation.edn")))
+               (release/readings-refusal ps 0))
+        silent "release r2 did not say within 0 s whether it has the board's data"
+        new  {:rev "r2" :pid 1 :mark "new"}]
+    (try
+      (fs/create-dirs core)
+      (is (nil? (says new {:pid 1 :mark "new" :state :running :making? false})))
+      (is (= "release r2 had to make the board's data again" (says new {:pid 1 :mark "new" :state :catching-up :making? true})))
+      (is (= "release r2 could not open the board's data: it broke" (says new {:pid 1 :mark "new" :state :failed :failure {:why "it broke"}})))
+      (testing "the words of the core before it, under the same pid"
+        (is (= silent (says new {:pid 1 :mark "old" :state :running :making? false})))
+        (is (= silent (says new {:pid 1 :mark "old" :state :failed :failure {:why "it broke"}}))))
+      (testing "a missing mark is nobody's own"
+        (is (= silent (says new {:pid 1 :state :running :making? false})))
+        (is (= silent (says (dissoc new :mark) {:pid 1 :state :running :making? false}))))
+      (is (= silent (says new nil)))
+      (finally (fs/delete-tree home)))))

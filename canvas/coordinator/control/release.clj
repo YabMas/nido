@@ -1,28 +1,29 @@
 (ns canvas.coordinator.control.release
   "Self-spec: `nido.coordinator.control.release` — the release the current clutch's services run,
-   as daemon control answers for it: how it stands to nido's main, and the person's update of it."
+   as daemon control answers for it: how it stands to what it follows — nido's main on the
+   mothership, the newest release tag elsewhere — and the person's update of it."
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.client :as client]
             [canvas.core.release :as release]
             [canvas.platform.clutch :as clutch]
-            [canvas.platform.jj :as jj]
-            [canvas.platform.kept-run :as kept-run]
+            [canvas.platform.runtime :as runtime]
             [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind ReleaseStanding
-  "How the release the current clutch runs stands to the revision it follows (`target`): origin's
-   main on the mothership, the newest release tag elsewhere — derived when asked and stored
-   nowhere. Its parts are read in order — the release, the main commit it records as its base, the
-   checkout it came from, the target there — and each needs the ones before it. Read: all four,
-   :target naming the revision followed (`main@origin` or the release tag) and :main its commit,
-   :origin-main origin's main whatever is followed (nil when the checkout cannot say; no count rests on it),
-   when the checkout last fetched origin successfully (nil when that cannot be told), :fresh, whether
-   that was within ten minutes, and :behind, the commits of that main the release lacks — 0 meaning
-   current only while :fresh. Unreadable: the first part that could not be read and
-   why, with the release when it was read — no count, so never read as current. A clutch that follows releases when
-   origin holds no release tag is unreadable at :main."
+  "How the release the current clutch runs stands to the revision it follows (`runtime/release-target`):
+   nido's main on the mothership, the newest release tag elsewhere — derived when asked and stored
+   nowhere. Its parts are read in order — the release image this container runs, the commit it was
+   built from as its base, the origin store on the control volume as its source, the target there
+   — and each needs the ones before it. Read: all four, :target naming the revision followed
+   (`main@origin` or the release tag) and :main its commit, :origin-main nido's main whatever is
+   followed, when main was last fetched into the store successfully (nil when that cannot be told),
+   :fresh, whether that was within ten minutes, and :behind, the commits of the target the release
+   lacks — 0 meaning current only while :fresh. Unreadable: the first part that could not be read
+   and why, with the release when it was read — no count, so never read as current. A clutch that
+   follows releases when origin holds no release tag is unreadable at :main."
   [:or
    [:map {:closed true} [:reading [:= :read]] [:release :string] [:base :string] [:source :string]
     [:target :string] [:main :string] [:origin-main [:maybe :string]]
@@ -32,20 +33,21 @@
     [:release :string]]])
 
 (Kind UpdateOutcome
-  "How the newest kept update went, as last-update reads it from its file and its recorded process: :running only while it
-   holds no exit line and its process still runs; :upgraded with the release made live; :restored with the previous release, serving
-   again, and the upgrade's why; :kept with the release that runs, which the upgrade was refused
-   before it stopped, and why; :unrestored with the previous release, which the upgrade could not
-   bring back to serving, and why; :refused with why, when the run exited before any upgrade
-   started; :unknown with why, when the file cannot be read, the run's process ended without an
-   exit line, or the run exited after its upgrade started without any of the upgrade's verdict lines — never read as
-   upgraded. A :restored, :kept or :unrestored outcome also says, as :checkout-back, whether the update
-   put its checkout back where it stood before; a :refused one says
-   as :checkout-back whether the checkout is where it stood — false only when its rebase failed and
-   could not be undone."
+  "How the newest upgrade of the clutch went — the dashboard's update or a person's
+   `nido core:upgrade` — as last-update reads it from its log and exit file: :running while it has
+   written no exit and has not been silent longer than the cli's follower waits; :upgraded with the
+   release made live; :dashboard-moved with the release a dashboard-only upgrade made live on the
+   dashboard alone and the release the core still runs; :restored with the previous release, serving again, and the upgrade's why;
+   :mixed with the release the core stays on, since the previous one may not read what it wrote, the
+   one intake and the dashboard are back on, and why; :unrestored with the previous release, which the upgrade could not bring back to serving, and
+   why; :refused with why, when nothing was stopped; :unknown with why, when the file cannot be
+   read, the upgrade went silent without an exit, or it exited without any verdict line — never
+   read as upgraded. An upgrade moves no checkout, so :checkout-back is always true."
   [:or
    [:map {:closed true} [:outcome [:= :running]] [:log :string]]
    [:map {:closed true} [:outcome [:= :upgraded]] [:log :string] [:release :string]]
+   [:map {:closed true} [:outcome [:= :dashboard-moved]] [:log :string] [:release :string] [:core :string]]
+   [:map {:closed true} [:outcome [:= :mixed]] [:log :string] [:release :string] [:others :string] [:why :string]]
    [:map {:closed true} [:outcome [:= :restored]] [:log :string] [:release :string] [:why :string]
     [:checkout-back :boolean]]
    [:map {:closed true} [:outcome [:= :kept]] [:log :string] [:release :string] [:why :string]
@@ -56,59 +58,53 @@
    [:map {:closed true} [:outcome [:= :unknown]] [:log :string] [:why :string]]])
 
 (Module control-release
-  "The current clutch's release, for a surface: whether it is behind what the clutch follows, and
-   the person's update of it, started and read back, and what did not complete of putting it onto
-   a landing.
+  "The current clutch's release, for a surface: whether it is behind nido's main, and the
+   person's update of it — the gated upgrade onto the release image built from nido's main —
+   started and read back, and what did not complete of putting it onto a landing.
 
-   HIDES how the standing is derived (the release's recorded base against origin's main in the
-   checkout the release came from, counted by jj), how stale a fetch may be before it is made
-   again in the background, how an update is started so that the dashboard it restarts does not
-   end it, and where the update runs' output is kept.
+   HIDES how the standing is derived (the commit the running release image was built from against
+   nido's main as the origin store on the control volume last fetched it from the URL the image
+   carries — never a checkout a Job can write — counted by git), how stale a fetch may be before it
+   is made again in the background, how an upgrade is started so that the dashboard it replaces
+   does not end it, and where the upgrades' output is kept.
 
-   Its interface: `target`, `standing`, `standing-at`, `update!`, `last-update`, `landing-upgrade`,
-   `services-at`."
+   Its interface: `standing`, `standing-at`, `update!`, `last-update`, `read-outcome`, `landing-upgrade`."
   {:child [ReleaseStanding UpdateOutcome]}
-  (Operation target
-    "The revision the current clutch's release follows, read in checkout `dir` as it last fetched
-     origin: `main@origin` for the mothership (and the legacy home); for every other clutch the
-     newest release tag origin holds — the greatest `release/<yyyy-mm-dd>-<n>` by date, then n — or
-     nil when it holds none."
-    {:signature [:=> [:catn [:dir :string]] [:maybe :string]]
-     :delegates [jj/jj! clutch/current]})
   (Operation standing
-    "The current clutch's ReleaseStanding, read now from the release and its source checkout. When
-     no fetch of origin there was started within the staleness bound, whether or not it succeeded,
-     it starts one in the background and answers without waiting for it."
+    "The current clutch's ReleaseStanding, read now from the release image and the origin store,
+     against what the clutch follows there.
+     When no fetch of nido's main into it was started within the staleness bound, whether or not
+     it succeeded, it starts one in the background and answers without waiting for it."
     {:signature [:=> [:catn] ReleaseStanding]
-     :delegates [target release/paths release/current-release release/release-base release/release-source jj/jj! jj/fetch-origin! jj/origin-fetch]})
+     :delegates [runtime/fetch-origin! runtime/origin-fetched runtime/origin-url
+                 runtime/release-target runtime/follows-releases? clutch/current]})
   (Operation standing-at
     "A standing read earlier, with whether it is fresh judged at a given moment: what a surface
      shows of one it holds."
     {:signature [:=> [:catn [:standing ReleaseStanding] [:now :int]] ReleaseStanding]})
   (Operation update!
-    "Start bb nido:core:update for the current clutch as a kept run, its output kept with the
-     newest ten under the home's updates/, and answer {:log <file>}; or {:refused <why>}, starting
-     nothing, while an update kept there still runs."
+    "Start the gated upgrade of the current clutch onto the release image built from what it
+     follows — nido's main on the mothership, the newest release tag elsewhere —
+     in the upgrader's container, through the core where this process reaches no runtime, and
+     answer {:log <file>}; or {:refused <why>}, starting nothing, while an upgrade runs or where it
+     could not be started."
     {:signature [:=> [:catn] [:or [:map {:closed true} [:log :string]] [:map {:closed true} [:refused :string]]]]
-     :delegates [kept-run/start! release/paths release/current-release release/release-source]})
+     :delegates [runtime/start-upgrader! client/runtime! release/paths]})
   (Operation last-update
-    "How the newest kept update went, as an UpdateOutcome read through kept-run's outcome — its
-     verdict from that file's lines alone, whether it still runs from the process kept-run recorded
-     for it — or nil when none is kept."
+    "How the newest upgrade went, as an UpdateOutcome read from its log and exit file, or nil when
+     none is kept."
     {:signature [:=> [:catn] [:maybe UpdateOutcome]]
-     :delegates [kept-run/outcome]})
-  (Operation services-at
-    "The base each release the services named, the core or the dashboard, run records, where it holds a
-     landing, or nil, read in the checkout the function given answers of the release. Throws where that
-     cannot be read."
-    {:signature [:=> [:catn [:commit :string] [:services [:sequential :keyword]] [:in fn?]] [:map-of :keyword [:maybe :string]]]
-     :delegates [release/paths release/current-release release/dashboard-release release/release-base jj/jj!]})
+     :delegates [release/paths read-outcome]})
+  (Operation read-outcome
+    "The UpdateOutcome of an upgrade from its log's lines, its exit (nil while none is written) and
+     how long ago it was last written. Pure."
+    {:signature [:=> [:catn [:log :string] [:lines [:vector :string]] [:exit [:maybe :int]] [:age-ms :int]] UpdateOutcome]})
   (Operation landing-upgrade
     "What did not complete of putting the clutch's services onto one landing: the words the newest
      upgrade run for it printed, and where its output is kept; nil when there is nothing to say."
     {:signature [:=> [:catn [:commit :string]]
                  [:maybe [:map {:closed true} [:words :string] [:log :string]]]]
-     :delegates [services-at release/paths release/release-source kept-run/outcome]}
+     :delegates [release/paths runtime/verb-dir runtime/verb-running? runtime/landing-served?]}
     (Claim an-upgrade-is-read-for-its-landing
-      "landing-upgrade answers from the kept upgrade runs whose output names the landing's commit among what they pay [canvas.tasks.nido-land/an-upgrade-names-what-it-pays]. It answers nil when none of them has ended, when one of them put the services onto what it pays, when the services the newest was to move run a release that holds the landing by now, whoever put them there, and when the runs cannot be read. Otherwise it answers the newest ended one, with the path of its output, in these words: its line starting `core not upgraded`; where it printed none and no exit was recorded, that the upgrade ended without saying how; else the last line it printed. One that exited zero without a line starting `core not upgraded` put the services there."
+      "landing-upgrade answers from the runs of the owed upgrade the core kept: those whose output names the landing's commit among what they pay [canvas.tasks.nido-land/an-upgrade-names-what-it-pays], and those that started no container and were for that landing. It answers nil when none of them has ended, when one of them put the services onto what it pays, when the services the newest was to move run a release that holds the landing by now, whoever put them there, and when the runs cannot be read. Otherwise it answers the newest ended one, with the path of its output, in these words: its line starting `core not upgraded`; where it printed none and no exit was recorded, that the upgrade ended without saying how; else the last line it printed; and of one that started no container, that it did not start and why, with the path of what the core kept of it. One that exited zero without a line starting `core not upgraded` put the services there."
       {:evidence "test" :kind "guarantee" :source "judged"})))

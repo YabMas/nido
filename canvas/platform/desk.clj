@@ -14,15 +14,15 @@
 
 (Kind Effect
   "One person-facing effect, as a closed map of one of three kinds: {:kind :terminal :dir :command
-   :title}, {:kind :url :url} with an http(s) URL, or {:kind :notify :title :subtitle :message
+   :title :session} — :session naming the session a tab is for, {:project :name}, {:kind :url :url} with an http(s) URL, or {:kind :notify :title :subtitle :message
    :sound}. Recorded with the instant it was requested and a sequence number, so a desk can read
    only what came after it connected.
 
    This is the one value the desk parses and performs. The desk parses
    every request against the closed schema before performing it and drops — logging — any that
-   fail; nothing it performs comes from an unparsed line. A terminal effect's command runs on
-   nido's host: in place when nido's host is the person's machine, inside the ssh session the
-   desk opens otherwise.
+   fail; nothing it performs comes from an unparsed line. A terminal effect's command runs where
+   nido runs: in the session's container (`nido shell`) or the clutch's cli container in nido's
+   runtime, inside the ssh session the desk opens to a remote host.
 
    SHAPELESS. The closed malli schema in the code is the one copy that is checked.")
 
@@ -37,7 +37,8 @@
     {:signature [:=> [:catn [:x :any]] [:maybe Effect]]})
   (Operation person-elsewhere?
     "Whether the person sits at another machine than this host, as this host's desk config
-     declares. Absent config means they are here, and effects are performed in place as always."
+     declares — always in nido's runtime, a container no screen is attached to. Absent config
+     means they are here, and effects are performed in place as always."
     {:signature [:=> [:catn] :boolean]})
   (Operation set-person!
     "Declare where the person sits relative to this host from now on."
@@ -70,6 +71,33 @@
      into the requested directory and command, or running it in the tab's own shell where that
      shell's machine goes by `host-name`."
     {:signature [:=> [:catn [:host :string] [:host-name [:maybe :string]] [:effect Effect]] Effect]})
+  (Operation localize-container
+    "An effect as the person's machine performs it when nido runs in the runtime — this machine's,
+     or with a host, the runtime on that ssh host: a terminal effect for a session becomes a local
+     tab running a shell in the session's container (the cli says which, `nido session:shell`) with
+     its command run there in the requested directory; one that names no session, a shell in the
+     clutch's cli container at that directory; with a host, either one over `ssh -t <host>`."
+    {:signature [:=> [:catn [:host [:maybe :string]] [:container :string] [:effect Effect]] Effect]})
+  (Operation container-stream-argv
+    "The argv that reads a clutch's effect stream from its cli container: `docker exec` on this
+     machine, or with a host `ssh <host> docker exec …`, kept alive, forwarding the dashboard's
+     port to a local one when one is named. Pure."
+    {:signature [:=> [:catn [:opts :map]] [:vector :string]]})
+  (Operation launch-agent-label
+    "The LaunchAgent label of a clutch's desk: dev.nido.desk.<clutch>."
+    {:signature [:=> [:catn [:opts :map]] :string]})
+  (Operation launch-agent-plist
+    "The LaunchAgent that keeps a clutch's desk in nido's runtime running on the person's Mac — the
+     desk read from the clutch's cli container, on this machine or with a host on that host's
+     runtime, run by bb from a nido checkout with a PATH reaching bb, docker and ssh. Pure."
+    {:signature [:=> [:catn [:opts :map]] :string]
+     :delegates [launch-agent-label]})
+  (Operation write-launch-agent!
+    "Write a clutch's desk LaunchAgent into a LaunchAgents directory, keeping a plist it replaces
+     beside it once, so the desk it ran can be put back. Never loads, unloads or bootstraps
+     anything: what launchd runs changes only when the person bootstraps it."
+    {:signature [:=> [:catn [:dir :string] [:opts :map]] :map]
+     :delegates [launch-agent-label launch-agent-plist]})
   (Operation run!
     "On the person's machine: hold an ssh connection to nido's host that streams its effects and
      forwards the dashboard's loopback port and every port the stream announces; perform each
@@ -77,9 +105,12 @@
      desk: started through start-tethered! on a machine that holds no clutch, and through
      start-owned! in its clutch's operator Enclosure, ending with its caller, on one that holds a
      clutch; a start either answers refused is logged with its reason and retried as a lost
-     connection is. Each forward is added or cancelled by a bounded call."
+     connection is. Each forward is added or cancelled by a bounded call. Given a clutch's cli
+     container, it reads the stream there (container-stream-argv) — on this machine, or with a host
+     on that host's runtime over ssh, forwarding its dashboard's port — and opens terminals with
+     localize-container; with :dry-run it performs nothing and says what it would."
     {:signature [:=> [:catn [:opts :map]] :any]
-     :delegates [parse localize perform! launch/start-tethered! launch/start-owned! launch/call!]})
+     :delegates [parse localize localize-container container-stream-argv perform! launch/start-tethered! launch/start-owned! launch/call!]})
   (Operation perform!
     "Parse one effect and carry it out on this machine, through platform-desktop; false when it
      does not parse or the machine refused it. An effect from another host reaches it localized."

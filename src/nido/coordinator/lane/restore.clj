@@ -1,9 +1,14 @@
 (ns nido.coordinator.lane.restore
   "Bring back what a failed session start stopped.
 
-   What a person was working in comes back up here, in the process running the restore — the
-   recovery's own session, never the daemon: when the failure was a defect a recovery has just
-   landed a fix for, a bring-up the daemon performed would run the code that failed.
+   What a person was working in comes back up through the session verb `up`, asked by the process
+   running the restore — the recovery's own turn — and never performed by the daemon itself. Where
+   the session runs in nido's runtime, that `up` runs in a verb container the core starts on the
+   clutch's release, as every session verb does (`nido.session.lifecycle`): the nido code that
+   brings it up is the release's, whatever the recovery's worktree holds. That is sound because a
+   failure whose cause is nido's own is never restored here (below), and a project defect's fix
+   waits in a PR: what lets its session start meanwhile is a remedy to the session's own state (a
+   reset), which any code brings up alike.
 
    A start kept on behalf of a Run or a reply's turn is withdrawn: the core runs every turn now,
    and a turn whose session did not come up ended failed there, so there is nothing left here to

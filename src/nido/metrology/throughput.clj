@@ -31,6 +31,7 @@
    [nido.metrology.series :as series]
    [nido.metrology.store :as store]
    [nido.platform.admission :as admission]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.enclosure :as enclosure]
    [nido.platform.process :as proc]))
@@ -52,14 +53,13 @@
   #{:run :agent :fukan})
 
 (defn- job-scope?
-  "Whether `unit` is a :job Enclosure — its class read back from its id by the Enclosure port — or
-   a job scope an older release placed, read from its name."
+  "Whether `unit` is a :job Enclosure — a Job's container, its class read back from its id by the
+   Enclosure port — or a job scope an older release placed, read from its name."
   [unit]
-  (boolean (and unit (or (= :job (:class (enclosure/owner-of (str unit))))
+  (boolean (and unit (or (= :job (enclosure/class-of (str unit)))
                          (proc/run-scope? unit)
                          (job-owner-kinds (:kind (proc/scope-owner unit)))))))
 
-(defn- service-unit? [unit] (boolean (re-matches #"nido-.*\.service" (str unit))))
 
 (defn- value
   "A point's or bucket's value: a raw point's :v, a bucket's :last."
@@ -157,14 +157,76 @@
          :l l :lambda-per-hour (* 3600 lambda) :w-s (or w :unknown)
          :lambda-w (if w (* lambda w) :unknown)}))))
 
+(def ^:private services
+  "nido's services, each of which starts processes of its own."
+  [:core :intake :dashboard])
+
+(defn- service-unit?
+  "Whether `unit` is one of nido's services: the container of a service of one of `clutches`, named
+   exactly, or the systemd unit an older release ran it as."
+  [clutches unit]
+  (or (contains? (set (for [c clutches, s services] (str "nido-" c "-" (name s)))) (str unit))
+      (boolean (re-matches #"nido-.*\.service" (str unit)))))
+
+(def ^:private stale-ms
+  "How far from a census of anything a service's own nearest census may lie before the service went
+   unlooked at: censuses are a minute apart, and an upgrade replaces a service in less."
+  600000)
+
+(defn- looked-at?
+  "Whether the census `line` looked at `service` of `clutch`: one that names neither saw every
+   process of its host."
+  [line clutch service]
+  (and (or (nil? (:clutch line)) (= clutch (:clutch line)))
+       (or (nil? (:services line)) (some #{service} (:services line)))))
+
+(defn- process-of
+  "The key a census line's process is counted once under: its pid and start, in its container."
+  [line p]
+  [(:host line) (:pid p) (:started p)])
+
+(defn- around-the-gate
+  "What ran around the gate, from the day's `censuses`, for each service of each of `clutches` and
+   of any other clutch a census names. A service's processes are `:unknown` where no census looked
+   at it, or where one looked at anything over `stale-ms` from every one that looked at it — `:seen`
+   is what was counted all the same; `:started-by-services` is their sum, `:unknown` while any is."
+  [censuses clutches]
+  (let [names (or (seq (distinct (concat clutches (keep :clutch censuses)))) ["legacy"])
+        ats   (map :at censuses)
+        rows  (vec (for [c names, s services
+                         :let [mine   (filter #(looked-at? % c s) censuses)
+                               at     (into (sorted-set) (map :at) mine)
+                               near?  (fn [t] (some-> (first (subseq at >= (- t stale-ms))) (<= (+ t stale-ms))))
+                               seen   (count (distinct (for [l mine, p (:started-by-services l) :when (= s (:service p))]
+                                                         (process-of l p))))]]
+                     {:clutch c :service s :censuses (count mine) :seen seen
+                      :count (if (and (seq mine) (every? near? ats)) seen :unknown)}))
+        jobs  (filter :jobs-slice censuses)
+        ;; each process under the kind its first census named
+        kinds (->> (for [l censuses, p (:started-by-services l)] [(process-of l p) (:kind p)])
+                   (reduce (fn [m [k kind]] (if (contains? m k) m (assoc m k kind))) {})
+                   vals frequencies (into (sorted-map)))]
+    {:jobs-slice (if (empty? jobs)
+                   :unknown
+                   (->> (for [l jobs, j (:jobs-slice l)] (or (:enclosure j) (process-of l j))) distinct count))
+     :started-by-services (if (some #(= :unknown (:count %)) rows)
+                            :unknown
+                            ;; a host's one census counts a process under one service of it, not of
+                            ;; each clutch
+                            (count (distinct (for [l censuses, p (:started-by-services l)] (process-of l p)))))
+     :started-by-services-kinds kinds
+     :services rows
+     :censuses (count censuses)}))
+
 (defn- reading
   "The reading of [from, to) from its records: `:admissions` (admission's log, from a day before
    `from`), `:events` (metrology's unit lifecycle, from a day before `from` to `now`), `:series`
    ({[unit metric label] points} of :unit/oom-kills, :unit/oom-events, :host/psi-memory-some-us
    and :host/psi-cpu-some-us over the same span), `:censuses` (admission's census lines in
-   [from, to)) and `now`. A start that draws on a pool, a container's reservation, is no allocation
-   and is left out: its unit is the one of the script that asked for it. Pure."
-  [{:keys [from to now admissions events series censuses]}]
+   [from, to)), `:clutches` (the names of the machine's clutches) and `now`. A start that draws on a
+   pool, a container's reservation, is no allocation and is left out: its unit is the one of the
+   script that asked for it. Pure."
+  [{:keys [from to now admissions events series censuses clutches]}]
   (let [admissions (remove :pool admissions)
         life     (lifecycle events)
         owned    (owned-units admissions)
@@ -202,7 +264,7 @@
         stray    (sort (remove named appeared))
         svc-kill (into (sorted-map)
                        (for [[[u m l] pts] series
-                             :when (and (= :unit/oom-kills m) (nil? l) (service-unit? u))
+                             :when (and (= :unit/oom-kills m) (nil? l) (service-unit? clutches u))
                              :let [in (filter #(and (<= from (:t %)) (< (:t %) to)) pts)]
                              :when (seq in)]
                          [u (long (increase in))]))
@@ -217,23 +279,9 @@
      :by (vec rows)
      :little little
      :little-by by-kind
-     ;; A process is its pid and start time: one that execs another program or retitles itself
-     ;; between censuses is still one process, counted once over the day.
-     :unadmitted (let [proc (juxt :pid :started)
-                       seen (fn [k] (->> censuses (mapcat k) (map proc) distinct count))]
-                   (if (empty? censuses)
-                     {:jobs-slice :unknown :started-by-services :unknown
-                      :why "no census of the processes running around the gate was taken that day"
-                      :jobs-slice-units (vec stray)}
-                     {:jobs-slice (seen :jobs-slice)
-                      :started-by-services (seen :started-by-services)
-                      ;; each process under the kind its first census named
-                      :started-by-services-kinds (->> censuses (mapcat :started-by-services)
-                                                      (reduce (fn [m p] (if (contains? m (proc p)) m (assoc m (proc p) (:kind p))))
-                                                              {})
-                                                      vals frequencies (into (sorted-map)))
-                      :censuses (count censuses)
-                      :jobs-slice-units (vec stray)}))
+     ;; A process is its pid and start time in its container: one that execs another program or
+     ;; retitles itself between censuses is still one process, counted once over the day.
+     :unadmitted (assoc (around-the-gate censuses clutches) :jobs-slice-units (vec stray))
      :service-oom-kills (if (empty? svc-kill) :unknown svc-kill)
      :pressure {:memory-some (psi :host/psi-memory-some-us)
                 :cpu-some (psi :host/psi-cpu-some-us)}}))
@@ -262,6 +310,7 @@
         r         (reading {:from from :to to :now now
                             :admissions (admission/admissions lo to)
                             :censuses (admission/censuses from to)
+                            :clutches (try (mapv :name (clutch/clutches)) (catch Exception _ []))
                             :events (if (fs/directory? root) (store/events root lo hi) [])
                             :series (if (fs/directory? root) (:series (store/read-series root read-metrics lo hi)) {})})]
     (assoc r :day (str d) :zone (str (java.time.ZoneId/systemDefault)))))

@@ -5,7 +5,7 @@
 
    A partial figure is written with ≈ and an unavailable one as —, each with a numbered note under
    its section saying why. Every live session's Enclosures are named by their unit, so a figure can
-   be read again with `systemctl --user status <unit>`.
+   be read again with `docker stats <unit>`.
 
    Ends in -cmd because its path, nido:machine, would otherwise pair with
    nido.coordinator.view.machine."
@@ -17,6 +17,7 @@
    [nido.platform.core :as core]
    [nido.platform.process :as proc]
    [nido.platform.task-args :as task-args]
+   [nido.metrology.store :as store]
    [nido.session.fleet :as fleet]))
 
 ;; ── writing figures ──────────────────────────────────────────────────────────
@@ -68,7 +69,7 @@
   "Rows of cells as aligned columns under `header`."
   [header rows]
   (let [all (cons header rows)
-        widths (apply map (fn [& cells] (apply max (map (comp count str) cells))) all)
+        widths (apply map (fn [& cells] (apply max 1 (map (comp count str) cells))) all)
         line (fn [cells] (str "  " (str/trimr (str/join "  " (map (fn [w c] (format (str "%-" w "s") (str c))) widths cells)))))]
     (println (line header))
     (doseq [r rows] (println (line r)))))
@@ -144,21 +145,18 @@
 (defn- print-owners [{:keys [owners]}]
   (section (str "Top consumers by owner (" (min top-consumers (count owners)) " of " (count owners) " units)")
     (table ["owner" "workstream" "mem now" "peak" "mean mem window" "CPU window" "CPU life"
-            "read window" "written window" "read" "written" "connections"]
+            "read window" "written window" "read" "written"]
            (for [{:keys [owner workstream mem-now mem-peak mem-mean-window cpu-seconds-window cpu-seconds
-                         io-read-window io-write-window io-read io-write] :as row}
+                         io-read-window io-write-window io-read io-write]}
                  (take top-consumers owners)]
              [(owner-label owner) (if workstream (str/join "/" workstream) "")
               (fig mem-now fmt-bytes) (fig mem-peak fmt-bytes) (fig mem-mean-window fmt-bytes)
               (fig cpu-seconds-window fmt-secs) (fig cpu-seconds fmt-secs)
               (fig io-read-window fmt-bytes) (fig io-write-window fmt-bytes)
-              (fig io-read fmt-bytes) (fig io-write fmt-bytes)
-              (if (contains? row :connections)
-                (str (fig (:connections row) str) " of " (fig (:max-connections row) str))
-                "")]))))
+              (fig io-read fmt-bytes) (fig io-write fmt-bytes)]))))
 
 (defn- print-live-sessions [{:keys [live-sessions]}]
-  (section "Live sessions and their Enclosures (read each with systemctl --user status <unit>)"
+  (section "Live sessions and their Enclosures (read each with docker stats <unit>)"
     (rows-of live-sessions
              (fn [rows]
                (if (empty? rows)
@@ -184,7 +182,7 @@
   (section "By lane" (rollup-rows (:lanes rollups) #(subs (str (:key %)) 1)))
   (section "By stage" (rows-of (:stages rollups) #(rollup-rows % (comp name :key)))))
 
-(defn- print-members [{:keys [jvms databases]}]
+(defn- print-members [{:keys [jvms]}]
   (section "JVMs"
     (if (empty? jvms)
       (println "  no JVM is running")
@@ -192,13 +190,7 @@
              (for [{:keys [owner label figures]} jvms]
                [(owner-label owner) label (fig (:heap-used figures) fmt-bytes) (fig (:heap-capacity figures) fmt-bytes)
                 (fig (:gc-seconds figures) fmt-secs) (fig (:threads figures) str)
-                (fig (:metaspace-used figures) fmt-bytes) (fig (:mem-now figures) fmt-bytes)]))))
-  (section "Databases"
-    (if (empty? databases)
-      (println "  no database is running")
-      (table ["cluster" "database" "size" "memory"]
-             (for [{:keys [owner label figures]} databases]
-               [(owner-label owner) label (fig (:size figures) fmt-bytes) (fig (:mem-now figures) fmt-bytes)])))))
+                (fig (:metaspace-used figures) fmt-bytes) (fig (:mem-now figures) fmt-bytes)])))))
 
 (defn- print-landed [{:keys [landed]}]
   (section "The cost of each landed change"
@@ -240,9 +232,11 @@
           (doseq [{:keys [kind cost-bytes holder nested-in]} (:leases gate)]
             (println (str "  lease " (name kind) " " (if cost-bytes (proc/human-bytes cost-bytes) "first measurement")
                           " pid " holder (when nested-in (str " nested in " nested-in)))))
-          (doseq [{:keys [kind class holder nested-in]} (:waiters gate)]
+          (doseq [{:keys [kind class holder nested-in why sessions]} (:waiters gate)]
             (println (str "  waiting " (name kind) " " (some-> class name) " pid " holder
-                          (when nested-in (str " nested in " nested-in))))))))
+                          (when nested-in (str " nested in " nested-in))
+                          (when why (str " — " why))
+                          (when (seq sessions) (str " — up now: " (str/join ", " sessions)))))))))
   (section "Spent on failed or redone work"
     (println (str "  CPU of Jobs that ended failed, aborted or cancelled, and of review loops' relaunch and stand-in attempts: "
                   (fig (:failed-or-redone-cpu waste) fmt-secs)))
@@ -307,8 +301,11 @@
     (if-not (machine/windows w)
       (do (binding [*out* *err*] (println "A window is 1h, 24h or 7d — not" (pr-str window)))
           (System/exit 2))
-      (let [fleet (try (let [rows (fleet/snapshot)] {:readable? (fleet/signals-ok? rows) :rows rows})
+      (let [root (str (fs/path (core/nido-home) "metrology"))
+            fleet (try (let [rows (fleet/snapshot (try (store/newest-values root :unit/mem-bytes
+                                                                            (System/currentTimeMillis) 120000)
+                                                       (catch Throwable _ nil)))]
+                         {:readable? (fleet/signals-ok? rows) :rows rows})
                        (catch Throwable _ nil))
-            gate (try (admission/status) (catch Throwable _ nil))
-            root (str (fs/path (core/nido-home) "metrology"))]
+            gate (try (admission/status) (catch Throwable _ nil))]
         (print-model (machine/model (machine/gather root (System/currentTimeMillis) w {:fleet fleet :gate gate})))))))

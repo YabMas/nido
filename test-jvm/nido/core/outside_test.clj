@@ -575,7 +575,7 @@
                                           :exit-of (constantly {:unrecorded true})})))))
   (testing "an Enclosure the driver still lists live that holds no process is failed by its members"
     ;; [reap-converges]: listed live is no answer; its members, read again while Unavailable, are.
-    (let [reads (atom [{:unavailable true :why "systemctl did not answer"} {:members []}])
+    (let [reads (atom [{:unavailable true :why "docker did not answer"} {:members []}])
           {:keys [submitted ends]}
           (reap-service! (session-with-service 1001)
                          {:live (constantly {:live #{"e-pg"}})
@@ -593,7 +593,7 @@
                                           :members (constantly {:members [4242]})
                                           :exit-of (constantly {:exit 3})})))
         "its members still hold a process: left alone")
-    (let [reads (atom [{:unavailable true :why "systemctl did not answer"} {:members []}])]
+    (let [reads (atom [{:unavailable true :why "docker did not answer"} {:members []}])]
       (is (= [:failed]
              (map :outcome (:submitted (reap-service! (session-with-service 1001)
                                                       {:live (constantly {:live #{}})
@@ -610,37 +610,6 @@
   (testing "a service that runs, its Session up, is left alone"
     (is (= {:submitted [] :ends []}
            (reap-service! (session-with-service 1001) {:live (constantly {:live #{"e-pg"}})})))))
-
-(deftest a-service-job-ends-with-its-real-process
-  (with-core [{:keys [s w cmd!]} {}]
-    (let [enc (launch/start-service! {:id "x" :attempt 1 :argv ["true"]} {:id "none"})]
-      (is (false? (:started enc)) "no recorder bound: nothing starts unrecorded"))
-    (cmd! session-k {:command :open-session :session {:id session-k :project "p" :instance-id "inst"}})
-    (cmd! session-k {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k} :spec {}})
-    (let [go   (java.io.File/createTempFile "service-go" "")
-          _    (.delete go)
-          encl (nido.platform.enclosure/make {:kind :session :id session-k} :session {})
-          st   (binding [launch/*recorder*
-                         {:attempt (fn [{:keys [attempt enclosure bound]}]
-                                     (let [o (cmd! session-k {:command :record-attempt :job "pg" :attempt attempt
-                                                              :enclosure enclosure :bound bound})]
-                                       {:recorded :committed :committed-at (:at (first (:events o)))}))}]
-                 (launch/start-service! {:id (str session-k "/pg") :attempt 1 :argv ["sh" "-c" (str "while [ ! -e '" go "' ]; do sleep 0.05; done; exit 7")]
-                                         :session session-k}
-                                        encl))
-          reap (fn [] (rec/reap! {:states (fn [] {session-k (store/state s session-k)})
-                                  :submit #(writer/submit! w %) :retry-ms 50}))]
-      (is (:started st))
-      (reap)
-      (is (= :running (:status (turn-of s session-k "pg"))) "running while its process runs")
-      (spit go "")
-      (is (await-until #(= {:exit 7} (launch/exit-of (str "attempt:1:" session-k "/pg"))) patience-ms))
-      (reap)
-      (is (= :failed (get-in (turn-of s session-k "pg") [:machine :state])))
-      (is (= {:code 7} (get-in (turn-of s session-k "pg") [:machine :attempts 0 :exit]))
-          "it is failed with the exit its process ended with"))))
-
-;; ── the Claude adapter ───────────────────────────────────────────────────────
 
 (defn- write-out! [rdir & events]
   (.mkdirs (io/file rdir))

@@ -18,7 +18,8 @@
     (loop [] (or (f) (when (< (System/currentTimeMillis) end) (Thread/sleep 250) (recur))))))
 
 (deftest a-claude-turn-asks-is-answered-and-finishes
-  (when (System/getenv "NIDO_CORE_CLAUDE_IT")
+  (if-not (System/getenv "NIDO_CORE_CLAUDE_IT")
+    (println "nido.core.claude-it-test: NIDO_CORE_CLAUDE_IT is not set; the turn on a real Claude account is skipped")
     (let [dir (str (Files/createTempDirectory "nido-claude-it-" (make-array FileAttribute 0)))
           work (doto (io/file dir "work") .mkdirs)
           s (store/open (str dir "/core.db"))

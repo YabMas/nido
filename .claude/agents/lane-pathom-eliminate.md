@@ -1,1 +1,1 @@
-/Users/yabmas/Code/brian/.claude/agents/lane-pathom-eliminate.md
+/nido/code/brian/.claude/agents/lane-pathom-eliminate.md

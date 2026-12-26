@@ -41,6 +41,7 @@
    the panel's morph contract, so a patch never resets them. Send and Stop switch on the busy signal, so a turn starting or ending never
    re-renders the composer and never loses a draft or a pick."
   (:require [clojure.string :as str]
+            [nido.libraries.ui.action :as action]
             [nido.libraries.ui.block :as block]
             [nido.ui.components.control :as c]
             [nido.libraries.ui.names :as names]
@@ -415,6 +416,20 @@
                      close-glyph)]
      (when open? body)]))
 
+(def ^:private open-preview-js
+  "Open the preview the pressed button names (data-preview) in a tab of its own: the tab first, while
+   the press still lets a page open one, cut off from this page; then the preview asked for, whose
+   answer is its address, or why there is none."
+  "((b) => {
+  const w = window.open('about:blank', '_blank');
+  if (!w) return;
+  w.opener = null;
+  w.document.body.textContent = 'Starting the preview…';
+  fetch(b.dataset.preview, {method: 'POST'})
+    .then(async (r) => { const t = await r.text(); if (r.ok) w.location.replace(t); else w.document.body.textContent = t; })
+    .catch(() => { w.document.body.textContent = 'The dashboard did not answer.'; });
+})(el)")
+
 (defn- render-section
   "The conversation alone — the bar its host gives it and a link to its preview when it has one,
    then its log, the turn's status and the composer — as the instance's root, for a panel listing
@@ -426,9 +441,11 @@
            bar
            (when preview
              [:p.chat-preview
-              (c/link-button {:href preview :target "_blank" :rel "noopener"
-                              :title "The pages as this chat's code draws them, in a tab of their own"}
-                             "Open the preview ↗")])
+              (c/button {:title "The pages as this chat's code draws them, in a tab of their own"
+                         :data-preview preview
+                         "data-on:click" open-preview-js}
+                        "Open the preview ↗")
+              [:span "A preview only reads: nothing pressed there acts."]])
            (render-log kit (:items transcript))
            (render-status kit transcript)
            (render-composer kit)]
@@ -588,7 +605,7 @@
         desc      (first-line (:description change))
         conflicts (seq (:conflicts change))
         held      (or running? (nil? desc) conflicts)
-        asking    (fn [v] (str "$" confirm " === '" v "'"))
+        asking    (fn [v] (str "$" confirm " === " (action/js-string v)))
         publish   (action :publish {:query (if-let [rev (:rev change)] {:rev rev} {})})]
     [:section.chat-change (part :root)
      (cond
@@ -730,7 +747,7 @@ for the text and keep the tint, so it still reads as **yours** without competing
               each a full-width row stacked under the last — its mark, its label, and a pin control
               that unlinks one pinned here or pins one that follows — the open one with its
               conversation beneath its row; `:bare?` renders one conversation alone, as that row's
-              body, under the `:bar` its host gives it and, given `:preview`, a link opening that
+              body, under the `:bar` its host gives it and, given `:preview`, a button opening that
               href in a tab of its own. Each listed chat's row names its `:role`; given `:roles`
               (`[value label]` each), the panel offers them as a choice beside New chat, and New chat
               and a sent message carry the chosen one."
@@ -968,7 +985,7 @@ for the text and keep the tint, so it still reads as **yours** without competing
       :props {:change nil
               :publishing {:outcome (assoc landed-outcome :upgrade
                                            {:words "core not upgraded · FAILED · the core upgrade refused: the new release did not serve"
-                                            :log   "~/.nido/core/landing-upgrades/1798268219978-0123456789ab.log"})}}}
+                                            :log   "/nido/home/runtime/verbs/0123456789ab/out"})}}}
      {:title "published, restart owed"
       :note  "The landing's restart is owed, and the bar names what the daemon waits for."
       :props {:change nil

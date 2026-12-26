@@ -8,7 +8,8 @@
    By family: `state`, the parts of a workstream's state; `ledger`, its ledger's index and what that
    alone says; `standing`, how its designs stand; `drain`, where drains and slices stand; `rebases`,
    the mains and what is owed onto them; `recovery`, the sessions whose failed start is held; `queue`,
-   the order of the landing queue; `board`, a workstream's status, its board row and what winds down;
+   the order of the landing queue; `board`, a workstream's status, its board row and a finished one's
+   sessions;
    `gates`, what needs the person of each project. A path in any row is as
    it is under this home."
   (:require [nido.core.aspects :as aspects]
@@ -43,12 +44,7 @@
    :ws-units    {:select {:from :ws-aspect :where `aspects/units-aspect?}}
    :ws-core     {:select {:from :ws-aspect :where `aspects/core-aspect?}}
    ;; the core's own close, which a discarded stream keeps too
-   :core-closed {:select {:from :ws-state :where `aspects/closed-head?}}
-   ;; a session of a project is up while a Session of the project holds it as an up member
-   :sessions-up  {:select {:from :ws-state :where `aspects/up?}}
-   :session-up   {:group [:ws] :key [:ws :name] :fn `aspects/members-up :reads {:session {:rel :sessions-up :bounded 1}}}
-   :live-session {:group [:project :name] :key [:project :name] :fn `aspects/live-session
-                  :reads {:up {:rel :session-up :bounded 64}}}})
+   :core-closed {:select {:from :ws-state :where `aspects/closed-head?}}})
 
 (def ^{:malli/schema :map} ledger
   "The ledger's index, and what one workstream's own facts say of it."
@@ -266,14 +262,10 @@
                                      :progress (one :claim-progress)
                                      :open-slices {:rel :open-slice :bounded slices-bound}
                                      :held (one :ws-held-start) :place {:rel :landing-order :by [:ws] :bounded 1}})}
-     ;; a finished workstream with a session up is winding down; found from the session, so one coming
-     ;; up or going down reaches the workstreams it worked on and no other
+     ;; a finished workstream with a session up is winding down. Which sessions are up is read off their
+     ;; heartbeats and is in no log, so whoever reads this joins the two: from a session, the finished
+     ;; workstreams it worked on
      :finished-worker {:group [:ws] :key [:ws :project :worker] :fn (f :workers) :reads {:row (one :board-row)}}
-     :live-worker     {:join {:left :finished-worker :right :live-session :on [[:project :project] [:worker :name]]
-                              :bounded {:left 64}}
-                       :key [:ws :project :worker]}
-     :winding-down    {:group [:ws] :key [:ws] :fn (f :winding-down)
-                       :reads {:row (one :board-row) :live {:rel :live-worker :bounded 64}}}
      :board           {:select {:from :board-row :where (f :shown?)}}}))
 
 (def ^{:malli/schema :map} gates

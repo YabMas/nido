@@ -6,17 +6,20 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [nido.coordinator.record.fabric :as rf]
             [nido.coordinator.record.state :as state]
             [nido.design.check :as design]
             [nido.platform.project :as project]
             [nido.review.envision :as ev]
             [nido.review.implementation :as impl]
-            [nido.review.launch :as launch]))
+            [nido.review.launch :as launch]
+            [nido.test.real-fukan :as real-fukan]))
 
 (defn- fukan-cmd []
   (or (get-in (project/get-project "nido") [:design :cmd]) (:cmd design/default-design)))
+
+(use-fixtures :once (real-fukan/required fukan-cmd))
 
 (defn- run [argv {:keys [dir timeout-ms]}]
   (let [r (deref (p/process argv {:dir dir :out :string :err :string}) (or timeout-ms 300000) ::timeout)]

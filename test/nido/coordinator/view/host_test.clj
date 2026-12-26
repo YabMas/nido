@@ -29,8 +29,6 @@
             (proc 24 20 ["/usr/bin/zsh" "-c" "bb nido:review:design"] 2)
             (proc 30 1 ["/opt/java/bin/java" "-Xmx2g"] 2000)
             (proc 31 1 ["/usr/local/bin/bb" "--config" "x/nrepl.bb.edn" "nrepl"] 100)
-            (proc 40 1 ["/usr/lib/postgresql/17/bin/postgres" "-D" "x"] 30)
-            (proc 41 40 ["postgres: checkpointer"] 5)
             (proc 50 1 ["claude bg-pty-host"] 90)
             (proc 51 50 ["/home/u/.local/share/claude/versions/2.1.329" "bg-spare"] 90)
             (proc 60 1 ["bash" "-c" "while true; do sleep 1; done"] 3)
@@ -44,8 +42,7 @@
       (is (= #{20 24 50 51} (set (map :pid (:processes (by :claude))))))
       (is (= #{21 22 23} (set (map :pid (:processes (by :mcp)))))
           "the sh -c an npm launcher wraps costs the MCP server")
-      (is (= #{30 31} (set (map :pid (:processes (by :repl))))))
-      (is (= #{40 41} (set (map :pid (:processes (by :postgres)))))))
+      (is (= #{30 31} (set (map :pid (:processes (by :repl)))))))
     (testing "what no kind claims is other — a stray loop, init, a coordinator child"
       (is (= #{1 60 61} (set (map :pid (:processes (by :other)))))))
     (testing "memory per kind is the sum, processes heaviest first"

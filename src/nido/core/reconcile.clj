@@ -16,14 +16,15 @@
 
    A reconciler converges on events and resyncs at most once a `:resync-ms` (default the policy's [:reaper :resync-ms]),
    so a fact an event delivers is never polled for. Idle, its thread blocks."
-  (:require [nido.core.domain :as d]
+  (:require [clojure.string]
+            [nido.core.domain :as d]
             [nido.core.landing :as landing]
             [nido.core.policy :as policy]
             [nido.core.provision :as provision]
             [nido.core.turn :as turn]
             [nido.platform.enclosure :as enclosure]
-            [nido.platform.launch :as launch]
-            [nido.platform.process :as proc])
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.launch :as launch])
   (:import [java.lang ProcessHandle]
            [java.util.concurrent LinkedBlockingQueue TimeUnit]))
 
@@ -34,17 +35,61 @@
              (try (.getHostName (java.net.InetAddress/getLocalHost)) (catch Exception _ nil))
              "localhost")))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :int]]} proc-start-ms
+  "When process `pid` started, read from what `/proc/stat`'s btime, `/proc/<pid>/stat`'s
+   starttime and CLK_TCK print as `out` (\"<btime> <starttime> <ticks>\"), epoch ms; nil where
+   `out` names no such process. Pure."
+  [out]
+  (let [[b st tck] (keep parse-long (clojure.string/split (clojure.string/trim (str out)) #"\s+"))]
+    (when (and b st tck (pos? tck))
+      (+ (* 1000 b) (quot (* 1000 st) tck)))))
+
+(defn- pid-running-in?
+  "Whether process `pid`, started at `since` (epoch ms), or at tick `ticks` of the kernel's clock where
+   that is known, still runs in container `host`, which the runtime
+   says runs: asked of the container itself, through the runtime's exec — false where no such
+   process is there, or one started again under its pid; nil where the runtime does not answer."
+  [host pid since ticks]
+  (let [r (launch/call! (container/own-exec
+                         :asks (or (System/getenv "NIDO_CONTAINER_RUNTIME") "docker") (str host)
+                         ["sh" "-c"
+                         (str "[ -r /proc/" (long pid) "/stat ] || exit 3; "
+                              "echo $(awk '/^btime/{print $2}' /proc/stat)"
+                              " $(sed 's/.*) //' /proc/" (long pid) "/stat | cut -d' ' -f20)"
+                              " $(getconf CLK_TCK)")] {:timeout-ms 30000})
+                        {:timeout-ms 30000})]
+    (cond
+      (= 3 (:exit r)) false
+      (not= 0 (:exit r)) nil
+      :else (let [st (proc-start-ms (:out r))]
+              (cond (nil? st) nil
+                    ticks (= ticks (second (keep parse-long (clojure.string/split (clojure.string/trim (str (:out r))) #"\s+"))))
+                    (or (nil? since) (zero? (long since))) true
+                    :else (< (Math/abs (- (long st) (long since))) 3000))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :boolean]]} launcher-alive?
-  "Whether Launcher `l` ({:host :pid :process-started}) still runs: on this host, its pid live and
-   started when it recorded; nil for a Launcher on another host, which this host cannot tell."
-  [{:keys [host pid process-started]}]
-  (when (= host @host-name)
+  "Whether Launcher `l` ({:host :pid :process-started :start-ticks}) still runs: on this host, its pid
+   live and started when it recorded — told by the kernel's ticks where it recorded them, which a
+   step of the wall clock does not move, else by the wall clock; nil for a Launcher on another host,
+   which this host cannot tell — but in nido's runtime, where every process of the clutch runs in a container whose hostname names
+   it, false where the runtime says that container is gone, stopped or started again since the
+   Launcher started (`nido.platform.enclosure.container/host-running?`), and where that container
+   runs on, false where its own /proc holds no such process started then (`pid-running-in?`)."
+  [{:keys [host pid process-started start-ticks]}]
+  (if (not= host @host-name)
+    (when (and (container/runtime?) (not (container/delegated?)))
+      (let [h (container/host-running? launch/call! (str host) (when-not start-ticks process-started))]
+        ;; a container that runs on — a role's, a session's — can hold the Launcher or not: only
+        ;; it can tell, so it is asked
+        (if (nil? h) (pid-running-in? host pid process-started start-ticks) h)))
     (boolean
      (when-let [h (.orElse (ProcessHandle/of pid) nil)]
        (and (.isAlive ^ProcessHandle h)
-            (let [st (some-> (.. ^ProcessHandle h info startInstant (orElse nil)) .toEpochMilli)]
-              (or (nil? st) (zero? (long (or process-started 0)))
-                  (< (Math/abs (- (long st) (long process-started))) 2000))))))))
+            (if-let [now (when start-ticks (launch/start-ticks pid))]
+              (= now start-ticks)
+              (let [st (some-> (.. ^ProcessHandle h info startInstant (orElse nil)) .toEpochMilli)]
+                (or (nil? st) (zero? (long (or process-started 0)))
+                    (< (Math/abs (- (long st) (long process-started))) 2000)))))))))
 
 (def ^:private ended-statuses d/job-ended-statuses)
 
@@ -55,12 +100,6 @@
   [stream job]
   (str stream "/" job))
 
-(defn- landing-step?
-  "Whether Job `t` is a step of a queued landing, which is safe to repeat: it works in a copy, its
-   push is on the log before it begins, and the next attempt reads main for one nobody answered."
-  [t]
-  (boolean (and (:unit t) (#{:landing-prepare :landing} (some-> (get-in t [:spec :job-type]) keyword)))))
-
 (defn- launcher-gone
   "[enclosure-id command kept-usage] for every Job of `states` whose current Attempt is recorded
    as bound to a Launcher `alive?` answers is gone, whose end the core still awaits: the Enclosure
@@ -69,19 +108,21 @@
    kept-record) reads of its run directory as its executor classifies one it watched end
    [a-refused-run-is-resource-exhausted], its actions unknown, since nothing watched it to its end
    [effects-recorded-before-attempted-unknown-on-recovery] — but for a landing step, which the queue
-   tries again; and the usage its launcher kept of it while it lived."
-  [states alive? kept now]
+   tries again; and the usage its launcher kept of it while it lived. A Job whose Attempt `adopt`
+   takes back — it ran apart from its Launcher, and this process awaits it now — is none of them."
+  [states alive? kept now adopt]
   (for [[ws st] states
         t (vals (:jobs st))
         :let [{:keys [bound attempt enclosure]} (:launch t)]
         :when (and (d/attempt-awaited? t) (d/attempt-recorded? t) (:launcher bound)
-                   (false? (alive? (:launcher bound))))
+                   (false? (alive? (:launcher bound)))
+                   ;; one that outlived its Launcher and is awaited here now is no longer gone
+                   (not (try (adopt ws t) (catch Throwable _ false))))
         :let [k (try (kept (launch-id ws (:id t)) attempt) (catch Throwable _ nil))]]
     [enclosure
      {:key (str "outcome/" ws "/" (:id t) "/" attempt) :ws ws
       :command (merge {:command :record-outcome :job (:id t) :attempt attempt}
-                      (turn/classify-exhaustion (cond-> {:outcome :failed :detail {:reason :launcher-gone}}
-                                                  (not (landing-step? t)) (assoc :actions-unknown? true))
+                      (turn/classify-exhaustion (turn/launcher-gone-outcome t)
                                                 (:stderr k) (:forks-refused k) now))}
      (not-empty (:usage k))]))
 
@@ -215,29 +256,20 @@
      :command (cond-> {:command :record-outcome :job (:id t) :attempt n :outcome outcome :detail detail}
                 exit (assoc :exit exit))}))
 
-(defn- chat-held?
-  "Whether a chat Session `sk` of `states` held at `at` is held still: no down has ended it since,
-   on that Session or on the one each down that left it to another names. A down stamped the very
-   time the chat was left there ends it; each down is followed once, so moves that share a time
-   never lead round in a circle."
-  [states sk at]
-  (loop [sk sk at at followed #{}]
-    (let [{:keys [to] :as end} (some #(when (and (>= (:at %) at) (not (followed [sk %]))) %)
-                                     (:chat-ends (get states sk)))]
-      (cond (nil? end) true
-            to         (recur to (:at end) (conj followed [sk end]))
-            :else      false))))
-
+(defonce ^:private chats-settled
+  ;; The id of every chat Enclosure no reading lists that a pass of this process found ended
+  ;; after its Session's down, so it is read no more.
+  (atom #{}))
 (defn- downed-chat-enclosures
-  "The id of every chat Enclosure recorded on a Session of `states` that no Session holds any more
-   (`chat-held?`): one several Sessions recorded, as a chat that moved, is ended once each has."
+  "The id of every chat Enclosure a Session of `states` opened before a down of it was committed."
   [states]
-  (let [recorded (for [[k st] states
-                       :when (:session-stream st)
-                       {:keys [enclosure at]} (:chat-enclosures st)]
-                   [(:id enclosure) (chat-held? states k at)])
-        held     (into #{} (keep (fn [[id held?]] (when held? id))) recorded)]
-    (distinct (remove held (map first recorded)))))
+  (for [[_ st] states
+        :when (:session-stream st)
+        :let [down (:down-at st)]
+        :when down
+        {:keys [enclosure at]} (:chat-enclosures st)
+        :when (<= at down)]
+    (:id enclosure)))
 
 (defn- job-enclosures
   "The id of every Enclosure an Attempt of a Job of stream state `st` was recorded in."
@@ -251,9 +283,8 @@
   "What Session `sk` of `states` — the one a unit's session runs on — still holds of that session:
    :unresolved when no Session is named for it — an :up from before Sessions were recorded on it,
    or one that never came up — since an unknown Session is never read as holding nothing; :clear
-   when it is no Session this store holds, or a down of it is committed since its last Job was
-   opened, and one that ended its chat or left it to another Session since its last chat Enclosure
-   was, each of its Jobs has ended and no Enclosure of them, or of a chat it ended, is
+   when it is no Session this store holds, or a down of it is committed since its last Job or chat
+   Enclosure was opened, each of its Jobs has ended and no Enclosure of them or of its chat is
    `still-live`; :owes-down when no such down is committed; else :running, its Enclosures not yet
    confirmed ended [owner-ends-state-ends] [reap-converges]."
   [states sk still-live]
@@ -266,14 +297,12 @@
       (and (empty? (:jobs st)) (empty? (:chat-enclosures st))) :clear
       :else
       (let [down   (:down-at st)
-            latest (reduce max 0 (keep #(get-in % [:machine :opened-at]) (vals (:jobs st))))
-            ;; what became of each of its chats: nil while it holds it, else the down that ended it
-            chats  (for [{:keys [enclosure at]} (:chat-enclosures st)]
-                     [(:id enclosure) (some #(when (>= (:at %) at) %) (:chat-ends st))])]
-        (cond (not (and down (>= down latest) (every? second chats))) :owes-down
+            latest (reduce max 0 (concat (keep #(get-in % [:machine :opened-at]) (vals (:jobs st)))
+                                         (keep :at (:chat-enclosures st))))]
+        (cond (not (and down (>= down latest))) :owes-down
               (and (every? owner-ended? (vals (:jobs st)))
                    (not-any? still-live (concat (job-enclosures st)
-                                                (keep (fn [[id end]] (when-not (:to end) id)) chats))))
+                                                (keep #(get-in % [:enclosure :id]) (:chat-enclosures st)))))
               :clear
               :else :running)))))
 
@@ -297,7 +326,7 @@
 (defn- removable-units
   "{stream-key [unit ...]} of `ended-owner-units` whose session's Session — the one it runs on, as
    its :up or its down recorded it — holds nothing still: :clear by `session-hold`. `still-live` is true of
-   the ids the pass's reading found live or could not ask about, less those it confirmed ended [owner-ends-state-ends]."
+   the ids the pass's reading found live, less those it confirmed ended [owner-ends-state-ends]."
   [states still-live in-flight?]
   (into {}
         (for [[k units] (ended-owner-units states still-live in-flight?)
@@ -329,6 +358,37 @@
             (stop?)       nil
             :else         (do (Thread/sleep (long retry-ms)) (recur))))))
 
+(defn- saying-why
+  "`f`, a reading `until-answered` makes again until it answers, printing on stderr what it waits on
+   each time an Unavailable's :why is not the one said last: a core whose first pass waits on a
+   runtime that refuses it serves nothing meanwhile, and its log is the only place that shows."
+  [f what]
+  (let [said (atom nil)]
+    (fn []
+      (let [{:keys [unavailable why] :as r} (f)]
+        (when (and unavailable (not= why @said))
+          (reset! said why)
+          (binding [*out* *err*]
+            (println (str "nido-reaper - waiting on " what ", asked again until it answers: " why))))
+        r))))
+
+(defn- retired-id?
+  "Whether `e` is the refusal of an Enclosure id no driver of this process made: one a retired
+   driver made — a store kept from before the runtime holds `nido-run-…` scopes and process
+   groups."
+  [e]
+  (let [d (ex-data e)]
+    (and (contains? d :enclosure) (not (contains? d :reason))
+         (some-> (ex-message e) (clojure.string/starts-with? "No Enclosure driver made the id")))))
+
+(defn ^{:malli/schema [:=> [:cat ifn? :any] ifn?]} gone-when-retired
+  "`f`, a port call over one Enclosure id, answering `gone` for an id a retired driver made
+   (`retired-id?`): nothing of it runs where no driver of this process can reach it, so it is read
+   as ended and empty, and the Job recorded in it is settled as lost — never a throw that stops
+   the pass, and with it the core's start."
+  [f gone]
+  (fn [id] (try (f id) (catch clojure.lang.ExceptionInfo e (if (retired-id? e) gone (throw e))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} reap!
   "One reaper pass over committed state. Options:
      :states    (fn []) -> {stream-key state}, as last committed
@@ -340,13 +400,15 @@
      :live      (fn []) -> the Enclosure port's `live` reading (default, through platform-launch's
                 bounded call)
      :end!      (fn [enclosure-id]) -> the port's Ended (default likewise)
-     :foreign?  (fn [enclosure-id]) -> whether a driver that no longer encloses on this host made it
-                (default `enclosure/another-drivers?`)
-     :chat-ports  (fn []) -> [{:owner :chats}], the ports kept for a chat (`process/chat-ports`)
-     :free-ports! (fn [owner]) letting go of an owner's (default `process/release-ports!`)
      :sample    (fn [enclosure-id]) -> the port's usage reading (default likewise)
      :retry-ms  how long to wait before making again a reading or an end not answered (default the policy's [:reaper :retry-ms])
      :stop?     (fn []) -> whether the reaper is stopping, which alone cuts a pass short
+     :adopt     (fn [stream job]) -> whether this process now awaits Job map `job`'s current Attempt,
+                whose Launcher is gone, because it ran apart from it (core-turn's `adopt!`); a Job it
+                takes back is not failed. Default: none is
+     :exited    (fn []) -> the Enclosure port's `exited` reading (default through platform-launch's
+                bounded call): the Enclosures kept past their end, each removed (`:remove`, default
+                the port's `remove!`) once its Job has ended or moved past the Attempt it ran
      :exit-of   (fn [stream job attempt]) -> how a service Attempt's process ended, platform-launch's
                 Exit (default: `launch/exit-of` of its run directory)
      :kept      (fn [launch-id attempt]) -> what an Attempt's launcher and wrapper kept of it,
@@ -388,16 +450,9 @@
    that could not be read decides nothing, is told in the log once per Job, and is read again by
    the next pass. One whose
    Attempt was never recorded started nothing, and is cancelled once such a down is committed.
-   A chat's Enclosure is ended the same way once each Session that recorded it has a down
-   committed since that neither keeps the chat nor leaves it to another, and nothing is committed
-   of its end. A chat a down left to another Session is recorded there where its mover did not
-   (`nido.core.domain/uncarried-chats`). The ports kept for a chat that outlived the runtime they were
-   (`:chat-ports`) are let go of, through `:free-ports!`, on every pass that reads each of its
-   Enclosures as holding no process.
-
-   A `live` reading that is `:partial` could not ask the driver that enclosed on this host before: the
-   pass goes on, commits and removes nothing for want of an Enclosure of that driver in it, and the
-   next one asks again. So is an end or a members reading of such an Enclosure that is not answered.
+   A Session's chat Enclosure opened before a down of its Session is ended the same way — one the
+   reading does not list read by its members, and settled for this process once none is left —
+   and nothing is committed of its end.
 
    Last, a workstream closed or discarded, or a UnitOfWork over, has each of its units' sessions
    removed through `:remove!` once every Job of it has ended and every Enclosure its Attempts were
@@ -411,10 +466,10 @@
    is posted when it adds something (`nido.core.provision/settle`): a removal done is owed nothing
    again, one a kill cut short is owed still and made again, and one that failed is made again
    after the policy's backoff."
-  [{:keys [states submit alive? live members foreign? end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop! control
-           chat-ports free-ports!]
-    :or {foreign? enclosure/another-drivers? chat-ports proc/chat-ports free-ports! proc/release-ports!
-         alive? launcher-alive? kept launch/kept-record retry-ms (policy/of [:reaper :retry-ms])
+  [{:keys [states submit alive? live members end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop! control
+           adopt exited remove]
+    :or {alive? launcher-alive? kept launch/kept-record retry-ms (policy/of [:reaper :retry-ms])
+         adopt (constantly false)
          stop? (constantly false) now #(System/currentTimeMillis)
          start-grace-ms (policy/of [:reaper :start-grace-ms])}}]
   (let [live    (or live #(enclosure/live launch/call!))
@@ -422,38 +477,29 @@
         {:keys [attempt attempt!]} control
         in-flight? #(contains? @(:in-flight control) %)
         ended   (atom #{})
-        end!    (let [end! (or end! #(enclosure/end! launch/call! %))]
+        end!    (let [end! (gone-when-retired (or end! #(enclosure/end! launch/call! %)) {:ended true :retired true})]
                   (fn [id] (let [r (end! id)] (when (true? (:ended r)) (swap! ended conj id)) r)))
-        sample  (or sample #(enclosure/sample launch/call! %))
-        members (or members #(enclosure/members launch/call! %))
+        sample  (gone-when-retired (or sample #(enclosure/sample launch/call! %)) {:usage {}})
+        members (gone-when-retired (or members #(enclosure/members launch/call! %)) {:members []})
         exit-of (or exit-of (fn [k job n] (launch/exit-of (str "attempt:" n ":" (launch-id k job)))))
         await!  (fn [p] (when (instance? clojure.lang.IDeref p) (deref p 60000 nil)))
-        ;; One Enclosure's reading or end, made until it answers; once only where a driver that no
-        ;; longer encloses here made it, since that one may never answer: nil leaves it to the next
-        ;; pass, nothing resting on it.
-        settled (fn [id f answered?]
-                  (if (foreign? id)
-                    (let [r (f)] (when (answered? r) r))
-                    (until-answered f answered? retry-ms stop?)))
-        ;; not listed, by a reading that could not ask the driver that made it: never read as ended
-        unread? (fn [id reading] (boolean (and (:partial reading) (foreign? id))))
-        ended!  (fn [id] (settled id #(end! id) #(true? (:ended %))))
-        read!   (fn [id] (settled id #(members id) #(not (:unavailable %))))
+        ended!  (fn [id] (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?))
+        read!   (fn [id] (until-answered #(members id) #(not (:unavailable %)) retry-ms stop?))
         sts     (states)]
-    (when-let [reading (until-answered live #(not (:unavailable %)) retry-ms stop?)]
+    (when-let [reading (until-answered (saying-why live "the reading of the live Enclosures")
+                                       #(not (:unavailable %)) retry-ms stop?)]
       ;; A Job whose Launcher is gone is failed only once the reading has answered and its
       ;; Enclosure, if live, is confirmed ended [reap-converges]: never committed terminal while
       ;; its processes may still run. Each answered before the Enclosures are ended by owner.
       ;; Its meter is what this pass sampled before ending it, else — its process gone before
       ;; any pass sampled it — the usage its launcher kept [every-attempt-is-metered].
-      (doseq [[enc envelope kept-usage] (launcher-gone sts alive? kept (now))
-              :when (if (contains? (:live reading) enc)
-                      (settled enc #(do (when-not (contains? @retained enc)
-                                          (some->> (try (:usage (sample enc)) (catch Throwable _ nil))
-                                                   not-empty (retain! enc)))
-                                        (end! enc))
-                               #(true? (:ended %)))
-                      (not (unread? enc reading)))]
+      (doseq [[enc envelope kept-usage] (launcher-gone sts alive? kept (now) adopt)
+              :when (or (not (contains? (:live reading) enc))
+                        (until-answered #(do (when-not (contains? @retained enc)
+                                               (some->> (try (:usage (sample enc)) (catch Throwable _ nil))
+                                                        not-empty (retain! enc)))
+                                             (end! enc))
+                                        #(true? (:ended %)) retry-ms stop?))]
         (await! (submit (metered-command envelope
                                          (fn [id] (when-not (contains? @retained id) {:usage kept-usage}))
                                          enc))))
@@ -471,6 +517,17 @@
       ;; A Job that has closed is forgotten, so what was told does not grow.
       (let [open (into #{} (map (fn [[k t]] [k (:id t)])) (service-jobs (states)))]
         (swap! unread-exits #(into #{} (filter open) %)))
+      ;; Every Enclosure kept past its end — a Job's stopped container, kept for its exit — whose
+      ;; Job has ended or moved on to a later Attempt: its outcome is recorded, so it goes. One no
+      ;; record names is left alone, as every other reading here leaves it.
+      (let [exited (or exited #(enclosure/exited launch/call!))
+            remove (gone-when-retired (or remove #(enclosure/remove! launch/call! %)) nil)
+            kept   (try (exited) (catch Throwable _ nil))
+            owners (enclosure-owners (states))]
+        (doseq [id (sort (:exited kept))
+                :let [t (get owners id)]
+                :when (and t (or (owner-ended? t) (not= id (get-in t [:launch :enclosure]))))]
+          (try (remove id) (catch Throwable _ nil))))
       ;; A Session's service Jobs, from the same reading.
       (doseq [[k t down?] (service-jobs (states))
               :let [enc   (get-in t [:launch :enclosure])
@@ -478,7 +535,7 @@
                     ;; Neither listed live nor absent from the listing decides: a driver may list
                     ;; a unit that holds no process (an active, empty slice), or miss one a
                     ;; listing raced. Its members decide, read through the port until they answer
-                    ;; [reap-converges]; nil only when this pass is stopped first, or leaves it (`settled`).
+                    ;; [reap-converges]; nil only when this pass is stopped first.
                     listed? (contains? (:live reading) enc)
                     held  (if down?
                             {:members []}
@@ -512,24 +569,30 @@
                                sample enc)))))))
       (doseq [envelope (unstarted-service-jobs (states))]
         (await! (submit envelope)))
-      ;; A chat left to another Session whose mover did not record it there.
-      (doseq [envelope (d/uncarried-chats (states))]
-        (await! (submit envelope)))
-      ;; A Session's chat Enclosures, from the same reading: each one no Session holds any more
-      ;; is ended [session-enclosure]. Nothing is committed of a chat, which is no Job: its
+      ;; A Session's chat Enclosures, from the same reading: each one opened before a down of its
+      ;; Session is ended [session-enclosure]. Nothing is committed of a chat, which is no Job: its
       ;; meter is its Session's row, folded at the down.
+      ;; One the reading does not list — a chat in a container that runs on past it, which no
+      ;; listing names — is read by its members until one reading finds none, once per process:
+      ;; nothing starts in it after its Session's down, which records no chat Enclosure.
       (doseq [id (downed-chat-enclosures (states))
-              :when (contains? (:live reading) id)]
-        (ended! id))
-      ;; Read from the ports themselves, so a chat that ended while no core ran frees them too.
-      (doseq [{:keys [owner chats]} (chat-ports)
-              :when (every? #(when-let [m (read! %)] (empty? (:members m))) chats)]
-        (free-ports! owner))
+              :when (not (contains? @chats-settled id))]
+        (if (contains? (:live reading) id)
+          (ended! id)
+          ;; A reading that threw found nothing out: it is asked again, as one that said so is.
+          (let [held (until-answered (saying-why #(try (members id)
+                                                       (catch Throwable t
+                                                         {:unavailable true :why (or (ex-message t) (str (class t)))}))
+                                                 (str "the members of the chat " id))
+                                     #(not (:unavailable %)) retry-ms stop?)]
+            (when (and held (or (empty? (:members held))
+                                (true? (:ended (ended! id)))))
+              (swap! chats-settled conj id)))))
       ;; An ended Owner's sessions, once nothing of it runs: what this pass did not confirm ended
       ;; still holds them [owner-ends-state-ends] [reap-converges].
       (when remove!
         (let [still-live #(and (not (contains? @ended %))
-                               (or (contains? (:live reading) %) (unread? % reading)))
+                               (contains? (:live reading) %))
               ;; Whether each service Enclosure of the Session unit `unit` of `k` runs on is
               ;; confirmed ended. A service that failed was committed so without ending its
               ;; Enclosure, and one no listing shows may have been missed by it: each is ended here,
@@ -586,11 +649,32 @@
        (sort-by :at)
        first))
 
+(defn- uncounted-try
+  "The run `ended` ({:at :commit :words}, its commit cut short) where it was a try of the upgrade
+   `states` still owe that nobody has counted: the landing it was for is unpaid, and no try was
+   counted since it began. Nil otherwise."
+  [ended states]
+  (let [open (remove :failed? (mapcat :unpaid-landings (vals states)))]
+    (when (and ended
+               (some #(.startsWith ^String (:commit %) ^String (:commit ended)) open)
+               (not-any? #(some-> (:tried-at %) (>= (:at ended))) open))
+      ended)))
+
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} pay-upgrade!
   "Start the upgrade the landings owe, when `landing/upgrade-due` says one is due over `:states`
    (fn []) ({ws state}) at `:now` and none runs: `:running?` (fn [owed]) whether an upgrade is under
-   way or was tried for that commit too lately, `:start!` (fn [owed]) the kept-run port starting the
-   upgrade verb, which therefore outlives the core it restarts. What it paid, the verb submits.
+   way, `:start!` (fn [owed]) the port starting the upgrade verb in a container of its own, which
+   therefore outlives the core it restarts. What it paid, the verb submits.
+
+   A try that ended and told nobody how it went — it never started, or its container was gone before
+   the verb could say — is read from the port's `:ended` (fn []) and submitted (`:submit`) as one
+   more try of the upgrade owed, with its reason, before another is started: so no reason a try did
+   not start for leaves it owed without end or without a word [upgrade-tries-are-counted].
+
+   An upgrade somebody else began (`:another?`, (fn [])) is awaited, never counted: while it runs what
+   is owed is put off, so landings go on, and once it has ended what is owed is looked at again. Where
+   the release that then serves holds the landing (`:served?`, (fn [owed])), it is paid without an
+   upgrade of its own, one that had failed included [another-upgrade-is-awaited].
 
    What the release goes on from is made first, beside this core: `:prepare`, a port of the same shape
    with `:ready?` (fn [commit]) whether it stands for a commit, starts the same verb to make it alone.
@@ -599,13 +683,34 @@
    A push a person's landing made and nobody answered for may owe one too: `:settle`, a port of the
    same shape, starts the same verb to read main for it alone, submitting that it landed or not
    [landed-leaves-the-upgrade-owed]. It is a port of its own, so it never withholds an upgrade."
-  [{:keys [states now running? start! prepare settle] :or {now #(System/currentTimeMillis)}}]
+  [{:keys [states now running? start! ended another? served? submit prepare settle]
+    :or   {now #(System/currentTimeMillis) ended (constantly nil) another? (constantly false) served? (constantly false)}}]
   (let [sts    (states)
-        ready? (:ready? prepare (constantly true))]
-    (when-let [due (landing/upgrade-due sts (now) ready?)]
-      (when-not (running? due) (start! due)))
-    (when-let [owed (landing/preparation-due sts (now) ready?)]
-      (when-not ((:running? prepare) owed) ((:start! prepare) owed)))
+        ready? (:ready? prepare (constantly true))
+        owed   (landing/upgrade-owed sts)
+        ;; what no upgrade has put in: owed, or given up on and there until something puts it in
+        unpaid (landing/upgrade-missing sts)
+        due    (landing/upgrade-due sts (now) ready?)
+        making (when prepare (landing/preparation-due sts (now) ready?))
+        ;; keyed by `k`, so a core that looks again before this one is folded tells it once
+        ;; — and only of what the answer can move: paid settles a landing given up on, a try does not
+        tell!  (fn [k {:keys [paid?] :as command}]
+                 (doseq [[ws st] sts
+                         :let [commits (into [] (comp (remove #(and (not paid?) (:failed? %))) (map :commit))
+                                             (:unpaid-landings st))]
+                         :when (seq commits)]
+                   (submit {:key (str "landing-upgrade/" k "/" ws) :ws ws
+                            :command (merge {:command :answer-upgrade :commits commits :paid? false} command)})))]
+    (when (and unpaid (not (running? unpaid)))
+      (if (another?)
+        (when due (tell! (str "behind/" (now)) {:behind? true}))
+        (let [{:keys [at words]} (when owed (or (uncounted-try (ended) sts)
+                                                (uncounted-try ((:ended prepare (constantly nil))) sts)))]
+          (cond
+            (served? unpaid) (tell! (str "served/" (now)) {:paid? true})
+            at               (tell! (str "run/" at) {:tries (inc (:tries owed 0)) :words words :started-at at})
+            due              (start! due)
+            (and making (not ((:running? prepare) making))) ((:start! prepare) making)))))
     (when-let [push (and settle (unsettled-push sts (now)))]
       (when-not ((:running? settle) push)
         ((:start! settle) push))))

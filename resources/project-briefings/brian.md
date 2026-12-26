@@ -32,15 +32,15 @@ run `Agent` with `subagent_type=Explore` first.
    interaction checks.
 5. Before querying Postgres tables, inspect `information_schema.columns`.
 6. Reach Notion through the `notion` CLI, never WebFetch (it returns an
-   empty app shell). `bb notion:*` works too wherever NOTION_TOKEN is
-   exported; if it reports that variable missing, this shell is stale —
-   the credential is on the machine. See
-   `~/Code/nido/docs/reference/notion-access.md`.
+   empty app shell). Both it and `bb notion:*` read NOTION_TOKEN, which
+   nido hands every session and Job container; if it is missing, the
+   clutch holds no Notion token — raise it to the person. See
+   `/opt/nido/src/docs/reference/notion-access.md`.
 
 ### Commits and PR titles
 
 brian's convention is `type(scope): message` — read
-`~/Code/brian/docs/guidelines/commits.md` before the first commit. The
+`docs/guidelines/commits.md` in the worktree before the first commit. The
 merge queue squashes, so the PR title becomes the commit on trunk and
 follows the same convention. brian enforces it with a `commit-msg` hook;
 nido's commit gate runs that hook on `jj git push` and on a titled
@@ -48,13 +48,15 @@ nido's commit gate runs that hook on `jj git push` and on a titled
 
 ### Clojure REPL execution
 
-The nREPL port for this session is in the briefing at the top of this
-file (`- nrepl port: <N>`). That is the authoritative Clojure
+This session's nREPL is the `- nrepl: <host>:<port>` line of the briefing
+at the top of this file. That is the authoritative Clojure
 environment — do NOT start a fresh JVM, Kaocha runner, or
 `clojure -M:*` process to run focused tests or verify changed code.
 
-- Eval through `clj-nrepl-eval -p <port> ...` against the briefing's
-  nrepl port.
+- Eval through `clj-nrepl-eval --host <host> -p <port> '<form>'`, with
+  that line's host and port. Give the host every time, also where brian's
+  own docs leave it out: without one the command asks the container it runs
+  in, and a unit's turn runs in another container than the REPL.
 - Reload changed namespaces with `:reload` before evaluation. Never
   `:reload-all` (breaks Pathom3 protocol identity).
 - If a reload/test failure smells like stale state (unrelated
@@ -74,27 +76,30 @@ stack, so there is no `brian-postgres-1` on a nido host. Its absence is
 never why the app is unavailable. Do not run those tasks: each one starts a
 container that dies on the missing database.
 
-This session's dev environment is the app URL and ports at the top of
-this file, on nido's shared Postgres. To see a change in a browser, open
-that app URL. When it errors or serves old code:
+This session's dev environment is the app URL at the top of this file,
+served from this session's own container, which runs out of your working
+copy. To see a change in a browser, open that app URL. When it errors or
+serves old code:
 
-1. `{{nido}} nido:session:sync` brings the runtime's
-   checkout up to date with your working copy. Run it after every rebase
-   too, or the JVM keeps serving the code it last synced.
-2. Reload what changed. If that fails on namespaces you did not touch, run
+1. Reload what changed. If that fails on namespaces you did not touch, run
    `{{nido}} nido:session:down :project brian <session>`, then `:up`.
-3. `{{nido}} nido:session:status :project brian <session>` says what is up.
+2. `{{nido}} nido:session:status :project brian <session>` says what is up.
 
 Report a visual check as not done only after these steps fail, and quote
 the error they give.
 
 ### References
 
-- `~/Code/brian/docs/reference/agent-delegation.md`
-- `~/Code/brian/docs/reference/agent-ownership.md`
-- `~/Code/brian/docs/reference/repl.md`
-- `~/Code/brian/docs/guidelines/testing-requirements.md`
-- `~/Code/nido/docs/reference/notion-access.md` (supersedes brian's
+In the worktree:
+
+- `docs/reference/agent-delegation.md`
+- `docs/reference/agent-ownership.md`
+- `docs/reference/repl.md`
+- `docs/guidelines/testing-requirements.md`
+
+nido's own:
+
+- `/opt/nido/src/docs/reference/notion-access.md` (supersedes brian's
   `docs/reference/notion-context.md` for agent sessions)
 
 ## Review lanes for stacked layers

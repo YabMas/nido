@@ -12,18 +12,25 @@
   "One session that died with the host, as its stored entry parses: the boot it died at, its
    project, its worktree, when it was registered — nil when the entry carries no readable time —
    and the runtime key and session name it was registered under, each nil when the entry has none.
-   A workstream's runtime is keyed by its workstream id, so the key names the workstream it died on."
-  [:map [:boot-id :string] [:instance-id :session/instance-id] [:project :string] [:worktree Path]
-        [:registered-at [:maybe :string]] [:runtime-key [:maybe :string]] [:session [:maybe :string]]])
+   A workstream's runtime is keyed by its workstream id, so the key names the workstream it died on.
+   :key names the session — its project and name, or the instance where the entry names no session —
+   since the sessions of one workstream share an instance. An owed one (`unsettled`) also carries :lost-at, when it was lost: the stop of its own container
+   where a dockerd restart held it (each container's own, though one record holds every stop of a
+   minute), else its record's instant — the host boot, or the export that carried it here."
+  [:map [:boot-id :string] [:instance-id :session/instance-id]
+        [:key [:or :session/instance-id [:tuple :string :string]]] [:project :string] [:worktree Path]
+        [:registered-at [:maybe :string]] [:runtime-key [:maybe :string]] [:session [:maybe :string]]
+        [:lost-at {:optional true} :string]])
 
 (Kind CasualtyRecord
   "One boot's record as it is persisted: the boot, the registry entries held for it verbatim —
-   the only account of each session the prune does not outlive — and the instance ids a revive
-   has settled. Read back only through this shape, each entry parsed to a Casualty — a file that
+   the only account of each session the prune does not outlive — and what a revive has settled,
+   each marked by its session's key; a record from before each session had a casualty of its own
+   holds instance ids there, which are read still. Read back only through this shape, each entry parsed to a Casualty — a file that
    does not parse is reported as unreadable, never taken as empty."
   [:map [:boot [:map [:id :string] [:began-at :string]]]
         [:casualties [:vector [:map [:instance-id :session/instance-id] [:entry :map]]]]
-        [:settled [:set :session/instance-id]]])
+        [:settled [:set [:or :session/instance-id [:tuple :string :string]]]]])
 
 (Kind Holding
   "What holding the pre-boot entries answered. :held names what the record now holds; :failed says
@@ -35,9 +42,11 @@
    [:map [:outcome [:enum :no-boot]]]])
 
 (Kind Unsettled
-  "The casualties still owed a revive, and the records that could not be read or hold an entry
-   that does not parse to a Casualty."
-  [:map [:casualties [:vector Casualty]] [:unreadable [:vector Path]]])
+  "The casualties still owed a revive, the records that could not be read or hold an entry that
+   does not parse to a Casualty, and, by session, when the newest loss a revive or a dismiss
+   answered began."
+  [:map [:casualties [:vector Casualty]] [:unreadable [:vector Path]]
+        [:settled {:optional true} [:map-of [:tuple :string :string] :string]]])
 
 (Module session-casualties
   "Which sessions were up when the host went down, kept past the housekeeping that clears them.
@@ -52,15 +61,25 @@
    What it stores is only what cannot be recomputed: the entries as they were, and which of them a
    revive has settled. Whether a casualty is still unsettled is derived each time it is asked — its
    worktree still exists, no revive settled it, and no registry entry registered after its boot
-   names its instance."
+   names that session."
   {:child [Casualty CasualtyRecord Holding Unsettled]}
   (Operation pre-boot? "Whether a registry entry was registered before the host boot."
     {:signature [:=> [:catn [:entry :map] [:boot [:maybe :map]]] :boolean]})
   (Operation record!
     "Hold every pre-boot entry among those given in the current boot's record. Idempotent per
-     instance and boot."
+     session and boot."
     {:signature [:=> [:catn [:entries [:sequential :map]]] Holding]
      :delegates [pre-boot? process/host-boot sstate/casualties-dir]})
+  (Operation stopped
+    "The registry entries whose session's container the runtime stopped with no word to nido — a
+     Docker daemon restart, which leaves the host boot as it was — each with the boot of its stop.
+     Pure."
+    {:signature [:=> [:catn [:entries [:sequential :map]] [:states [:map-of :string :map]] [:now-ms :int]]
+                 [:sequential [:tuple :map :map]]]})
+  (Operation record-stopped!
+    "Hold each stopped entry in its stop's record, as record! holds a reboot's."
+    {:signature [:=> [:catn [:pairs [:sequential [:tuple :map :map]]]] Holding]
+     :delegates [sstate/casualties-dir]})
   (Operation unsettled "Every casualty of every boot that is still owed a revive."
     {:signature [:=> [:catn] Unsettled]
      :delegates [sstate/casualties-dir sstate/read-registry]})

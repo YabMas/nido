@@ -15,6 +15,7 @@
             [clojure.string :as str]
             [nido.platform.core :as core]
             [nido.session.change :as change]
+            [nido.session.container :as csession]
             [nido.session.fleet :as fleet]
             [nido.session.state :as state]))
 
@@ -42,21 +43,33 @@
 
 (defn- real [p] (some-> p fs/canonicalize str))
 
+(defn- nrepl-ports
+  "The ports the sessions registered as working at `path` have their nREPL on in their container, []
+   where they declare none; nil where one's record of its services is not there. A session's record
+   is kept under its own key, as its up writes it, and not under the runtime its workstream shares."
+  [path]
+  (let [records (for [e (vals (state/read-registry)) :when (= path (real (:project-dir e)))]
+                  (when (and (:project-name e) (:session-name e))
+                    (csession/read-services
+                     (str (state/instance-state-dir (state/session-key (:project-name e) (:session-name e)))))))]
+    (when (and (seq records) (every? some? records))
+      (into [] (comp (keep #(get-in % [:repl :port])) (distinct)) records))))
+
 (defn- bar
-  "Why the working copy at `path` may not be moved — somebody is in it, or that could not be told —
-   or nil when nobody is. `home` is its session's home where the caller knows it, else the one whose
-   worktree link leads to `path`; its nREPL port and the pids of its services are the registry's."
-  [path home own-pids]
-  (let [path    (real path)
-        entries (filter #(= path (real (:project-dir %))) (vals (state/read-registry)))
-        home    (or home (some (fn [[wt h]] (when (= path (real wt)) h)) (fleet/session-homes)))
-        own     (into (set own-pids) (mapcat (juxt :repl-pid :boot-pid)) entries)
-        seen    (fleet/occupancy {:worktree path :home home :own-pids (disj own nil)
-                                  :nrepl-port (some :nrepl-port entries)})]
+  "Why the working copy at `path` may not be moved, {:outcome :words} — :occupied where somebody is in
+   it, :failed where that could not be told, which is nido's to mend and no person's to end — or nil
+   when nobody is, as `occupancy` answers. `home` is its session's home where the caller knows
+   it, else the one whose worktree link leads to `path`."
+  [path home occupancy]
+  (let [path (real path)
+        home (or home (some (fn [[wt h]] (when (= path (real wt)) h)) (fleet/session-homes)))
+        {:keys [seen why]} (when occupancy
+                             (occupancy {:worktree path :home home :nrepl-ports (nrepl-ports path)}))
+        because (when why (str ": " why))]
     (case seen
       :vacant   nil
-      :occupied (str "somebody is in " path)
-      (str "whether somebody is in " path " could not be told"))))
+      :occupied {:outcome :occupied :words (str "somebody is in " path because)}
+      {:outcome :failed :words (str "whether somebody is in " path " could not be told" because)})))
 
 (defn- marker-path
   "Where the commit a try of the core's is rebasing the working copy at `path` onto is kept while the
@@ -83,32 +96,33 @@
 (defn- workspaces-bar
   "Why the other workspaces `read` names ({:carried} or {:failed}) may not be moved, as an outcome
    onto `commit`, or nil when they may."
-  [{:keys [carried failed]} commit own-pids]
+  [{:keys [carried failed]} commit occupancy]
   (if failed
     {:outcome :failed :onto commit :words failed}
     (some (fn [{:keys [name path]}]
-            (when-let [why (if path
-                             (bar path nil own-pids)
-                             (str "the directory of workspace " name ", which the rebase would move, could not be read"))]
-              {:outcome :occupied :onto commit :words why}))
+            (some-> (if path
+                      (bar path nil occupancy)
+                      {:outcome :failed
+                       :words   (str "the directory of workspace " name ", which the rebase would move, could not be read")})
+                    (assoc :onto commit)))
           carried)))
 
 (defn- carried-bar
   "Why a rebase of `session` onto `commit` may not move the other workspaces it would carry along, as
    an outcome, or nil when it may."
-  [project session commit own-pids]
-  (workspaces-bar (change/carried project session commit) commit own-pids))
+  [project session commit occupancy]
+  (workspaces-bar (change/carried project session commit) commit occupancy))
 
 (defn- carried-back-bar
   "Why putting back the rebase `session` stands in, to rebase again, may not move the other
    workspaces it would: those the undo puts back, and those standing on the arc it brings back, which
    the rebase made again would rewrite — as an outcome onto `commit`, or nil when it may
-   [carried-workspace-occupied-is-not-moved]. Read before the undo, so an answer :occupied has
+   [carried-workspace-occupied-is-not-moved]. Read before the undo, so an answer that bars it has
    changed nothing."
-  [project session commit own-pids]
+  [project session commit occupancy]
   (let [{:keys [carried standing failed]} (change/carried-back project session)]
     (workspaces-bar (if failed {:failed failed} {:carried (into (vec carried) standing)})
-                    commit own-pids)))
+                    commit occupancy)))
 
 (defn- drop-marker!
   "Take away the marker at `marker`. One that cannot be is left: it marks a try only while the
@@ -119,7 +133,7 @@
 
 (defn- bring
   "`bring-onto!`'s work, in a session nobody is in."
-  [project {:keys [session base own-pids]} commit]
+  [project {:keys [session base occupancy]} commit]
   (let [failed  (fn [& words] {:outcome :failed :onto commit :words (apply str words)})
         ;; the base it moved from: the one recorded, else the one the working copy sat on before the
         ;; rebase — so a moved base is never one nobody can name [moved-base-is-told-to-the-next-turn]
@@ -169,10 +183,10 @@
                         ;; a rebase that answered no conflict holds the commit: it rebased onto it
                         :else           (do (drop-marker! marker)
                                             (done before))))))))
-        carried #(carried-bar project session commit own-pids)]
+        carried #(carried-bar project session commit occupancy)]
     (or (carried)
         (when-let [{:keys [onto paths]} (stranded project session marker)]
-          (or (some-> (carried-back-bar project session commit own-pids)
+          (or (some-> (carried-back-bar project session commit occupancy)
                       (naming (when (= onto commit) paths)))
               (back onto paths)
               (carried)))
@@ -191,23 +205,22 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :map :string] :RebaseOutcome]}
   bring-onto!
   "Bring `unit`'s working copy onto `commit` and say how it ended, never throwing. `unit` is
-   {:session {:name :path} :base :own-pids}: its session and working copy, the commit it was last
-   brought onto, and the pids of what nido itself runs that are nobody — nil when those could not
-   be read, and then nobody's absence can be told.
+   {:session {:name :path} :base :occupancy}: its session and working copy, the commit it was last
+   brought onto, and the core's answer to who is in a session (`nido.platform.occupancy/occupancy`),
+   (fn [{:worktree :home :nrepl-ports}]) — without which nobody's absence can be told.
 
    Nothing is moved unless the session, and every other workspace the rebase would carry along, is
-   vacant [occupied-session-is-not-moved] [carried-workspace-occupied-is-not-moved]. A rebase an
+   vacant [occupied-session-is-not-moved] [carried-workspace-occupied-is-not-moved]: :occupied where
+   somebody is there, :failed where that could not be told. A rebase an
    earlier try was cut off in is put back first [stranded-rebase-is-put-back-first], and one that
    conflicts is put back before it is answered [conflict-is-put-back]."
-  [project {:keys [session own-pids] :as unit} commit]
+  [project {:keys [session occupancy] :as unit} commit]
   (try
     (let [{:keys [name path]} session
-          why (cond
-                (nil? own-pids)          "what nido itself runs could not be read, so whether somebody is in the session could not be told"
-                (not (fs/directory? path)) nil
-                :else (bar path (state/session-home-dir (clojure.core/name project) name) own-pids))]
+          why (when (fs/directory? path)
+                (bar path (state/session-home-dir (clojure.core/name project) name) occupancy))]
       (cond
-        why                        {:outcome :occupied :onto commit :words why}
+        why                        (assoc why :onto commit)
         (not (fs/directory? path)) {:outcome :failed :onto commit :words (str "the working copy " path " is not there")}
         :else                      (bring project unit commit)))
     (catch Throwable e

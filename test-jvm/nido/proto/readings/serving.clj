@@ -1,10 +1,8 @@
 (ns nido.proto.readings.serving
   "Which of a Session's service Jobs serve, on a copy: every stream of its log folded by the core's
-   own rules (`nido.core.store/history`), and after every fact the `:serving` a Session's state holds,
-   with who it says is up, compared with a scan of the Session's Jobs written out here
-   [a-session-keeps-which-jobs-serve up-is-read-from-what-serves]."
-  (:require [nido.core.domain :as d]
-            [nido.core.fold :as fold]
+   own rules (`nido.core.store/history`), and after every fact the `:serving` a Session's state holds
+   compared with a scan of the Session's Jobs written out here [a-session-keeps-which-jobs-serve]."
+  (:require [nido.core.fold :as fold]
             [nido.core.store :as store]))
 
 (defn- serving-scan
@@ -17,29 +15,15 @@
                         (> (or (get-in t [:machine :opened-at]) 0) (or (:down-at st) 0)))]
          id)))
 
-(defn- up-scan
-  "Who of Session state `st` is up, by `serving-scan`; `probe` answers for a Session with no Job."
-  [st probe]
-  (set (for [[n m] (:members st)
-             :when (cond (:lite? m)       true
-                         (seq (:jobs st)) (seq (serving-scan st))
-                         probe            (probe m)
-                         :else            false)]
-         n)))
-
 (defn- wrong
-  "What state `st` gets wrong, or nil: a Session's `:serving` or who is up against the scan, or any
-   other stream's state holding `:serving`."
+  "What state `st` gets wrong, or nil: a Session's `:serving` against the scan, or any other
+   stream's state holding `:serving`."
   [st]
   (if-not (:session-stream st)
     (when (contains? st :serving) {:not-a-session true :serving (:serving st)})
-    (let [scan (serving-scan st)
-          ups  (for [[said probe] {:none nil :yes (constantly true) :no (constantly false)}
-                     :let [today (up-scan st probe) now (d/session-members-up st probe)]
-                     :when (not= today now)]
-                 {:probe said :today today :now now})]
-      (when (or (not= scan (:serving st)) (seq ups))
-        {:serving (:serving st) :scan scan :up (vec ups)}))))
+    (let [scan (serving-scan st)]
+      (when (not= scan (:serving st))
+        {:serving (:serving st) :scan scan}))))
 
 (defn on-copy
   "Every stream of the copy at `home`, already held apart from every live home (`bench/use-home!`),

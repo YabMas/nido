@@ -3,7 +3,6 @@
    platform-clutch's to resolve; this namespace builds paths under it."
   (:require [babashka.fs :as fs]
             [clojure.java.io :as io]
-            [clojure.string :as str]
             [nido.platform.clutch :as clutch]))
 
 (defn ^{:malli/schema [:=> [:cat] :string]}
@@ -14,23 +13,10 @@
   (let [[tag v] (clutch/current)]
     (case tag :clutch (:home v) :legacy v :refused (throw (ex-info (:why v) (assoc v :refused :no-clutch))))))
 
-(def ^:private source-mark
-  "The file mark-source! writes into a copy of the checkout, naming the checkout it was copied from."
-  ".nido-source")
-
-(defn ^{:malli/schema [:=> [:cat :string :string] :nil]}
-  mark-source!
-  "Record, in `copy-dir` — a copy of the nido checkout, as a core release is — the checkout
-   `from-dir` it was copied from: what nido-source-dir answers in a process that runs the copy."
-  [copy-dir from-dir]
-  (spit (str (fs/path copy-dir source-mark)) (str (fs/canonicalize from-dir) "\n"))
-  nil)
-
 (def ^:private running-tree
   "The real directory this process's nido was loaded from, or nil. Read as this namespace loads,
-   with every link resolved, never at a later call: a service's classpath names a link an upgrade
-   moves (`core/current`, `core/dashboard`), which later leads to another release than the one this
-   process runs."
+   with every link resolved, never at a later call: a classpath may name a link that
+   is moved later, and then leads to another copy than the one this process runs."
   (some-> (io/resource "nido/platform/core.clj")
           .toURI
           java.io.File.
@@ -53,48 +39,10 @@
 (defn ^{:malli/schema [:=> [:cat] :string]}
   nido-source-dir
   "The nido checkout — the directory holding nido's bb.edn whose verbs, hooks and skills a process
-   hands an agent or child: loaded-root, or, when that is a copy mark-source! marked (a core
-   release), the checkout it records. Nido's live source, never a release's copy."
+   hands an agent or child: loaded-root, the source the process runs (in nido's runtime, the
+   release image's /opt/nido/src)."
   []
-  (let [root (loaded-root)
-        mark (io/file root source-mark)]
-    (or (when (.isFile mark) (not-empty (str/trim (slurp mark))))
-        root)))
-
-(defn- installed-release
-  "The directory of the release the current clutch has installed — the one its `core/current` link
-   points at, never the link — or nil where it has none."
-  []
-  (let [link (fs/path (nido-home) "core" "current")]
-    (when (fs/directory? link) (str (fs/canonicalize link)))))
-
-(defn- source-checkout
-  "The source checkout of the jj workspace `dir` is, when it is one and that checkout holds a
-   bb.edn; else nil."
-  [dir]
-  ;; A workspace's `.jj/repo` is a file naming the source's `.jj/repo`; the source's own is a dir.
-  (let [pointer (fs/path dir ".jj" "repo")
-        source  (when (fs/regular-file? pointer)
-                  (some-> (fs/path (fs/parent pointer) (str/trim (slurp (str pointer))))
-                          fs/canonicalize fs/parent fs/parent))]
-    (when (and source (fs/exists? (fs/path source "bb.edn"))) (str source))))
-
-(defn ^{:malli/schema [:=> [:cat [:? :string]] :string]}
-  lasting-source-dir
-  "The nido tree a process meant to outlive this one should run from, for a caller loaded from
-   `dir` (default: the tree this process was loaded from): `dir` itself when it is a core release
-   (`mark-source!`), so the process runs its starter's code; else the release the current clutch has
-   installed; else the source checkout of the jj workspace `dir` is; else `dir`.
-
-   A run's or session's worktree is destroyed when its work ends, and a process still loading from
-   it then finds no source and no resources. The source checkout outlives it, but nothing keeps it
-   current: a process run from a stale one shares the host with releases whose code it does not
-   match."
-  [& [dir]]
-  (let [dir (if dir (str (fs/canonicalize dir)) running-tree)]
-    (if (fs/regular-file? (fs/path dir source-mark))
-      dir
-      (or (installed-release) (source-checkout dir) dir))))
+  (loaded-root))
 
 (defn ^{:malli/schema [:=> [:cat] :string]}
   nido-root

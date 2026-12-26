@@ -16,7 +16,7 @@
    workstreams. It never reads or writes the live store in place."
   (Operation surfaces
     "`bb nido:bench:surfaces`: make a machine directory of its own, and in it two homes,
-     <that directory>-<name> each — a clone of the current clutch's home with the live core's
+     <that directory>/homes/<name> each — a clone of the current clutch's home with the live core's
      workstreams snapshotted into it, and a second clone enlarged with the synthetic settled
      workstreams — each filled before it is registered. Register both with platform-clutch's
      register! given that directory, each with a Band reserve-band! holds for it in the current

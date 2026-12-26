@@ -22,6 +22,7 @@
             [nido.ui.components.domain :as domain]
             [nido.ui.components.drain :as drain]
             [nido.ui.components.finding :as finding]
+            [nido.ui.components.notice :as notice]
             [nido.ui.components.row :as row]
             [nido.ui.components.state :as state]))
 
@@ -275,6 +276,12 @@
               :render #(rail str [{:step :waiting :retry-at 1 :position 1 :of 2 :words "The Job died."}
                                   {:step :needs-work :position 1 :of 1 :words "2 tests failed"}]
                              (fn [q] [:div (state/queued-landing-line q)]))}]}
+   {:name "rebase-held-back-line"
+    :note "Since when nido has not brought a workstream onto a moved main, and why."
+    :scenes [{:title "a shell left open, and who is there not told"
+              :render #(rail str ["somebody is in /code/a: a shell is open"
+                                  "whether somebody is in /code/a could not be told: the core did not answer"]
+                             (fn [w] (state/rebase-held-back-line {:since 1790000000000 :words w})))}]}
    {:name "state-mark"
     :note "Whether anything is happening right now, as one mark and no words. What runs and who
            owes the next move are the mark's title — hover to read them."
@@ -849,6 +856,41 @@
                                empty and left out."
                         :render #(domain/readings (assoc shop-readings :context-map [] :footprint []
                                                          :languages [] :translators []))}]}]}
+   {:id "notice" :title "Notice"
+    :note "What the dashboard says over a page, in its corner, of something pressed there, and what
+           Operations says on a card of something nido could not do itself. Dismissing one here changes
+           nothing."
+    :blocks [{:name "refused-act"
+              :note "A click the server refused, which without it would look like nothing at all."
+              :scenes [{:title "a browser without the dashboard's key"
+                        :note "What everyone's first click meets after a clutch has moved: the command is
+                               the whole way out, so it is selected with one click."
+                        :render #(notice/refused-act "docker exec nido-brian-cli nido ui:open" "$catalogNowhere = true")}
+                       {:title "a preview" :note "No key helps here, so none is offered."
+                        :render #(notice/refused-act nil "$catalogNowhere = true")}]}
+             {:name "ops-notice"
+              :note "A notice among Operations' cards: it opens no page, so its lines say what to do."
+              :scenes [{:title "a command to run"
+                        :render #(notice/ops-notice {:title "Host casualties" :headline "2 sessions to revive"
+                                               :lines [(list "run " [:code "nido session:revive"] " in a terminal")
+                                                       "brian/quiz-timer, nido/landing-order"]})}]}
+             {:name "failed-upgrade"
+              :note "Shown while the newest landing is on main but nido's own services do not run it."
+              :scenes [{:title "an upgrade that failed"
+                        :note "The previous release still serves; the next landing tries again, and the
+                               command does not wait for it."
+                        :render #(notice/failed-upgrade
+                                  {:commit "4be1f20c9d7731a8e65b0c2f9914d3a7705e6c18"
+                                   :words  "the new release did not serve within 5 minutes; the previous one was put back"})}
+                       {:title "it could not be read"
+                        :note "Said, since no card would read as no failed upgrade."
+                        :render #(notice/failed-upgrade :unreadable)}]}
+             {:name "cut-off-upgrade"
+              :note "Shown once nido has stopped trying to put back an upgrade that was cut off part-way.
+                     From here on only a person moves it."
+              :scenes [{:title "given up after five recoveries"
+                        :render #(notice/cut-off-upgrade
+                                  {:words "intake, dashboard set aside, and 5 recoveries failed: no space left on device"})}]}]}
    {:id "dialog" :title "Dialog"
     :note "A native dialog the platform opens, focuses and closes. Open one and press Escape."
     :blocks [(registered "dialog" dialog/dialog)]}])

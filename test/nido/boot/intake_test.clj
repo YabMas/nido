@@ -194,68 +194,6 @@
     (is (= {:id "n"} (recorded (fire groom {:id "n" :fired-by "someone-else"})))
         "a fire with no envelope identity records none, whatever it says")))
 
-(deftest each-cluster-home-logs-in-as-its-own-declared-role
-  (with-redefs [project/list-projects (fn [] {"a" {} "b" {}})
-                nido.session.engine/read-session-edn
-                (fn [p] (case p
-                          "a" {:services [{:type :test-pg :db-user "tester"}
-                                          {:type :postgresql :mode :isolated :db-user "dev"}]}
-                          "b" {:templates {:pg {:db-user "tmpl"}}
-                               :services [{:type :postgresql :mode :shared :db-user "owner"}]}))]
-    (is (= {"test-pg" "tester" "state" "dev" "templates" "tmpl" "shared" "tmpl"}
-           (#'intake/cluster-db-users))
-        "each home from its own declaration — no first-found user broadcast across homes"))
-  (with-redefs [project/list-projects (fn [] {"a" {} "b" {}})
-                nido.session.engine/read-session-edn
-                (fn [p] (case p
-                          "a" {:templates {:pg {:db-user "alice"}}}
-                          "b" {:templates {:pg {:db-user "bob"}}
-                               :services [{:type :postgresql :mode :shared}]}))]
-    (is (= {"templates" "alice" "shared" "bob" "state" "user" "test-pg" "user"}
-           (#'intake/cluster-db-users))
-        "a template-only project declares no shared cluster, so it supplies no shared login")
-    (is (= [{:home "templates" :login "alice" :by {"alice" ["a"] "bob" ["b"]}}]
-           (#'intake/db-user-conflicts (#'intake/declared-db-users)))
-        "and is not a shared-home candidate in the warning either"))
-  (with-redefs [project/list-projects (fn [] {"a" {} "b" {}})
-                nido.session.engine/read-session-edn
-                (fn [p] (case p
-                          "a" {:services [{:type :postgresql :mode :isolated :db-user "dev"}]}
-                          "b" {:templates {:pg {:db-user "bob"}}
-                               :services [{:type :postgresql :mode :shared :clone-from-template true}]}))]
-    (is (= "bob" (get (#'intake/home-db-users (nido.session.engine/read-session-edn "b")) "state"))
-        "an isolated session of a shared, template-cloned service is a state cluster owned by bob")
-    (is (= {"templates" "bob" "shared" "bob" "state" "dev" "test-pg" "user"}
-           (#'intake/cluster-db-users)))
-    (is (= [{:home "state" :login "dev" :by {"bob" ["b"] "dev" ["a"]}}]
-           (#'intake/db-user-conflicts (#'intake/declared-db-users)))
-        "so the state home's warning names it beside the private declaration"))
-  (with-redefs [project/list-projects (fn [] {"b" {}})
-                nido.session.engine/read-session-edn
-                (fn [_] {:templates {:pg {:db-user "bob"}}
-                         :services [{:type :postgresql :mode :shared :clone-from-template true}]})]
-    (is (= "bob" (get (#'intake/cluster-db-users) "state"))
-        "with no private declaration anywhere, the state login is still bob's, not the default")))
-
-(deftest a-home-whose-projects-disagree-on-the-db-user-is-warned-of
-  (let [declared [["a" {"state" "dev" "test-pg" "user"}]
-                  ["b" {"state" "owner" "test-pg" "user" "shared" "tmpl"}]
-                  ["c" {"state" "dev"}]]]
-    (is (= {"state" "dev" "test-pg" "user" "shared" "tmpl" "templates" "user"}
-           (#'intake/cluster-db-users declared))
-        "one login per home: the first project by name")
-    (is (= [{:home "state" :login "dev" :by {"dev" ["a" "c"] "owner" ["b"]}}]
-           (#'intake/db-user-conflicts declared))
-        "only the home whose projects disagree; agreeing homes are not conflicts")
-    (let [err (java.io.StringWriter.)]
-      (binding [*err* err] (#'intake/warn-db-user-conflicts! declared))
-      (is (str/includes? (str err) "cluster home state"))
-      (is (str/includes? (str err) "logs in to every cluster there as dev"))
-      (is (str/includes? (str err) "a cluster of b that refuses it is not measured")))
-    (let [err (java.io.StringWriter.)]
-      (binding [*err* err] (#'intake/warn-db-user-conflicts! (take 1 declared)))
-      (is (= "" (str err)) "no conflict, no warning"))))
-
 ;; ── one event, one fire ──────────────────────────────────────────────────────
 
 (def ^:private watched
@@ -700,7 +638,8 @@
   ;; Against a scratch origin and a jj clone of it, with `bb` a stub that says where it ran: the
   ;; command's report lines, the commit the workspace sits at, the suite's exit and the workspace's
   ;; fate are the nightly's, whatever the suite does.
-  (when (and (fs/which "jj") (fs/which "git"))
+  (if-not (and (fs/which "jj") (fs/which "git"))
+    (println "nido.boot.intake-test: jj or git is not installed; the nightly's run in a scratch clone is skipped")
     (let [tmp    (fs/create-temp-dir)
           origin (fs/path tmp "origin")
           clone  (fs/path tmp "clone")

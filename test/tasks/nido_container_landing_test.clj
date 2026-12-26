@@ -1,0 +1,192 @@
+(ns tasks.nido-container-landing-test
+  "What a release says of its tree outside the dashboard, by which the upgrader itself reads whether the
+   dashboard may move alone — never the asker's word (core N3, round 6) — and what an upgrade a
+   landing asked for came to."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [nido.core.client :as client]
+            [nido.core.release :as release]
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.launch :as launch]
+            [nido.platform.runtime :as runtime]
+            [tasks.nido-container :as c]))
+
+(def ^:private base "0123456789abcdef0123456789abcdef01234567")
+
+(deftest what-a-release-says-it-shares-with-the-dashboard-is-its-tree-outside-surface
+  (fs/with-temp-dir [d {}]
+    (let [put! (fn [f t] (fs/create-dirs (fs/parent (fs/path d f))) (spit (str (fs/path d f)) t))
+          said (fn [] (c/record-outside-dashboard! (str d)) (edn/read-string (slurp (str (fs/path d "outside-dashboard.edn")))))
+          _    (doseq [[f t] {"canvas/bands.clj" "(ns canvas.bands)\n(Band Surface \"ui\" {:prefix [\"app.ui.\"]})\n(Band Core \"c\" {:prefix [\"app.core.\"]})\n"
+                              "src/app/ui/page.clj" "(ns app.ui.page)\n" "src/app/core/model.clj" "(ns app.core.model)\n"
+                              "deps.edn" "{:deps {a/b {:mvn/version \"1\"}}}" "bb.edn" "{}"}] (put! f t))
+          was  (said)]
+      (is (= '#{app.core.model} (set (map (comp symbol str) (keys (:sources was))))) "no Surface namespace")
+      (put! "src/app/ui/page.clj" "(ns app.ui.page)\n(def v 2)\n")
+      (is (nil? (runtime/outside-difference was (said))) "a change of the dashboard's own is none")
+      (put! "src/app/core/model.clj" "(ns app.core.model)\n(def v 2)\n")
+      (is (= "app.core.model" (runtime/outside-difference was (said))))
+      (put! "src/app/core/more.clj" "(ns app.core.more)\n")
+      (is (= "app.core.model and 1 more" (runtime/outside-difference was (said))))))
+  (is (= "a pinned dependency" (runtime/outside-difference {:sources {} :pins "a"} {:sources {} :pins "b"})))
+  (doseq [[a b] [[nil {:sources {}}] [{:sources {}} nil]]]
+    (is (string? (runtime/outside-difference a b)) "one that says nothing is not said to be the same tree")))
+
+(deftest a-failed-image-build-is-told-by-what-its-step-said
+  ;; round 14, 7: a real build's log, npm's download of claude's native package cut off
+  (let [lines (str/split-lines (slurp "test/fixtures/image-build/npm-cut-off.log"))
+        why   (#'c/build-refusal {:exit 1} (concat ["#18 [stage-1 12/28] COPY x y" "#18 0.1 error of another step"] lines
+                                                   ["build failed: exit 1"]))]
+    (is (str/includes? why "the download was cut off. Install again."))
+    (is (str/ends-with? why " · exit 1"))
+    (is (not (str/includes? why "another step")))
+    (is (> 2000 (count why))))
+  (is (= "a / b · exit 1" (#'c/build-refusal {:exit 1} ["#7 [2/3] RUN x" "#7 0.1 a" "#7 0.2 b" "#7 ERROR: process x"]))
+      "a step that says no error is quoted by its last lines"))
+
+(deftest npm-is-tried-again-twice-at-most
+  (let [run (second (re-find #"(?s)RUN cd /opt/nido/tools/npm(.*?)&& npm cache clean" (slurp "resources/runtime/Dockerfile")))]
+    (doseq [[fails tries exit] [[0 1 0] [1 2 0] [2 3 0] [9 3 1]]]
+      (fs/with-temp-dir [d {}]
+        (let [r (p/sh {:dir (str d)} "sh" "-c" (str "npm() { echo x >> tries; [ $(wc -l < tries) -gt " fails " ]; }; true "
+                                                    run))]
+          (is (= [tries exit] [(count (fs/read-all-lines (fs/path d "tries"))) (:exit r)]) (str fails " failures")))))))
+
+(deftest a-landing-s-result-is-there-before-the-exit-that-says-so
+  ;; A landing follows the exit file and then reads the result: an upgrade that replaced the cli
+  ;; between writing the two was read as one that ended without a word.
+  (is (= {:upgraded "c1"} (c/landing-result "c1" {:live "r"} false)))
+  (is (= {:dashboard-moved "c1"} (c/landing-result "c1" {:live "r"} true)))
+  (is (= {:failed "none stands" :held? true :unprepared? true}
+         (c/landing-result "c1" {:refused "none stands" :again? true :unprepared? true} false)))
+  (is (= "exit 1 · b / c / d / e" (#'c/build-refusal {:exit 1 :err ""} ["a" "b" "c " "" "d" "e"])) "what the build printed last")
+  (is (= "no runtime" (#'c/build-refusal {:message "no runtime"} [])))
+  (is (= {:failed "no build"} (c/landing-result "c1" {:refused "no build"} false)))
+  (is (= {:failed "another tree" :wider? true} (c/landing-result "c1" {:refused "another tree" :wider? true} true)))
+  (is (= {:failed "it did not serve — restored r0"} (c/landing-result "c1" {:why "it did not serve" :restored "r0"} false)))
+  (is (= {:failed "it did not serve; intake wrote no heartbeat — previous r0 not restored"}
+         (c/landing-result "c1" {:why "it did not serve; intake wrote no heartbeat" :unrestored "r0"} false))
+      "a landing's record says so where the earlier release does not serve again")
+  (is (= {:failed "one was cut off" :held? true} (c/landing-result "c1" {:refused "one was cut off" :again? true} false)))
+  (let [dir (str (java.nio.file.Files/createTempDirectory "nido-verdict" (make-array java.nio.file.attribute.FileAttribute 0)))
+        f   #(io/file dir (str "u1." %))]
+    (with-redefs [c/upgrade-dir (constantly dir)]
+      (let [spit* spit order (atom [])]
+        (with-redefs [spit (fn [p & more] (swap! order conj (.getName (io/file (str p)))) (apply spit* p more))]
+          (c/record-verdict! "u1" {:upgraded "c1"} true))
+        (is (= ["u1.edn" "u1.exit.part"] @order) "the exit is written beside its name, and moved to it whole")
+        (is (not (.exists (f "exit.part")))))
+      (is (= {:upgraded "c1"} (edn/read-string (slurp (f "edn")))))
+      (is (= "0" (slurp (f "exit"))))
+      (c/record-verdict! "u2" nil false)
+      (is (not (.exists (io/file dir "u2.edn"))) "an upgrade no landing asked for leaves no result"))))
+
+(deftest a-build-fails-for-good-only-by-a-step-of-the-release-s-own
+  (let [own? (fn [& ls] (#'c/own-step-failed? ls))
+        last-step "The command '/bin/sh -c bb --config bb.edn -e '(nido.core.release/record-release-facts! \"/opt/nido/src\" x)'' returned a non-zero code: "]
+    (is (own? "Step 9/9 : RUN bb" (str last-step 1)))
+    (is (own? "dockerfile parse error line 3: unknown instruction: RNU"))
+    (is (not (own? (str last-step 137))) "killed")
+    (is (not (own? "write /x: no space left on device" (str last-step 1))))
+    (is (not (own? "The command '/bin/sh -c apt-get update && apt-get install -y git' returned a non-zero code: 100")) "a download, as far as anyone can tell")
+    (is (not (own?)))))
+
+(defn- maker-says
+  "The verdict of a landing's making whose steps answer as `stubs` ({var answer}) say."
+  [stubs]
+  (let [dir (str (fs/create-temp-dir {:prefix "nido-maker"}))
+        r   {:fetch nil :reading {:commit base} :unread nil :onto base :export nil :core "sha256:00" :build {:exit 1}}
+        {:keys [fetch reading unread onto export core build lines]} (merge r stubs)]
+    (try
+      (spit (str (fs/path dir "u1.seen")) "")
+      (with-redefs [c/upgrade-dir (constantly dir)
+                    c/exit! (fn [code] (throw (ex-info "exit" {:code code})))
+                    runtime/core-image (constantly core)
+                    runtime/origin-url (constantly "url")
+                    runtime/fetch-origin! (constantly fetch)
+                    runtime/follows-releases? (constantly false)
+                    runtime/origin-reading (constantly reading)
+                    runtime/origin-commit (constantly base)
+                    runtime/landing-unread (constantly unread)
+                    runtime/landing-onto (constantly onto)
+                    runtime/tag-naming (constantly nil)
+                    runtime/export-origin! (constantly export)
+                    launch/call! (fn [_ {:keys [on-line]}] (run! on-line lines) build)]
+        (with-out-str
+          (is (= {:code 1} (try (c/upgrade-run ":id" "u1" ":landed" "0123456789ab" ":make" "true" ":prepare" "true")
+                                (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
+      (edn/read-string (slurp (str (fs/path dir "u1.edn"))))
+      (finally (fs/delete-tree dir)))))
+
+(deftest what-says-nothing-of-the-landing-is-tried-again
+  ;; catchup5 M2: a passing outage was final until a newer landing
+  (doseq [[what stubs] {"the fetch"                 {:fetch "git fetch timed out"}
+                        "main"                      {:reading {:unread "nido's main could not be read"}}
+                        "what a service runs"       {:unread "whether release x holds the landing could not be read"}
+                        "what it goes onto"         {:onto nil}
+                        "the export"                {:export "git archive timed out"}
+                        "the core's image"          {:core nil :lines ["dockerfile parse error line 1: unknown instruction: X"]}
+                        "a build past its time"     {:build {:timed-out true}}
+                        "a build that lost its way" {:lines ["The command 'apt-get update' returned a non-zero code: 100"]}}]
+    (let [r (maker-says stubs)]
+      (is (true? (:held? r)) (str what " " (pr-str r)))
+      (is (string? (:failed r)))))
+  (doseq [[what stubs] {"main without the landing" {:reading {:none true}}
+                        "a build of its own fault" {:lines ["dockerfile parse error line 1: unknown instruction: X"]}}]
+    (let [r (maker-says stubs)]
+      (is (string? (:failed r)))
+      (is (not (:held? r)) (str what " " (pr-str r))))))
+
+(deftest a-maker-is-lost-only-where-the-runtime-says-it-does-not-run
+  (let [dir  (str (fs/create-temp-dir {:prefix "nido-lost"}))
+        old  (- (System/currentTimeMillis) 600000)
+        file #(str (fs/path dir (str "u1." %)))
+        lost (fn [since says & [delegated?]]
+               (with-redefs [c/upgrade-dir (constantly dir) container/delegated? (constantly (boolean delegated?))
+                             client/runtime! (fn [verb arg & _] (is (= [:maker {:id "u1"}] [verb arg])) says)
+                             runtime/maker-running (fn [_ id] (is (= "u1" id)) says)]
+                 (c/making-lost? "u1" since)))
+        now  (System/currentTimeMillis)]
+    (try
+      (testing "it never said a word"
+        (is (true? (lost old {:running false})))
+        (is (true? (lost old {:running false} true)) "asked through the core by a cli")
+        (is (false? (lost now {:running false})) "not before it had time to"))
+      (spit (file "log") "x")
+      (is (false? (lost old {:running false})) "a log with no such file is an upgrader's")
+      (spit (file "alive") "")
+      (is (false? (lost old {:running false})) "it said so just now")
+      (fs/set-last-modified-time (file "alive") old)
+      (is (true? (lost now {:running false})))
+      (testing "the age alone decides nothing: a Mac that slept"
+        (is (false? (lost now {:running true})))
+        (is (false? (lost now {:refused "unread"})))
+        (is (false? (lost now {:unavailable {:message "no core"}} true))))
+      (spit (file "exit") "0")
+      (is (false? (lost now {:running false})) "it said how it went")
+      (finally (fs/delete-tree dir)))))
+
+(deftest a-swap-that-never-began-is-no-unknown-state
+  (let [ps (release/paths (str (fs/create-temp-dir {:prefix "nido-swap"})))
+        e  (with-redefs [release/lock-of (constantly nil)]
+             (try (release/while-swapping ps #(throw (Exception. "began")) 1) (catch clojure.lang.ExceptionInfo e e)))]
+    (is (= {:refused (ex-message e) :again? true} (#'c/swap-failed e "the upgrade failed: ")))
+    (is (= {:unrestored "unknown" :why "the upgrade failed: torn"} (#'c/swap-failed (ex-info "torn" {}) "the upgrade failed: ")))))
+
+(deftest data-deleted-between-its-making-and-the-upgrade-is-made-once-more
+  (let [run (fn [r o]
+              (let [asked (atom []) said (atom [])]
+                (with-redefs [runtime/start-maker! (fn [_ opts] (swap! asked conj opts) {:started "nido-b-make-u1"})]
+                  [(boolean (:started (#'c/made-again! r {:id "u1" :image "sha256:aa" :release "r2" :from "sha256:00"} o #(swap! said conj %))))
+                   @asked (count @said)])))
+        gone {:refused "the board's data does not stand" :again? true :unprepared? true}]
+    (is (= [true [{:id "u1" :image "sha256:aa" :release "r2" :from "sha256:00" :remade true}] 1] (run gone {}))
+        "of the same image, upgrading from the same one")
+    (is (= [false [] 0] (run gone {:remade "true"})) "then it is refused")
+    (is (= [false [] 0] (run gone {:landed "aaaaaaa"})) "a landing's is the core's to have made again")
+    (is (= [false [] 0] (run {:refused "another upgrade moved the services" :again? true} {})))
+    (is (= [false [] 0] (run {:live "r2"} {})))))

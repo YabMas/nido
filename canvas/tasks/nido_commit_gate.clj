@@ -7,7 +7,7 @@
 
 (Module nido-commit-gate
   "Answer the host's PreToolUse call the way it is heard: exit 2 with the reason on stderr to
-   block the command, 0 to let it run. The project's convention is the session commit gate's to
+   block the command, 0 to let it run, with a note where the project's hook could not judge it. The project's convention is the session commit gate's to
    judge; whether a command run in a turn the core runs is a person's act is its own refusal's,
    which moves here when the conductor lane is deleted (core cut-over, ws-20261122-3274ad).
 
@@ -16,7 +16,7 @@
   (Operation gate-cmd
     "The `gate-cmd` entry point."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [gate/verdict gate/job-refusal refusal]})
+     :delegates [gate/judgement gate/job-refusal refusal]})
   (Operation settings-cmd
     "Print the settings document that installs the gate, which the core asks for once at start and
      writes into the settings of every run."

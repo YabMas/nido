@@ -351,7 +351,20 @@
           {s :state} (play (concat begun [land (start "p1" :prepare) (admit "p1")
                                           {:command :expire-job :job "p1" :clock :budget :now over}]))]
       (is (= [:waiting 1] ((juxt :step :interrupted) (:queued-landing s))))
-      (is (= "The attempt ran past its time limit." (get-in s [:queued-landing :words]))))
+      (is (= "The attempt ran past its time limit." (get-in s [:queued-landing :words])))))
+  (testing "a step the machine can never run is the person's at once, with what it asks and what there is"
+    (let [why "it asks 40.0G and this host has 23.5G"
+          {s :state} (play (concat begun [land (start "p1" :prepare)
+                                          {:command :expire-job :job "p1" :clock :never-fits :why why :now 5000}]))
+          [ask & more] (d/awaiting-person s)]
+      (is (= [:asks-person 1 nil] ((juxt :step :interrupted :retry-at) (:queued-landing s))))
+      (is (= [:landing-interrupted nil] [(:kind ask) more]))
+      (is (str/includes? (get-in ask [:content :explored]) why))
+      (is (str/includes? (get-in ask [:content :question]) "more of the machine than it will ever have"))
+      (is (str/includes? (last-landing-content (concat begun [land (start "p1" :prepare)
+                                                              {:command :expire-job :job "p1" :clock :never-fits :why why :now 5000}]))
+                         ":never-fits"))))
+  (testing "a person taking the unit over interrupts it too"
     (let [{s :state} (play (concat begun to-landing [{:command :hold-unit :unit "u"}]))]
       (is (= :waiting (get-in s [:queued-landing :step])))
       (is (empty? (heard s))))))
@@ -1039,6 +1052,177 @@
            (started {"p/a" (unpaid full) "p/c" (assoc (unpaid surface) :closed? true)} 300 false))
         "joined, a closed workstream's landing included")))
 
+;; ── an upgrade that does not start ───────────────────────────────────────────
+
+(defn- through-facts
+  "Command `c` decided on `s`: the state folded from the facts it is kept as, or the refusal."
+  [s c]
+  (let [[s' _ r] (d/step s c)] (when r (throw (ex-info "refused" r))) s'))
+
+(defn- landed-on
+  "Stream state `s` with `commit` landed on it at `at`, pushed at `place`."
+  [s commit place at]
+  (d/evolve (assoc-in (or s d/empty-state) [:pushes commit] place)
+            {:event :main-landed-on :commit commit :at at :dashboard-only? false}))
+
+(defn- clutch
+  "A clutch whose upgrade never starts, for the reason `(why n)` of its nth try — or, that being nil,
+   goes through. {:sts atom :starts atom :look (fn [now])}: each look is a fresh `pay-upgrade!`, as a
+   core that started in between makes it, over the runs kept and the states."
+  [sts why & {:keys [another? served?] :or {another? (constantly false) served? (constantly false)}}]
+  (let [sts (atom sts) runs (atom []) answered (atom {})]
+    {:sts sts :runs runs
+     :look (fn [now]
+             (reconcile/pay-upgrade!
+              {:states   #(deref sts) :now (constantly now) :running? (constantly false)
+               :ended    #(last @runs) :another? #(another? now) :served? #(served? now %)
+               :submit   (fn [{:keys [key ws command]}]
+                           (when-not (@answered key)
+                             (swap! answered assoc key true)
+                             (swap! sts update ws through-facts (assoc command :now now))))
+               :start!   (fn [{:keys [commit]}]
+                           (let [n (inc (count @runs)) w (why n)]
+                             (swap! runs conj {:at now :commit (subs commit 0 (min 12 (count commit))) :words w})
+                             (when-not w
+                               (doseq [[ws st] @sts :when (seq (:unpaid-landings st))]
+                                 (swap! sts update ws through-facts
+                                        {:command :answer-upgrade :paid? true :now now
+                                         :commits (map :commit (:unpaid-landings st))})))))}))}))
+
+(def ^:private minute 60000)
+
+(defn- look-until [{:keys [look]} from to] (doseq [t (range from to 20000)] (look t)))
+
+(deftest an-upgrade-that-never-starts-is-given-up-on-with-its-reason
+  ;; the queue is never quiet, so the upgrade comes due once its landing has waited the bound: at 0
+  (let [{:keys [sts runs] :as c} (clutch {"p/a" (landed-on nil "aaaaaaaaaaaaaaaa" 1 (- (policy/of [:landing :upgrade-after-ms])))
+                                          "p/q" (st {:step :ready})} #(str "gone " %))
+        lands? #(= [:land] (map :step (l/owed @sts % (constantly true))))]
+    (is (not (lands? 0)) "due and startable, it goes before the next landing")
+    (look-until c 0 60000)
+    (is (= 1 (count @runs)))
+    (testing "while it waits for its next try, landings go on, and the wait's end wakes the queue"
+      (is (lands? 60000))
+      (is (= (get-in @sts ["p/a" :unpaid-landings 0 :retry-at]) (l/next-due @sts 60000))))
+    (look-until c 60000 (* 90 minute))
+    (is (= cap (count @runs)) "as many tries as a landing is given")
+    (let [gaps (map #(- %2 %1) (map :at @runs) (rest (map :at @runs)))]
+      (is (= gaps (sort gaps)))
+      (is (< (first gaps) (last gaps)) "each wait longer than the one before"))
+    (is (nil? (l/upgrade-owed @sts)) "given up on: nothing is due")
+    (is (lands? (* 90 minute)) "and the queue goes on")
+    (is (str/includes? (:words (:failed-upgrade (d/summary (@sts "p/a")))) (str "gone " cap)) "with the last reason")
+    (testing "the next landing owes a new one, counted anew"
+      (swap! sts update "p/b" landed-on "bbbbbbbbbbbbbbbb" 9 (* 90 minute))
+      (is (= [(* 90 minute) nil] ((juxt :since :tries) (update (l/upgrade-owed @sts) :since max (* 90 minute)))))
+      (look-until c (* 90 minute) (* 180 minute))
+      (is (= (* 2 cap) (count @runs))))))
+
+(deftest an-upgrade-that-starts-on-a-later-try-is-paid
+  (let [{:keys [sts runs] :as c} (clutch {"p/a" (landed-on nil "aaaaaaaaaaaaaaaa" 1 0)} #(when (< % 3) "not yet"))]
+    (look-until c 0 (* 60 minute))
+    (is (= 3 (count @runs)))
+    (is (empty? (:unpaid-landings (@sts "p/a"))))
+    (is (nil? (:failed-upgrade (d/summary (@sts "p/a")))))))
+
+(deftest landings-between-the-tries-neither-restart-the-count-nor-the-wait
+  (let [{:keys [sts runs look]} (clutch {"p/0" (landed-on nil "a0aaaaaaaaaaaaaa" 1 0)} #(str "gone " %))]
+    (doseq [t (range 0 (* 40 minute) 20000) :while (l/upgrade-owed @sts)]
+      (look t)
+      ;; another lands a minute after every try, on a stream of its own
+      (let [n (count @runs)]
+        (when (and (< n cap) (nil? (@sts (str "p/" n))) (> t (+ minute (:at (last @runs)))))
+          (let [before (l/upgrade-owed @sts)]
+            (swap! sts assoc (str "p/" n) (landed-on nil (str "a" n "aaaaaaaaaaaaaa") (inc n) t))
+            (is (= (select-keys before [:tries :retry-at]) (select-keys (l/upgrade-owed @sts) [:tries :retry-at])))))))
+    (is (= cap (count @runs)) "the last try still comes, and is the last")
+    (is (nil? (l/upgrade-owed @sts)))
+    (is (every? :failed? (mapcat :unpaid-landings (vals @sts))) "every landing it stood for has failed with it")))
+
+(deftest another-upgrade-is-awaited-and-counts-as-no-try
+  ;; a person's own, running longer than the five tries would take together
+  (let [ends  (* 50 minute)
+        start (fn [& opts] (apply clutch {"p/a" (landed-on nil "aaaaaaaaaaaaaaaa" 1 0) "p/q" (st {:step :ready})} #(str "gone " %)
+                                  :another? #(< % ends) opts))]
+    (testing "it does not hold what is owed"
+      (let [{:keys [sts runs] :as c} (start)]
+        (look-until c 0 ends)
+        (is (= [] @runs) "nothing is started beside it")
+        (is (= [nil nil] ((juxt :tries :failed?) (get-in @sts ["p/a" :unpaid-landings 0]))))
+        (is (some? (l/upgrade-owed @sts)))
+        (is (= [:land] (map :step (l/owed @sts (- ends 1000) (constantly true)))) "landings go on meanwhile")
+        (look-until c ends (+ ends (* 90 minute)))
+        (is (= cap (count @runs)) "it ended without it: tried from there, the whole count left")
+        (is (< (- (:at (first @runs)) ends) (* 2 minute)) "and at once")))
+    (testing "it may itself have paid"
+      (let [{:keys [sts runs] :as c} (start :served? (fn [now _] (>= now ends)))]
+        (look-until c 0 (+ ends (* 5 minute)))
+        (is (= [[] []] [@runs (:unpaid-landings (@sts "p/a"))]))))
+    (testing "so does one a person runs after it was given up on"
+      (let [{:keys [sts] :as c} (clutch {"p/a" (landed-on nil "aaaaaaaaaaaaaaaa" 1 0)} #(str "gone " %)
+                                        :served? (fn [now _] (>= now ends)))]
+        (look-until c 0 ends)
+        (is (:failed-upgrade (d/summary (@sts "p/a"))))
+        (look-until c ends (+ ends minute))
+        (is (nil? (:failed-upgrade (d/summary (@sts "p/a")))))))
+    (testing "a dashboard moved alone pays no landing that needed the whole clutch"
+      (let [owed (d/evolve (assoc-in (landed-on nil "aaaaaaaaaaaaaaaa" 1 0) [:pushes "bbbbbbbbbbbbbbbb"] 2)
+                           {:event :main-landed-on :commit "bbbbbbbbbbbbbbbb" :at 0 :dashboard-only? true})
+            {:keys [sts] :as c} (clutch {"p/a" owed} #(str "gone " %)
+                                        ;; the dashboard's release holds both, the core's neither
+                                        :served? (fn [now u] (and (>= now ends) (boolean (:dashboard-only? u)))))]
+        (look-until c 0 (+ ends (* 5 minute)))
+        (is (= ["aaaaaaaaaaaaaaaa" "bbbbbbbbbbbbbbbb"] (map :commit (:unpaid-landings (@sts "p/a")))))
+        (is (:failed-upgrade (d/summary (@sts "p/a"))) "and it goes on being told")))
+    (testing "met between two counted tries, it leaves the count where it was"
+      (let [s (through-facts (landed-on nil "a" 1 0) {:command :answer-upgrade :commits ["a"] :paid? false :tries 3 :words "gone" :now 500})
+            b (first (:unpaid-landings (through-facts s {:command :answer-upgrade :commits ["a"] :paid? false :behind? true :now 900})))]
+        (is (= [3 "gone" 900] ((juxt :tries :words :tried-at) b)))
+        (is (= (l/after-another 900) (:retry-at (l/upgrade-owed {"x" {:unpaid-landings [b]}}))))))))
+
+(deftest a-try-is-counted-once-whoever-tells-of-it
+  (let [s    (landed-on nil "a" 1 0)
+        told {:command :answer-upgrade :commits ["a"] :paid? false :tries 1 :words "busy" :now 500}
+        s1   (through-facts s told)]
+    (is (= [1 "busy" 500] ((juxt :tries :words :tried-at) (first (:unpaid-landings s1)))))
+    (is (= :upgrade-try-already-counted
+           (:reason (last (d/step s1 (assoc told :started-at 400 :words "silent" :now 900))))) "the verb told of it before it ended")
+    (testing "and it is kept as facts a core that starts again reads"
+      ;; `play` folds them and compares
+      (let [by-hand [{:command :admit-push :commit "a" :by-hand? true}
+                     {:command :record-hand-landing :outcome (landed "a")}]
+            on      (fn [n] (-> (concat begun by-hand (for [i (range n)] (assoc (dissoc told :now) :tries (inc i))))
+                                vec play :state :unpaid-landings first))]
+        (is (= [2 "busy" nil] ((juxt :tries :words :failed?) (on 2))))
+        (is (:failed? (on cap)))
+        (is (= [nil true] ((juxt :tries (comp some? :retry-at))
+                           (-> (concat begun by-hand [{:command :answer-upgrade :commits ["a"] :paid? false :behind? true}])
+                               vec play :state :unpaid-landings first))))))
+    (testing "one that started and failed ends the row at once"
+      (is (= [true "boom" nil] ((juxt :failed? :words :tries)
+                                (first (:unpaid-landings (through-facts s1 {:command :answer-upgrade :commits ["a"]
+                                                                            :paid? false :words "boom"})))))))))
+
+(deftest a-dashboard-that-may-not-move-alone-has-the-whole-clutch-owed
+  (let [s     (d/evolve (assoc-in d/empty-state [:pushes "a"] 1) {:event :main-landed-on :commit "a" :at 0 :dashboard-only? true})
+        row   (comp first :unpaid-landings)
+        was   (row s)
+        now   (row (through-facts s {:command :answer-upgrade :commits ["a"] :paid? false :wider? true}))]
+    (is (true? (:dashboard-only was)))
+    (is (false? (:dashboard-only now)))
+    (is (= [nil nil nil] ((juxt :tries :retry-at :failed?) now)) "no try, no failure")
+    (is (= (dissoc was :dashboard-only) (dissoc now :dashboard-only)))
+    (testing "for a core that starts again too: `play` folds the facts and compares"
+      (is (= [false] (map :dashboard-only
+                          (-> begun
+                              (into [{:command :admit-push :commit "a" :by-hand? true :dashboard-only? true}
+                                     {:command :record-hand-landing :outcome (landed "a") :dashboard-only? true}
+                                     {:command :answer-upgrade :commits ["a"] :paid? false :wider? true}])
+                              play :state :unpaid-landings)))))
+    (let [sts {"p/a" {:unpaid-landings [now]}}]
+      (is (nil? (l/upgrade-due sts (+ (:at now) 90000000) (constantly false))) "it waits for its data, as any whole upgrade")
+      (is (= "a" (:commit (l/upgrade-due sts (+ (:at now) 90000000) #{"a"})))))))
+
 (defn- busy-day
   "Main taking a landing every `every` minutes, each making what readings go on from another, over
    `minutes` minutes of a queue never quiet, one making taking `takes`: every upgrade, {:at :commit
@@ -1073,6 +1257,18 @@
         (is (<= (:at (first upgrades)) (+ bound takes 1)) "within the bound and one making")
         (is (every? #(<= % (+ bound every takes takes 1)) gaps) "and so all day, each counted from the first landing it pays")
         (is (= #{[false 1] [true 0]} lands) "changes land but while one is due")))))
+
+(deftest a-making-that-ended-well-is-followed-by-its-upgrade-at-the-next-look
+  (let [sts  {"p/a" {:unpaid-landings [{:commit "c1" :at 0 :place 1 :dashboard-only false}]}}
+        look (fn [ended]
+               (let [did (atom [])]
+                 (reconcile/pay-upgrade! {:states (constantly sts) :now (constantly 9000000) :running? (constantly false)
+                                          :submit #(swap! did conj (:tries (:command %))) :start! #(swap! did conj [:upgrade (:commit %)])
+                                          :prepare {:ready? #{"c1"} :running? (constantly false) :ended (constantly ended)
+                                                    :start! #(swap! did conj [:prepare (:commit %)])}})
+                 @did))]
+    (is (= [[:upgrade "c1"]] (look nil)) "nothing is told of one that said how it went")
+    (is (= [1] (look {:at 5 :commit "c1" :words "killed"})) "one that said nothing is a try, before anything starts")))
 
 (deftest what-is-being-made-is-let-finish-whatever-lands
   (let [owing (fn [& cs] {"p/a" {:unpaid-landings (vec (map-indexed (fn [i c] {:commit c :at 100 :place i :dashboard-only false}) cs))}})

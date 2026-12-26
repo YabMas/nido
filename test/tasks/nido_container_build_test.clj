@@ -1,0 +1,90 @@
+(ns tasks.nido-container-build-test
+  "Nothing nido builds is built on an image a tag names (round 5, decision 1): the runtime image's
+   external bases are pinned by digest, and a build that resolved anything else is not used."
+  (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [tasks.nido-container :as c]))
+
+(def ^:private d1 (str "sha256:" (str/join (repeat 64 "a"))))
+(def ^:private d2 (str "sha256:" (str/join (repeat 64 "b"))))
+
+(deftest the-runtime-dockerfile-pins-every-external-base-by-digest
+  (let [{:keys [pins unpinned]} (c/base-pins (slurp "resources/runtime/Dockerfile"))]
+    (is (= [] unpinned) "no FROM names an external image by a tag alone")
+    (is (= 2 (count pins)) "the docker CLI's image and the JDK's")))
+
+(deftest base-pins-reads-froms
+  (is (= {:pins #{d1} :unpinned ["eclipse-temurin:21"]}
+         (c/base-pins (str "FROM docker:29@" d1 " AS cli\nFROM eclipse-temurin:21\nCOPY --from=cli /x /x\n"))))
+  (testing "a FROM of an earlier stage is the Dockerfile's own"
+    (is (= {:pins #{d1} :unpinned []}
+           (c/base-pins (str "FROM x:1@" d1 " AS build\nFROM build\n")))))
+  (testing "a platform flag is read past"
+    (is (= {:pins #{} :unpinned ["x:1"]} (c/base-pins "FROM --platform=$BUILDPLATFORM x:1\n")))))
+
+(deftest a-base-build-is-used-only-where-it-resolved-the-pinned-digests-alone
+  (let [meta (fn [& ds] {"buildx.build.provenance" {"materials" (for [d ds] {"digest" {"sha256" (subs d 7)}})}})]
+    (is (nil? (c/materials-refusal #{d1 d2} (meta d1 d2))))
+    (is (re-find #"no FROM pins" (c/materials-refusal #{d1} (meta d1 d2))) "a material nothing pins")
+    (is (re-find #"did not resolve" (c/materials-refusal #{d1 d2} (meta d1))) "a pin not resolved")
+    (is (re-find #"no provenance" (c/materials-refusal #{d1} {})) "nothing reported: refused, never passed")
+    (is (re-find #"no provenance" (c/materials-refusal #{d1} nil)))))
+
+(deftest no-image-is-built-while-the-pinned-fukan-asks-for-another-cozo
+  (let [carried (second (re-find #"(?m)^ARG COZO_VERSION=(\S+)" (slurp "resources/runtime/Dockerfile")))]
+    (is (nil? (c/cozo-refusal (slurp "resources/runtime/Dockerfile") {:version carried :root "/pin"})))
+    (is (nil? (c/cozo-refusal "ARG COZO_VERSION=1\n" nil)) "no pin is read here")
+    (is (re-find #"carries Cozo 1's .*\(/pin\) asks for Cozo 2: set COZO_VERSION"
+                 (c/cozo-refusal "ARG COZO_VERSION=1\n" {:version "2" :root "/pin"})))
+    (is (re-find #"asks for Cozo 2" (c/cozo-refusal "FROM x\n" {:version "2" :root "/pin"}))
+        "an image that names no version carries none")
+    (fs/with-temp-dir [d {}]
+      (let [pin (fs/create-dirs (fs/path d "pin")) conf (fs/create-dirs (fs/path d "conf"))]
+        (spit (str (fs/path pin "deps.edn")) "{:deps {io.github.cozodb/cozo-clj {:mvn/version \"9.9\"}}}")
+        (is (nil? (#'c/pinned-cozo conf)) "no configuration there")
+        (spit (str (fs/path conf "deps.edn"))
+              (pr-str {:aliases {:fukan {:extra-deps {'fukan/fukan {:local/root (str pin)}}}}}))
+        (is (= {:version "9.9" :root (str pin)} (#'c/pinned-cozo conf)))))))
+
+(deftest the-privileged-images-are-built-from-their-sources-never-a-cache
+  ;; core I2 (round 6): BuildKit's cache is shared with CI's /grpc, so neither the base the gates and
+  ;; the roles run on nor the release on it takes a cached layer
+  (let [calls (atom [])
+        id    (str "sha256:" (str/join (repeat 64 "c")))
+        rid   (str "sha256:" (str/join (repeat 64 "d")))
+        pins  (:pins (c/base-pins (slurp "resources/runtime/Dockerfile")))
+        arg   (fn [argv flag] (second (drop-while #(not= flag %) argv)))]
+    (with-redefs [nido.platform.launch/call!
+                  (fn [argv & _]
+                    (swap! calls conj argv)
+                    (when-let [f (arg argv "--iidfile")] (spit f (if (some #{"buildx"} argv) id rid)))
+                    (when-let [f (arg argv "--metadata-file")]
+                      (spit f (cheshire.core/generate-string
+                               {"buildx.build.provenance"
+                                {"materials" (for [p pins] {"digest" {"sha256" (subs p (+ 7 (str/index-of p "sha256:")))}})}})))
+                    {:exit 0 :out "" :err ""})
+                  nido.platform.runtime/pin-image (fn [_ i] i)]
+      (with-out-str (#'c/build-images! "." "0123456789ab" nil))
+      (let [base    (first (filter #(some #{"buildx"} %) @calls))
+            release (first (filter #(and (some #{"build"} %) (not (some #{"buildx"} %))) @calls))]
+        (is (some #{"--no-cache"} base) "the base takes no cached layer")
+        (is (some #{"--pull"} base))
+        (is (= "nido.build=toolchain" (arg base "--label")) "what a build leaves is found by its label")
+        (is (= "nido.build=0123456789ab" (arg release "--label")))
+        (is (some #{"--no-cache"} release) "nor the release built on it")))))
+
+(deftest every-file-the-runtime-image-fetches-is-checked
+  (let [text  (slurp "resources/runtime/Dockerfile")
+        steps (->> (str/split (str/replace text #"(?m)^#.*\n" "") #"\n(?=[A-Z]+ )") (filter #(str/starts-with? % "RUN")))
+        lock  (json/parse-string (slurp "resources/runtime/npm-package-lock.json"))
+        asked (get (json/parse-string (slurp "resources/runtime/npm-package.json")) "dependencies")]
+    (doseq [s steps :let [n (count (re-seq #"curl -fsSL" s))]]
+      (is (= n (count (re-seq #"sha256sum -c -" s))) (subs s 0 (min 200 (count s)))))
+    (is (not-any? #(re-find #"npm install|/master/|\| *(ba)?sh\b" %) steps) "nothing unpinned, and nothing piped into a shell")
+    (doseq [a (map second (re-seq #"ARG (\w+_SHA256)_arm64=[0-9a-f]{64}\n" text))]
+      (is (re-find (re-pattern (str "ARG " a "_amd64=[0-9a-f]{64}\n")) text) a))
+    (is (= asked (get-in lock ["packages" "" "dependencies"])) "the lock is of the packages asked for")
+    (is (every? #(re-matches #"\d+\.\d+\.\d+" %) (vals asked)))
+    (is (every? (fn [[k v]] (or (= "" k) (str/starts-with? (get v "integrity" "") "sha512-"))) (get lock "packages")))))

@@ -7,11 +7,11 @@ description: Triage a bug-report ticket (Notion ticket or Slack-channel message)
 
 > **Harness-side skill, owned by nido.** It lives at `nido/.claude/skills/triage-bug/` and is injected as a native harness skill into every spawned session's composed `.claude/skills/` (see `nido.session.launcher/compose-claude-dir!`), so claude resolves `/triage-bug` independent of the target project's checked-out branch. (Previously it lived in brian's `.claude/`, which coupled it to whatever branch was checked out — when that branch changed, the skill silently disappeared and triage runs no-op'd.)
 >
-> **Triage state + the full report live in the nido ticket record**, not in Notion. Each ticket gets a per-ticket record at `~/.nido/projects/brian/tickets/BR-####/` (`meta.edn` + `entries/*.edn`), managed via `bb nido:ticket:*`. On `apply` Notion always receives Ball Holder + App Domain (additive) routing properties; for a deep/actionable-bug route it additionally receives the human-confirmed structured properties (Type/Effort/Status), the **enriched title**, and an **enriched-description callout prepended above the reporter's original body** (the original is preserved intact, never overwritten). Comments are never written, and there is no longer a `🤖 Triaged` Notion comment.
+> **Triage state + the full report live in the nido ticket record**, not in Notion. Each ticket gets a per-ticket record at `$NIDO_HOME/projects/brian/tickets/BR-####/` (`meta.edn` + `entries/*.edn`), managed via `nido ticket:*`. On `apply` Notion always receives Ball Holder + App Domain (additive) routing properties; for a deep/actionable-bug route it additionally receives the human-confirmed structured properties (Type/Effort/Status), the **enriched title**, and an **enriched-description callout prepended above the reporter's original body** (the original is preserved intact, never overwritten). Comments are never written, and there is no longer a `🤖 Triaged` Notion comment.
 
 ## When this fires
 
-The nido coordinator fires this skill when a triage trigger matches — from a Notion view or the Slack bug channel. The live Notion trigger is `:triage-new` — `Status = Needs verification` Notion view (see `~/.nido/projects/brian/triggers.edn` for the current set; don't assume other trigger names are wired up).
+The nido coordinator fires this skill when a triage trigger matches — from a Notion view or the Slack bug channel. The live Notion trigger is `:triage-new` — `Status = Needs verification` Notion view (see `$NIDO_HOME/projects/brian/triggers.edn` for the current set; don't assume other trigger names are wired up).
 
 The envelope payload for a **Notion** run (per nido's normalised Notion event) includes:
 - `:page-id` — Notion page id
@@ -22,9 +22,9 @@ The envelope payload for a **Notion** run (per nido's normalised Notion event) i
 
 The envelope payload for a **Slack** run includes `:adapter :slack-message`, `:id` (e.g. `slack-C123-1718000000.000123`), `:url` (Slack permalink), `:title` (truncated text), and `:text` (the full message). It has **no `:page-id`** — see "Source adapter" below.
 
-The session is a **lite session**: the worktree at `./worktree` is a symlink to `~/Code/brian` (read-only intent). No PG, no JVM, no app server. Notion access is via the `notion` CLI (on `PATH`).
+The session is a **lite session**: the worktree at `./worktree` is a symlink to brian's checkout on the clutch's code volume, `/nido/code/brian` (read-only intent). No database, no REPL, no app server. Notion access is via the `notion` CLI (on `PATH`; it reads the `NOTION_TOKEN` nido hands every container).
 
-The Run record lives at `./run-link/` (symlink to `~/.nido/coordinator/runs/<run-id>/`).
+The Run record lives at `./run-link/` (symlink to `$NIDO_HOME/coordinator/runs/<run-id>/`).
 
 ## Source adapter (Notion vs Slack)
 
@@ -33,19 +33,19 @@ This skill triages reports from two sources. Branch on the payload's `:adapter`:
 - **Notion ticket** (`:adapter` absent / the payload carries a `:page-id`) — the original path. The **ticket key** is the `BR-####` resolved from the Notion page. On `apply`, the verdict is written back to Notion.
 - **Slack message** (`:adapter :slack-message`) — a bug posted in the Slack bug channel. The payload carries `:id` (e.g. `slack-C123-1718000000.000123`), `:url` (Slack permalink), `:title`, and `:text` (full message). There is **no `:page-id`** and **no Notion ticket**. The **ticket key** is the payload `:id`.
 
-The **ticket key** is what goes in every `bb nido:ticket:*` call's `:br` argument below — `BR-####` for a Notion run, the payload `:id` for a Slack run. (`bb nido:ticket:*` accepts any string as `:br`, so the slack id works as the ledger key directly.)
+The **ticket key** is what goes in every `nido ticket:*` call's `:br` argument below — `BR-####` for a Notion run, the payload `:id` for a Slack run. (`nido ticket:*` accepts any string as `:br`, so the slack id works as the ledger key directly.)
 
 **Global rule for Slack runs — ledger-only, never touch Notion.** When `:adapter` is `:slack-message`, skip EVERY Notion interaction:
 
 - **Step 1.2 / 1.3:** do NOT fetch the Notion page or block-children. The brief IS the payload — investigate from `:text` (the report body) and `:url` (the Slack permalink). Open the record with the slack `:id` as `:br` and **omit `:page`** (there is no page-id):
   ```bash
-  bb nido:ticket:open :project brian :br <slack-id> :url <url> :title "<title>" :opened-by <trigger-name>
+  nido ticket:open :project brian :br <slack-id> :url <url> :title "<title>" :opened-by <trigger-name>
   ```
 - **Report (Step 1.6 / Step 2):** there is no Notion owner to route to, so the report EDN's `:routing` field is `:routing nil` (see the schema in Step 2).
-- **Step 4 (apply):** skip the optimistic concurrency check and the `bb nido:ticket:apply` call (that's the Notion-run path, and it's what performs the Notion write). The verdict is already captured in the nido record (Step 1.6) — just `bb nido:ticket:complete :project brian :br <slack-id>`. There is no Notion mutation — the nido record is the audit trail.
-- **Step 5 (dismiss):** dismiss is a Slack-only, nido-ledger action (Notion runs never dismiss) — just `bb nido:ticket:dismiss … :br <slack-id>`. No Notion write.
+- **Step 4 (apply):** skip the optimistic concurrency check and the `nido ticket:apply` call (that's the Notion-run path, and it's what performs the Notion write). The verdict is already captured in the nido record (Step 1.6) — just `nido ticket:complete :project brian :br <slack-id>`. There is no Notion mutation — the nido record is the audit trail.
+- **Step 5 (dismiss):** dismiss is a Slack-only, nido-ledger action (Notion runs never dismiss) — just `nido ticket:dismiss … :br <slack-id>`. No Notion write.
 
-Everything else is **identical** for both sources: the codebase investigation, the report format (§3 "Proposed Notion writes" is simply omitted for Slack — there are none), the HITL halt at `:awaiting-input`, the `bb nido:ticket:*` ledger writes, and the verb grammar. Wherever a step below says "fetch the page", "BR-####", or names a Notion-write command, a Slack run uses the payload brief, the slack `:id`, or skips the call, respectively.
+Everything else is **identical** for both sources: the codebase investigation, the report format (§3 "Proposed Notion writes" is simply omitted for Slack — there are none), the HITL halt at `:awaiting-input`, the `nido ticket:*` ledger writes, and the verb grammar. Wherever a step below says "fetch the page", "BR-####", or names a Notion-write command, a Slack run uses the payload brief, the slack `:id`, or skips the call, respectively.
 
 ## Routing (Notion runs)
 
@@ -164,15 +164,15 @@ uses it. On `apply` the nido record is marked `:triaged`, which takes the ticket
 nido's Intake radar even though a shallow route leaves the Notion status at "Needs
 verification".
 
-Triage state is keyed by `BR-####` (or the Slack id), and you never set it. nido derives it from this run and the ticket's workstream ledger — the reports you append, a person's acceptance, a dismissal — and the coordinator's pre-spawn gate reads that. Terminal completion goes through `bb nido:ticket:apply` (Notion run — writes Notion and records the acceptance) or `bb nido:ticket:complete` (Slack run, ledger-only) — or `bb nido:ticket:dismiss` (off-radar, Slack-only).
+Triage state is keyed by `BR-####` (or the Slack id), and you never set it. nido derives it from this run and the ticket's workstream ledger — the reports you append, a person's acceptance, a dismissal — and the coordinator's pre-spawn gate reads that. Terminal completion goes through `nido ticket:apply` (Notion run — writes Notion and records the acceptance) or `nido ticket:complete` (Slack run, ledger-only) — or `nido ticket:dismiss` (off-radar, Slack-only).
 
 | Status | Holds while | Means |
 |---|---|---|
 | `:investigating` | this run is open and no accepted verdict stands | Reading the report (Notion page or Slack brief), walking codebase, drafting report |
 | `:awaiting-input` | the triage report you appended waits for a person | Draft written + appended to the record. Awaiting human reply in chat. |
-| `:triaged` | a person accepted it — `bb nido:ticket:apply` (Notion run) or `bb nido:ticket:complete` (Slack run) | Verdict applied — Notion written by `bb nido:ticket:apply` (Notion run); ledger-only, no Notion (Slack run). Run done. |
+| `:triaged` | a person accepted it — `nido ticket:apply` (Notion run) or `nido ticket:complete` (Slack run) | Verdict applied — Notion written by `nido ticket:apply` (Notion run); ledger-only, no Notion (Slack run). Run done. |
 
-`:dismissed` (`bb nido:ticket:dismiss …`) remains a status, but it's **Slack-only** — off-radar, nido-only, no Notion write. A Notion run never reaches it.
+`:dismissed` (`nido ticket:dismiss …`) remains a status, but it's **Slack-only** — off-radar, nido-only, no Notion write. A Notion run never reaches it.
 
 ## Step 1 — Investigate (autonomous)
 
@@ -180,15 +180,15 @@ Triage state is keyed by `BR-####` (or the Slack id), and you never set it. nido
 > --format json` (→ `BR-\(.unique_id.number)`); `notion page view <id> --format json` (→
 > `.page.last_edited_time`, `.page.properties`); `notion block list <id> --md --depth 3`
 > (body); `notion comment list <id> --all`. The skill never writes Notion itself — on
-> `apply`, the single write path is `bb nido:ticket:apply` (Notion run, nido performs
-> the write) or `bb nido:ticket:complete` (Slack run, ledger-only, no Notion); see
+> `apply`, the single write path is `nido ticket:apply` (Notion run, nido performs
+> the write) or `nido ticket:complete` (Slack run, ledger-only, no Notion); see
 > Step 4.
 
 1. Read the envelope payload to get `:page-id`, `:url`, `:title`, `:trigger-name`. The payload is in the first user message you receive at session start.
-2. **Resolve the ticket key and open the record (first recorded action).** **(Notion run; a Slack run skips this fetch — see "Source adapter" above, open the record with the slack `:id`.)** Fetch the ID property with `notion page props <page-id> ID --format json` — a Notion `unique_id` property with prefix `BR` — and read `.unique_id.prefix` + "-" + `.unique_id.number` (e.g. `BR-5236`) to get the `BR-####`. This is the key for every later `bb nido:ticket:*` call. Then open the nido record as your first recorded action:
+2. **Resolve the ticket key and open the record (first recorded action).** **(Notion run; a Slack run skips this fetch — see "Source adapter" above, open the record with the slack `:id`.)** Fetch the ID property with `notion page props <page-id> ID --format json` — a Notion `unique_id` property with prefix `BR` — and read `.unique_id.prefix` + "-" + `.unique_id.number` (e.g. `BR-5236`) to get the `BR-####`. This is the key for every later `nido ticket:*` call. Then open the nido record as your first recorded action:
 
    ```bash
-   bb nido:ticket:open :project brian :br <BR-####> :page <page-id> :url <url> :title "<title>" :opened-by <trigger-name> :edited <last_edited_time>
+   nido ticket:open :project brian :br <BR-####> :page <page-id> :url <url> :title "<title>" :opened-by <trigger-name> :edited <last_edited_time>
    ```
 
    `open` creates/refreshes the record and sets status `:investigating`. The `:edited` value is stored as `:notion-last-edited-at` in `meta.edn` for future change-detection. (There is no dedup step here — nido's coordinator pre-spawn gate already reads this record and won't spawn a Run for a ticket that's already triaged/dismissed or has a live session.)
@@ -233,18 +233,18 @@ video.
 6. Compose the report EDN (schema in Step 2 below) to a temp `.edn` file, then append it to the nido record as a `triage` entry:
 
    ```bash
-   bb nido:ticket:append :project brian :br <BR-####> :kind triage :session <session-id> :run-id <run-id> :file <temp.edn>
+   nido ticket:append :project brian :br <BR-####> :kind triage :session <session-id> :run-id <run-id> :file <temp.edn>
    ```
 
-   (Derive `<session-id>` from the cwd / session name and `<run-id>` from the `./run-link/` symlink — it points at `~/.nido/coordinator/runs/<run-id>/`.)
+   (Derive `<session-id>` from the cwd / session name and `<run-id>` from the `./run-link/` symlink — it points at `$NIDO_HOME/coordinator/runs/<run-id>/`.)
 
-   The append **validates** the EDN against nido's `TriageReport` schema and **rejects** a malformed report (non-zero exit + an explain dump) — fix and retry until it's accepted. Also print it into chat via `bb nido:ticket:report` (Step 2).
-7. Exit — the appended report is what waits for the user (`:awaiting-input`). The user will `nido enter` the session, read the report in chat, and reply.
+   The append **validates** the EDN against nido's `TriageReport` schema and **rejects** a malformed report (non-zero exit + an explain dump) — fix and retry until it's accepted. Also print it into chat via `nido ticket:report` (Step 2).
+7. Exit — the appended report is what waits for the user (`:awaiting-input`). The user will open the session (`nido shell :project brian <session>`, or from the board), read the report in chat, and reply.
 
 ## Step 2 — Report schema (EDN)
 
 Compose the report as an EDN map and write it to a temp `.edn` file, then append it
-via `bb nido:ticket:append … :kind triage :file <temp.edn>` (Step 1.6). The append
+via `nido ticket:append … :kind triage :file <temp.edn>` (Step 1.6). The append
 **validates** it against nido's `TriageReport` schema and **rejects** a malformed
 report (non-zero exit + an explain dump) — fix and retry until it's accepted.
 
@@ -298,7 +298,7 @@ Notes:
 - **At most 6 directions per question**, the same cap a blocker's `:options` carries. In practice 1–3; seven branches is a conversation, not a question with an answer.
 - **`:label` is a short NAME for the fix, never a letter.** The gate shows each direction as a button — its name in bold, then its shape, then its effort — and a label of `"A"` says nothing about what taking the fix commits you to.
 - A report written with one flat `:directions` list is refused; reports stored before still read as one question.
-- After appending, print the report into chat with `bb nido:ticket:report :project brian :br <key>` (renders the stored report as markdown) so the user sees it on `nido enter`.
+- After appending, print the report into chat with `nido ticket:report :project brian :br <key>` (renders the stored report as markdown) so the user sees it when they open the session.
 
 ## Step 3 — Confirmation (chat, liberal parsing)
 
@@ -331,7 +331,7 @@ If they say no, treat as redo or cancel.
 
 ## Step 4 — Apply (the only Notion-write step)
 
-> **Slack run:** this entire step is Notion-only. For a Slack run, `apply` does NOT touch Notion — the verdict already lives in the nido record (Step 1.6). Skip the concurrency check and the `bb nido:ticket:apply` call below; instead run `bb nido:ticket:complete :project brian :br <slack-id>` directly. There is no Notion mutation. See "Source adapter".
+> **Slack run:** this entire step is Notion-only. For a Slack run, `apply` does NOT touch Notion — the verdict already lives in the nido record (Step 1.6). Skip the concurrency check and the `nido ticket:apply` call below; instead run `nido ticket:complete :project brian :br <slack-id>` directly. There is no Notion mutation. See "Source adapter".
 
 ### Optimistic concurrency check first
 
@@ -346,7 +346,7 @@ Wait for re-confirmation in chat before proceeding.
 On `apply`, nido executes the verdict from your typed report — you do not write Notion
 directly:
 
-    bb nido:ticket:apply :project brian :br <BR-####>
+    nido ticket:apply :project brian :br <BR-####>
 
 nido reads the latest `:triage-report` from the ledger and writes Notion itself: Ball
 Holder (from `:routing :owner`) + App Domain (additive), and for a deep report the
@@ -363,7 +363,7 @@ parked — surface the error and retry. This is the ONLY apply path; there is no
 Dismiss takes the ticket **off the triage radar** and is **nido-only** — it writes **nothing** to Notion. The Notion ticket stays on the team's board untouched; it's simply no longer in nido's triage queue and auto-re-triage skips it. (If a ticket should also change state in Notion — e.g. marked *Not Done* or deleted as spam — that's a human action in Notion, not triage's job.)
 
 ```bash
-bb nido:ticket:dismiss :project brian :br <BR-####>
+nido ticket:dismiss :project brian :br <BR-####>
 ```
 
 (For a Slack run, pass the slack `:id` as `:br`.) No `notion` write. The run is done.
@@ -373,7 +373,7 @@ bb nido:ticket:dismiss :project brian :br <BR-####>
 If the user replied `redo: <correction>`:
 
 1. Read the correction text. Treat it as guidance for the next investigation pass — e.g. "look at the AI dialogue module instead", "check this specific file".
-2. Re-run Step 1 and Step 2 — fetch fresh page state, re-investigate with the correction in mind, write a fresh report and append it to the record (`bb nido:ticket:append … :kind triage …`).
+2. Re-run Step 1 and Step 2 — fetch fresh page state, re-investigate with the correction in mind, write a fresh report and append it to the record (`nido ticket:append … :kind triage …`).
 3. Exit. The newest report is what waits for the user, who replies again.
 
 There's no hard limit on redo cycles, but the per-Run wall-clock budget (15m) caps the total. If the budget runs out before the user confirms, the run dies and its newest report stays on the ticket waiting for a person — who can still apply or dismiss it from the gate. Nothing applies it on its own, and the ticket is not re-triaged behind their back.
@@ -383,7 +383,7 @@ There's no hard limit on redo cycles, but the per-Run wall-clock budget (15m) ca
 If the user replied `cancel`:
 
 1. Post a one-line acknowledgement to chat.
-2. Exit. Do NOT accept the report (no `bb nido:ticket:complete`) and do NOT write anything to Notion. The report stays on the ticket waiting for the person: nothing applies it, and the gate keeps offering it.
+2. Exit. Do NOT accept the report (no `nido ticket:complete`) and do NOT write anything to Notion. The report stays on the ticket waiting for the person: nothing applies it, and the gate keeps offering it.
 
 ## Note on safety: no coordinator dry-run
 
@@ -391,7 +391,7 @@ Triage triggers deliberately do NOT use `:dry-run? true`. The coordinator's dry-
 
 The real safety mechanism for triage is the HITL halt at `:awaiting-input` (Step 1.7 + Step 3): the agent ALWAYS pauses for a chat verdict before any Notion write. No Notion mutation happens until you respond with `apply`. If you say `cancel`, `dismiss`, or `redo`, the apply branch never runs (and `dismiss` is nido-only — it never touches Notion either).
 
-Treat this as a hard contract: the skill itself never runs a Notion-write `notion` command (`page set`, `api PATCH`, `block delete`) — not in Step 1, not in Step 4, not anywhere. The skill's own `notion` CLI use is read-only investigation (page props/view, block list, comment list). On `apply` for a Notion run, the only action is `bb nido:ticket:apply :project brian :br <BR-####>` — nido performs all Notion writes (Ball Holder + App Domain always; Type/Effort/Status/Title and the enriched callout on a deep route). For a Slack run, `apply` is `bb nido:ticket:complete` — ledger-only, no Notion. Never overwrite the reporter's original body, and never write comments — that contract now lives in nido's apply implementation, not the skill.
+Treat this as a hard contract: the skill itself never runs a Notion-write `notion` command (`page set`, `api PATCH`, `block delete`) — not in Step 1, not in Step 4, not anywhere. The skill's own `notion` CLI use is read-only investigation (page props/view, block list, comment list). On `apply` for a Notion run, the only action is `nido ticket:apply :project brian :br <BR-####>` — nido performs all Notion writes (Ball Holder + App Domain always; Type/Effort/Status/Title and the enriched callout on a deep route). For a Slack run, `apply` is `nido ticket:complete` — ledger-only, no Notion. Never overwrite the reporter's original body, and never write comments — that contract now lives in nido's apply implementation, not the skill.
 
 ## Resume behaviour
 
@@ -401,6 +401,6 @@ When the session is resumed after `:awaiting-input` (via `claude --resume`), the
 2. The full history of your own investigation + the report you wrote
 3. The user's reply at the end
 
-If you need to confirm the ticket's status or re-read what you proposed, run `bb nido:ticket:show :project brian :br <BR-####>` (or print the report with `bb nido:ticket:report :project brian :br <BR-####>`).
+If you need to confirm the ticket's status or re-read what you proposed, run `nido ticket:show :project brian :br <BR-####>` (or print the report with `nido ticket:report :project brian :br <BR-####>`).
 
 Then parse the user's reply (Step 3 grammar) and execute the matching branch.

@@ -1,18 +1,9 @@
 (ns nido.session.state-test
   (:require
    [babashka.fs :as fs]
-   [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [nido.platform.io :as io]
    [nido.session.state :as state]))
-
-(deftest shared-pg-paths-are-under-project-shared-dir
-  (let [proj "brian"]
-    (is (str/ends-with? (state/project-shared-dir proj) "/shared/brian"))
-    (is (str/ends-with? (state/shared-pg-data-dir proj) "/shared/brian/pg-data"))
-    (is (str/ends-with? (state/shared-log-file proj) "/shared/brian/pg.log"))
-    (is (str/ends-with? (state/shared-meta-file proj) "/shared/brian/shared.edn"))
-    (is (str/ends-with? (state/shared-lock-file proj) "/shared/brian/shared.lock"))))
 
 (deftest remove-from-registry-also-prunes-legacy-files
   ;; read-registry merges the .codex registries UNDER the canonical file, but
@@ -45,15 +36,14 @@
       (with-redefs [state/state-dir (constantly (str tmp))]
         (state/write-session! "p--a" {:project-dir "/w/a"})
         (is (= ["/w/a"] (state/read-instance-worktrees "p--a")))
-        (state/delete-session! "p--a")
-        (is (= ["/w/a"] (state/read-instance-worktrees "p--a")) "left behind by the delete")
+        (state/write-session! "p--a" {:project-dir "/w/b"})
+        (is (= ["/w/a" "/w/b"] (state/read-instance-worktrees "p--a")) "a later writing adds to it")
+        (fs/delete (state/session-state-file "p--a"))
+        (is (= ["/w/a" "/w/b"] (state/read-instance-worktrees "p--a")) "and it stands without the session record")
         (fs/create-dirs (fs/path tmp "p--legacy"))
         (io/write-edn! (state/session-state-file "p--legacy") {:project-dir "/w/legacy"})
         (is (= ["/w/legacy"] (state/read-instance-worktrees "p--legacy"))
             "a dir from before the record existed is read from its session record")
-        (state/delete-session! "p--legacy")
-        (is (= ["/w/legacy"] (state/read-instance-worktrees "p--legacy"))
-            "and its delete writes the record first")
         (is (= [] (state/read-instance-worktrees "p--none"))))
       (finally (fs/delete-tree tmp)))))
 
@@ -62,3 +52,26 @@
   (is (not= (state/keyed-id "p" "a~b") (state/keyed-id "p" "a%7Eb")))
   (is (= "p--feat~x" (state/keyed-id "p" "feat/x")) "a session name is spelled as it always was")
   (is (= "p--ws-1" (state/keyed-id "p" "ws-1"))))
+
+(deftest a-session-container-is-up-while-its-heartbeat-is-fresh
+  ;; review2 #5: an entry naming a container read up whatever the container did — a `docker stop`,
+  ;; a crash, a reboot left it "running" on every surface.
+  (let [tmp (fs/create-temp-dir)
+        e   {:instance-id "i" :project-name "p" :session-name "s" :container "nido-c-p-s"}
+        alive (fs/path tmp "alive")]
+    (try
+      (with-redefs [state/instance-state-dir (constantly (str tmp))]
+        (is (= :serving (state/entry-phase e)))
+        (is (false? (state/session-live? e)) "no heartbeat: down")
+        (spit (str alive) "")
+        (is (true? (state/session-live? e)) "a fresh heartbeat: up")
+        (.setLastModified (fs/file alive) (- (System/currentTimeMillis) 120000))
+        (is (false? (state/session-live? e)) "a heartbeat past its lease: down"))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-placeholder-names-the-bring-up-still-starting-it
+  (is (= :booting (state/entry-phase {:instance-id "i" :boot-verb "0123456789ab"})))
+  (is (= :booting (state/entry-phase {:instance-id "i" :boot-pid 4321})))
+  (with-redefs [nido.platform.runtime/verb-running? #(= "0123456789ab" %)]
+    (is (true? (state/boot-live? {:boot-verb "0123456789ab"})))
+    (is (false? (state/boot-live? {:boot-verb "fedcba987654"})))))

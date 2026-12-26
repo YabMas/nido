@@ -154,7 +154,9 @@
       :main-landed-on         [[:landing-upgrade {:op :owed :commit (:commit e) :at (:at e)
                                                   :dashboard-only (boolean (:dashboard-only? e))}]]
       :upgrade-answered       [[:landing-upgrade {:op (if (:paid? e) :paid :failed) :commits (vec (:commits e))
-                                                  :at (:at e)}]]
+                                                  :words (:words e) :at (:at e)}]]
+      :upgrade-put-off        [[:landing-upgrade {:op :put-off :commits (vec (:commits e)) :tries (:tries e)
+                                                  :retry-at (:retry-at e) :words (:words e) :at (:at e)}]]
 
       ;; a unit's session
       :provision-attempted nil
@@ -200,7 +202,7 @@
       :job-unadmitted [[:job-step {:job (:job e) :op :unadmitted :at (:at e)}]]
       :job-asked     [[:job-step {:job (:job e) :op :asked :at (:at e) :call (:call e)}]]
       :job-resumed   [[:job-step {:job (:job e) :op :resumed :at (:at e)}]]
-      :job-expired   [[:job-step {:job (:job e) :op :expired :at (:at e) :clock (:clock e)}]]
+      :job-expired   [[:job-step {:job (:job e) :op :expired :at (:at e) :clock (:clock e) :detail (:why e)}]]
       :job-exhausted [[:job-step {:job (:job e) :op :exhausted :at (:at e) :detail (:detail e)}]]
       :job-ended
       [[:job-step {:job (:job e) :op :ended :at (:at e) :outcome (:outcome e) :detail (:detail e)
@@ -256,9 +258,9 @@
       :watch-fired     [[:watch {:watch (:watch e) :op :fired :how (:how e) :observed (:observed e)}]]
 
       ;; Session and operator streams
-      :session-down [[:session-down {:at (:at e) :chat (:chat e) :dirs (:dirs e)}]]
+      :session-down [[:session-down {:at (:at e)}]]
       :session-accounted nil
-      :chat-enclosure-opened [[:chat-enclosure {:enclosure (:enclosure e) :at (:at e) :moved (:moved e)}]]
+      :chat-enclosure-opened [[:chat-enclosure {:enclosure (:enclosure e) :at (:at e)}]]
       :chat-conversation-recorded [[:chat-conversation {:conversation (:conversation e) :at (:at e)}]]
       :session-member-joined [[:session-member {:op :joined :name (:name e) :member (:member e) :at (:at e)}]]
       :session-member-left   [[:session-member {:op :left :name (:name e) :member nil :at (:at e)}]]

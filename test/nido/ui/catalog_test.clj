@@ -16,6 +16,8 @@
    is the claim; `ns-publics` is how it is checked, so adding a public function to a component
    namespace fails this test until it has somewhere to be looked at."
   (:require
+   [babashka.fs :as fs]
+   [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
@@ -31,7 +33,7 @@
   ['nido.ui.components.state 'nido.ui.components.row 'nido.ui.components.ask
    'nido.ui.components.chat 'nido.ui.components.dialog 'nido.ui.components.control
    'nido.ui.components.drain 'nido.ui.components.domain
-   'nido.ui.components.finding])
+   'nido.ui.components.finding 'nido.ui.components.notice])
 
 (def ^:private not-a-block
   "Public vars of a component namespace that answer neither markup nor words: the control set's
@@ -295,3 +297,43 @@
   ;; has no rail, so unless its root spans both columns its whole layout sits in the 180px rail
   ;; cell and its main column renders a word wide.
   (is (re-find #"\.cat \{[^}]*grid-column:1 / -1" (catalog/catalog-page nil))))
+
+;; ---------------------------------------------------------------------------
+;; The page around the scene frame
+
+(def ^:private stand-in-page
+  "Just enough of a page for the script of the page around the frame to run in node: `said` hands
+   it a message from a window, `loaded` is what a reload then loads."
+  "var heard = [], toggled = 0, F = {contentWindow: {postMessage: function(){}}, src: 'http://d:1/_framed/tok/_catalog?embed=1',
+  getAttribute: function(){ return F.src.replace('http://d:1', ''); }};
+var el = {addEventListener: function(){}, setAttribute: function(){}, classList: {toggle: function(){}, contains: function(){ return false; }},
+  querySelector: function(){ return null; }, click: function(){ toggled++; }, dispatchEvent: function(){}, value: '[]'};
+globalThis.location = {href: 'http://d:1/_catalog'};
+globalThis.document = {querySelector: function(){ return el; }, getElementById: function(id){ return id === 'catc-frame' ? F : el; }};
+globalThis.window = {addEventListener: function(t, f){ if (t === 'message') heard.push(f); }};
+function said(from, data){ heard.forEach(function(f){ f({source: from, data: data}); }); }
+function loaded(){ window.nidoReloadFrame('#1'); var u = new URL(F.src); u.searchParams.delete('t'); return u.toString(); }
+")
+
+(deftest the-page-hears-its-frame-alone-and-reloads-it-at-its-own-path
+  (if-not (fs/which "node")
+    (println "nido.ui.catalog-test: node is not installed; the script of the page around the frame is not run")
+    (let [script (second (re-find #"(?s)<script[^>]*>(.*)</script>" (str (h/html (catalog/host-script)))))
+          run    (fn [js] (json/parse-string
+                           (:out (p/shell {:out :string :in (str stand-in-page script "\nconsole.log(JSON.stringify(" js "))")}
+                                          "node" "-"))))
+          at     (fn [from href] (run (str "(said(" from ", {type: 'nido-location', href: " (json/generate-string href) "}), loaded())")))
+          home   "http://d:1/_framed/tok/_catalog?embed=1"]
+      (testing "the frame says which block it shows, and a reload keeps it, again and again"
+        (is (= (str home "&block=row") (at "F.contentWindow" "/_framed/tok/_catalog?embed=1&block=row")))
+        (is (= (str home "&block=row")
+               (run "(said(F.contentWindow, {type: 'nido-location', href: '/_framed/tok/_catalog?embed=1&block=row'}), loaded(), loaded())"))))
+      (testing "with nothing said yet, the page it was framed at is loaded"
+        (is (= home (run "loaded()"))))
+      (testing "whatever address the frame names, its own path is what is loaded"
+        (doseq [href ["/ops" "http://evil:2/x" "//evil:2/x" "about:blank" "javascript:alert(1)" "http://" "" nil 7]]
+          (is (= home (at "F.contentWindow" href)) (pr-str href))))
+      (testing "another window is not heard"
+        (is (= home (at "{}" "/_framed/tok/_catalog?embed=1&block=row")))
+        (is (= 0 (run "(said({}, {type: 'nido-key'}), toggled)")))
+        (is (= 1 (run "(said(F.contentWindow, {type: 'nido-key'}), toggled)")))))))

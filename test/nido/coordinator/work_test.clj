@@ -184,6 +184,22 @@
           (is (= {:downed ["live1"]} (work/bring-down! :p (:id w))))
           (is (= ["live1"] @downed)))))))
 
+(deftest bring-down!-tries-every-session-and-names-each-that-failed
+  ;; round 13, 17
+  (with-tmp
+    (fn [_]
+      (let [w (workstream/create! :p {:external-refs []}) tried (atom [])]
+        (doseq [[u s] [["u1" "one"] ["u2" "two"] ["u3" "three"]]] (units/open-unit! :p (:id w) u {:session s}))
+        (workstream/close! :p (:id w) :done)
+        (with-redefs [work/live-session-names (constantly #{"one" "two" "three"})
+                      nido.session.lifecycle/down! (fn [n _] (swap! tried conj n)
+                                                     (when-not (= "two" n) (throw (ex-info (str "no answer of " n) {}))))]
+          (let [e (try (work/bring-down! :p (:id w)) nil (catch clojure.lang.ExceptionInfo e e))]
+            (is (= #{"one" "two" "three"} (set @tried)))
+            (is (= #{"one" "three"} (set (:failed (ex-data e)))))
+            (is (re-find #"one: no answer of one\." (ex-message e)))
+            (is (re-find #"three: no answer of three\." (ex-message e)))))))))
+
 (deftest screen-marks-pending-winding-down-rows
   (let [groups [{:project "p" :grouped {:winding-down [{:ws-id "w1"} {:ws-id "w2"}]}}]
         screen (work/screen {:scope "all"}
@@ -2652,7 +2668,9 @@
   (is (nil? (nido.session.state/entry-phase nil))))
 
 (deftest session-live?-reads-app-or-nrepl-only
-  (with-redefs [nido.platform.process/tcp-open? (fn [port] (= 4000 port))]
+  ;; this boot's start as the runtime's kernel gives it (/proc), whatever host runs the test
+  (with-redefs [nido.platform.process/tcp-open? (fn [port] (= 4000 port))
+                nido.session.state/boot-began   (delay (.minusSeconds (java.time.Instant/now) 3600))]
     (is (true?  (nido.session.state/session-live? {:app-port 4000})))
     (is (true?  (nido.session.state/session-live? {:nrepl-port 4000})))
     (is (false? (nido.session.state/session-live? {:app-port 4001 :nrepl-port 4002})))
@@ -2672,31 +2690,28 @@
 
 (deftest machine-facts-keyed-by-session-name
   (with-redefs [work/machine-rows
-                (fn [_ _] [{:name "a" :live? true :entry {:url "u" :pg-port 5501 :app-port 3101}
-                            :repl-rss 1024 :pg-rss 2048 :heap-max "2g"}
+                (fn [_ _] [{:name "a" :live? true :entry {:url "u"} :runtime "p--ws-1"
+                            :container "nido-t-p-a"}
                            {:name "b" :live? false :entry nil}])
                 nido.platform.project/list-projects (constantly {"p" {:directory "/x"}})]
     (let [facts (work/machine-facts "p" ["a"])]
       (is (= ["a"] (keys facts)))
-      (is (= {:live? true :url "u" :pg-port 5501 :nrepl-port nil :app-port 3101
-              :runtime nil :pg-pid nil
-              :repl-rss 1024 :pg-rss 2048 :heap-max "2g"}
+      (is (= {:live? true :url "u" :runtime "p--ws-1" :container "nido-t-p-a"}
              (get facts "a"))))))
 
-(deftest machine-rows-name-the-runtime-their-rss-was-read-from
+(deftest machine-rows-name-each-sessions-container
   (let [base (fs/create-temp-dir)]
     (try
       (doseq [n ["a" "b"]] (fs/create-dirs (fs/path base n)))
-      (let [rt  {:instance-id "p--ws" :app-port 3101 :repl-pid 11}
-            reg {(str (fs/path base "a")) rt (str (fs/path base "b")) rt}]
+      (let [reg {(str (fs/path base "a")) {:instance-id "p--ws" :container "nido-t-p-a"}
+                 (str (fs/path base "b")) {:instance-id "p--ws" :container "nido-t-p-b"}}]
         (with-redefs [nido.session.lifecycle/worktrees-dir (constantly (str base))
                       nido.session.state/read-registry   (constantly reg)
-                      nido.session.state/read-session    (constantly {:service-states {:pg {:pg-pid 22}}})
-                      work/live-session-names            (constantly #{"a" "b"})
-                      nido.platform.process/rss-bytes    (constantly 100)]
+                      work/live-session-names            (constantly #{"a" "b"})]
           (let [rows (work/machine-rows "p" "/x")]
-            (is (= [["a" "p--ws" 22] ["b" "p--ws" 22]] (mapv (juxt :name :runtime :pg-pid) rows))
-                "two sessions on one runtime say so, so a sum counts its RSS once"))))
+            (is (= [["a" "p--ws" "nido-t-p-a"] ["b" "p--ws" "nido-t-p-b"]]
+                   (mapv (juxt :name :runtime :container) rows))
+                "two sessions of one workstream are two containers"))))
       (finally (fs/delete-tree base)))))
 
 
@@ -3589,7 +3604,25 @@
           (with-redefs [nido.session.casualties/unsettled
                         (constantly {:casualties [(dead several "two")] :unreadable []})]
             (is (= ["two"] (map :session (:casualties (work/owed-revivals))))
-                "of several, the one the runtime was registered under")))))))
+                "of several, the one the runtime was registered under"))
+          (let [unit    (assoc (dead person (str person "--conductor")) :registered-at "2026-12-01T00:00:00Z")
+                mine    (assoc (dead person "fix-it") :registered-at "2026-12-01T00:00:00Z" :lost-at "mine")
+                up      (atom #{})
+                offered (fn [cs settled]
+                          (with-redefs [nido.session.casualties/unsettled
+                                        (constantly {:casualties cs :settled settled :unreadable []})
+                                        work/live-session-names (fn [_ names] (into #{} (filter @up) names))]
+                            (:casualties (work/owed-revivals))))]
+            (testing "each session has a casualty of its own: the person's own is the one offered, once"
+              (is (= [["fix-it" "mine"]] (map (juxt :session :lost-at) (offered [unit mine] {})))))
+            (testing "another session's offers the person's while that one is down, to be settled as its"
+              (is (= [["fix-it" ["brian" "fix-it"]]] (map (juxt :session :key) (offered [unit] {})))))
+            (testing "never once the person's came back, or was revived or dismissed at that loss"
+              (is (empty? (offered [unit] {["brian" "fix-it"] "2026-12-20T00:00:00Z"})))
+              (is (= 1 (count (offered [unit] {["brian" "fix-it"] "2026-11-20T00:00:00Z"})))
+                  "an older loss answered is not this one")
+              (reset! up #{"fix-it"})
+              (is (empty? (offered [unit] {}))))))))))
 
 ;; ── A Slack thread's verdict: one workstream per proposed ticket ─────────────
 

@@ -25,7 +25,9 @@
                          record committed: that Attempt withdrawn, never begun, and the Job Starved
                          again, its admission closed — the budget counts it, and none of the wait
                          after — and marked :given-back, so it is asked for under the same key
-     :expired          — :clock, a Job clock `expired` answered
+     :expired          — :clock, a Job clock `expired` answered, which aborts it; or :never-fits,
+                         the machine's gate refusing a request the host could never cover, which
+                         fails a Job that waits
      :cancelled        — its owner ended, or a person cancelled it
    An :attempt-ended event is where a launch Outcome becomes a JobState: exited 0 with a completed
    report and an output moves the Job to :succeeded; an asked report Holds it; an exhausted report
@@ -148,9 +150,11 @@
                             (open-wait :queued at))
                         {:refused :not-admitted}))
         :resumed (if (= :held state) (-> job (assoc :state :pending) (open-wait :queued at)) {:refused :not-held})
-        :expired (if (#{:schedule-to-start :budget} (:clock e))
-                   (to-terminal job :aborted at)
-                   {:refused :unknown-clock})
+        :expired (cond
+                   (#{:schedule-to-start :budget} (:clock e)) (to-terminal job :aborted at)
+                   (not= :never-fits (:clock e))              {:refused :unknown-clock}
+                   (#{:pending :starved} state)               (to-terminal job :failed at)
+                   :else                                      {:refused :not-waiting})
         :cancelled (to-terminal job :cancelled at)
         {:refused :unknown-event}))))
 

@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.launch :as launch]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind JobAnswer
@@ -12,7 +13,8 @@
    Job's typed output whatever its JobType's :output schema makes it; :ended, the Job's other
    terminal state with the Outcome its Attempt ended with where one ran; or why nothing ran —
    :budget-refused with parse-budget-ms's refusal, :core-refused with the core's reason,
-   :unreachable with the cause, or :not-started with platform-launch's reason."
+   :unreachable with the cause, or :not-started with platform-launch's reason, or :never-fits with
+   the machine gate's words for a request the host could never cover."
   [:or
    [:map {:closed true} [:answer [:= :succeeded]] [:job :string] [:output :any]]
    [:map {:closed true} [:answer [:= :ended]] [:job :string]
@@ -22,7 +24,7 @@
    [:map {:closed true} [:answer [:= :core-refused]] [:reason :keyword]]
    [:map {:closed true} [:answer [:= :unreachable]] [:cause :string]]
    [:map {:closed true} [:answer [:= :not-started]] [:job :string]
-    [:refused [:enum :unrecorded :enclosure-failed :host-refused]] [:because :string]]])
+    [:refused [:enum :unrecorded :enclosure-failed :host-refused :never-fits]] [:because :string]]])
 
 (Kind Handed
   "What open-handed! answers, a value and never thrown, tagged by :answer: :admitted with the
@@ -89,7 +91,10 @@
      its caller's cuts it. A Job owned by another Job is bounded by its owner instead: it ends when
      the Job owning it ends."
     {:signature [:=> [:catn [:opts :map]] JobAnswer]
-     :delegates [parse-budget-ms launch/launcher launch/start-attempt! launch/await-outcome!]})
+     :delegates [parse-budget-ms launch/launcher launch/start-attempt! launch/await-outcome! launch/end-unanswered! launch/start-open? launch/held-for]}
+    (Claim an-unanswered-start-is-waited-out-by-its-call
+      "A call whose Attempt's start platform-launch answered :may-run, or that threw while that start was not answered for, records its Job ended, and answers, only once end-unanswered! confirms that nothing of the Attempt runs or will. It asks again until it is confirmed, bounded by no budget, reports the Attempt :record-stuck once when the first try does not confirm it, and says its Enclosure and the reason then and whenever the reason changes. It waits on the thread that made the call."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation open-handed!
     "Open a Job whose Attempt is started where it is handed — a Session's service Job, owned by
      that Session, whose Owner it records first — and answer it once the core admits it, or with
@@ -100,17 +105,17 @@
      Attempt of a Job it opened — one it awaits, or one handed to it: the Attempt's record
      committed through the core client before any process of it starts."
     {:signature [:=> [:catn [:stream :string] [:job :string]] :map]})
+  (Operation job-end
+    "How a Job of a stream ended, as the core committed it, for a reader that did not open it: its
+     terminal state, why, and whether an Attempt of it was begun; nil while it has not ended, or
+     where the core did not say."
+    {:signature [:=> [:catn [:stream :string] [:job :string]] [:maybe :map]]})
   (Operation commit-session-down!
     "Commit a Session's down on its :session Owner, without ending that Owner, for the
      composition-root program bringing it down, which stops none of the Session's service
-     processes before this answers :committed; answered as a value. In
-     the same commit it says what becomes of the Session's chat: ended, kept through a restart, or
-     left to another Session, which it records first."
+     processes before this answers :committed; answered as a value.
+     The Session's chat ends with it."
     {:signature [:=> [:catn [:opts :map]] DownCommitted]})
-  (Operation carry-chat!
-    "Record on a Session the chat it takes over from another: its Enclosures, its conversations and
-     up to when the other accounted for it. Answered as a value."
-    {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation open-chat-enclosure!
     "The Enclosure a Session's chat runs in until its next down: the one
      recorded on the Session since its latest down, else a :session Enclosure owned by the Session,

@@ -138,9 +138,6 @@
          (series pg-scope :unit/cpu-usec [[24 3e6] [25 3e6]])
          (series pg-scope :unit/io-read-bytes [[24 1] [25 1]])
          (series pg-scope :unit/io-write-bytes [[24 1] [25 1]])
-         (series pg-scope :pg/connections [[25 12]])
-         (series pg-scope :pg/max-connections [[25 100]])
-         (series pg-scope :pg/db-size-bytes [[25 1e9]] "app")
          (series trigger-scope :unit/mem-bytes [[10 0.1e9] [11 0.1e9]])
          (series trigger-scope :unit/mem-peak-bytes [[10 0.2e9] [11 0.2e9]])
          (series trigger-scope :unit/cpu-usec [[10 1e6] [11 2e6]])
@@ -343,17 +340,14 @@
       (let [u (unit-row m trigger-scope)]
         (is (close? 2 (:value (:cpu-seconds u))))
         (is (str/includes? (:partial (:cpu-seconds u)) "before it vanished"))))
-    (testing "a cluster's connections are on the cluster's own row"
-      (let [u (unit-row m pg-scope)]
-        (is (= 12 (:connections u)))
-        (is (nil? (:workstream u)) "a Session's owner chain names no workstream")))
+    (testing "a Session's unit belongs to no workstream"
+      (is (nil? (:workstream (unit-row m pg-scope))) "a Session's owner chain names no workstream"))
     (testing "a figure with no source is unavailable with why"
       (is (str/includes? (:unavailable (:mem-peak (unit-row m legacy))) "never read")))))
 
-(deftest jvms-and-databases-each-have-a-row-of-their-own
+(deftest jvms-each-have-a-row-of-their-own
   (let [m (sut/model input)
-        [jvm] (:jvms m)
-        [db] (:databases m)]
+        [jvm] (:jvms m)]
     (is (= [jvm-job "4242"] [(:unit jvm) (:label jvm)]))
     (is (close? 1e8 (get-in jvm [:figures :heap-used])))
     (is (close? 2e8 (get-in jvm [:figures :heap-capacity])))
@@ -361,36 +355,27 @@
     (is (= 40 (get-in jvm [:figures :threads])))
     (is (str/includes? (:unavailable (get-in jvm [:figures :metaspace-used])) "no jvm/metaspace-used-bytes reading")
         "a metric its series lacks is unavailable, the row kept")
-    (is (= [pg-scope "app"] [(:unit db) (:label db)]))
-    (is (close? 1e9 (get-in db [:figures :size])))
-    (is (not (contains? (:figures db) :connections)) "connections are the cluster's, not a database's")
-    (doseq [row [jvm db] k [:mem-now :mem-peak :cpu-seconds :io-read :io-write]]
+    (doseq [row [jvm] k [:mem-now :mem-peak :cpu-seconds :io-read :io-write]]
       (is (str/includes? (:unavailable (get-in row [:figures k])) "samples memory, CPU and I/O per unit") k))))
 
-(deftest a-jvm-or-database-that-stopped-is-not-shown-as-current
+(deftest a-jvm-that-stopped-is-not-shown-as-current
   ;; The session's jvm-job restarted: its old scope — the same owner, another scope name — ran
   ;; JVM 1111 and vanished; the live scope runs 4242 and ran 3333, which exited before the newest
-  ;; JVM pass. An old cluster scope that vanished kept its database's size.
+  ;; JVM pass.
   (let [old-service "nido-enc-job-00000000000000d1"
-        old-pg "nido-enc-session-00000000000000d2"
         stale (into {}
                     [(series old-service :unit/mem-bytes [[2 1e9] [8 1e9]])
                      (series old-service :jvm/heap-used-bytes [[8 5e8]] "1111")
                      (series old-service :jvm/threads [[8 30]] "1111")
                      (series jvm-job :jvm/heap-used-bytes [[20 7e8]] "3333")
-                     (series jvm-job :jvm/threads [[20 12]] "3333")
-                     (series old-pg :pg/db-size-bytes [[8 2e9]] "old")])
+                     (series jvm-job :jvm/threads [[20 12]] "3333")])
         m (sut/model (-> input
                          (update :history merge stale)
                          (update :series merge stale)
                          (update :events into [{:at (t 1) :unit old-service :event :appeared}
-                                               {:at (t 9) :unit old-service :event :vanished}
-                                               {:at (t 1) :unit old-pg :event :appeared}
-                                               {:at (t 9) :unit old-pg :event :vanished}])))]
+                                               {:at (t 9) :unit old-service :event :vanished}])))]
     (is (= [[jvm-job "4242"]] (mapv (juxt :unit :label) (:jvms m)))
         "only the JVM running now: not the stopped scope's, nor the one that exited in a live scope")
-    (is (= [[pg-scope "app"]] (mapv (juxt :unit :label) (:databases m)))
-        "only the running cluster's database")
     (is (not (:live? (unit-row m old-service))) "the stopped scope stays an owner, read as not running")
     (is (str/includes? (str (:unavailable (:mem-now (unit-row m old-service)))) "not running"))))
 
@@ -976,18 +961,16 @@
     (is (str/includes? (str (:grain row)) "counted whole")
         "its I/O is read from a minute bucket, so the bucket each end falls in is counted whole")))
 
-(deftest a-recreated-cluster-s-gauges-are-read-from-its-current-life
+(deftest a-recreated-unit-s-gauges-are-read-from-its-current-life
   (let [m (sut/model (assoc input
-                            :history {[pg-scope :pg/connections nil] [{:t (t 20) :v 12}]
-                                      [pg-scope :pg/db-size-bytes "brian"] [{:t (t 20) :v 5e9}]}
+                            :history {[pg-scope :jvm/threads "77"] [{:t (t 20) :v 12}]}
                             :events [{:at (t 1) :unit pg-scope :event :appeared}
                                      {:at (t 21) :unit pg-scope :event :vanished}
                                      {:at (t 23) :unit pg-scope :event :appeared}]))
-        [db] (:databases m)]
-    (is (str/includes? (str (:unavailable (:connections (unit-row m pg-scope)))) "not read since it appeared again"))
-    (is (= "brian" (:label db)))
-    (is (str/includes? (str (:unavailable (get-in db [:figures :size]))) "not read since it appeared again")
-        "its size was read in the cluster's earlier life")))
+        jvm (first (filter #(= pg-scope (:unit %)) (:jvms m)))]
+    (is (= "77" (:label jvm)))
+    (is (str/includes? (str (:unavailable (get-in jvm [:figures :threads]))) "not read since it appeared again")
+        "its threads were read in the unit's earlier life")))
 
 (deftest a-landing-after-the-newest-pass-counts-its-unread-tail
   (let [from (t 20) to (t 24)

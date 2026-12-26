@@ -4,6 +4,7 @@
    [babashka.process :as p]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
    [nido.platform.desktop :as desktop]))
@@ -197,3 +198,75 @@
           (is (= 1 (:exit r)) "the stream exits instead of serving nothing")
           (is (str/includes? (:err r) "desk stream REFUSED")))
         (finally (fs/delete-tree m))))))
+
+(deftest a-desk-of-a-remote-runtime-reads-its-stream-and-opens-its-sessions-over-ssh
+  (testing "the stream is the cli container's, over ssh, with the dashboard forwarded"
+    (is (= ["ssh" "-o" "BatchMode=yes" "-o" "ServerAliveInterval=15" "-o" "ServerAliveCountMax=2"
+            "-o" "ExitOnForwardFailure=no" "-L" "127.0.0.1:12800:127.0.0.1:12800" "devbox"
+            "'docker' 'exec' '-i' 'nido-brian-cli' 'bb' '--config' '/opt/nido/src/bb.edn' 'nido:desk:stream'"]
+           (desk/container-stream-argv {:host "devbox" :container "nido-brian-cli" :dashboard-port 12800})))
+    (is (= "docker" (first (desk/container-stream-argv {:container "nido-m-cli"}))) "a local runtime's needs no ssh"))
+  (testing "a session's tab asks the remote cli where the session is, then execs into it there"
+    ;; ssh and docker faked on PATH: ssh runs what it is sent in bash here; the cli answers a
+    ;; session's container, directory and user; any other docker call prints its argv
+    (let [bin (str (fs/create-temp-dir))
+          cmd (:command (desk/localize-container "devbox" "nido-brian-cli"
+                                                 {:kind :terminal :dir "/nido/code/w it's" :command "echo hi"
+                                                  :session {:project "brian" :name "s1"}}))]
+      (try
+        (spit (str bin "/ssh") "#!/bin/bash\nshift; shift\nexec bash -c \"$*\"\n")
+        (spit (str bin "/docker") (str "#!/bin/bash\nif [ \"$3\" = nido-brian-cli ]; then "
+                                       "printf 'nido-b-brian-s1\\t/nido/code/w it'\"'\"'s\\tu1\\n'; "
+                                       "else printf '[%s]' \"$@\"; fi\n"))
+        (doseq [f ["ssh" "docker"]] (fs/set-posix-file-permissions (str bin "/" f) "rwxr-xr-x"))
+        (is (= "[exec][-it][-u][u1][-w][/nido/code/w it's][-e][TERM=xterm-256color][nido-b-brian-s1][bash][-lc][cd '/nido/code/w it'\\''s' && echo hi]"
+               (:out (p/shell {:out :string :extra-env {"TERM" "xterm-256color"
+                                                        "PATH" (str bin ":" (System/getenv "PATH"))}}
+                              "bash" "-c" cmd))))
+        (finally (fs/delete-tree bin))))))
+
+(deftest a-desk-launch-agent-runs-the-runtime-form-and-replaces-nothing-silently
+  (let [dir   (str (fs/create-temp-dir {:prefix "desk-la-"}))
+        local {:clutch "mothership" :bb "/opt/homebrew/bin/bb" :checkout "/Users/p/nido-cutover"
+               :path "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" :home "/Users/p"
+               :log "/Users/p/Library/Logs/nido-desk-mothership.log"}
+        args  (fn [text] (mapv second (re-seq #"<string>([^<]*)</string>"
+                                              (second (re-find #"(?s)<array>(.*)</array>" text)))))]
+    (try
+      (testing "this machine's runtime: the desk reads the clutch's cli container over docker exec"
+        (let [text (desk/launch-agent-plist local)]
+          (is (str/includes? text "<string>dev.nido.desk.mothership</string>"))
+          (is (= ["/opt/homebrew/bin/bb" "nido:desk" ":container" "nido-mothership-cli"] (args text)))
+          (is (str/includes? text "<key>WorkingDirectory</key>\n  <string>/Users/p/nido-cutover</string>"))
+          (is (str/includes? text "<key>KeepAlive</key>\n  <true/>"))))
+      (testing "another machine's runtime: over ssh, its dashboard forwarded"
+        (is (= ["/opt/homebrew/bin/bb" "nido:desk" ":container" "nido-brian-cli" ":host" "devbox" ":dashboard-port" "12800"]
+               (args (desk/launch-agent-plist (assoc local :clutch "brian" :host "devbox" :dashboard-port 12800))))))
+      (testing "text is escaped as XML"
+        (is (str/includes? (desk/launch-agent-plist (assoc local :checkout "/a&b<c")) "<string>/a&amp;b&lt;c</string>")))
+      (testing "written into the LaunchAgents dir; a plist it replaces is kept beside it, once"
+        (let [old (str (fs/path dir "dev.nido.desk.brian.plist"))
+              _   (spit old "<plist>host form</plist>")
+              b   (assoc local :clutch "brian" :host "devbox" :dashboard-port 12800)
+              r   (desk/write-launch-agent! dir b)]
+          (is (= old (:plist r)))
+          (is (= "dev.nido.desk.brian" (:label r)))
+          (is (= (desk/launch-agent-plist b) (slurp old)))
+          (is (= "<plist>host form</plist>" (slurp (:kept r))) "the desk it ran can be put back")
+          (desk/write-launch-agent! dir (assoc b :dashboard-port 12801))
+          (is (= "<plist>host form</plist>" (slurp (:kept r))) "an earlier one kept is never replaced")
+          (is (empty? (fs/glob dir ".*.tmp")) "no temp file left")))
+      (testing "a first install keeps nothing"
+        (is (nil? (:kept (desk/write-launch-agent! dir local))))
+        (is (fs/exists? (fs/path dir "dev.nido.desk.mothership.plist"))))
+      (finally (fs/delete-tree dir)))))
+
+(deftest on-the-persons-machine-a-clutch-its-old-home-resolves-is-not-one-the-desk-holds
+  ;; the Mac keeps its host-era clutches.edn and homes after the cutover, so a clutch resolves
+  ;; there; no driver encloses outside nido's runtime, so a desk that took it for one it holds
+  ;; would ask for an operator Enclosure and never connect
+  (when-not (= "1" (System/getenv "NIDO_RUNTIME"))
+    (with-redefs [clutch/current (constantly [:clutch {:name "mothership" :home "/Users/p/.nido/homes/mothership"}])]
+      (is (false? (#'desk/holds-clutch?))))
+    (with-redefs [clutch/current (constantly [:legacy "/Users/p/.nido"])]
+      (is (false? (#'desk/holds-clutch?))))))

@@ -37,6 +37,18 @@
     (is (= ["2 workstreams died with the host — run `nido session:revive`"]
            (map :message (attention/arrivals #{[:gate "brian" "ws-1"]} current))))))
 
+(deftest a-failed-upgrade-is-announced-once
+  (let [current (attention/items {:failed-upgrade {:commit "0123456789ab" :words "the host path is gone"}})]
+    (is (= ["nido's services are not on 01234567: the host path is gone"] (map :message (attention/arrivals #{} current))))
+    (is (= [] (attention/arrivals (set (keys current)) current))))
+  (is (= {} (attention/items {:failed-upgrade nil}))))
+
+(deftest an-upgrade-nido-could-not-put-back-is-announced-once
+  (let [current (attention/items {:cut-off-upgrade {:id "u1" :words "core set aside, and 5 recoveries failed: no space"}})]
+    (is (= ["an upgrade was cut off with core set aside, and 5 recoveries failed: no space — run `nido core:upgrade`"]
+           (map :message (attention/arrivals #{} current))))
+    (is (= [] (attention/arrivals (set (keys current)) current)))))
+
 (deftest only-new-keys-are-announced
   (let [current (attention/items {:gates [gate (assoc gate :ws-id "ws-2" :label "new one")]})]
     (is (= ["new one"]

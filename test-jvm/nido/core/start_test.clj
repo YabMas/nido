@@ -29,6 +29,8 @@
         _ (spit (io/file machine "clutches.edn") (pr-str {:mothership "t" :clutches [{:name "t" :band [28800 28899]}]}))
         pb (doto (ProcessBuilder. ^java.util.List
                                   [(str (System/getProperty "java.home") "/bin/java") "--enable-native-access=ALL-UNNAMED"
+                                   ;; what encloses its children outside nido's runtime: the suite's driver, as this JVM's
+                                   "-Dnido.host.enclosure.driver=nido.test.enclosure-driver/host"
                                    "-cp" (System/getProperty "java.class.path")
                                    "clojure.main" "-m" "nido.core.start-drill" home how])
              (.redirectErrorStream true)

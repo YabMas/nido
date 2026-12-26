@@ -247,6 +247,15 @@
         "one on the stream this process runs on is told its unit")
     (is (nil? (get (told "nido/ws-2") "NIDO_CORE_UNIT")) "and one on another is not")))
 
+(deftest a-call-that-names-no-directory-starts-in-this-process-s-by-its-full-path
+  ;; a container's working directory is an absolute path: "." starts none
+  (with-home [tmp "r1"]
+    (let [dir (atom nil) start nido.platform.launch/start-attempt!]
+      (with-redefs [nido.platform.launch/start-attempt! (fn [a & more] (reset! dir (:dir a)) (apply start a more))]
+        (binding [*out* (java.io.StringWriter.)]
+          (agent/launch! {:argv ["true"] :job-type :review :owner owner :budget "1m"})))
+      (is (= (str (fs/absolutize ".")) @dir)))))
+
 ;; ── a call, run ─────────────────────────────────────────────────────────────
 
 (deftest launch!-returns-the-given-session-id
@@ -494,13 +503,41 @@
         (is (= :not-started (:answer r)))
         (is (str/includes? (:because r) "disk full"))))))
 
-(def ^:private await-outcome! nido.platform.launch/await-outcome!)
+(deftest a-call-whose-start-was-not-answered-ends-once-it-is-gone
+  (with-home [tmp "r1"]
+    (let [tries (atom 0) seen (atom [])
+          status #(:status (job stream "agent-call-"))]
+      (binding [agent/*gone-retry-ms* 1]
+        (with-redefs [nido.platform.launch/start-attempt!
+                      (fn [& _] {:started false :refused :host-refused :because "no answer" :may-run "e"})
+                      nido.platform.launch/end-unanswered!
+                      (fn [_ _ enclosure] (is (= "e" enclosure)) (swap! seen conj (status))
+                        (if (< 3 (swap! tries inc)) {:over true} {:over false :enclosure "e" :why "no answer"}))]
+          (let [r (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")))]
+            (is (= [:not-started :host-refused] ((juxt :answer :refused) r)))
+            (is (= [:running :running :running :running] @seen) "its Job is not over while it may run")
+            (is (= :failed (status)))))))))
 
-(defn- once-ended
-  "An await that calls `f` in place of its answer once the Attempt has really ended, so its launcher
-   writes nothing into a home the test is removing."
+(deftest a-call-that-throws-once-its-start-was-made-ends-once-it-is-gone
+  (with-home [tmp "r1"]
+    (let [seen (atom []) over? #(< 2 (count @seen))]
+      (binding [agent/*gone-retry-ms* 1]
+        (with-redefs [nido.platform.launch/start-attempt!  (fn [& _] (throw (ex-info "thrown past its start" {})))
+                      nido.platform.launch/start-open?     (fn [& _] (not (over?)))
+                      nido.platform.launch/end-unanswered!
+                      (fn [& _] (swap! seen conj (:status (job stream "agent-call-")))
+                        (if (over?) {:over true} {:over false :enclosure "e" :why "no answer"}))]
+          (let [r (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")))]
+            (is (= :not-started (:answer r)))
+            (is (= [:running :running :running] @seen) "its Job is not over while it may run")
+            (is (= :failed (:status (job stream "agent-call-"))))))))))
+
+(defn- after-the-end
+  "An `await-outcome!` answering `f`'s in place of its own, once the Attempt has ended all the same:
+   its wrapper writes into the test's home until then, which the test deletes."
   [f]
-  (fn [& args] (apply await-outcome! args) (f)))
+  (let [await! nido.platform.launch/await-outcome!]
+    (fn [& args] (apply await! args) (f))))
 
 (deftest an-attempt-that-ran-before-a-throw-is-still-metered
   ;; [every-attempt-is-metered] a throw after the Attempt ran — its output's last flush, say — ends
@@ -509,7 +546,7 @@
     (let [ends  (atom [])
           usage {:cpu-ms 7 :mem-peak-bytes 1024}
           real  @#'agent/end-job!]
-      (with-redefs [nido.platform.launch/await-outcome! (once-ended #(throw (ex-info "flush failed" {})))
+      (with-redefs [nido.platform.launch/await-outcome! (after-the-end #(throw (ex-info "flush failed" {})))
                     nido.platform.launch/kept-record    (fn [& _] {:usage usage})
                     agent/end-job! (fn [k job outcome launched output & [m]]
                                      (swap! ends conj [outcome m])
@@ -522,7 +559,7 @@
     (testing "and with nothing kept, it is still measured — empty, never unmetered"
       (let [ends (atom [])
             real @#'agent/end-job!]
-        (with-redefs [nido.platform.launch/await-outcome! (once-ended #(throw (ex-info "flush failed" {})))
+        (with-redefs [nido.platform.launch/await-outcome! (after-the-end #(throw (ex-info "flush failed" {})))
                       nido.platform.launch/kept-record    (fn [& _] nil)
                       agent/end-job! (fn [k job outcome launched output & [m]]
                                        (swap! ends conj [outcome m])
@@ -617,7 +654,7 @@
                                                   :usage {:input_tokens 11 :output_tokens 5}}}]
                     (map #(str (json/generate-string %) "\n"))
                     (apply str))]
-      (with-redefs [nido.platform.launch/await-outcome! (once-ended #(throw (ex-info "flush failed" {})))
+      (with-redefs [nido.platform.launch/await-outcome! (after-the-end #(throw (ex-info "flush failed" {})))
                     nido.platform.launch/kept-record    (fn [& _] {:stdout out})
                     agent/end-job! (fn [k job outcome launched output & [m]]
                                      (swap! ends conj m)
@@ -633,7 +670,7 @@
     (let [ends (atom [])
           real @#'agent/end-job!
           clock {:ended :clock :clock :start-to-close}]
-      (with-redefs [nido.platform.launch/await-outcome! (once-ended (constantly clock))
+      (with-redefs [nido.platform.launch/await-outcome! (after-the-end (constantly clock))
                     nido.platform.launch/kept-record    (fn [& _] (throw (ex-info "unreadable" {})))
                     agent/end-job! (fn [k job outcome launched output & [m]]
                                      (swap! ends conj [outcome launched])

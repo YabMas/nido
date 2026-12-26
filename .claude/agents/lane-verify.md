@@ -1,1 +1,1 @@
-/Users/yabmas/Code/brian/.claude/agents/lane-verify.md
+/nido/code/brian/.claude/agents/lane-verify.md

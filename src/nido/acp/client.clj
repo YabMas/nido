@@ -1,8 +1,9 @@
 (ns nido.acp.client
-  "One Agent Client Protocol connection: an agent adapter's process, spoken to in JSON-RPC 2.0 over
-   its stdio, one JSON message per line.
+  "One Agent Client Protocol connection: an agent adapter in a container of its own, spoken to in
+   JSON-RPC 2.0, one JSON message per line, over the one TCP connection its container's relay takes
+   (`nido.platform.chat-relay`), which passes the lines on unchanged.
 
-   HIDES the process, the framing, request-id correlation, and which ACP methods and protocol
+   HIDES the connection, the framing, request-id correlation, and which ACP methods and protocol
    version are spoken. A caller creates or loads sessions and prompts them. Every notification and
    every request the agent makes of the client goes to the one `:on-message` handler the caller
    supplied, as the decoded message with keyword keys. That handler runs on the reader thread, so it
@@ -13,12 +14,13 @@
    What the agent advertises back is kept on the connection, and `accepts-images?` reads it.
 
    A request answers with the decoded `result`, or throws ex-info carrying the agent's `error`. When
-   the process exits, every request still waiting throws, and the handler receives one
-   `{:method \"_nido/exited\"}`."
+   the connection ends, as it does with its agent, every request still waiting throws, and the handler receives one
+   `{:method \"_nido/exited\"}`. A connection that took over a turn an earlier one began starts no
+   session: the handler receives the questions that turn's agent asks and, at its end, one
+   `{:method \"_nido/turn-ended\"}`; it can be cancelled, and nothing else asked."
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
-            [nido.platform.clutch :as clutch]
-            [nido.platform.launch :as launch]))
+            [nido.platform.chat-relay :as relay]))
 
 (def ^:private protocol-version 1)
 
@@ -27,31 +29,56 @@
    history before it answers, which is the slowest of them."
   120000)
 
+(def ^:private reach-ms
+  "How long the relay of a container just started is given to answer: its image starts, and the
+   network learns its name."
+  60000)
+
+(defn- hello
+  "The relay's answer to the key on socket `s`, or nil where it closed the connection, as it does to
+   a wrong one, or said nothing it could be."
+  [^java.net.Socket s ^java.io.BufferedReader r key]
+  (.setSoTimeout s 10000)
+  (doto (.getOutputStream s)
+    (.write (.getBytes (str (json/generate-string {:nido-relay relay/version :key key}) "\n") "UTF-8"))
+    (.flush))
+  (let [m (try (json/parse-string (.readLine r) true) (catch Exception _ nil))]
+    (.setSoTimeout s 0)
+    (when (:nido-relay m) m)))
+
 (defn- open-process
-  "The agent's process, as `{:in OutputStream :out InputStream :destroy fn}`, started in
-   `:enclosure`, else in its clutch's operator Enclosure. A seam, so tests can
-   speak the protocol over pipes. With `:pid-file`, its pid is written there for as long as it
-   runs — the record by which a reader of the home (adopt, split) sees an agent still running,
-   one its parent's death left behind included — and the file removed once it exits."
-  [{:keys [command dir env pid-file enclosure]}]
-  (let [sp  (launch/start-owned! (or enclosure (launch/operator-enclosure))
-                                 ;; this process's environment is inherited; only the clutch and `env` are added
-                                 (launch/argv-in dir (merge (clutch/child-env) env) (mapv str command))
-                                 {:in :pipe :out :pipe :err :inherit} :enclosure)
-        _   (when-not (:started sp)
-              (throw (ex-info (str "the agent could not be started: " (:because sp)) sp)))
-        pid (:pid sp)
-        end! #(when-let [h (.orElse (java.lang.ProcessHandle/of pid) nil)]
-                (doseq [^java.lang.ProcessHandle d (cons h (iterator-seq (.iterator (.descendants h))))]
-                  (.destroy d)))]
-    (when pid-file
-      (when-let [h (.orElse (java.lang.ProcessHandle/of pid) nil)]
-        (.thenRun (.onExit ^java.lang.ProcessHandle h) #(io/delete-file pid-file true)))
-      ;; unrecorded, it is not left running: nothing would hold or wait for it
-      (try (io/make-parents pid-file)
-           (spit pid-file (str pid))
-           (catch Throwable e (end!) (throw e))))
-    {:in (:in sp) :out (:out sp) :destroy end!}))
+  "The agent `agent` ({:host :port :key}) as its container's relay passes it on
+   (`nido.platform.chat-relay`): {:in OutputStream :reader Reader :destroy fn :took-over}, :took-over nil where
+   the agent was started for this connection, else :turn where a turn an earlier one began still
+   runs, or :idle where none does. Waits up to `reach-ms` for a relay that does not answer yet, as
+   a container just started. `:destroy` ends the agent with its container. A seam, so tests can
+   speak the protocol over pipes."
+  [{{:keys [host port key]} :agent}]
+  (let [deadline (+ (System/currentTimeMillis) reach-ms)]
+    (loop []
+      (let [s (java.net.Socket.)
+            r (try
+                (.connect s (java.net.InetSocketAddress. ^String host (int port)) 5000)
+                (let [rd (io/reader (.getInputStream s))]
+                  (if-let [m (hello s rd key)]
+                    {:m m :reader rd}
+                    {:why "it did not take the key"}))
+                (catch Exception e {:why (or (ex-message e) (str e))}))]
+        (if-let [m (:m r)]
+          (do (.setTcpNoDelay s true)
+              {:in (.getOutputStream s) :reader (:reader r)
+               :took-over (when-not (:fresh m) (if (:turn m) :turn :idle))
+               :destroy (fn []
+                          (try (doto (.getOutputStream s)
+                                 (.write (.getBytes "{\"nido-relay\":\"end\"}\n" "UTF-8"))
+                                 (.flush))
+                               (catch Exception _ nil))
+                          (.close s))})
+          (do (try (.close s) (catch Exception _ nil))
+              (when (> (System/currentTimeMillis) deadline)
+                (throw (ex-info (str "the agent's container did not answer: " (:why r)) {:host host :port port})))
+              (Thread/sleep 250)
+              (recur)))))))
 
 (defn- write! [{:keys [writer]} msg]
   (locking writer
@@ -120,28 +147,33 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   connect!
-  "Start the agent `:command` (a vector) in `:dir` with `:env` added, inside `:enclosure` — an
-   Enclosure whose Owner the core holds — else its clutch's operator Enclosure, its pid kept in
-   `:pid-file` while it runs when one is given, and initialize it. Returns the connection. `:on-message`
-   receives every notification and agent request. While `:held?` (a fn of no arguments) answers
-   true — the command is waiting to start the agent, as an admission wrapper does — initialize's
-   timeout does not run. A connect that throws destroys the process it started."
+  "Connect to the agent `:agent` ({:host :port :key}, as the core answers it) and initialize it.
+   Returns the connection. `:on-message` receives every notification and agent request. While
+   `:held?` (a fn of no arguments) answers true — the agent waits to be started, as its admission
+   makes it — initialize's timeout does not run. A connect that throws ends the agent.
+
+   Where the agent was started for an earlier connection it is not initialized again, and the
+   connection says so: `:took-over` :turn where a turn runs, :idle where none does, for a caller to
+   close and have a new agent started."
   [{:keys [on-message held?] :or {held? (constantly false)} :as opts}]
-  (let [{:keys [in out destroy]} (open-process opts)
+  (let [{:keys [in out reader destroy took-over]} (open-process opts)
         conn {:writer  (io/writer in)
-              :reader  (io/reader out)
+              ;; the relay's first line was read from it already
+              :reader  (or reader (io/reader out))
               :pending (atom {})
               :next-id (atom 0)
               :destroy destroy}]
     (doto (Thread. #(read-loop conn (or on-message (fn [_]))) "acp-reader")
       (.setDaemon true)
       (.start))
-    (let [init (try (request conn "initialize"
+    (if took-over
+     (assoc conn :took-over took-over)
+     (let [init (try (request conn "initialize"
                              {:protocolVersion    protocol-version
                               :clientCapabilities {:fs {:readTextFile false :writeTextFile false} :terminal false}}
                              request-timeout-ms held?)
                     (catch Throwable e (destroy) (throw e)))]
-      (assoc conn :agent-capabilities (:agentCapabilities init)))))
+      (assoc conn :agent-capabilities (:agentCapabilities init))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
   accepts-images?
@@ -197,7 +229,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   close!
-  "Stop the agent process. Requests still waiting throw."
+  "End the agent and the connection. Requests still waiting throw."
   [{:keys [destroy pending]}]
   (try (destroy) (catch Throwable _ nil))
   (fail-pending! pending "the connection was closed"))

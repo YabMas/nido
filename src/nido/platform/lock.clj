@@ -16,11 +16,17 @@
    arriving in that gap sees a lock with no owner, reads it as debris, and
    deletes the winner's claim.
 
-   A holder that is killed leaves its file behind, so a lock whose recorded pid
-   is no longer alive reads as free. That is the ONLY staleness rule — no
-   lease, no timeout, nothing to tune, and nothing that can break a lock a live
-   process still holds. Recovering a dead holder's lock races benignly: two
-   callers may both clear it, and one of them wins the CREATE_NEW that follows."
+   A holder that is killed leaves its file behind, so a lock whose holder is
+   gone reads as free. Who the holder is depends on where it runs, since in
+   nido's runtime every container has a pid namespace of its own — pids there are
+   small, repeat across containers, and repeat in one container started again:
+     - in this process's own host (container): its pid is alive AND that process
+       started when the record says, so a pid reused after a restart is no holder;
+     - in another host: the file's modification time is fresh. A holder touches
+       its lock every `heartbeat-ms` while it holds it, so one whose container was
+       killed stops touching it and its lock reads as free `lease-ms` later.
+   Recovering a dead holder's lock races benignly: two callers may both clear it,
+   and one of them wins the CREATE_NEW that follows."
   (:require
    [babashka.fs :as fs]
    [clojure.edn :as edn]
@@ -43,6 +49,31 @@
   (fs/path (locks-dir)
            (str (str/replace (str lock-name) #"[^A-Za-z0-9._-]" "_") ".lock")))
 
+(def ^:private heartbeat-ms 10000)
+
+(def ^:private lease-ms
+  "How long after its last heartbeat a lock held from another host reads as free."
+  45000)
+
+(defn- own-host []
+  (or (not-empty (System/getenv "HOSTNAME"))
+      (try (.getHostName (java.net.InetAddress/getLocalHost)) (catch Exception _ nil))
+      "host"))
+
+(defn- started-of
+  "When process `pid` of this host started, as an instant string, or nil where it cannot be read."
+  [pid]
+  (try (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) .info .startInstant
+               (.orElse nil) str)
+       (catch Exception _ nil)))
+
+(def ^:private own-pid (.pid (java.lang.ProcessHandle/current)))
+
+(defn- ours? [owner]
+  (and (= own-pid (:pid owner)) (or (nil? (:host owner)) (= (own-host) (:host owner)))))
+
+(defonce ^:private heartbeats (atom {}))
+
 (defn- pid-alive?
   "Whether `pid` names a live process. Guards pid <= 0 explicitly: macOS reports
    pid 0 (the kernel task) as alive, so a corrupted or hand-written owner file
@@ -64,19 +95,50 @@
       (try (edn/read-string (slurp (fs/file p)))
            (catch Exception _ nil)))))
 
+(defn- alive? [lock-name owner]
+  (cond
+    (nil? owner) false
+    (or (nil? (:host owner)) (= (own-host) (:host owner)))
+    (and (pid-alive? (:pid owner))
+         (or (nil? (:started owner)) (= (:started owner) (started-of (:pid owner)))))
+    :else
+    (let [f (fs/file (lock-path lock-name))]
+      (and (.exists f) (< (- (System/currentTimeMillis) (.lastModified f)) lease-ms)))))
+
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
   holder
   "Who holds `lock-name`, or nil if nobody does. A lock whose owner is gone
    reads as free — callers never have to reason about staleness themselves."
   [lock-name]
   (let [owner (read-owner lock-name)]
-    (when (pid-alive? (:pid owner))
+    (when (alive? lock-name owner)
       owner)))
+
+(defn- start-heartbeat!
+  "Touch `lock-name`'s file every `heartbeat-ms` while this process holds it, so a holder in
+   another host reads it held."
+  [lock-name]
+  (when-not (get @heartbeats lock-name)
+    (let [f (fs/file (lock-path lock-name))
+          t (doto (Thread. ^Runnable
+                           (fn []
+                             (try (loop []
+                                    (Thread/sleep (long heartbeat-ms))
+                                    (when (.exists f) (.setLastModified f (System/currentTimeMillis)))
+                                    (recur))
+                                  (catch InterruptedException _ nil)))
+                           (str "nido-lock-" lock-name))
+              (.setDaemon true))]
+      (swap! heartbeats assoc lock-name t)
+      (.start t))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :boolean]}
   release!
   "Drop `lock-name`. Safe to call when not held."
   [lock-name]
+  (when-let [t (get @heartbeats lock-name)]
+    (.interrupt ^Thread t)
+    (swap! heartbeats dissoc lock-name))
   (boolean (fs/delete-if-exists (lock-path lock-name))))
 
 (defn- write-claim!
@@ -88,10 +150,13 @@
       (with-open [out (Files/newOutputStream
                        p (into-array OpenOption [StandardOpenOption/CREATE_NEW
                                                  StandardOpenOption/WRITE]))]
-        (.write out (.getBytes (pr-str {:pid (.pid (java.lang.ProcessHandle/current))
+        (.write out (.getBytes (pr-str {:pid own-pid
+                                        :host (own-host)
+                                        :started (started-of own-pid)
                                         :label label
                                         :since (str (java.time.Instant/now))})
                                "UTF-8")))
+      (start-heartbeat! lock-name)
       true
       (catch java.nio.file.FileAlreadyExistsException _ false))))
 
@@ -102,7 +167,7 @@
   (cond
     ;; Ours already — re-entrant within a process, which matters because a
     ;; command may be composed by another command.
-    (= (.pid (java.lang.ProcessHandle/current)) (:pid (read-owner lock-name)))
+    (ours? (read-owner lock-name))
     true
 
     (write-claim! lock-name label)

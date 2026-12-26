@@ -1,1 +1,1 @@
-/Users/yabmas/Code/brian/.claude/agents/architect-guide.md
+/nido/code/brian/.claude/agents/architect-guide.md

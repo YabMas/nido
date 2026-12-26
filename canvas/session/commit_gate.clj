@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.clutch :as clutch]
             [canvas.session.support :refer [jobs]]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module session-commit-gate
@@ -48,19 +49,31 @@
     {:signature [:=> [:catn [:dir :string] [:args [:vector :string]]] [:maybe [:vector :map]]]})
   (Operation commit-msg-hook
     "The executable `commit-msg` hook of the git repository behind a directory — through `jj git
-     root` for a jj workspace — or nil."
+     root` for a jj workspace, where the repository's own configuration puts it — or nil."
     {:signature [:=> [:catn [:dir :string]] [:maybe :string]]})
+  (Operation judgement
+    "What the gate says of a Claude Code `PreToolUse` input: blocked, with a reason naming what was
+     rejected and carrying the hook's own output; let through unjudged, with a note saying why the
+     project's hook could not judge it; or nil."
+    {:signature [:=> [:catn [:hook-input :map]]
+                 [:maybe [:map [:blocked {:optional true} :string] [:unheld {:optional true} :string]]]]
+     :delegates [checks push-range]})
   (Operation verdict
-    "Why a Claude Code `PreToolUse` input must not run — naming what was rejected and carrying the
-     hook's own output — or nil to let it."
+    "Why a Claude Code `PreToolUse` input must not run, or nil to let it."
     {:signature [:=> [:catn [:hook-input :map]] [:maybe :string]]
-     :delegates [checks push-range commit-msg-hook]})
+     :delegates [judgement]})
   (Operation job-refusal
     "Why a Claude Code `PreToolUse` input must not run, or nil: in a session of a project, it runs
      itself a command that project has nido run as a job with memory of its own. It names the verb
      that runs it, and fails open."
     {:signature [:=> [:catn [:hook-input :map] [:project-of [:=> [:cat :string] [:maybe :string]]]] [:maybe :string]]
      :delegates [jobs]})
+  (Claim a-hook-that-cannot-judge-is-named
+    "Where the repository behind a command's directory configures a hooks directory that is not there, or holds a commit-msg hook that cannot be read, run, or brought to an answer, the gate lets the command through and says to the person and the agent that it was not checked, and why; where git or jj gave no answer to whether there is such a hook, it refuses the command and says why."
+    {:evidence "test" :reads [session-commit-gate judgement] :kind "guarantee" :source "judged"})
+  (Claim the-projects-hook-runs-where-the-agents-commands-do
+    "The gate runs the project's hook in the container the agent's own commands run in, and in none that holds the clutch's credentials."
+    {:evidence "test" :reads [session-commit-gate judgement] :kind "guarantee" :source "judged"})
   (Operation with-gate
     "A Claude settings map with the gate added as a `PreToolUse` hook on Bash; every hook it
      already declares stays. The hook starts the gate on each Bash call the publication verbs, or

@@ -23,6 +23,7 @@
    [nido.coordinator.record.state :as cstate]
    [nido.executor.registry :as registry]
    [nido.platform.admission :as admission]
+   [nido.platform.claude-accounts :as accounts]
    [nido.platform.enclosure :as enclosure]
    [nido.platform.launch :as launch]
    [nido.platform.process :as nprocess]))
@@ -234,8 +235,8 @@
                   (:refused o)            {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
                   (:at e)                 {:recorded :committed :position (or (:position o) 0) :committed-at (:at e)}
                   :else                   {:recorded :unreachable :cause (pr-str o)})))
-   :began   (fn [{:keys [enclosure process]}]
-              (admission/began! enclosure process)
+   :began   (fn [{:keys [enclosure]}]
+              (admission/began! enclosure)
               {:recorded :committed})
    :owner   client/owner-recorded})
 
@@ -276,9 +277,23 @@
   "How long the core may go unanswering while an opener waits on it before it gives up."
   (* 5 60 1000))
 
-(defn- admitted
+(defn ^{:malli/schema [:=> [:cat :string :string] [:maybe :map]]}
+  job-end
+  "How client Job `job` of stream `k` ended, as the core committed it, for a reader that did not
+   open it: {:state :why :ran?} — its terminal JobState, the reason the core recorded in one word or
+   nil, and whether an Attempt of it was begun, true where the core no longer tells. nil while it
+   has not ended, or where the core did not say."
+  [k job]
+  (let [t (try (job-of k job) (catch Throwable _ nil))]
+    (when (and (map? t) (terminal-statuses (:status t)))
+      {:state (or (get-in t [:machine :state]) (:status t))
+       :why   (some-> (or (get-in t [:detail :reason]) (:ended-by t) (get-in t [:machine :ended-by])) name)
+       :ran?  (boolean (or (:retired? t) (seq (get-in t [:machine :attempts]))))})))
+
+(defn- await-admitted
   "Wait until client Job `job` of stream `k` is admitted — its machine began an Attempt — or ends:
-   :admitted, {:ended <status>}, or {:unreachable cause} once the core has not answered for
+   :admitted, {:ended <status>} — with :never-fits, the gate's words, where it was refused as a
+   request the host could never cover — or {:unreachable cause} once the core has not answered for
    `unreachable-for-ms`. Waiting on capacity is waiting, never a refusal: a Starved Job is admitted
    once its Requests fit."
   [k job]
@@ -294,9 +309,17 @@
           (do (Thread/sleep (long *poll-ms*)) (recur (or silent-since now))))
         ;; its committed JobState where it has one: an Aborted Job's public status reads
         ;; :cancelled, and Aborted is a state of its own [one-job-machine]
-        (terminal-statuses (:status t)) {:ended (if (= :aborted (get-in t [:machine :state])) :aborted (:status t))}
+        (terminal-statuses (:status t)) (cond-> {:ended (if (= :aborted (get-in t [:machine :state])) :aborted (:status t))}
+                                          (= :never-fits (get-in t [:detail :reason]))
+                                          (assoc :never-fits (str (get-in t [:detail :why]))))
         (seq (get-in t [:machine :attempts])) :admitted
         :else (do (Thread/sleep (long *poll-ms*)) (recur nil))))))
+
+(defn- admitted
+  "`await-admitted`, this process's own allocation standing aside meanwhile (`admission/stand-aside`):
+   what it has reserved and not used never holds back the start its Job waits behind."
+  [k job]
+  (admission/stand-aside (fn [_] (await-admitted k job))))
 
 (defn- end-job!
   "Record client Job `job` of stream `k` ended as `outcome`, its Attempt ended as `launched` where
@@ -427,6 +450,33 @@
         (let [r (reopen! job)]
           (if (:job r) (recur (:job r)) r))
         {:job job :st st}))))
+
+(def ^:dynamic *gone-retry-ms*
+  "How long after a try that did not confirm that nothing of an unanswered start is left the next is
+   made."
+  5000)
+
+(defn- await-gone!
+  "Wait until it is confirmed that nothing of client Job `job` of stream `k`'s Attempt, whose start —
+   in Enclosure `enclosure`, where it is known — was never answered for, runs or will
+   (`launch/end-unanswered!`), so its Job is recorded over only then; reported stuck once, when the
+   first try confirms nothing, and what holds it said then and whenever the reason changes. No
+   budget bounds it, and an interrupt of the caller is kept until it is done."
+  [k job enclosure]
+  (let [interrupted (volatile! false)]
+    (loop [told nil]
+      (when-let [{:keys [enclosure why]} (let [r (launch/end-unanswered! (launch-key k job) 1 enclosure)]
+                                           (when-not (:over r) r))]
+        (when (not= why told)
+          (println (str "the start of " (launch-key k job) " was not answered: " (launch/held-for enclosure why))))
+        (when-not told
+          (try (client/command! k (str "stuck/" k "/" job "/1")
+                                {:command :record-stuck :job job :attempt 1 :reason :will-not-exit})
+               (catch Throwable _ nil)))
+        (try (Thread/sleep (long *gone-retry-ms*))
+             (catch InterruptedException _ (vreset! interrupted true)))
+        (recur why)))
+    (when @interrupted (.interrupt (Thread/currentThread)))))
 
 (defn- watch!
   "Watch the running Attempt of client Job `job` of stream `k`, awaited on `awaiting`: every
@@ -578,6 +628,9 @@
      :cpu            the centicores (100 is one core) it requests of the machine, for a command
                      that knows its own parallelism — a test suite its shards; absent, its
                      JobType's figure
+     :memory         the bytes it requests of the machine, for a command that knows what it takes
+                     beyond its own Enclosure — a CI, whose containers are the runtime's; absent,
+                     its kind's measured peak
      :or-operator?   with no :owner and run in no Job, open it under its clutch's :operator Owner
                      — what a person's verb does
      :quiet?         a command's output is not echoed (it is read back from :out-file)
@@ -586,6 +639,9 @@
                      an agent's or a command's, is, so what it opens is owned by it
      :on-start       (fn [started]) called with the Attempt's Started once it runs — its
                      :enclosure, which a caller that must end it at once ends
+     :on-open        (fn [{:keys [stream job]}]) called with the Job each time the core took one
+                     for this call, before it is admitted: how a caller names it to whoever reads
+                     its end once this process is gone (`job-end`); what it throws is ignored
      :argv           a command to run instead of an agent: no adapter, its output echoed to this
                      process's stdout (and kept at :out-file where one is named), and the Job it
                      runs as is told it in NIDO_CORE_JOB, so what runs inside it opens its own Jobs
@@ -636,8 +692,13 @@
                   type     (or (:job-type call) (:role loop-launch) (if command? :command :agent-call))
                   new-job  #(str (name type) "-" (subs (str (random-uuid)) 0 8))
                   job      (new-job)
+                  told     (fn [job opened]
+                             (when-let [f (:on-open call)]
+                               (when-not (not-reached opened)
+                                 (try (f {:stream stream :job job}) (catch Throwable _ nil))))
+                             opened)
                   open!    (fn [job]
-                             (client/command! stream (str "open/" stream "/" job)
+                             (told job (client/command! stream (str "open/" stream "/" job)
                                             (cond-> {:command :open-job :job job :type type :owner owner
                                                      :budget-ms budget
                                                      ;; the opener awaits it: gone before its
@@ -650,11 +711,12 @@
                                               ;; attributed by
                                               loop-launch (assoc :review (select-keys loop-launch [:loop :round :role :attempt]))
                                               (pos-int? (:cpu call)) (assoc :cpu (:cpu call))
+                                              (pos-int? (:memory call)) (assoc :memory (:memory call))
                                               ;; the cap of the :job Enclosure it will start in,
                                               ;; what the machine's gate requests for a kind it
                                               ;; holds no measurement of [request-is-the-kinds-peak]
                                               (pos-int? (get-in call [:caps :memory]))
-                                              (assoc :memory-cap (get-in call [:caps :memory])))))
+                                              (assoc :memory-cap (get-in call [:caps :memory]))))))
                   opened   (try (open! job)
                                     (catch Throwable e
                                       ;; it may have committed before the client gave up on it
@@ -665,6 +727,12 @@
                         ;; the call's current Job: a fresh one replaces a Job the host's gate did
                         ;; not admit at its start (`start-admitted!`)
                         jobv  (volatile! job)
+                        ;; the Claude account a container's agent ran under, to mark spent where
+                        ;; the account refused it
+                        account (volatile! nil)
+                        ;; whether that account's refusal was charged: a throw after the Attempt
+                        ;; ran charges it once, never twice (r8-sessions N5)
+                        charged (volatile! false)
                         ;; what the adapter read of the Attempt, once it has: a throw after it
                         ;; still meters the tokens and conversation it named
                         readv (volatile! nil)
@@ -717,6 +785,8 @@
                       (let [adm (admitted stream job)]
                         (cond
                           (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
+                          (:never-fits adm)  (do (vreset! ended true)
+                                                 {:answer :not-started :job job :refused :never-fits :because (:never-fits adm)})
                           (:ended adm)       (do (vreset! ended true)
                                                  {:answer :ended :job job
                                                   :state (case (:ended adm) :failed :failed :aborted :aborted :cancelled)})
@@ -730,16 +800,26 @@
                                              (fn [job rec]
                                               (let [lkey (launch-key stream job)
                                                     enc  (enclosure/make {:kind :job :id lkey} :job
-                                                                         (cond-> {} (:caps call) (assoc :caps (:caps call))))]
+                                                                         (cond-> {} (:caps call) (assoc :caps (:caps call))))
+                                                    ;; a container reads no Keychain: its agent is
+                                                    ;; handed the current account's token
+                                                    acct (when (= :container (:driver enc))
+                                                           (accounts/for-call (System/currentTimeMillis)))]
+                                              (vreset! account (:account acct))
                                               (binding [launch/*recorder* rec]
                                               (launch/start-attempt!
                                                (cond-> {:id lkey :attempt 1 :argv (vec argv)
-                                                        :dir (str (or (:cwd call) "."))
+                                                        :dir (str (fs/absolutize (or (:cwd call) ".")))
                                                         ;; A launch is the Job, a command's and an
                                                         ;; agent's alike: what runs inside it opens
                                                         ;; its own Jobs under it, never under the
                                                         ;; Job that launched it [an-agent-in-a-scope-of-its-own].
                                                         :env (cond-> (call-env (:env call) adapter-env)
+                                                               ;; named, so the core hands its token to
+                                                               ;; the container where this process
+                                                               ;; reaches no secrets
+                                                               acct (assoc "NIDO_CLAUDE_ACCOUNT" (:account acct)
+                                                                           "CLAUDE_CODE_OAUTH_TOKEN" (:token acct))
                                                                (not= false (:tell-job? call))
                                                                (merge (stream-env stream job (System/getenv))))
                                                         :timeouts (cond-> {:start-to-close budget}
@@ -752,7 +832,8 @@
                                 (cond
                                  (:answer started) started
                                  (not (:started st))
-                                  (do (when-not (= :unrecorded (:refused st)) (end! :failed nil nil))
+                                  (do (when (:may-run st) (await-gone! stream job (:may-run st)))
+                                      (when-not (= :unrecorded (:refused st)) (end! :failed nil nil))
                                       {:answer :not-started :job job :refused (:refused st)
                                        :because (:because st)})
                                  :else
@@ -825,12 +906,18 @@
                                                                              (:out-path call) ": " (ex-message e)))))
                                                      report)
                                         answer     (answer-of job outcome report @cancelled (some? @degenerate))]
+                                    (when-let [a @account]
+                                      (when-let [r (when-not command? (accounts/refusal-of report))]
+                                        (vreset! charged true)
+                                        (accounts/spent! a (:until r) (:why r))))
                                     ;; the core keeps what says how it went, never the transcript
                                     (end! (if (= :succeeded (:answer answer)) :completed
                                               (if (= :cancelled (:state answer)) :cancelled :failed))
                                           outcome (select-keys report [:status :agent :session-id :exit-code
                                                                        :num-turns :usage])
                                           (measured reading kept))
+                                    ;; its outcome recorded, what is kept of it past its end goes
+                                    (launch/release! lkey 1)
                                     ;; a completion is no success where the Job had already ended —
                                     ;; cancelled or aborted — before it was recorded: its committed
                                     ;; state is the Job's word
@@ -854,8 +941,19 @@
                                            :state (if (= :on-request (:ended o))
                                                     :failed
                                                     (ended-state o false false))})))
+                              ;; thrown with its start not answered for: over once nothing of it is left
+                              _ (when (and (not ran) (not @ended) (launch/start-open? (launch-key stream @jobv) 1))
+                                  (await-gone! stream @jobv nil))
                               state (when ran (or (:state ran)
                                                   (ended-state (:outcome ran) (:cancelled? ran) (:degenerate? ran))))]
+                          ;; an account that refused the Attempt is charged on this path too, from
+                          ;; what the adapter read of it, so the next container's agent is not handed
+                          ;; it again (r8-sessions N5)
+                          (when-let [a (and ran (not command?) (not @charged) @account)]
+                            (try (when-let [r (some-> @readv accounts/refusal-of)]
+                                   (vreset! charged true)
+                                   (accounts/spent! a (:until r) (:why r)))
+                                 (catch Throwable _ nil)))
                           (when-not @ended
                             (let [kept (try (launch/kept-record (launch-key stream @jobv) 1)
                                             (catch Throwable _ nil))]
@@ -932,66 +1030,12 @@
    it, with its Enclosure, and records it succeeded. Answers, a value and never thrown,
    :committed, the core's refusal (:not-a-session for a Session no service Job was ever opened
    under), or that it was not reached. `:measured` — what its chat was metered at, {:conversations} —
-   goes on the Session's AccountingRow [session-row].
-
-   `:chat` says what becomes of the chat, in the same commit [session-enclosure]: nothing ends it;
-   :kept leaves it running, for a restart of the same Session; and the Session it moves to, as
-   {:session :project :instance-id}, leaves it running there, that Session recorded first, so a
-   move whose destination cannot be recorded commits no down. `:dirs`, where that chat runs, are
-   committed with it, so the reaper records the chat there where its mover, having died or lost
-   the core since, did not."
-  [{:keys [session measured chat dirs]}]
-  (or (when (map? chat) (not-reached (open-session! chat)))
-      (let [o (client/command! session (str "down/" session "/" (random-uuid))
-                               (cond-> {:command :commit-session-down}
-                                 measured (assoc :measured measured)
-                                 chat     (assoc :chat (if (map? chat) (:session chat) chat))
-                                 (and (map? chat) (seq dirs)) (assoc :dirs (vec dirs))))]
-        (or (not-reached o) {:answer :committed :session session}))))
-
-(defn ^{:malli/schema [:=> [:cat :map] :any]}
-  carry-chat!
-  "Record on Session `(:session (:to opts))` a chat it takes over from Session `:from`, whose agent
-   runs in `:dirs`: its `:enclosures` and the `:windows` that one has not accounted for, which are
-   what the chat is metered from here [session-row]. `:left-at` is when a down left it to `:to`;
-   where none did, that Session staying up for others, the leaving is recorded there first, so its
-   next row carries none of the chat, and nothing is recorded here unless it was. All its Enclosures
-   are recorded here in one commit, so a move is recorded whole or not at all. One not recorded here
-   leaves the chat that Session's own: a leaving nobody received counts for nothing
-   (`nido.core.domain/without-unreceived-leavings`), so nothing is to be undone there, where an undoing
-   could stand beside a record whose answer alone was lost. Such a record is looked for before the
-   move is called not made. The move is named by the Session it left and when, so one recorded here
-   already is read as recorded and changes nothing.
-   Answers, a value and never thrown, :recorded — with none to take over too — the core's refusal,
-   or that it was not reached."
-  [{:keys [from to dirs enclosures windows left-at]}]
-  (let [k     (:session to)
-        moved {:dirs (vec dirs) :windows (vec windows)}
-        left  (when (and (seq enclosures) (not left-at))
-                (or (not-reached (open-session! to))
-                    (let [o (client/command! from (str "chat-left/" from "/" (random-uuid))
-                                             {:command :open-chat-enclosure :enclosure (peek (vec enclosures))
-                                              :moved (assoc moved :to k)})]
-                      (or (not-reached o) {:left-at (:at (first (:events o)))}))))
-        origin  {:session from :left-at (or left-at (:left-at left))}
-        here?   (fn [] (let [came (into #{} (comp (filter #(= origin (get-in % [:moved :from])))
-                                                  (map (comp :id :enclosure)))
-                                        (get-in (client/state k) [:state :chat-enclosures]))]
-                         (every? (comp came :id) enclosures)))
-        record! (fn []
-                  (let [o (client/command! k (str "chat-enclosure/" k "/" (:id (first enclosures)) "/" (random-uuid)) ; one may come back
-                                           {:command :open-chat-enclosure :enclosure (first enclosures)
-                                            :beside (vec (rest enclosures)) :moved (assoc moved :from origin)})]
-                    (when-not (= :chat-already-carried (get-in o [:refused :reason]))
-                      (when-let [failed (not-reached o)]
-                        (when-not (and (= :unreachable (:answer failed)) (here?))
-                          failed)))))]
-    (cond
-      (empty? enclosures) {:answer :recorded}
-      (:answer left)      left
-      :else (or (when left-at (not-reached (open-session! to)))
-                (record!)
-                {:answer :recorded}))))
+   goes on the Session's AccountingRow [session-row]. The Session's chat ends with it
+   [session-enclosure]."
+  [{:keys [session measured]}]
+  (let [o (client/command! session (str "down/" session "/" (random-uuid))
+                           (cond-> {:command :commit-session-down} measured (assoc :measured measured)))]
+    (or (not-reached o) {:answer :committed :session session})))
 
 ;; ── a chat's Enclosure and conversations ─────────────────────────────────────
 

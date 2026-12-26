@@ -17,6 +17,8 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
+   [nido.session.container :as csession]
+   [nido.session.declared :as declared]
    [nido.session.state :as state]))
 
 (def ^:private tail-bytes
@@ -108,14 +110,15 @@
     (catch Exception _ nil)))
 
 (defn- log-paths
-  "Every log that can explain the failure: the instance's own service logs, and
-   any log a service named in the exception it threw — a shared cluster's
-   pg.log lives outside the instance."
-  [instance-id chain]
-  (let [own   (when instance-id
-                (let [dir (state/log-dir instance-id)]
-                  (when (fs/directory? dir)
-                    (map str (fs/glob dir "*.log")))))
+  "Every log that can explain the failure: the logs kept under each of `state-ids`, and any log a
+   service named in the exception it threw — a shared cluster's pg.log lives outside the
+   instance."
+  [state-ids chain]
+  (let [own   (for [id (distinct (remove nil? state-ids))
+                    :let [dir (state/log-dir id)]
+                    :when (fs/directory? dir)
+                    f (fs/glob dir "*.log")]
+                (str f))
         named (for [{:keys [data]} chain
                     k [:log-path :pg-log]
                     :let [p (get data k)]
@@ -129,9 +132,10 @@
    written.
 
    `attempt` is what the caller was doing: :verb, :session, :project,
-   :instance-id, :opts (what the start was given, as far as it is plain data),
-   :worktree-existed? and :origin — whose behalf it ran on, which is kept as the
-   caller states it and never read here.
+   :instance-id, :log-ids — the state directories its services log under, the
+   instance's alone where absent — :opts (what the start was given, as far as it
+   is plain data), :worktree-existed? and :origin — whose behalf it ran on, which
+   is kept as the caller states it and never read here.
 
    Never throws. A failure to keep the record must not replace the failure it
    records; it is reported on stderr and the caller rethrows its own exception."
@@ -147,7 +151,7 @@
                          :error chain
                          :logs  (into {}
                                       (keep (fn [p] (when-let [s (tail p)] [p s])))
-                                      (log-paths (:instance-id attempt) chain))})]
+                                      (log-paths (or (:log-ids attempt) [(:instance-id attempt)]) chain))})]
       ;; A path under the home is kept relative to it, so a failure adopt or split carries into
       ;; another home names that home's files (`clutch/home-refs`).
       (io/write-edn! (failure-path id) (clutch/home-refs (str (fs/parent (failures-dir))) record))
@@ -198,32 +202,73 @@
   [s]
   (re-pattern (str "(?<![\\w-])" (java.util.regex.Pattern/quote s) "(?![\\w-])")))
 
+(defn- session-names
+  "Every name session `session` of `project` is known by, longest first: its own, its state
+   directory's id, its part of a host or container name, its database identifier, and its
+   container's."
+  [{:keys [session project]}]
+  (when (seq session)
+    (->> (cond-> [session (csession/session-part session) (declared/session-id session)]
+           (seq project) (into [(state/session-key project session)
+                                (state/file-safe (state/session-key project session))
+                                (csession/container-name (or (not-empty (System/getenv "NIDO_CLUTCH")) "legacy")
+                                                         project session)]))
+         distinct
+         (sort-by (comp - count)))))
+
+(defn- unnamed
+  "`s` without what names one session of `failure`: each of `session-names` where it stands alone —
+   its database identifier also before a suffix a declaration adds (`<id>_test`) — and its container
+   in whichever clutch."
+  [s {:keys [session project] :as failure}]
+  (let [quoted #(java.util.regex.Pattern/quote %)
+        s (if (and (seq session) (seq project))
+            (str/replace s (re-pattern (str "(?<![\\w-])nido-[a-z0-9-]+-" (quoted project) "-"
+                                            (quoted (csession/session-part session)) "(?![\\w-])"))
+                         "<session>")
+            s)
+        s (reduce #(str/replace %1 (whole-word %2) "<session>") s (session-names failure))]
+    (cond-> s
+      (seq session) (str/replace (re-pattern (str "(?<![\\w-])" (quoted (declared/session-id session)) "(?=_)"))
+                                 "<session>"))))
+
 (defn- normalised
   "An error message with what names one particular session taken out: that
-   session's name and instance, then paths, uuids, hashes and numbers."
-  [s {:keys [session instance-id]}]
+   session's names and instance, then paths, uuids, object and memory addresses, hashes and numbers.
+   `earlier?` normalises it as earlier releases did: the session's own name and its instance alone,
+   no address, and no hash longer than 40 digits."
+  [s {:keys [session instance-id] :as failure} earlier?]
   (cond-> (str s)
-    (seq instance-id) (str/replace (whole-word instance-id) "<instance>")
-    (seq session)     (str/replace (whole-word session) "<session>")
+    (seq instance-id)                (str/replace (whole-word instance-id) "<instance>")
+    (not earlier?)                   (unnamed failure)
+    (and earlier? (seq session))     (str/replace (whole-word session) "<session>")
+    ;; an address: 0x3f2a1b9c, or what a JVM prints an object by, Foo@3f2a1b
+    (not earlier?)                   (str/replace #"\b0x[0-9a-fA-F]+\b|(?<=\w)@[0-9a-f]{1,8}\b" "<address>")
     true (-> (str/replace #"(?:~|/)[^\s'\"`,;:()]*" "<path>")
              (str/replace #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" "<uuid>")
-             (str/replace #"\b[0-9a-f]{7,40}\b" "<hex>")
+             (str/replace (if earlier? #"\b[0-9a-f]{7,40}\b" #"\b[0-9a-f]{7,64}\b") "<hex>")
              (str/replace #"\d+" "<n>")
              (str/replace #"\s+" " ")
              str/trim)))
 
 (defn- cause-text
   "What a failure's cause is keyed by: the structural refusal in its chain, or its chain's
-   messages with what names one session normalised away (`cause`)."
-  [failure]
-  (let [chain   (:error failure)
-        refusal (some #(when (:refused (:data %)) (select-keys (:data %) [:refused :reason :field]))
-                      chain)]
-    (if refusal
-      (pr-str (into (sorted-map) refusal))
-      (->> chain
-           (map #(str (:class %) ": " (normalised (:message %) failure)))
-           (str/join " <- ")))))
+   messages with what names one session normalised away (`cause`), as earlier releases did where
+   `earlier?`. A service that did not come up is keyed by the service and the line that says what went
+   wrong (:unhealthy, `nido.session.declared/await-healthy!`), never by the end of its log its message
+   quotes, which moves with every line printed after it."
+  ([failure] (cause-text failure false))
+  ([failure earlier?]
+   (let [chain   (:error failure)
+         refusal (some #(when (:refused (:data %)) (select-keys (:data %) [:refused :reason :field]))
+                       chain)]
+     (if refusal
+       (pr-str (into (sorted-map) refusal))
+       (->> chain
+            (map (fn [{:keys [message data] c :class}]
+                   (let [{:keys [service line]} (when-not earlier? (:unhealthy data))]
+                     (str c ": " (normalised (if service (str service " is not healthy: " line) message) failure earlier?)))))
+            (str/join " <- "))))))
 
 (defn- sha1-hex [^String text]
   (apply str (map #(format "%02x" (bit-and % 0xff))
@@ -232,7 +277,7 @@
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   cause
   "The key two failures share when their errors differ only in what names one
-   session — its name, paths, ports, ids and counts. The project is not part of it:
+   session — its names, its container's, paths, ports, ids and counts. The project is not part of it:
    causes are the clutch's, so one cause failing sessions of two projects is one
    cause, recovered by one run and, when it is a defect in nido's source, phoned
    home once; the project is kept only where that run is filed.
@@ -246,12 +291,14 @@
   [failure]
   (str "cause-" (subs (sha1-hex (cause-text failure)) 0 12)))
 
-(defn- legacy-cause
-  "The key earlier releases gave `failure`'s cause, which a recovery fired before causes became
-   the clutch's still carries in its payload: `<project>-` and the hash of the project with the
-   same text."
+(defn- earlier-causes
+  "The keys earlier releases gave `failure`'s cause, which a recovery fired under one still carries
+   in its payload: the hash of the text as they normalised it, and, from before causes became the
+   clutch's, `<project>-` and the hash of the project with that text."
   [failure]
-  (str (:project failure) "-" (subs (sha1-hex (str (:project failure) "|" (cause-text failure))) 0 12)))
+  (let [text (cause-text failure true)]
+    #{(str "cause-" (subs (sha1-hex text) 0 12))
+      (str (:project failure) "-" (subs (sha1-hex (str (:project failure) "|" text)) 0 12))}))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string] :map] :boolean]}
   of-cause?
@@ -259,7 +306,7 @@
    it, which a recovery fired then carries. The one test a persisted cause is matched by, so a
    recovery fired before the key changed still finds the failures it was fired for."
   [c failure]
-  (boolean (and c (or (= c (cause failure)) (= c (legacy-cause failure))))))
+  (boolean (and c (or (= c (cause failure)) (contains? (earlier-causes failure) c)))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string] [:sequential :map]] [:maybe :string]]}
   current-cause

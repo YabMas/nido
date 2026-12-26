@@ -1,0 +1,8 @@
+{
+  "browser": {
+    "browserName": "webkit",
+    "isolated": true,
+    "launchOptions": { "headless": true },
+    "contextOptions": { "permissions": ["microphone"] }
+  }
+}

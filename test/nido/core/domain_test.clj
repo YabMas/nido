@@ -2084,28 +2084,6 @@
            (d/conductor-view {:jobs {"a" {:id "a" :status :completed :started 0}}}))
         "a state with nothing to cut is the served state, no count")))
 
-(deftest who-of-a-session-is-up-is-read-off-its-members-and-its-service-jobs
-  ;; States as a core older than :serving serves them: without it, so read off the Jobs themselves.
-  (let [st (fn [& {:as m}] (merge {:session-stream {:id "session:p/i"}} m))
-        up d/session-members-up]
-    (is (= #{"lite"} (up (st :members {"lite" {:lite? true}}))) "a member that runs no service, while it is one")
-    (is (= #{"s"} (up (st :members {"s" {:nrepl-port 7001}}
-                          :jobs {"j" {:status :running :machine {:opened-at 10}}})))
-        "a serving member while a service Job of its Session runs")
-    (is (= #{} (up (st :members {"s" {:nrepl-port 7001}}
-                       :jobs {"j" {:status :failed :machine {:opened-at 10}}})))
-        "and not once the reaper ended it")
-    (is (= #{} (up (st :members {"s" {:nrepl-port 7001}} :down-at 20
-                       :jobs {"j" {:status :running :machine {:opened-at 10}}})))
-        "nor on a Job opened before the latest down")
-    (is (= #{} (up (st :members {"s" {:nrepl-port 7001}}))) "a Session that never opened a Job cannot say")
-    (is (= #{"s"} (up (st :members {"s" {:nrepl-port 7001}}) (constantly true)))
-        "unless the probe it is given says so")
-    (is (= #{} (up (st :members {"s" {:nrepl-port 7001}}
-                       :jobs {"repl" {:status :failed :machine {:opened-at 10} :spec {:service "repl"}}
-                              "pg"   {:status :running :machine {:opened-at 10} :spec {:service "pg"}}})))
-        "a session's own Postgres still running never says it is up: its JVM died")))
-
 (defn- serving-scan
   "The ids of the Jobs of Session state `st` that serve, worked out of them all: today's rule written
    out, sharing nothing with the fold that keeps :serving."
@@ -2115,16 +2093,6 @@
                         (not= "pg" (str (get-in t [:spec :service])))
                         (> (or (get-in t [:machine :opened-at]) 0) (or (:down-at st) 0)))]
          id)))
-
-(defn- up-scan
-  "Who of Session state `st` is up, by `serving-scan`; `probe` answers for a Session with no Job."
-  [st probe]
-  (set (for [[n m] (:members st)
-             :when (cond (:lite? m)       true
-                         (seq (:jobs st)) (seq (serving-scan st))
-                         probe            (probe m)
-                         :else            false)]
-         n)))
 
 (defn- service [id svc now]
   (assoc (service-job id) :spec {:service svc} :now now))
@@ -2141,20 +2109,15 @@
         none    (steps one [(ends "app" 21)])
         downed  (steps up [{:command :commit-session-down :now 30}])
         again   (steps downed [(service "repl2" "repl" 31)])]
-    (testing "a Session that never opened a Job: nothing serves, so the probe answers for its members"
-      (is (= #{} (:serving joined)))
-      (is (= #{"lite"} (d/session-members-up joined)))
-      (is (= #{"lite" "s"} (d/session-members-up joined (constantly true)))))
+    (testing "a Session that never opened a Job: nothing serves"
+      (is (= #{} (:serving joined))))
     (testing "its services serve, its database does not"
-      (is (= #{"repl" "app"} (:serving up)))
-      (is (= #{"lite" "s"} (d/session-members-up up (constantly false))) "and no probe is asked"))
+      (is (= #{"repl" "app"} (:serving up))))
     (testing "one of two ended: the other still serves"
-      (is (= #{"app"} (:serving one)))
-      (is (= #{"lite" "s"} (d/session-members-up one))))
-    (testing "its database alone left running says nobody is up"
+      (is (= #{"app"} (:serving one))))
+    (testing "its database alone left running serves nobody"
       (is (= #{} (:serving none)))
-      (is (= :running (get-in none [:jobs "pg" :status])))
-      (is (= #{"lite"} (d/session-members-up none (constantly true)))))
+      (is (= :running (get-in none [:jobs "pg" :status]))))
     (testing "a down leaves nothing serving, though its Jobs have yet to end; a start after it serves"
       (is (= #{} (:serving downed)))
       (is (= :running (get-in downed [:jobs "app" :status])))
@@ -2202,15 +2165,12 @@
 
 (defn- serving-as-scanned
   "The property that, folding a random Session's events with `evolve` one at a time, each state holds
-   :serving, equal to `serving-scan`, and answers who is up as `up-scan` does whatever the probe says.
+   :serving, equal to `serving-scan`.
    `met`, an atom, counts what `session-met` found."
   [evolve met]
   (let [agrees? (fn [st]
                   (and (contains? st :serving)
-                       (= (serving-scan st) (:serving st))
-                       (= (up-scan st nil) (d/session-members-up st))
-                       (every? #(= (up-scan st %) (d/session-members-up st %))
-                               [(constantly true) (constantly false)])))]
+                       (= (serving-scan st) (:serving st))))]
     (prop/for-all [moves (gen/vector gen-session-move 0 40)]
       (loop [st session-opened, now 1000, i 0, [[move by] & more :as left] moves]
         (if (empty? left)

@@ -6,7 +6,10 @@
             [clojure.test :refer [deftest is testing]]
             [nido.core.buffer :as buffer]
             [nido.core.domain :as d]
-            [nido.core.reconcile :as reconcile]))
+            [nido.core.reconcile :as reconcile]
+            [nido.platform.container-jobs-test]
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.launch :as launch]))
 
 (defn- step! [s c]
   (let [[s2 _ r] (d/step s c)]
@@ -48,6 +51,22 @@
         (is (= {:cpu-usec {:value 42 :partial false}} (get-in command [:measured :usage]))
             "its Enclosure's meter rides on the outcome")))))
 
+(deftest a-pass-that-waits-on-a-reading-says-what-it-waits-on
+  ;; A core whose runtime refuses it makes its first pass for ever, before it serves: without this
+  ;; its log is empty.
+  (let [lives (atom [{:unavailable true :why "the gate refused"} {:unavailable true :why "the gate refused"}
+                     {:unavailable true :why "no daemon"} {:live #{}}])
+        err   (java.io.StringWriter.)]
+    (binding [*err* err]
+      (reconcile/reap! {:states (constantly {}) :submit (constantly nil) :alive? (constantly true)
+                        :live   (fn [] (let [r (first @lives)] (swap! lives rest) r))
+                        :exited (constantly {:exited #{}})
+                        :retry-ms 1}))
+    (is (= ["the gate refused" "no daemon"]
+           (map second (re-seq #"waiting on the reading of the live Enclosures, asked again until it answers: (.*)"
+                               (str err))))
+        "each reason once, as it changes")))
+
 (deftest nothing-is-committed-while-the-reading-never-answers
   (let [submitted (atom [])
         n (atom 0)]
@@ -59,34 +78,6 @@
                       :retry-ms 1
                       :stop?    #(> (swap! n inc) 3)})
     (is (empty? @submitted) "the Job stays awaited: its processes may still run")))
-
-(deftest an-enclosure-of-the-driver-before-this-one-is-never-read-as-ended-for-want-of-an-answer
-  ;; [reap-converges] e1 is the former driver's; that driver is asked, and may stay silent
-  (let [reap (fn [st {:keys [live end]}]
-               (let [log (atom [])]
-                 (reconcile/reap! {:states (constantly {"p/ws" st})
-                                   :submit (fn [e] (swap! log conj (get-in e [:command :outcome])) nil)
-                                   :alive? (constantly false) :foreign? #{"e1"}
-                                   :live (constantly live) :sample (constantly nil) :kept (constantly nil)
-                                   :members (constantly {:unavailable true :why "silent"})
-                                   :end! (fn [id] (swap! log conj id) end) :retry-ms 1
-                                   :stop? #(throw (ex-info "waited for a driver that may never answer" {}))})
-                 @log))
-        silent {:live #{} :partial "systemctl did not answer"}
-        over   (step! (launched) {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 200})]
-    (is (= [] (reap (launched) {:live silent})) "its Job is not failed while it may still run")
-    (is (= [:failed] (reap (launched) {:live {:live #{}}})) "and is once that driver answers it lists none")
-    (is (= ["e1" :failed] (reap (launched) {:live {:live #{"e1"}} :end {:ended true}})))
-    (is (= ["e1"] (reap (launched) {:live {:live #{"e1"}} :end {:ended false :why "silent"}}))
-        "an end not confirmed is tried once a pass, and commits nothing")
-    (is (= ["e1"] (reap over {:live {:live #{"e1"}} :end {:ended true}})) "one whose Job ended is ended")
-    (testing "one this host's own driver made is decided by its own listing"
-      (let [log (atom [])]
-        (reconcile/reap! {:states (constantly {"p/ws" (launched)}) :alive? (constantly false)
-                          :submit (fn [e] (swap! log conj (get-in e [:command :outcome])) nil)
-                          :foreign? (constantly false) :live (constantly silent) :sample (constantly nil)
-                          :kept (constantly nil) :end! (constantly {:ended true}) :retry-ms 1})
-        (is (= [:failed] @log))))))
 
 (deftest a-client-job-whose-opener-is-gone-before-its-attempt-is-recorded-is-cancelled
   (let [opened   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
@@ -270,7 +261,7 @@
                                    :submit (fn [e] (swap! submitted conj e) nil)
                                    :alive? (constantly true) :live (constantly {:live #{}})
                                    :members (constantly {:members []}) :sample (constantly nil)
-                                   :kept (constantly nil) :chat-ports (constantly []) :exit-of exit-of
+                                   :kept (constantly nil) :exit-of exit-of
                                    :start-grace-ms 10 :now (constantly 900000) :retry-ms 1})
                  (mapv #(get-in % [:command :outcome]) @submitted)))]
     (is (= [] (reap (fn [& _] (throw (java.io.IOException. "Too many open files")))))
@@ -297,7 +288,6 @@
                                      :alive? (constantly true) :live (constantly {:live #{}})
                                      :members (constantly {:members []}) :sample (constantly nil)
                                      :end! (constantly {:ended true}) :kept (constantly nil)
-                                     :chat-ports (constantly [])
                                      :exit-of (fn [& _] (throw (java.io.IOException. "Permission denied")))
                                      :start-grace-ms 10 :now (constantly 900000) :retry-ms 1}))
                  (filterv #(str/includes? % "pg-told") (str/split-lines (str err)))))
@@ -311,7 +301,7 @@
     (is (not-any? #(= "pg-told" (second %)) (some-> (ns-resolve 'nido.core.reconcile 'unread-exits) deref deref)) "once the Job closed, it is forgotten")))
 
 (defn- chat-enc [id]
-  {:id id :owner {:kind :session :id session-k} :class :session :driver :darwin :caps {} :capabilities {}})
+  {:id id :owner {:kind :session :id session-k} :class :session :driver :process-group :caps {} :capabilities {}})
 
 (deftest a-sessions-chat-enclosure-is-ended-once-a-down-of-its-session-is-committed
   ;; A Session's chat runs in the Enclosure recorded on the Session, ended by the reaper from
@@ -340,6 +330,40 @@
       (is (= ["chat-a"] (reap again [{:ended true}]))
           "only the one opened before the down: the next bring-up's chat runs on")
       (is (= "chat-b" (:id (d/session-chat-enclosure again)))))))
+
+(deftest a-chat-no-reading-lists-is-ended-by-its-members-and-then-read-no-more
+  ;; A chat in a container that runs on past it (`nido work` in a session's container) is listed
+  ;; by no reading: after its Session's down its members are read, it is ended while any is left,
+  ;; and once none is it is settled for this process [session-enclosure] [reap-converges].
+  (let [id   (str "chat-unlisted-" (random-uuid))
+        down (-> d/empty-state
+                 (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                 (step! {:command :open-chat-enclosure :enclosure (chat-enc id) :now 1000})
+                 (step! {:command :commit-session-down :now 2000}))
+        reap (fn [held]
+               (let [calls (atom [])]
+                 (reconcile/reap! {:states (constantly {session-k down}) :submit (fn [_] nil)
+                                   :alive? (constantly false) :live (constantly {:live #{}})
+                                   :members (fn [i] (swap! calls conj [:members i]) held)
+                                   :end! (fn [i] (swap! calls conj [:end i]) {:ended true})
+                                   :retry-ms 1})
+                 @calls))]
+    (is (= [[:members id] [:end id]] (reap {:members [41]})) "its processes still run: ended")
+    (is (empty? (reap {:members [41]})) "confirmed ended: read no more")
+    (testing "a reading that fails finds nothing out: it is asked again, and the chat is ended"
+      (let [id2 (str "chat-unread-" (random-uuid)) calls (atom [])
+            st  (-> d/empty-state
+                    (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                    (step! {:command :open-chat-enclosure :enclosure (chat-enc id2) :now 1000})
+                    (step! {:command :commit-session-down :now 2000}))]
+        (reconcile/reap! {:states (constantly {session-k st}) :submit (fn [_] nil)
+                          :alive? (constantly false) :live (constantly {:live #{}})
+                          :members (fn [_] (when (= 1 (count (swap! calls conj :members)))
+                                             (throw (ex-info "the runtime did not answer" {})))
+                                     {:members [41]})
+                          :end! (fn [_] (swap! calls conj :end) {:ended true})
+                          :retry-ms 1})
+        (is (= [:members :members :end] @calls))))))
 
 (deftest a-chats-enclosure-is-the-sessions-own
   (let [st (step! d/empty-state {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})]
@@ -652,7 +676,7 @@
         pass! (fn [end! stop?]
                 (reconcile/reap! {:states (constantly {"p/ws" ws session-k sess}) :submit (constantly nil)
                                   :alive? (constantly true) :live (constantly {:live #{}})
-                                  :chat-ports (constantly []) :end! end! :stop? stop?
+                                  :end! end! :stop? stop?
                                   :remove! (fn [a] (swap! log conj [:remove (:unit a)])
                                              {:key "k" :ws (:ws a)
                                               :command {:command :record-provision-outcome :unit (:unit a)
@@ -672,7 +696,7 @@
         pass! (fn [submit]
                 (reconcile/reap! {:states (fn [] {"p/ws" @st}) :submit submit
                                   :alive? (constantly true) :live (constantly {:live #{}})
-                                  :chat-ports (constantly []) :end! (constantly {:ended true})
+                                  :end! (constantly {:ended true})
                                   :remove! (fn [a] (swap! made inc)
                                              {:key (str "k" @made) :ws (:ws a)
                                               :command {:command :record-provision-outcome :unit (:unit a)
@@ -773,3 +797,109 @@
     (is (= :owes-down (hold {"session:p/p--a" {:session-stream {:id "session:p/p--a"}
                                                :jobs {"j" {:machine {:opened-at 5}}}}}))
         "one that ran a service still owes its down")))
+
+(deftest a-job-taken-back-by-this-process-is-not-failed
+  ;; Its Attempt ran in a container of its own, detached, and outlived its Launcher: the core that
+  ;; started next awaits it now, so its Launcher being gone fails nothing.
+  (let [submitted (atom [])
+        asked (atom [])]
+    (reconcile/reap! {:states   (constantly {"p/ws" (launched)})
+                      :submit   (fn [e] (swap! submitted conj e) nil)
+                      :alive?   (constantly false)
+                      :adopt    (fn [ws t] (swap! asked conj [ws (:id t)]) true)
+                      :live     (constantly {:live #{"e1"}})
+                      :end!     (fn [_] (throw (ex-info "never ended" {})))
+                      :exited   (constantly {:exited #{}})
+                      :retry-ms 1})
+    (is (= [["p/ws" "j"]] @asked))
+    (is (empty? @submitted) "no outcome is committed for it: its awaiter records the one it ends with")))
+
+(deftest a-container-kept-past-its-end-is-removed-once-its-job-has-ended
+  (let [ended (-> (launched)
+                  (step! {:command :record-outcome :job "j" :attempt 1 :outcome :completed :now 200}))
+        removed (atom [])
+        reap! (fn [st exited]
+                (reconcile/reap! {:states   (constantly {"p/ws" st})
+                                  :submit   (fn [_] nil)
+                                  :alive?   (constantly true)
+                                  :live     (constantly {:live #{}})
+                                  :exited   (constantly {:exited exited})
+                                  :remove   (fn [id] (swap! removed conj id) {:removed true})
+                                  :retry-ms 1}))]
+    (reap! (launched) #{"e1"})
+    (is (empty? @removed) "a running Job's exited container holds the exit its awaiter has yet to read")
+    (reap! ended #{"e1" "e-unknown"})
+    (is (= ["e1"] @removed) "its outcome recorded, it goes; one no record names is another's")))
+
+;; what a core knows of a killed CI is its record and the runtime's: a core that starts between the
+;; Job's end and the clearing of what its CI left has both, and nothing else
+(deftest a-core-that-starts-after-a-killed-cis-end-clears-what-it-left
+  (let [job  "nido-ctr-aaaaaaaaaaaaaaaa" w1 "/nido/code/brian-worktrees/w1"
+        open (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                 (step! {:command :open-job :job "j" :type :test-suite :owner {:kind :workstream :id "p/ws"}
+                         :budget-ms 60000 :spec {} :now 100 :stream "p/ws"})
+                 (step! {:command :admit-job :job "j" :now 110})
+                 (step! {:command :record-attempt :job "j" :attempt 1 :enclosure job
+                         :bound {:launcher launcher} :now 120}))
+        of   (fn [by] {:owner (str "c1:" w1) :by by})
+        full {:jobs {job {:dir w1 :status "exited" :ci? true}}
+              :containers {"ci-pg" (of job) "ci-by-hand" (of "nido-c1-brian-w1")}
+              :networks {} :volumes {"ci-pgdata" (of job)}}
+        pass! (fn [store rt cut?]
+                (let [answer (#'nido.platform.container-jobs-test/ci-runtime rt (atom []))
+                      call   (fn [argv opts]
+                               (if (and cut? (= ["volume" "rm"] (take 2 (rest argv)))) {:exit 1 :out "" :err "the core stopped here"} (answer argv opts)))]
+                  (with-redefs [container/runtime? (constantly true) container/delegated? (constantly false)
+                                container/clutch-name (constantly "c1")]
+                    (reconcile/reap! {:states   (fn [] {"p/ws" @store})
+                                      :submit   (fn [e] (swap! store step! (assoc (:command e) :now 300)) nil)
+                                      :alive?   (constantly false)
+                                      :live     (constantly {:live #{}})
+                                      :end!     (constantly {:ended true})
+                                      :sample   (constantly {:usage {}})
+                                      :kept     (constantly nil)
+                                      :exited   (fn [] {:exited (set (keys (:jobs @rt)))})
+                                      :remove   (fn [id] ((:remove! container/driver) call id))
+                                      :retry-ms 1}))))]
+    (testing "its outcome not recorded yet: the first passes record it and clear"
+      (let [store (atom open) rt (atom full)]
+        (pass! store rt false)
+        (pass! store rt false)
+        (is (= [{} #{"ci-by-hand"} {}] [(:jobs @rt) (set (keys (:containers @rt))) (:volumes @rt)]))))
+    (testing "stopped half way through the clearing: the Job's container stands for what is left"
+      (let [store (atom (step! open {:command :record-outcome :job "j" :attempt 1 :outcome :completed :now 200})) rt (atom full)]
+        (pass! store rt true)
+        (is (= #{job} (set (keys (:jobs @rt)))))
+        (is (contains? (:volumes @rt) "ci-pgdata"))
+        (pass! store rt false)
+        (is (= [{} #{"ci-by-hand"} {}] [(:jobs @rt) (set (keys (:containers @rt))) (:volumes @rt)]))))))
+
+(deftest an-enclosure-a-retired-driver-made-reads-gone-never-a-throw
+  ;; review1 #2: a store kept from before the runtime names `nido-run-…` scopes no driver of the
+  ;; runtime made; reading one threw out of the reaper's pass — and the core's start with it.
+  (let [retired (fn [id] (throw (ex-info (str "No Enclosure driver made the id " (pr-str id)) {:enclosure id})))
+        other   (fn [_] (throw (ex-info "the runtime did not answer" {:enclosure "x" :reason :unavailable})))]
+    (is (= {:members []} ((reconcile/gone-when-retired retired {:members []}) "nido-run-x.scope")))
+    (is (thrown? clojure.lang.ExceptionInfo ((reconcile/gone-when-retired other {:members []}) "x"))
+        "any other failure is still one")))
+
+(deftest a-process-start-is-read-off-proc-as-the-container-prints-it
+  (is (= 1700000123450 (reconcile/proc-start-ms "1700000000 12345 100\n")))
+  (is (nil? (reconcile/proc-start-ms "")))
+  (is (nil? (reconcile/proc-start-ms "1700000000  100"))))
+
+(deftest a-launcher-is-told-by-the-kernel-s-ticks-whatever-the-clock-says
+  ;; the wall clock stepped an hour since the Launcher recorded itself: btime moved, its ticks did not
+  (let [in  (fn [out] (fn [argv _] (if (= "exec" (second argv)) {:exit 0 :out out} {:exit 0 :out "true 2023-11-14T23:20:00Z"})))
+        l   {:host "a-container" :pid 7 :process-started 1700000123450 :start-ticks 12345}
+        alive? (fn [out l] (with-redefs [container/runtime? (constantly true) container/delegated? (constantly false)
+                                         launch/call! (in out)]
+                             (reconcile/launcher-alive? l)))]
+    (is (true? (alive? "1700003600 12345 100\n" l)))
+    (is (false? (alive? "1700003600 99999 100\n" l)) "its pid is another process's now")
+    (is (false? (alive? "1700003600 12345 100\n" (dissoc l :start-ticks))) "one that recorded none is told by the wall clock"))
+  (let [me (launch/launcher)]
+    (is (true? (reconcile/launcher-alive? me)))
+    (when (:start-ticks me)
+      (is (true? (reconcile/launcher-alive? (update me :process-started - 3600000))))
+      (is (false? (reconcile/launcher-alive? (update me :start-ticks inc)))))))

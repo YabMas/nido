@@ -55,7 +55,7 @@ The page logs each grooming with who decided it.
 ## 1. Say you have started
 
 The end of your instructions names your run, its status file and its artifacts
-directory (`~/.nido/runs/<run-id>/…`). A run has no workstream: write to no
+directory (`$NIDO_HOME/runs/<run-id>/…`). A run has no workstream: write to no
 ledger, and you have no ask tool — anything a person must decide goes in the
 plan. Write:
 
@@ -285,7 +285,7 @@ carries them out.
 
 Invoked as `/review-queue apply <plan-run-id>`. Set `{:phase :working}` on your
 own run's status file, then read, from the PLAN run's artifacts dir
-(`~/.nido/runs/<plan-run-id>/artifacts/`):
+(`$NIDO_HOME/runs/<plan-run-id>/artifacts/`):
 
 - `review-queue-plan.edn` — the plan, as §5 wrote it
 - `review-queue-decisions.edn` — `{:decisions {n :approved|:skipped} :applying {:at … :by :person|:nightly}}`

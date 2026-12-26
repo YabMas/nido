@@ -62,6 +62,11 @@
     ;; Subtracted, not compared: nanoTime may wrap.
     (boolean (and ended (<= (- began ended) 0)))))
 
+(defonce ^:private warnings
+  ;; instance-id to what the last start of it by `dev-action!` warned of, shown beside whatever state
+  ;; the session is in until the next action on it
+  (atom {}))
+
 (defn ^{:malli/schema [:=> [:cat :any [:enum :resolving :resuming :stopping]] :boolean]}
   begin-act!
   "Mark an act on the workstream `k` names, \"<project>/<ws-id>\", as running in `state`, unless one
@@ -122,23 +127,36 @@
 (defn ^{:malli/schema [:=> [:cat :any :any :map :any :any :any] :map]}
   dev-state-for
   "Pure derivation of a session's dev-resource state from real state: the
-   registry entry (looked up by worktree path), a TCP probe of its app port,
-   whether the background boot its placeholder names is still running
-   (`alive?` over a pid), and the optimistic app-states. Returns {:state … :url :error-msg}.
+   registry entry (looked up by worktree path) — one naming its container is a
+   session of nido's runtime, up while `alive?` says that container runs, its app at
+   `lifecycle/app-url` where it routes one — else a TCP probe of its app port;
+   whether the background bring-up its placeholder names still runs (`alive?` over the
+   entry), and the optimistic app-states. Returns {:state … :url :error-msg}.
    No :none — every session can host resources; :down just means 'not up'."
   [wt-path instance-id registry probe alive? app-state-fn]
   (let [entry      (get registry wt-path)
         port       (:app-port entry)
-        live?      (and (pos-int? port) (probe port))
-        booting?   (and (= :booting (state/entry-phase entry)) (alive? (:boot-pid entry)))
+        live?      (if (:container entry)
+                     (boolean (alive? entry))
+                     (and (pos-int? port) (probe port)))
+        url        (or (:url entry)
+                       (when (:route entry)
+                         (lifecycle/app-url (:project-name entry) (:session-name entry))))
+        booting?   (and (= :booting (state/entry-phase entry)) (alive? entry))
         pending    (app-state-fn instance-id)
         pending-kw (cond (map? pending)     (:state pending)
                          (keyword? pending) pending)]
     (cond
-      live?      {:state :running :url (:url entry)}
+      live?      {:state :running :url url}
       pending-kw {:state pending-kw :error-msg (when (map? pending) (:error-msg pending))}
       booting?   {:state :starting}
       :else      {:state :down})))
+
+(defn- entry-alive?
+  "Whether what registry entry `e` names runs: its session's container (`state/container-alive?`),
+   or the bring-up its placeholder names (`state/boot-live?`)."
+  [e]
+  (if (:container e) (state/container-alive? e) (state/boot-live? e)))
 
 (defn- coords
   "The session's worktree and the runtime it is on — or, while it is down, the one it comes up on:
@@ -155,12 +173,14 @@
    3-arity reads the live registry; the 4-arity reuses a pre-read registry so batch callers
    (a whole workstream's sessions) read the registry once, not per session.
    Resolves worktree path + the runtime it is on, or comes up on, via `coords`, then derives
-   via dev-state-for."
+   via dev-state-for, adding :warning, what its last start here warned of (`dev-action!`)."
   ([project ws-id session] (session-dev-state project ws-id session (state/read-registry)))
   ([project ws-id session registry]
    (let [{:keys [wt-path instance-id]} (coords project session ws-id)]
-     (dev-state-for wt-path instance-id registry proc/tcp-open? proc/process-alive?
-                    current-app-state))))
+     (let [warning (get @warnings instance-id)]
+       (cond-> (dev-state-for wt-path instance-id registry proc/tcp-open? entry-alive?
+                              current-app-state)
+         warning (assoc :warning warning))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   ws-session-dev-states
@@ -174,14 +194,6 @@
       (let [registry (state/read-registry)]
         (into {} (for [{:keys [name]} sessions]
                    [name (session-dev-state project (:ws-id ws) name registry)]))))))
-
-(defn ^{:malli/schema [:=> [:cat :any] [:maybe :int]]}
-  app-port-for-instance
-  "Look up the app port stored in the session state file for this instance,
-   so we can probe TCP after a lifecycle action completes."
-  [instance-id]
-  (some-> (state/read-session instance-id)
-          (get-in [:service-states :app :app-port])))
 
 (defn- stop-session-blocking!
   "Down one session, note its end and clear its optimistic state. Blocking — callers own the
@@ -220,27 +232,25 @@
    instance-id). `start` reuses the session's persisted profile (so a :lite
    session doesn't get all services). `stop` brings it down. Once the act returns, that thread
    makes the workstream's selection refresh (`work/refresh-selected!`) before the pending mark
-   clears."
+   clears. What the start warned of is kept with the session's state until the next action."
   [project ws-id session action]
   (let [{:keys [instance-id]} (coords project session ws-id)
         profile (engine/read-profile-for-session (name project) session)
         opts    (cond-> {:project project :runtime-key ws-id} profile (assoc :profile profile))
         pending (case action "start" :starting "stop" :stopping "restart" :restarting nil)]
     (when pending (set-app-state! instance-id pending))
+    (swap! warnings dissoc instance-id)
     (future
-      (let [failed (try
+      (let [warned (fn [r] (when-let [w (when (map? r) (:warning r))] (swap! warnings assoc instance-id w)) nil)
+            failed (try
                      (case action
                        "start"
-                       (do (lifecycle/up! session opts)
-                           ;; Probe the runtime the start put it on, which the board now reads too.
-                           (let [on   (:instance-id (coords project session ws-id))
-                                 port (app-port-for-instance on)]
-                             (when-not (and (pos-int? port) (proc/tcp-open? port))
-                               [on "App did not open its port within the timeout — see eval log"])))
+                       ;; Blocking: it returns once the session's services answer healthy, or throws.
+                       (warned (lifecycle/up! session (assoc opts :wait true)))
                        "stop"
                        (do (lifecycle/down! session opts) (note-stopped! project session) nil)
                        "restart"
-                       (do (lifecycle/restart! session opts) nil)
+                       (warned (lifecycle/restart! session opts))
                        (do (println "[nido ui] unknown dev action:" action) nil))
                      (catch Exception e
                        [instance-id (or (:error-msg (ex-data e)) (ex-message e))]))]

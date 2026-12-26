@@ -8,10 +8,12 @@
      here       the default. `request!` performs the effect in place, through
                 nido.platform.desktop, exactly as nido always has.
      elsewhere  declared by `<nido-home>/desk/desk.edn` holding
-                {:person :elsewhere}. `request!` records the effect in
-                `<nido-home>/desk/effects.edn`, and a desk on the person's
-                machine (`run!`) reads the records over ssh — through `stream!`
-                on this host — and performs them there.
+                {:person :elsewhere}, and always so in nido's runtime, where
+                nothing can reach the person's screen. `request!` records the
+                effect in `<nido-home>/desk/effects.edn`, and a desk on the
+                person's machine (`run!`) reads the records — through `stream!`
+                on nido's host, over ssh, or in the clutch's cli container, over
+                `docker exec` — and performs them there.
 
    The desk reads no file of nido's host itself: everything it performs arrives
    as a line `stream!` printed. A line becomes an effect only by parsing as one
@@ -26,6 +28,7 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.desktop :as desktop]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.io :as io]
    [nido.platform.launch :as launch]))
 
@@ -38,7 +41,8 @@
                 [:kind [:= :terminal]]
                 [:dir [:and :string [:fn #(str/starts-with? % "/")]]]
                 [:command {:optional true} [:maybe :string]]
-                [:title {:optional true} [:maybe :string]]]]
+                [:title {:optional true} [:maybe :string]]
+                [:session {:optional true} [:maybe [:map {:closed true} [:project :string] [:name :string]]]]]]
     [:url [:map {:closed true}
            [:kind [:= :url]]
            [:url [:and :string [:re http-url]]]]]
@@ -71,9 +75,11 @@
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   person-elsewhere?
   "Whether the person sits at another machine than this one, as declared in
-   this host's desk config. Absent or unreadable config means they are here."
+   this host's desk config — always in nido's runtime, a container no screen is
+   attached to. Absent or unreadable config means they are here."
   []
-  (= :elsewhere (:person (try (io/read-edn (config-file)) (catch Exception _ nil)))))
+  (or (container/runtime?)
+      (= :elsewhere (:person (try (io/read-edn (config-file)) (catch Exception _ nil))))))
 
 (defn ^{:malli/schema [:=> [:cat [:enum :here :elsewhere]] :any]}
   set-person!
@@ -258,6 +264,52 @@
         (:title e) (assoc :title (:title e))))
     e))
 
+(defn- remote-session-shell
+  "The bash, run on the runtime's own machine, that opens a shell in session `project`/`name`'s
+   container — what the host's `nido shell` does there: ask the clutch's cli container
+   `container` which container, directory and user (`nido session:shell`), then exec into it, at
+   `dir` running `cmd` when one is given."
+  [container project name dir cmd]
+  (str "line=$(docker exec -i " (sh-quote container) " nido session:shell :project " (sh-quote project) " "
+       (sh-quote name) " | tail -n1) || exit 1; "
+       "IFS=$'\\t' read -r c d u <<<\"$line\"; "
+       "[ -n \"$c\" ] && [ -n \"$d\" ] || { echo \"nido shell: $line\" >&2; exit 1; }; "
+       "exec docker exec -it ${u:+-u \"$u\"} -w \"$d\" -e TERM=\"${TERM:-xterm-256color}\" \"$c\" "
+       (if (str/blank? cmd) "bash -l" (str "bash -lc " (sh-quote (str "cd " (sh-quote dir) " && " cmd))))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] :string :Effect] :Effect]}
+  localize-container
+  "`e` as the person's machine performs it when nido runs in the runtime, its
+   effects read from the clutch's cli container `container` — on this machine
+   when `host` is nil, else on the runtime of ssh host `host`: a terminal effect
+   for a session becomes a local tab running `nido shell :project <p> <session>`
+   — the host's `nido`, a shell in the session's container at its worktree —
+   with its command run there, in the requested directory, the runtime's; for a
+   remote runtime the tab runs the same over `ssh -t host` (`remote-session-shell`),
+   since this machine's `nido` reaches only its own runtime. A terminal effect
+   that names no session becomes a tab running a shell in the cli container at
+   that directory, over ssh too where the runtime is remote. Other kinds are
+   performed as they are."
+  [host container e]
+  (if (= :terminal (:kind e))
+    (let [cmd (:command e)
+          {:keys [project name]} (:session e)
+          cli (str "docker exec -it -w " (sh-quote (:dir e)) " " (sh-quote container) " "
+                   (if (str/blank? cmd) "bash -l" (str "bash -lc " (sh-quote cmd))))
+          ssh #(str "ssh -t " (sh-quote host) " " (sh-quote (str "bash -c " (sh-quote %))))]
+      (cond-> {:kind    :terminal
+               :dir     (str (fs/home))
+               :command (cond
+                          (and project name host) (ssh (remote-session-shell container project name (:dir e) cmd))
+                          (and project name)
+                          (str "nido shell :project " (sh-quote project) " " (sh-quote name)
+                               (when-not (str/blank? cmd)
+                                 (str " -- bash -lc " (sh-quote (str "cd " (sh-quote (:dir e)) " && " cmd)))))
+                          host (ssh cli)
+                          :else cli)}
+        (:title e) (assoc :title (:title e))))
+    e))
+
 (defn- read-line-effect
   "One line off the stream as an Effect, or nil. Comments and blank lines are
    the stream's own (heartbeats) and are skipped silently."
@@ -277,12 +329,13 @@
     (zero? (:exit (launch/sh! {:timeout-ms 30000 :in ""} "ssh" "-S" ctl "-O" op "-L" spec host)))))
 
 (defn- holds-clutch?
-  "Whether this machine holds a clutch the desk acts for: a registered one resolves, or the legacy
-   home this machine runs has a core of its own."
+  "Whether the desk runs where a clutch of nido's runtime runs — inside the runtime, its clutch
+   resolving — and so owns what it starts in that clutch's operator Enclosure. On the person's
+   machine it never does: there no driver encloses, and the home a host ran before the cutover
+   (its clutches.edn, its retired homes) still resolves a clutch while holding none that runs."
   []
-  (let [[kind v] (clutch/current)]
-    (or (= :clutch kind)
-        (and (= :legacy kind) (fs/exists? (fs/path v "core"))))))
+  (and (= "1" (System/getenv "NIDO_RUNTIME"))
+       (= :clutch (first (clutch/current)))))
 
 (defn- connect!
   "Start the desk's ssh connection `cmd`, its stdout piped back to the desk and its stdin and stderr
@@ -320,6 +373,126 @@
                 (do (log! "could not forward localhost:" p " — is it in use here?") h)))
             have (remove have want))))
 
+(defn- perform-or-show!
+  "Perform `e` here, or, on a desk run with :dry-run, only say what it would perform."
+  [dry-run? e]
+  (if dry-run?
+    (do (log! "would perform " (pr-str e)) true)
+    (perform! e)))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:vector :string]]}
+  container-stream-argv
+  "The argv that reads the effects of clutch cli container `container`: `docker exec` of its
+   `nido:desk:stream` on this machine, or, with `host`, the same run on that ssh host's runtime —
+   never prompting, its dashboard's `dashboard-port` forwarded to `local-port` here (default the
+   same), since a runtime publishes it only on its own machine's loopback. Pure."
+  [{:keys [host container dashboard-port local-port]}]
+  (let [exec (container/own-exec :works (or (System/getenv "NIDO_CONTAINER_RUNTIME") "docker") container
+                                 ["bb" "--config" "/opt/nido/src/bb.edn" "nido:desk:stream"] {:stdin? true})]
+    (if host
+      (cond-> ["ssh" "-o" "BatchMode=yes" "-o" "ServerAliveInterval=15" "-o" "ServerAliveCountMax=2"
+               "-o" "ExitOnForwardFailure=no"]
+        dashboard-port (into ["-L" (str "127.0.0.1:" (or local-port dashboard-port) ":127.0.0.1:" dashboard-port)])
+        true (into [host (str/join " " (map sh-quote (assoc exec 0 "docker")))]))
+      exec)))
+
+(defn- run-container!
+  "The desk of a clutch in nido's runtime: read the effects `stream!` prints in the clutch's cli
+   container `container` — on this machine over `docker exec`, or on ssh host `host`'s runtime
+   over ssh (`container-stream-argv`) — and perform each here. A local runtime publishes the
+   dashboard on this machine's loopback, so nothing is forwarded; a remote one's is forwarded.
+   Reconnects as `run!` does."
+  [{:keys [host container dry-run] :as opts}]
+  (let [cmd (container-stream-argv opts)]
+    (when-not (holds-clutch?) (launch/desk-unenclosed!))
+    (loop [wait 1000]
+      (log! "reading the effects of " container)
+      (let [started (System/currentTimeMillis)
+            conn    (connect! cmd)]
+        (if-not (:started conn)
+          (log! "could not start the connection to " container ": " (:because conn))
+          (with-open [r (jio/reader (:out conn))]
+            (doseq [line (line-seq r)]
+              (when-let [e (read-line-effect line)]
+                (log! (if (perform-or-show! dry-run (localize-container host container e)) "performed " "refused by this machine: ")
+                      (name (:kind e)))))))
+        (let [exit (when (:started conn) (exit-of-connection conn))
+              wait (if (> (- (System/currentTimeMillis) started) 60000) 1000 (min 30000 (* 2 wait)))]
+          (log! "connection to " container " ended (exit " exit "); retrying in " (quot wait 1000) "s")
+          (Thread/sleep wait)
+          (recur wait))))))
+
+(defn- xml-text [s]
+  (-> (str s) (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;")))
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
+  launch-agent-label
+  "The LaunchAgent label of the desk of clutch `clutch`: dev.nido.desk.<clutch>."
+  [{:keys [clutch]}]
+  (str "dev.nido.desk." clutch))
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
+  launch-agent-plist
+  "The LaunchAgent that keeps the desk of clutch `clutch` in nido's runtime running on the person's
+   Mac, at login and after any exit: `bb nido:desk :container nido-<clutch>-cli`, run by `bb` from
+   nido checkout `checkout` — with `host`, the runtime on that ssh host, its `dashboard-port`
+   forwarded to `local-port` here (default the same). `path` is the PATH it runs with, which must
+   reach bb, docker and ssh: a LaunchAgent gets no login shell's. Its output is appended to `log`.
+   Pure."
+  [{:keys [clutch host dashboard-port local-port bb checkout path home log] :as opts}]
+  (let [args (cond-> [bb "nido:desk" ":container" (str "nido-" clutch "-cli")]
+               host           (into [":host" host])
+               dashboard-port (into [":dashboard-port" (str dashboard-port)])
+               local-port     (into [":local-port" (str local-port)]))
+        s    (fn [v] (str "<string>" (xml-text v) "</string>"))]
+    (str/join "\n"
+              (concat
+               ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
+                "<plist version=\"1.0\">"
+                "<dict>"
+                "  <key>Label</key>" (str "  " (s (launch-agent-label opts)))
+                "  <key>ProgramArguments</key>"
+                "  <array>"]
+               (map #(str "    " (s %)) args)
+               ["  </array>"
+                "  <key>WorkingDirectory</key>" (str "  " (s checkout))
+                "  <key>EnvironmentVariables</key>"
+                "  <dict>"
+                "    <key>PATH</key>" (str "    " (s path))
+                "    <key>HOME</key>" (str "    " (s home))
+                "  </dict>"
+                "  <key>RunAtLoad</key>" "  <true/>"
+                "  <key>KeepAlive</key>" "  <true/>"
+                "  <key>ThrottleInterval</key>" "  <integer>10</integer>"
+                "  <key>StandardOutPath</key>" (str "  " (s log))
+                "  <key>StandardErrorPath</key>" (str "  " (s log))
+                "</dict>"
+                "</plist>"
+                ""]))))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] :map]}
+  write-launch-agent!
+  "Write the desk's LaunchAgent (`launch-agent-plist` of `opts`) into directory `dir` — the
+   person's ~/Library/LaunchAgents — as <label>.plist, and answer {:plist :label :kept}. A plist
+   already there with other content is kept beside it as <label>.plist.before-runtime (once: an
+   earlier one kept is never replaced), so the desk it ran can be put back. Never loads, unloads
+   or bootstraps anything: what launchd runs changes only when the person bootstraps it."
+  [dir opts]
+  (let [label (launch-agent-label opts)
+        plist (fs/path dir (str label ".plist"))
+        kept  (fs/path dir (str label ".plist.before-runtime"))
+        text  (launch-agent-plist opts)
+        old   (when (fs/exists? plist) (slurp (str plist)))]
+    (fs/create-dirs dir)
+    (when (and old (not= old text) (not (fs/exists? kept)))
+      (fs/copy plist kept))
+    (when-not (= old text)
+      (let [tmp (fs/path dir (str "." label ".plist." (random-uuid) ".tmp"))]
+        (spit (str tmp) text)
+        (fs/move tmp plist {:replace-existing true :atomic-move true})))
+    {:plist (str plist) :label label :kept (when (fs/exists? kept) (str kept))}))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   run!
   "Run the desk on the person's machine: hold an ssh connection to nido's
@@ -332,9 +505,16 @@
    the stream acts for, registered in `:remote-machine` (default the host's
    ~/.nido) — unnamed, the host resolves its own, as on a machine not yet
    adopted. Reconnects after a lost connection, waiting up to 30s between
-   attempts; returns only when interrupted."
-  [{:keys [host remote-dir remote-clutch remote-machine dashboard-port local-port]
-    :or   {remote-dir "~/Code/nido" dashboard-port 8800}}]
+   attempts; returns only when interrupted.
+
+   With `:container` — the cli container of a clutch in nido's runtime — it reads
+   the stream there over `docker exec` (`run-container!`): on this machine, or, with
+   `:host` too, on that host's runtime over ssh, its `:dashboard-port` forwarded.
+   With `:dry-run` it performs nothing, saying what it would."
+  [{:keys [host container remote-dir remote-clutch remote-machine dashboard-port local-port dry-run]
+    :or   {remote-dir "~/Code/nido" dashboard-port 8800} :as opts}]
+  (if container
+    (run-container! opts)
   (let [remote (str name-host "cd " remote-dir " && "
                     (when remote-clutch (remote-env remote-clutch remote-machine))
                     "bash -lc 'bb nido:desk:stream'")
@@ -371,10 +551,10 @@
                 (if-let [n (read-host-line line)]
                   (reset! named (when (not= n (this-machine)) n))
                   (when-let [e (read-line-effect line)]
-                    (log! (if (perform! (localize host @named e)) "performed " "refused by this machine: ")
+                    (log! (if (perform-or-show! dry-run (localize host @named e)) "performed " "refused by this machine: ")
                           (name (:kind e)))))))))
         (let [exit (when (:started conn) (exit-of-connection conn))
               wait (if (> (- (System/currentTimeMillis) started) 60000) 1000 (min 30000 (* 2 wait)))]
           (log! "connection to " host " ended (exit " exit "); retrying in " (quot wait 1000) "s")
           (Thread/sleep wait)
-          (recur wait))))))
+          (recur wait)))))))

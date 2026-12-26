@@ -59,7 +59,7 @@ Evaluating six axes at every noticing is itself an interrupt, and the
 alternative is forgetting. So append one line and move on:
 
 ```bash
-echo "- <what you noticed> (<file:line>)" >> ~/.nido/sessions/<project>/<session>/spin-outs.md
+echo "- <what you noticed> (<file:line>)" >> $NIDO_HOME/sessions/<project>/<session>/spin-outs.md
 ```
 
 The session home, **not** the worktree — the buffer must not be able to pollute
@@ -244,7 +244,7 @@ Criteria that don't order themselves don't decide anything.
 is a wish, not a deferral.
 
 ```bash
-bb nido:followup:add \
+nido followup:add \
   :title "drop the compat shim in work.clj" \
   :kind cleanup \
   :reason "revealed not caused; cheaper once the remaining callers converge" \
@@ -283,7 +283,7 @@ There is **no approval gate**: this is a personal DB, so an autonomous session
 files directly. That is the point of it being personal — the gate that guards
 the shared Task DB would otherwise make this doctrine unusable unattended.
 
-**Read the band with `bb nido:followup:list`** — ordered by decay pressure, not
+**Read the band with `nido followup:list`** — ordered by decay pressure, not
 by date.
 
 ## 7. Honesty

@@ -1,20 +1,27 @@
 (ns tasks.nido-ui
   "CLI entry point for the nido dashboard."
   (:require [clojure.edn :as edn]
+            [nido.platform.admission :as admission]
             [nido.platform.clutch :as clutch]
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.runtime :as runtime]
             [nido.platform.process :as proc]
+            [nido.session.preview :as preview]
             [nido.ui.server :as server]))
 
 (defn- dashboard-port
-  "The port the dashboard binds: the first of the current clutch's band, which no pick or
-   reservation answers, so it is the dashboard's by construction; 8800 on a machine not yet
-   adopted."
+  "The port the dashboard binds: in nido's runtime, the one its container publishes at the
+   clutch's port (`runtime/ui-port`), whatever band the clutch is registered with; elsewhere the
+   first of the current clutch's band, which no pick or reservation answers, so it is the
+   dashboard's by construction; 8800 on a machine not yet adopted."
   []
-  (let [[tag c] (clutch/current)]
-    (case tag
-      :clutch  (first (:band c))
-      :legacy  8800
-      :refused (throw (ex-info (:why c) (assoc c :refused :no-clutch))))))
+  (if (container/runtime?)
+    runtime/ui-port
+    (let [[tag c] (clutch/current)]
+      (case tag
+        :clutch  (first (:band c))
+        :legacy  8800
+        :refused (throw (ex-info (:why c) (assoc c :refused :no-clutch)))))))
 
 (defn- bind-port
   "The port a dashboard started with `opts` binds: its clutch's band's first; or, for a session's
@@ -43,5 +50,20 @@
                     (println (str "nido:ui REFUSED · " (ex-message e)))
                     (System/exit 1)))]
     (server/start! {:port port})
+    ;; The clutch's own dashboard, which no owner names, counts what it runs around the host's gate.
+    ;; and ends the previews nobody uses
+    (when-not (:owner opts) (admission/watch-census!) (preview/watch!))
     ;; Keep the process alive
     @(promise)))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  open
+  "Print the address that hands this browser the clutch's dashboard key (`runtime/ui-key`), on the
+   port the clutch's dashboard is published at: opened once, it lets the browser act on the
+   dashboard. Runs where the control volume is mounted — the clutch's cli: `nido ui:open` from the
+   host. Exits 1 elsewhere."
+  [& _]
+  (if-let [k (runtime/ui-key)]
+    (println (str "http://localhost:" (or (not-empty (System/getenv "NIDO_PORT")) runtime/ui-port) "/_enter?key=" k))
+    (do (println "nido:ui:open REFUSED · this container mounts no control volume; run it in the clutch's cli (`nido ui:open` from the host)")
+        (System/exit 1))))

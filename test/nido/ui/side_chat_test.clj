@@ -15,6 +15,7 @@
             [nido.session.lifecycle :as lifecycle]
             [nido.session.snapshot :as snapshot]
             [nido.test.fake-core :as fake-core]
+            [nido.ui.chat-host :as host]
             [nido.ui.server :as server]
             [nido.ui.side-chat :as side-chat]
             [nido.ui.views :as views]))
@@ -169,6 +170,29 @@
     (is (empty? (chats-shown "/workstreams/nido/ws-1")))
     (is (empty? (chats-shown "/operations")))
     (is (= :closed (:event (last (log-of id)))))))
+
+(deftest closing-an-operator-chat-ends-its-agent
+  (let [id (new-chat! "/workstreams/nido/ws-1") stopped (atom []) working? (atom false)]
+    (with-redefs [chat/stop! (fn [c] (when-not @working? (swap! stopped conj (:name c)) true))]
+      (reset! working? true)
+      (post! (str "/_chat/close/" id) "/operations")
+      (is (= :closed (:event (last (log-of id)))) "closed though its turn runs")
+      (is (= [] @stopped) "which is not cut off")
+      (reset! working? false)
+      ((:on-turn-end (#'side-chat/conversation id)) {:name id})
+      (is (= [id] @stopped) "and its agent ends with it"))))
+
+(deftest a-dashboard-that-starts-looks-at-the-chats-whose-turn-is-owed-its-end
+  (let [ids   (vec (repeatedly 3 #(new-chat! "/workstreams/nido/ws-1")))
+        [a _ c'] ids
+        looked (atom [])
+        owed  (atom #{a c'})]
+    (with-redefs [chat/end-owed?  (fn [c] (contains? @owed (:name c)))
+                  chat/subscribe! (fn [c _] (swap! looked conj (:name c)) (fn []))]
+      (with-redefs [nido.session.preview/previewing? (constantly true)] (side-chat/catch-up!))
+      (is (= [] @looked) "a preview drives no chat")
+      (side-chat/catch-up!)
+      (is (= #{a c'} (set @looked)) "those, and not the one that is owed nothing"))))
 
 (deftest a-first-message-where-there-is-no-chat-starts-one-pinned-there
   (is (empty? (chats-shown "/workstreams/nido/ws-1")))
@@ -662,11 +686,14 @@
     (with-redefs [chat-change/guard (fn [_ f] (f))]
       (say! ui "/structure/drains/nido/ws-9?tab=overview" "drop the status strip"))
     (is (str/includes? (page-panel "/structure/drains/nido/ws-9") (str "/_chat/c/" ui "/preview")))
-    (with-redefs [preview/url (fn [p s] (is (= ["nido" ui] [p s])) "http://127.0.0.1:41234")]
-      (let [r (side-chat/handle! {:request-method :get :uri (str "/_chat/c/" ui "/preview") :headers {}})]
-        (is (= 302 (:status r)))
-        (is (= "http://127.0.0.1:41234/structure/drains/nido/ws-9?tab=overview"
-               (get-in r [:headers "Location"])))))))
+    (with-redefs [preview/url (fn [p s] (is (= ["nido" ui] [p s])) "http://c.nido.preview.localhost:8800")]
+      (let [r (side-chat/handle! {:request-method :post :uri (str "/_chat/c/" ui "/preview") :headers {}})]
+        (is (= 200 (:status r)))
+        (is (= "http://c.nido.preview.localhost:8800/structure/drains/nido/ws-9?tab=overview" (:body r)))))
+    (testing "a read starts no session's code: it carries no key"
+      (with-redefs [preview/url (fn [& _] (throw (ex-info "started" {})))]
+        (is (not (#{200 302 502} (:status (side-chat/handle! {:request-method :get :uri (str "/_chat/c/" ui "/preview")
+                                                              :headers {}})))))))))
 
 (deftest a-preview-drives-no-chat
   (new-chat-in! "/p" "ui")
@@ -674,6 +701,112 @@
     (is (nil? (side-chat/panel {:uri "/p" :headers {}} true)))
     (is (nil? (post! "/_chat/new" "/p")))
     (is (nil? (post! "/_chat/here" "/p")))))
+
+(defn- await-until [f]
+  (let [deadline (+ (System/currentTimeMillis) 5000)]
+    (while (and (not (f)) (< (System/currentTimeMillis) deadline)) (Thread/sleep 10))))
+
+(deftest a-destroy-refused-after-a-close-is-said-in-the-chat-it-was-pressed-in
+  (let [other   (new-chat-in! "/r" "operator")
+        ui      (new-chat-in! "/r" "ui")
+        said    (atom [])
+        events  (atom [])
+        answer  (atom (promise))
+        begun   (atom 0)
+        partly? (atom false)
+        close!  #(post! (str "/_chat/close/" ui) "/r")
+        ended!  (fn [] (await-until #(not (contains? @@#'side-chat/closing ui))))
+        bar     (atom {:change nil :publishing {}})]
+    (with-redefs [chat-change/guard        (fn [d f] (when ((:open? d)) (f)))
+                  chat-change/bar          (fn [_] @bar)
+                  chat/note!               (fn [_ t] (swap! said conj t))
+                  chat/note-error!         (fn [_ t] (swap! said conj t))
+                  chat/reset!              (constantly true)
+                  host/broadcast!          (fn [h e] (swap! events conj [(:prefix h) e]))
+                  preview/stop!            (fn [& _] (throw (ex-info "the preview did not stop" {})))
+                  lifecycle/removal-begun? (fn [& _] @partly?)
+                  lifecycle/destroy!       (fn [& _] (swap! begun inc) (when-let [why @@answer] (throw (ex-info why {}))))]
+      (post! (str "/_chat/open/" other) "/r")
+      (close!)
+      (testing "while its session is being destroyed it is shown, open, and takes nothing"
+        (is (some #{ui} (chats-shown "/r")))
+        (is (str/includes? (page-panel "/r") (str "/_chat/shown/" ui)) "the chat pressed is the open one")
+        (is (str/includes? (first @said) "Closing this chat"))
+        (say! ui "/r" "one more edit")
+        (is (empty? @sent))
+        (is (nil? (post! (str "/_chat/c/" ui "/publish?rev=abc") "/r")))
+        (close!)
+        (is (= 1 (count @said)) "a second press starts no second destroy"))
+      (deliver @answer "Refusing to destroy it: commit or discard it.")
+      (ended!)
+      (testing "refused, the chat stays, saying why and the way out"
+        (is (= 1 @begun))
+        (is (not= :closed (:event (peek (log-of ui)))))
+        (is (some #{ui} (chats-shown "/r")))
+        (is (str/includes? (last @said) "Refusing to destroy it: commit or discard it."))
+        (is (str/includes? (last @said) (str "nido session:destroy :project nido " ui)))
+        (is (empty? @events))
+        (say! ui "/r" "commit it")
+        (is (= [ui] (map :chat @sent)) "and it takes messages again"))
+      (testing "one whose worktree was partly removed takes none, and is closed by closing it again"
+        (reset! partly? true)
+        ;; what is gone from it reads as an edit
+        (reset! bar {:change {:description "x" :files []} :publishing {}})
+        (say! ui "/r" "go on")
+        (is (= 1 (count @sent)))
+        (reset! answer (doto (promise) (deliver nil)))
+        (close!)
+        (ended!)
+        (is (= 2 @begun))
+        (is (= :closed (:event (peek (log-of ui)))))
+        (is (not (some #{ui} (chats-shown "/r"))))
+        (let [[[prefix event] & more] @events]
+          (is (nil? more))
+          (is (= ["_chat" "c" ui] prefix))
+          (is (str/includes? event "nido-location") "the panel it was pressed in asks again"))))))
+
+(deftest a-close-whose-destroy-hangs-is-said-and-may-be-taken-again
+  (let [ui      (new-chat-in! "/h" "ui")
+        said    (atom [])
+        runs    (atom [])
+        close!  #(post! (str "/_chat/close/" ui) "/h")
+        late?   #(:late? (get @@#'side-chat/closing ui))
+        closes  #(count (filter (comp #{:closed} :event) (log-of ui)))]
+    (with-redefs [side-chat/destroy-ms     50
+                  chat-change/guard        (fn [d f] (when ((:open? d)) (f)))
+                  chat-change/bar          (constantly {:change nil :publishing {}})
+                  chat/note!               (fn [& _])
+                  chat/note-error!         (fn [_ t] (swap! said conj t))
+                  chat/reset!              (constantly true)
+                  host/broadcast!          (fn [& _])
+                  preview/stop!            (fn [& _])
+                  lifecycle/removal-begun? (constantly false)
+                  lifecycle/destroy!       (fn [& _]
+                                             (let [p (promise)]
+                                               (swap! runs conj p)
+                                               (when-let [why @p] (throw (ex-info why {})))))]
+      (close!)
+      (await-until #(and (late?) (seq @said)))
+      (testing "past its bound the chat says so, with the way out, and still takes nothing"
+        (is (= 1 (count @said)))
+        (is (str/includes? (first @said) "Close the chat again"))
+        (is (str/includes? (first @said) (str "nido session:destroy :project nido " ui)))
+        (is (some #{ui} (chats-shown "/h")))
+        (say! ui "/h" "one more edit")
+        (is (empty? @sent)))
+      (testing "Close starts another destroy, and what the first one comes to is not that one's"
+        (close!)
+        (await-until #(= 2 (count @runs)))
+        (is (= 2 (count @runs)))
+        (deliver (first @runs) "the first one's reason")
+        (await-until #(and (late?) (= 2 (count @said))))
+        (is (contains? @@#'side-chat/closing ui) "the second close still stands")
+        (is (not-any? #(str/includes? % "the first one's reason") @said)))
+      (testing "it ends late: the chat is closed, once"
+        (deliver (second @runs) nil)
+        (await-until #(not (contains? @@#'side-chat/closing ui)))
+        (is (= 1 (closes)))
+        (is (not (some #{ui} (chats-shown "/h"))))))))
 
 (deftest closing-a-ui-chat-is-refused-while-it-holds-a-change
   (let [ui      (new-chat-in! "/q" "ui")
@@ -699,9 +832,7 @@
       (testing "a close that is taken ends it, then stops its preview and destroys its session"
         (with-redefs [chat-change/bar (constantly {:change nil :publishing {}})]
           (post! (str "/_chat/close/" ui) "/q")
-          (let [deadline (+ (System/currentTimeMillis) 3000)]
-            (while (and (< (count @stopped) 2) (< (System/currentTimeMillis) deadline))
-              (Thread/sleep 10))))
+          (await-until #(= :closed (:event (peek (log-of ui))))))
         (is (= :closed (:event (peek (log-of ui)))))
         (is (= [[:preview ui] [:destroy ui]] @stopped))))))
 
@@ -774,9 +905,9 @@
 (deftest a-page-writes-the-project-it-shows-into-its-location
   (with-projects
     #(let [drawn (fn [uri] (str (h/html (side-chat/panel {:uri uri :headers {"cookie" "nido-focus=nido"}} true))))
-           write "{scope: decodeURIComponent("]
+           write "{scope: &apos;"]
        (is (str/includes? (drawn "/structure") write))
-       (is (str/includes? (drawn "/structure") "decodeURIComponent(&apos;nido&apos;)"))
+       (is (str/includes? (drawn "/structure") "&apos;nido&apos;"))
        (is (< (str/index-of (drawn "/structure") write) (str/index-of (drawn "/structure") "window.nidoLocation"))
            "before the panel listens for the location changing")
        (is (not (str/includes? (drawn "/operations") write)) "a page showing no one project writes nothing"))))
@@ -789,14 +920,14 @@
                     (:body (side-chat/handle! {:request-method :post :uri "/_chat/here"
                                                :headers (cond-> (at path) cookie (assoc "cookie" cookie))})))
            shown  (fn [markup] (map second (re-seq #"data-chat=\"([^\"]+)\"" markup)))
-           write  "{scope: decodeURIComponent("]
+           write  "{scope: &apos;"]
        (doseq [[cookie id] [["nido-focus=nido" nidos] [nil brians]]]
          (let [out (here "/structure" cookie)]
            (is (= [id] (shown out)
                   (shown (str (h/html (side-chat/panel {:uri "/structure" :headers {"cookie" (str cookie)}} true))))))
            (is (str/includes? out "Explorer"))
            (is (str/includes? out write) "the project is written into the location, for the sends from it")
-           (is (str/includes? out "location.pathname + location.search === decodeURIComponent(&apos;%2Fstructure&apos;)")
+           (is (str/includes? out "location.pathname + location.search === &apos;/structure&apos;")
                "only while the page is still at the location the panel was redrawn for")))
        (is (not= (here "/structure" nil) (here "/structure" nil))
            "worded anew each time, so it runs again when the page comes back to that location")

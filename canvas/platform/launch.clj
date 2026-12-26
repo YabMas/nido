@@ -22,13 +22,22 @@
 
 (Kind Started
   "What start-attempt! answers: the started Attempt's handle, carrying its committed start — the
-   :committed-at the recorder port answered for its record — or why nothing started: its record
-   was not committed, its Enclosure could not be made, or the host refused to start its process."
+   :committed-at the recorder port answered for its record — or why it did not start: its record
+   was not committed, its Enclosure could not be made, or the host refused to start its process. With
+   :may-run, its Enclosure's id, it is not known that nothing started: its container's start was not
+   plainly refused, so the Attempt is over only once end-unanswered! confirms it."
   [:or
    [:map {:closed true} [:started [:= true]] [:job :string] [:attempt :int] [:enclosure :string]
     [:started-at :int]]
    [:map {:closed true} [:started [:= false]] [:refused [:enum :unrecorded :enclosure-failed :host-refused]]
-    [:because :string]]])
+    [:because :string] [:may-run {:optional true} :string]]])
+
+(Kind StartOver
+  "Whether it is confirmed that nothing of an Attempt whose start was not answered for runs or will;
+   where it is not, the Enclosure still held and why."
+  [:or
+   [:map {:closed true} [:over [:= true]]]
+   [:map {:closed true} [:over [:= false]] [:enclosure :string] [:why :string]]])
 
 (Kind KeptRecord
   "What the launcher kept of one Attempt, read back for a reader of how it went: when it started,
@@ -72,6 +81,7 @@
    not be made, or the host refused to start its process."
   [:or
    [:map {:closed true} [:started [:= true]] [:enclosure :string] [:pid :int]
+    [:start-log {:optional true} :string]
     [:in {:optional true} :any] [:out {:optional true} :any] [:err {:optional true} :any]]
    [:map {:closed true} [:started [:= false]]
     [:refused [:enum :unowned :unreachable :enclosure-failed :host-refused]]
@@ -122,8 +132,7 @@
    WHAT ENDS it. Its Launcher, awaiting it to one Outcome: a one-shot Attempt, started by
    start-attempt! once its Job's record is durable and the dispatcher admitted it, given its run
    directory and watched against its start-to-close and heartbeat clocks, each counted from the
-   Attempt's committed start. Its Session: a session service's Attempt, started by start-service!
-   on the same conditions, awaited by none and watched against no clock. Its Enclosure, and its
+   Attempt's committed start. Its Enclosure, and its
    caller's process where the caller asks: an owned process that is no Job's Attempt — a Session's
    chat, a clutch's service, a kept landing, the desk's connection on a machine that holds a
    clutch — started by start-owned!, each of its standard streams kept by the wrapper, piped back
@@ -144,7 +153,7 @@
   (Operation start-attempt!
     "Start a one-shot Job's admitted Attempt in its Enclosure once its record is durable, bound to the calling process as its Launcher; answers the Attempt's handle, or why nothing started."
     {:signature [:=> [:catn [:job :map] [:enclosure :map]] Started]
-     :delegates [enclosure/wrap]})
+     :delegates [enclosure/wrap enclosure/refused-start?]})
   (Operation await-outcome!
     "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its committed start, the :started-at its Started carries, and sampling its Enclosure's usage as it lives and at its end for kept-record; its one Outcome. A silence its caller's predicate excuses — an agent composing an answer it does not stream — is left to start-to-close."
     {:signature [:=> [:catn [:started Started] [:opts [:? [:map [:quiet-excused? {:optional true} fn?]]]]] Outcome]}
@@ -158,27 +167,65 @@
     "Delete the stdout kept of every Attempt of one JobType that wrote its exit longer ago than an age, leaving the rest of its record; answers how many files went and the bytes they held. An Attempt with no exit written is left alone. For a JobType whose output nobody reads back once its Job has ended."
     {:signature [:=> [:catn [:job-type :string] [:min-age-ms :int] [:now-ms :int]]
                  [:map [:files :int] [:bytes :int]]]})
-  (Operation start-service!
-    "Start a session service Job's admitted Attempt in its Enclosure once its record is durable, bound to its Session, its program in the exit-keeping wrapper's foreground and never detached from it; answers its handle at once, or why nothing started. Nothing awaits it and no clock is armed on it: its Job's Timeouts are ServiceLifetime."
-    {:signature [:=> [:catn [:job :map] [:enclosure :map]] Started]
-     :delegates [enclosure/wrap]})
+  (Operation history-file
+    "A file of the home, or — where the home holds none and the clutch reads a cutover's history —
+     the same file the old host home left in one of the trees it keeps as history (an Attempt's or a
+     run's logs), read-only."
+    {:signature [:=> [:catn [:f :any]] :any]})
   (Operation start-owned!
     "Start a process that is no Job's Attempt in an Enclosure once the recorder port answers that its Owner is durable, under the exit-keeping wrapper, its standard streams connected as `streams` says; it ends when it exits or its Enclosure is ended, and, when `ends` is :caller, also with its tree when the calling process ends. Answers its pid and the streams piped back to the caller, or why nothing started, the host's refusal among them."
     {:signature [:=> [:catn [:enclosure :map] [:argv [:sequential :string]] [:streams Streams]
                      [:ends [:enum :enclosure :caller]]] Spawned]
      :delegates [enclosure/wrap]})
   (Operation start-tethered!
-    "Start a process tied to the calling process's lifetime, with no recorder port asked and in no Enclosure, ended with every process under it when the caller ends; offered to the desk alone, on a machine that holds no clutch. Answers its pid and the streams piped back to the caller, or that the host refused to start it."
+    "Start a process tied to the calling process's lifetime, with no recorder port asked and in no Enclosure, ended with every process under it when the caller ends; offered to the desk, on a machine that holds no clutch, and to a chat's relay, whose agent is its container's one work. Answers its pid and the streams piped back to the caller, or that the host refused to start it."
     {:signature [:=> [:catn [:argv [:sequential :string]] [:streams Streams]] Tethered]})
   (Operation operator-enclosure
     "Its clutch's operator Enclosure, as the process's composition root gives it — of class :operator, owned by the :operator Owner its clutch's core store records — for an owned process a person's verb or the dashboard starts past itself; refused, by a throw, where no root gave one."
     {:signature [:=> [:catn] enclosure/Enclosure]})
   (Operation launcher
     "This process as a Launcher — its host, pid and when it started — as an Attempt's record binds it, for a Job's opener to record itself before any Attempt of the Job is recorded."
-    {:signature [:=> [:catn] [:map [:host :string] [:pid :int] [:process-started :int]]]})
+    {:signature [:=> [:catn] [:map [:host :string] [:pid :int] [:process-started :int] [:start-ticks {:optional true} :int]]]})
+  (Operation start-ticks
+    "When a process of this container started, in the kernel's ticks since it booted, which no change of the wall clock moves; nil where there is none."
+    {:signature [:=> [:catn [:pid :int]] [:maybe :int]]})
   (Operation exit-of
     "How a service Attempt or an owned process ended, from the exit record its wrapper kept."
     {:signature [:=> [:catn [:kept :string]] Exit]})
+  (Operation apart-attempt?
+    "Whether an Attempt was started apart from the process that started it — detached, in a Job's
+     container — so that, its Launcher gone, another process can await it to its end: its run
+     directory names such an Enclosure, and its wrapper's exit is written or its driver keeps it."
+    {:signature [:=> [:catn [:job :string] [:attempt :int]] :boolean]
+     :delegates [enclosure/exit-status]})
+  (Operation start-open?
+    "Whether an Attempt's detached start is under way or was never answered for, by what its run
+     directory says alone."
+    {:signature [:=> [:catn [:job :string] [:attempt :int]] :boolean]})
+  (Operation unanswered?
+    "Whether an Attempt whose Launcher is gone can only be ended, not awaited: its start was never
+     answered for, it wrote no exit, and nothing is read to run in its container; nil where that
+     reading did not answer."
+    {:signature [:=> [:catn [:job :string] [:attempt :int]] [:maybe :boolean]]
+     :delegates [start-open? enclosure/members]})
+  (Operation end-unanswered!
+    "End and remove what an Attempt's start may have started, one try; whether it is confirmed that
+     nothing of it runs or will. The Enclosure is the caller's word for an Attempt whose run
+     directory is gone."
+    {:signature [:=> [:catn [:job :string] [:attempt :int] [:enclosure [:maybe :string]]] StartOver]
+     :delegates [enclosure/end! enclosure/remove! enclosure/exit-status]}
+    (Claim an-unanswered-start-is-over-only-once-gone
+      "A Job container's start that was not plainly refused — it ran out its deadline, lost its connection, threw, or failed in words that do not say nothing was made — is answered :may-run, and end-unanswered! confirms it over only when three things hold, in this order: the call that made the start has returned or its process was ended; the container was then removed, or the runtime said there is none; and the runtime then said, asked again, that it holds no such container. An answer that did not come confirms none of them. Nothing of the Attempt runs after that: its program is started by a request the start's own call sends only once the request that makes the container is answered, so a container still made after that call is gone is never started. An Attempt no start was made for — thrown on before the start's own call, so neither its run directory nor the process that began it holds one — is not answered :may-run, and is confirmed over at once; a start that was made is still held where its run directory is gone, by what the process that made it holds."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation held-for
+    "What to say of an Enclosure not confirmed gone: its id, why, and for a Job's container the
+     command that removes it by hand."
+    {:signature [:=> [:catn [:enclosure :string] [:why :string]] :string]})
+  (Operation release!
+    "Let go of what is kept of an Attempt past its end once its outcome is recorded: a Job's
+     container, stopped and kept for its exit, is removed."
+    {:signature [:=> [:catn [:job :string] [:attempt :int]] :any]
+     :delegates [enclosure/remove!]})
   (Operation call!
     "Run a short command to its end or its deadline, inside the caller's Enclosure: the one the calling process was started inside, else the one its composition root bound, into which the call is wrapped; refused where there is neither, unless the caller is the desk on a machine that holds no clutch."
     {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]
@@ -189,11 +236,8 @@
     (Claim pipes-are-to-be-deleted-at-exit-once
       "A process arranges for its named pipes to be deleted as it exits at most once, however many times the directory they lie in could not be made."
       {:evidence "test" :kind "guarantee" :source "judged"}))
-  (Operation probe-call!
-    "Run a short command to its end or its deadline in no Enclosure — the host probe's alone, which decides how any Enclosure is made, so precedes the first; handed to platform-enclosure as its bounded call, and called by nothing else."
-    {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]})
   (Operation desk-unenclosed!
-    "Declare the calling process the desk on a machine that holds no clutch, which runs in no Enclosure, so a bounded call it makes runs under its deadline alone; offered to the desk alone."
+    "Declare the calling process the desk on a machine that holds no clutch, which runs in no Enclosure, so a bounded call it makes runs under its deadline alone; offered to the desk, to the bootstrap's image build (`bb nido:runtime:image:build`), which runs on a host outside nido's runtime, where no driver encloses, and to a Docker gate, a container of its own that starts nothing else."
     {:signature [:=> [:catn] :nil]})
   (Operation sh!
     "A bounded call answered as an exit and its output whatever became of it, for a caller that reads nothing else: a deadline that ended it reads exit 124, a start the host refused exit 127, each with why on its stderr; asked to check, any exit but 0 throws."
@@ -212,10 +256,10 @@
 
 (SpawnSeam job-launch
   "The job launcher is the only namespace that starts a process. Its launchers start what its
-   caller's deadline does not end — a Job's Attempt, a session's service, an owned process, the
-   desk's tethered one, a person's hand-off; its tool calls are the bounded call, which sh! and
-   every Enclosure driver's command reach it through, and the host probe's call, made before any
-   Enclosure exists."
+   caller's deadline does not end — a Job's Attempt, an owned process, the desk's tethered one, a
+   person's hand-off; its tool calls are the bounded call, which sh! and every Enclosure driver's
+   command (the container driver's docker calls among them) reach it through, and the ending of what
+   a start nobody answered for may have left."
   {:names      ["nido.platform.launch"]
-   :launchers  [start-attempt! start-service! start-owned! start-tethered! exec!]
-   :tool-calls [call! probe-call!]})
+   :launchers  [start-attempt! start-owned! start-tethered! exec!]
+   :tool-calls [call! end-unanswered!]})

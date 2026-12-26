@@ -125,24 +125,21 @@
       (let [p (fs/path root f)] (fs/create-dirs (fs/parent p)) (spit (str p) text)))
     root))
 
-(deftest install-refuses-a-release-whose-readings-are-refused
-  (let [home (str (fs/create-temp-dir))
-        ps (release/paths home)
-        bad (tree! {"resources/nido/readings.edn" (pr-str decl)
+(deftest a-release-whose-readings-are-refused-is-never-built
+  (let [bad (tree! {"resources/nido/readings.edn" (pr-str decl)
                     "src/nido/r.clj" "(ns nido.r (:require [nido.platform.io]))"
                     "src/nido/platform/io.clj" "(ns nido.platform.io)"})]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"r1 is refused.*io-edge"
-                          (release/install-release! ps bad "r1" nil)))
-    (is (not (fs/exists? (fs/path (:releases ps) "r1"))) "nothing is installed")
-    (is (not (fs/exists? (fs/path (:releases ps) ".r1.tmp"))) "and its copy is gone")
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"release is refused.*io-edge"
+                          (release/record-release-facts! bad)))
+    (is (not (fs/exists? (fs/path bad "code-keys.edn"))) "nothing is recorded of it")
     (testing "a release that declares no readings is never refused"
       (let [plain (tree! {"src/nido/r.clj" "(ns nido.r (:require [nido.platform.io]))"
                           "src/nido/platform/io.clj" "(ns nido.platform.io)"})]
         (is (= {:ok []} (readings/check plain)))
-        (is (fs/exists? (release/install-release! ps plain "r2" nil)))))
-    (testing "a release whose readings pass is installed"
+        (is (= plain (release/record-release-facts! plain)))))
+    (testing "a release whose readings pass is recorded"
       (let [good (tree! {"resources/nido/readings.edn" (pr-str decl) "src/nido/r.clj" "(ns nido.r)"})]
-        (is (fs/exists? (release/install-release! ps good "r3" nil)))))))
+        (is (fs/exists? (fs/path (release/record-release-facts! good) "code-keys.edn")))))))
 
 (deftest nido-declares-what-passes-and-refuses-what-l3-rewrites
   (is (= {:ok [:board :core :drain :parse :pipeline :recovery :relation :schedule :standing :ws-state]} (readings/check ".")))

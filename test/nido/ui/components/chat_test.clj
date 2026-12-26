@@ -263,11 +263,13 @@
   (is (= {:ok {:text "hi" :role "ui"}}
          (block/decode-action chat/panel :send "{\"chat\":{\"d\":{\"text\":\"hi\",\"role\":\"ui\"}}}" "d"))))
 
-(deftest a-conversation-with-a-preview-links-to-it-in-a-tab-of-its-own
+(deftest a-conversation-with-a-preview-opens-it-in-a-tab-of-its-own
   (let [out (html (block/render chat/panel "p" {:transcript {:items []} :bare? true
                                                 :preview "/_chat/c/x/preview" :bar [:div.bar "the bar"]}
                                 {} router))]
-    (is (str/includes? out "href=\"/_chat/c/x/preview\""))
-    (is (str/includes? out "target=\"_blank\""))
+    (is (str/includes? out "data-preview=\"/_chat/c/x/preview\""))
+    (is (not (str/includes? out "href=\"/_chat/c/x/preview\"")) "a link asks with a GET, which carries no key")
+    (is (str/includes? out "only reads"))
+    (is (str/includes? out "_blank"))
     (is (str/includes? out "the bar"))
     (is (< (str/index-of out "the bar") (str/index-of out "chat-log")) "the bar sits above the log")))

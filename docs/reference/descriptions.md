@@ -1,8 +1,8 @@
 # Descriptions
 
 **Harness-side doctrine, owned by nido.** It reaches every session because the
-root nido checkout is on `--add-dir`; read it at
-`~/Code/nido/docs/reference/descriptions.md`. Nothing judges a line against it —
+nido source the session runs is on `--add-dir` (in nido's runtime the release's own,
+`/opt/nido/src`); read it at `/opt/nido/src/docs/reference/descriptions.md`. Nothing judges a line against it —
 see §8.
 
 After Google's [CL descriptions][g], the Linux kernel's [Describe your
@@ -47,7 +47,7 @@ around a change differ enormously in reach:
 |---|---|---|
 | **the diff** | yes — attached to the PR, and in the history forever | never restates it |
 | **the code and docs this change ships** | yes — it is in the tree, and it is the authority | never re-explains them |
-| **the design record in the ledger** | **no** — `~/.nido/projects/<p>/workstreams/`, one machine, unversioned, never pushed | **carries the conclusion; it is the only durable copy** |
+| **the design record in the ledger** | **no** — `<home>/projects/<p>/workstreams/` (on the machine volume in nido's runtime), one machine, unversioned, never pushed | **carries the conclusion; it is the only durable copy** |
 | a Notion ticket, a Slack thread, a review comment | maybe, and it rots | summarises the point, then links |
 | the tests | yes, but only if you name them | points, never narrates |
 

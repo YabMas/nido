@@ -1,1 +1,1 @@
-/Users/yabmas/Code/brian/.claude/agents/test-guide.md
+/nido/code/brian/.claude/agents/test-guide.md
