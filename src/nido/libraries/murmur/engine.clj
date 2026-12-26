@@ -1119,23 +1119,27 @@
    what the engine starts from replaces what the store held: the store is emptied, and a given state
    written whole at the next flush — unless `(:cut opts)` says it is what the store's last cut holds.
    A key evicted in a given state that is no such cut is recomputed from the log: its rows are in
-   the store of the engine that evicted it. Throws ex-info carrying the `:failure` when computing
-   one fails."
+   the store of the engine that evicted it. Until then a relation computed whole across keys would
+   lack them, so one the state does not hold is refused (:evicted-keys). Throws ex-info carrying the
+   `:failure` when computing one fails."
   [{:keys [log vocab policies state store cut]}]
   (check-policies! vocab policies)
   (let [maintained (maintained-set vocab policies)
         tracked #(cond-> % store (assoc :track (:path store)))
+        away (when-not cut (seq (:evicted state)))
         st (if state
-             (let [r (rebuilt vocab policies (cond-> (assoc (tracked state) :log log) store (assoc :store store)) (:hashes vocab))]
+             (let [r (rebuilt vocab policies (cond-> (assoc (tracked state) :log log)
+                                              ;; only its own cut's store holds what it says of keys away
+                                              (and store cut) (assoc :store store)
+                                              away (update :stale (fnil into #{}) away))
+                              (:hashes vocab))]
                (if-let [f (:failed r)] (throw (ex-info (:why f) {:failure f}))
                        (cond->> (:ok r) (and store (not cut)) (all-dirty vocab))))
              (tracked (stamped vocab (assoc empty-state :maintained maintained))))
         db (atom {:vocab vocab :policies (or policies {}) :state (ensure-indexes vocab st)})
-        e {:log log :lock (Object.) :db db :store store}
-        away (when-not cut (seq (:evicted st)))]
+        e {:log log :lock (Object.) :db db :store store}]
     (when (and store (not cut)) (groups/clear! store))
     (when away
-      (swap! db assoc-in [:state :stale] (set away))
       (try (admit! e (vec away))
            (catch clojure.lang.ExceptionInfo ex
              (if-let [f (failure-of ex (:pos st) :rebuild)]

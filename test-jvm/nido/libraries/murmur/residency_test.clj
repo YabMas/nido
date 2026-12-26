@@ -619,6 +619,27 @@
           (is (= expect (rows (engine/engine {:log lg :vocab resident :state st})))))))
     (groups/close-store! g) (groups/close-store! g2)))
 
+(deftest a-state-with-keys-evicted-computes-no-relation-across-keys-without-them
+  (let [lg (log/in-memory resident) g (temp-store) g2 (temp-store)
+        without (zipmap [:seen :board :ev-count] (repeat {:policy :none}))
+        rows (fn [e rel] (:ok (engine/read-rel e rel {})))]
+    (doseq [cs (generate 11 40)] (log/append! lg cs))
+    (let [e (:ok (store/cold-start {:log lg :vocab resident :store g :policies without}))
+          full (:ok (store/cold-start {:log lg :vocab resident :store (temp-store)}))
+          _ (engine/evict! e (vec (keys (:dir (:state (engine/value e))))))
+          st (:state (engine/value e))
+          in-another (fn [policies store] (engine/engine (cond-> {:log lg :vocab resident :state st :policies policies} store (assoc :store store))))]
+      (is (seq (:evicted st)))
+      (doseq [store [g2 nil]]
+        (testing (if store "over a store that never held them" "over none")
+          (doseq [rel [:seen :board]]
+            (is (= :evicted-keys (try (rows (in-another (dissoc without rel) store) rel) :computed
+                                      (catch clojure.lang.ExceptionInfo x (:rule (:failure (ex-data x))))))
+                (str rel ", which reads across keys, is refused, never made without them")))
+          (is (= (rows full :ev-count) (rows (in-another (dissoc without :ev-count) store) :ev-count))
+              "one reading its own key alone is computed as each comes back"))))
+    (groups/close-store! g) (groups/close-store! g2)))
+
 (deftest a-fact-in-a-transaction-telling-no-clock-is-as-old-as-the-log-s-clock-there
   (let [hour 3600000
         lg (log/in-memory resident)
