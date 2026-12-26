@@ -279,9 +279,17 @@
    {:name "rebase-held-back-line"
     :note "Since when nido has not brought a workstream onto a moved main, and why."
     :scenes [{:title "a shell left open, and who is there not told"
-              :render #(rail str ["somebody is in /code/a: a shell is open"
-                                  "whether somebody is in /code/a could not be told: the core did not answer"]
+              :render #(rail str ["somebody is in /code/a: a shell is open in the session's container nido-m-nido-a"
+                                  "somebody is in /code/a: a program nido did not start there, such as an editor or an agent, works in the session's files from nido-m-nido-b"
+                                  "whether somebody is in /code/a could not be told: the core did not answer"
+                                  "the working copy /code/nido-worktrees/a is not there"]
                              (fn [w] (state/rebase-held-back-line {:since 1790000000000 :words w})))}]}
+   {:name "rebase-held-back-note"
+    :note "The same in the workstream's detail, which has room for all the newest try said."
+    :scenes [{:title "a shell left open"
+              :render #(state/rebase-held-back-note
+                        {:since 1790000000000
+                         :words "somebody is in /code/nido-worktrees/a: a shell is open in the session's container nido-m-nido-a"})}]}
    {:name "state-mark"
     :note "Whether anything is happening right now, as one mark and no words. What runs and who
            owes the next move are the mark's title — hover to read them."
@@ -872,7 +880,7 @@
               :note "A notice among Operations' cards: it opens no page, so its lines say what to do."
               :scenes [{:title "a command to run"
                         :render #(notice/ops-notice {:title "Host casualties" :headline "2 sessions to revive"
-                                               :lines [(list "run " [:code "nido session:revive"] " in a terminal")
+                                               :lines [(list "on the machine the clutch runs on, run " [:code "docker exec nido-brian-cli nido session:revive"])
                                                        "brian/quiz-timer, nido/landing-order"]})}]}
              {:name "failed-upgrade"
               :note "Shown while the newest landing is on main but nido's own services do not run it."
@@ -881,16 +889,18 @@
                                command does not wait for it."
                         :render #(notice/failed-upgrade
                                   {:commit "4be1f20c9d7731a8e65b0c2f9914d3a7705e6c18"
-                                   :words  "the new release did not serve within 5 minutes; the previous one was put back"})}
+                                   :words  "the new release did not serve within 5 minutes; the previous one was put back"}
+                                  "docker exec nido-brian-cli nido")}
                        {:title "it could not be read"
                         :note "Said, since no card would read as no failed upgrade."
-                        :render #(notice/failed-upgrade :unreadable)}]}
+                        :render #(notice/failed-upgrade {:unreadable "the core did not answer within 10 s"} "docker exec nido-brian-cli nido")}]}
              {:name "cut-off-upgrade"
               :note "Shown once nido has stopped trying to put back an upgrade that was cut off part-way.
                      From here on only a person moves it."
               :scenes [{:title "given up after five recoveries"
                         :render #(notice/cut-off-upgrade
-                                  {:words "intake, dashboard set aside, and 5 recoveries failed: no space left on device"})}]}]}
+                                  {:words "intake, dashboard set aside, and 5 recoveries failed: no space left on device"}
+                                  "docker exec nido-brian-cli nido")}]}]}
    {:id "dialog" :title "Dialog"
     :note "A native dialog the platform opens, focuses and closes. Open one and press Escape."
     :blocks [(registered "dialog" dialog/dialog)]}])

@@ -1151,6 +1151,8 @@
         ;; The person's standing pause, with the note they gave — what the pane says beside
         ;; its Resume.
         :pause        (pause-of project ws-id w row)
+        ;; The rebase onto a moved main the core has long tried in vain, as the row says it.
+        :rebase-held-back (:rebase-held-back row)
         :project      project
         :origin       (classify-origin w)
         :stage        (:stage row)

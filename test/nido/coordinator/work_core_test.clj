@@ -548,7 +548,8 @@
           (is (= {:stalled false :needs-you false} (seen)))
           (is (not (contains? (row) :rebase-held-back)))
           (with-redefs [d/rebase-held-back (fn [_ now] (when (pos? now) {:unit "u" :since 1 :words "a shell"}))]
-            (is (= "a shell" (get-in (row) [:rebase-held-back :words])) "the row carries a rebase somebody holds back"))
+            (is (= "a shell" (get-in (row) [:rebase-held-back :words])) "the row carries a rebase somebody holds back")
+            (is (= "a shell" (get-in (work/workstream :brian ws-id) [:rebase-held-back :words])) "and so does its detail"))
           (is (empty? (work/gates :brian)) "no card, so no Wake")
           (testing "one the queue cannot move on is a stall still"
             (with-redefs [nido.core.landing/moves-on? (constantly false)]

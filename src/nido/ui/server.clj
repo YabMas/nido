@@ -272,11 +272,16 @@
                                      rows)))
     screen))
 
-(defn- key-command
-  "The command that hands a browser this clutch's dashboard key, as it is typed on the machine the
-   clutch runs on, whatever `nido` drives there."
+(defn- typed-nido
+  "What a command of nido's for this clutch begins with, typed on the machine the clutch runs on:
+   whole, whatever clutch the `nido` of the person's shell drives there, if it has one."
   []
-  (str "docker exec " (:cli (runtime/names (str (System/getenv "NIDO_CLUTCH")))) " nido ui:open"))
+  (str "docker exec " (:cli (runtime/names (str (System/getenv "NIDO_CLUTCH")))) " nido"))
+
+(defn- key-command
+  "The command that hands a browser this clutch's dashboard key."
+  []
+  (str (typed-nido) " ui:open"))
 
 (defn- acting
   "What a page says of a click refused for want of the key (`views/shell`): the command, or none in a
@@ -578,8 +583,9 @@
                                  {:casualties (try (:casualties (work/shown-revivals)) (catch Throwable _ []))
                                   :refused    (held-notices :refused-sessions #(work/refused-sessions))
                                   :flaky      (held-notices :flaky-tests #(work/flaky-tests))
-                                  :upgrade    (try (work/failed-upgrade) (catch Throwable _ :unreadable))
-                                  :cut-off    (try (runtime/recovery-given-up) (catch Throwable _ nil))}
+                                  :upgrade    (try (work/failed-upgrade) (catch Throwable t {:unreadable (or (ex-message t) (str t))}))
+                                  :cut-off    (try (runtime/recovery-given-up) (catch Throwable _ nil))
+                                  :nido       (typed-nido)}
                                  host
                                  release
                                  (schedules-model)

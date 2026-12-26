@@ -607,16 +607,47 @@
      [:div.gate-prev {:title words}
       (str (if (#{:needs-work :asks-person} step) "Why: " "Last try: ") (first (str/split-lines (str/trim words))))])))
 
-(defn ^{:malli/schema [:=> [:cat :map] :any]}
-  rebase-held-back-line
-  "The line of a workstream nido has long not brought onto a moved main: since when, and why, as the
-   newest try said it, whole in its title."
-  [{:keys [since words]}]
+(defn- behind-since
+  "How a held-back rebase's line opens: since when its workstream is behind main, the day left out
+   where it is today's and the year where it is this one."
+  [since]
   (let [zone  (java.time.ZoneId/systemDefault)
         at    (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli since) zone)
         today (java.time.LocalDate/now zone)]
-    [:div.gate-prev {:title words}
-     (str "Not brought onto main since "
-          (.format at (java.time.format.DateTimeFormatter/ofPattern
-                       (if (= today (.toLocalDate at)) "HH:mm" "yyyy-MM-dd HH:mm")))
-          ": " (first (str/split-lines (str/trim (str words)))))]))
+    (str "Behind main since "
+         (.format at (java.time.format.DateTimeFormatter/ofPattern
+                      (cond (= today (.toLocalDate at))           "HH:mm"
+                            (= (.getYear today) (.getYear at))    "d MMM HH:mm"
+                            :else                                 "d MMM yyyy HH:mm")
+                      java.util.Locale/ENGLISH)))))
+
+(defn- held-back-shortly
+  "What the newest try of a rebase said (`words`), as a row has room for it: the reason first, with
+   no path and no container named. Words of a shape not known here are their first line, each path
+   cut to its last name."
+  [words]
+  (let [line (str/trim (or (first (str/split-lines (str/trim (str words)))) ""))
+        [_ why] (re-find #"^somebody is in /.*?(?:: (.*))?$" line)
+        why  (some-> why (str/replace #"^a program nido did not start there, such as an editor or an agent," "a program nido did not start"))]
+    (cond
+      (re-find #"^whether somebody is in /.* could not be told" line) "could not tell whether somebody is in the session"
+      (not (str/starts-with? line "somebody is in /"))
+      (str/replace line #"(?<![\w.:/])/(?:[^\s/:,]+/)*([^\s/:,]+)" "$1")
+      :else
+      (or (some->> why (re-find #"^(.+) is open in the session\b") second (format "%s is open in the session"))
+          (some->> why (re-find #"^(.+) works in the session's files\b") second (format "%s works in the session"))
+          (when (some-> why (str/starts-with? "an nREPL client is connected")) "an nREPL client is connected to the session")
+          "somebody is in the session"))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  rebase-held-back-line
+  "The line a row says that nido has long not brought its workstream onto a moved main: since when,
+   and why in a few words; all the newest try said is its title."
+  [{:keys [since words]}]
+  [:div.gate-prev {:title words} (str (behind-since since) ": " (held-back-shortly words))])
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  rebase-held-back-note
+  "The same in the workstream's detail, with all the newest try said."
+  [{:keys [since words]}]
+  [:p.meta (str (behind-since since) ": " words)])

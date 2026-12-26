@@ -264,7 +264,8 @@
                                             :words "2 tests failed twice: nido.core.landing-test/queue-order, nido.ui.row-test/board"}))}
      {:title "its rebase waits for somebody in the session"
       :note  "Nido brings a unit onto a moved main only while nobody is in its session. Held back for an
-              hour, the row says since when and why, until it is brought on."
+              hour, the row says since when and why, until it is brought on. The whole reason is the line's
+              title and stands in the workstream's detail."
       :props (board (assoc a-board-row :rebase-held-back
                            {:unit "u" :since 1790000000000
                             :words "somebody is in /code/nido-worktrees/a: a shell is open in the session's container nido-m-nido-a"}))}

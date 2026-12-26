@@ -2255,7 +2255,7 @@
    `:head` — what orients the reader, down to the gate's note — `:ask?`, whether its question card
    goes between, and `:tail`, from the action bar on. `page?` says the regions are drawn on the
    workstream's own page, whose fragment keeps them current."
-  [{:keys [project ws-id origin stage label tag links ledger report action-report entries selected-seq open-rounds open-stage history? sessions environment on-latest? error-msg position holds findings arc doing plan status replyable? gate pending? pause]
+  [{:keys [project ws-id origin stage label tag links ledger report action-report entries selected-seq open-rounds open-stage history? sessions environment on-latest? error-msg position holds findings arc doing plan status replyable? gate pending? pause rebase-held-back]
     :or {on-latest? true}} session-dev-states machine-facts page?]
   (let [pos  {:project project :ws-id ws-id :entry selected-seq :rounds open-rounds
               :stage open-stage :history? history? :page? page?}
@@ -2284,6 +2284,7 @@
          ;; the confusion the standing records were added to end.
          [:h2 (state/status-heading position doing status) " " (state/state-mark status doing)]
          (when-not (= :done stage) (pause-line project ws-id pause))
+         (when rebase-held-back (state/rebase-held-back-note rebase-held-back))
          ;; The arc leads. The heading above states where the workstream is;
          ;; this states how it got there, and it is the one thing on the page
          ;; that can show the work having been sent back to an earlier stage.
@@ -2802,13 +2803,14 @@
 (defn- casualties-notice
   "The workstreams that died with the host, and the command that brings them back. A command and no
    button: reviving opens terminal tabs, which only a process in the person's terminal session
-   can do, and the dashboard runs inside the daemon."
-  [casualties]
+   can do, and the dashboard runs inside the daemon. `nido` is what a command of nido's is typed as
+   on the machine the clutch runs on."
+  [casualties nido]
   (notice/ops-notice
    {:title    "Host casualties"
     :headline (str (count casualties) (if (= 1 (count casualties)) " session" " sessions") " to revive")
-    :lines    [(list "run " [:code "nido session:revive"] " in a terminal — "
-                     [:code ":dry-run true"] " to preview")
+    :lines    [(list "on the machine the clutch runs on, run " [:code (str nido " session:revive")]
+                     " — with " [:code ":dry-run true"] " after it, to preview")
                (str/join ", " (map #(str (:project %) "/" (or (:session %) (:instance-id %))) casualties))]}))
 
 (defn- refused-notice
@@ -2949,8 +2951,9 @@
    workstream's question, so they are here and never in the needs-you list. Shown only when there
    is one: a notice of nothing is noise. `:refused` is nil when it could not be read, which its
    notice says rather than showing none; `:flaky`, the tests that passed only on a landing's rerun,
-   reads the same way; `:upgrade` is the one the landings owed that failed, :unreadable when that
-   could not be read.
+   reads the same way; `:upgrade` is the one the landings owed that failed, or
+   {:unreadable why}. `:nido` is what a command of nido's is typed as on the machine the clutch
+   runs on: a notice prints its command whole, to run as it stands there.
 
    `host` is `nido.coordinator.view.host/host-model`'s answer, `{:unreadable :host}` included.
    `release` is the clutch's ReleaseStanding (`nido.coordinator.control.release/standing`), nil
@@ -3000,13 +3003,13 @@
        :title    "Spend"
        :headline "tokens · wall clock"
        :lines    ["where nido's work spent them, by workstream, stage and role"]})
-     (when (seq casualties) (casualties-notice casualties))
+     (when (seq casualties) (casualties-notice casualties (:nido notices)))
      (let [refused (:refused notices [])]
        (when (or (nil? refused) (seq refused)) (refused-notice refused)))
      (let [flaky (:flaky notices [])]
        (when (or (nil? flaky) (seq flaky)) (flaky-notice flaky)))
-     (when-let [upgrade (:upgrade notices)] (notice/failed-upgrade upgrade))
-     (when-let [cut-off (:cut-off notices)] (notice/cut-off-upgrade cut-off))]))
+     (when-let [upgrade (:upgrade notices)] (notice/failed-upgrade upgrade (:nido notices)))
+     (when-let [cut-off (:cut-off notices)] (notice/cut-off-upgrade cut-off (:nido notices)))]))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :any]] :string]}
   operations-home-fragment

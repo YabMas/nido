@@ -193,12 +193,13 @@
     {:signature [:=> [:catn [:notice :map]] :any]})
   (Operation failed-upgrade
     "The upgrade the landings owed that failed: the commit nido's services are not on, why, and what
-     puts them there; or that it could not be read."
-    {:signature [:=> [:catn [:upgrade [:or :map [:= :unreadable]]]] :any] :delegates [ops-notice]})
+     puts them there; or that whether one failed could not be read, and what to ask. A command is
+     printed whole, beginning as it is handed what `nido` is typed as."
+    {:signature [:=> [:catn [:upgrade :map] [:nido :string]] :any] :delegates [ops-notice]})
   (Operation cut-off-upgrade
     "The upgrade cut off that the core gave up putting back: what stayed set aside, why, and what a
      person does."
-    {:signature [:=> [:catn [:cut-off :map]] :any] :delegates [ops-notice]}))
+    {:signature [:=> [:catn [:cut-off :map] [:nido :string]] :any] :delegates [ops-notice]}))
 
 (Module ui-components-state
   "A workstream's state as a reader sees it: the words each facet is said in, and the mark that
@@ -298,7 +299,10 @@
     {:signature [:=> [:catn [:queued :map]] :any]})
   (Operation rebase-held-back-line
     "How a row says that nido has long not brought its workstream onto a moved main: since when, and
-     why."
+     why in a few words, the whole of it in the line's title."
+    {:signature [:=> [:catn [:held :map]] :any]})
+  (Operation rebase-held-back-note
+    "The same in the workstream's detail, with all the newest try said."
     {:signature [:=> [:catn [:held :map]] :any]})
   (Operation gate-standing
     "How a needs-you card says where its request stands: working while its resolve runs, parked on

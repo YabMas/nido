@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [hiccup2.core :as h]
             [nido.libraries.ui.block :as block]
+            [nido.platform.occupancy :as occupancy]
             [nido.ui.components.row :as row]
             [nido.ui.components.state :as state]))
 
@@ -87,11 +88,26 @@
   (testing "one whose position the core could not say names none"
     (is (str/includes? (board-html {:queued-landing {:step :ready}}) "Landing queue · ready, waiting its turn")))
   (testing "a rebase somebody holds back says since when and who"
-    (let [html (board-html {:rebase-held-back {:unit "u" :since 1790000000000 :words "a shell is open in x\nmore"}})]
-      (is (re-find #"Not brought onto main since 2026-09-\d\d \d\d:\d\d: a shell is open in x<" html)))
-    (is (str/includes? (board-html {:rebase-held-back {:since 1790000000000 :words "whether somebody is in /a could not be told: no answer"}})
-                       ": whether somebody is in /a could not be told: no answer"))
+    (let [at    (fn [words] (board-html {:rebase-held-back {:unit "u" :since 1790000000000 :words words}}))
+          said  (fn [words] (second (re-find #">Behind main since (?:\d+ Sep(?: 2026)? )?\d\d:\d\d: ([^<]*)<" (at words))))
+          q     {:worktree "/w/a" :home "/h/a" :nrepl-ports [7000]}
+          ;; the words the reading of a container gives, wrapped as the rebase's own refusal does
+          who   (fn [c reading] (str "somebody is in /w/a: " (:why (occupancy/somebody q (merge {:name "nido-m-nido-a" :role "session" :dir "/w/a"} c) reading))))
+          shell {:self 9 :ports [] :processes {5 {:ppid 0 :dir "/w/a" :shell? true}}}]
+      (doseq [[words short] [[(who {} shell) "a shell is open in the session"]
+                             [(who {} (assoc-in shell [:processes 5 :shell?] false)) "a program nido did not start is open in the session"]
+                             [(who {:role "chat" :dir "/x"} shell) "a chat&apos;s agent works in the session"]
+                             [(who {:role nil :dir "/x"} shell) "another Job works in the session"]
+                             [(who {} {:self 9 :processes {} :ports #{7000}}) "an nREPL client is connected to the session"]
+                             ["somebody is in /w/a: a chat is open in the session, in nido-m-chat-1" "a chat is open in the session"]
+                             ["somebody is in /w/a" "somebody is in the session"]
+                             ["somebody is in /w/a: words nobody foresaw in nido-m-nido-a" "somebody is in the session"]
+                             ["whether somebody is in /w/a could not be told: no answer" "could not tell whether somebody is in the session"]
+                             ["the working copy /w/a is not there\nmore" "the working copy a is not there"]]]
+        (is (= short (said words)) words))
+      (is (re-find #"title=\"somebody is in /w/a: a shell is open in the session(?:&apos;|&#39;|')s container nido-m-nido-a\"" (at (who {} shell)))
+          "all of it is the line's title"))
     (is (re-find #"since \d\d:\d\d: a shell" (board-html {:rebase-held-back {:since (System/currentTimeMillis) :words "a shell"}})))
-    (is (not (str/includes? (board-html {}) "Not brought onto main"))))
+    (is (not (str/includes? (board-html {}) "Behind main"))))
   (testing "a row with none says nothing of the queue"
     (is (not (str/includes? (board-html {}) "Landing queue")))))

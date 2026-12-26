@@ -128,7 +128,7 @@
 
 (deftest flaky-tests-are-listed-with-the-landings-they-were-seen-on
   (let [cards #(str (views/operations-home-fragment
-                     (views/operations-home-cards nil [] % host nil no-schedules)))]
+                     (views/operations-home-cards nil [] (assoc % :nido "docker exec nido-x-cli nido") host nil no-schedules)))]
     (let [html (cards {:casualties [] :refused []
                        :flaky [{:project "nido" :test "a.b-test/c"
                                 :landings [{:ws "ws-2" :commit "0123456789ab" :at "2026-12-20T10:00:00Z"}
@@ -140,12 +140,17 @@
     (is (not (str/includes? (cards {:casualties [] :refused [] :flaky []}) "Flaky tests")))
     (testing "an upgrade given up on is said, with why and what puts it in"
       (let [html (cards {:casualties [] :refused [] :flaky [] :upgrade {:commit "0123456789ab" :place 1 :words "the host path is gone"}})]
-        (doseq [t ["Failed upgrade" "01234567" "the host path is gone" "nido core:upgrade"]]
+        (doseq [t ["Failed upgrade" "01234567" "the host path is gone" "<code>docker exec nido-x-cli nido core:upgrade</code>"]]
           (is (str/includes? html t) t)))
-      (is (str/includes? (cards {:flaky [] :refused [] :upgrade :unreadable}) "could not be read"))
+      (let [html (cards {:flaky [] :refused [] :upgrade {:unreadable "the core did not answer"}})]
+        (doseq [t ["Whether an upgrade failed could not be read" "the core did not answer" "<code>docker exec nido-x-cli nido core:status</code>"]]
+          (is (str/includes? html t) t)))
       (is (not (str/includes? (cards {:casualties [] :refused [] :flaky [] :upgrade nil}) "Failed upgrade"))))
+    (testing "a command to revive is printed whole, as the others are"
+      (is (str/includes? (cards {:casualties [{:project "x" :session "s"}] :refused [] :flaky []})
+                         "<code>docker exec nido-x-cli nido session:revive</code>")))
     (testing "so is one cut off that nido stopped putting back"
       (let [html (cards {:casualties [] :refused [] :flaky [] :cut-off {:id "u1" :words "core set aside, and 5 recoveries failed: no space"}})]
-        (doseq [t ["Cut-off upgrade" "5 recoveries failed: no space" "nido core:upgrade"]]
+        (doseq [t ["Cut-off upgrade" "5 recoveries failed: no space" "<code>docker exec nido-x-cli nido core:upgrade</code>"]]
           (is (str/includes? html t) t)))
       (is (not (str/includes? (cards {:casualties [] :refused [] :flaky [] :cut-off nil}) "Cut-off upgrade"))))))

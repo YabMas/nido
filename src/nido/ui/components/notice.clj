@@ -37,28 +37,35 @@
    [:div.ops-card-num headline]
    (for [l lines :when l] [:div.meta l])])
 
-(defn ^{:malli/schema [:=> [:cat [:or :map [:= :unreadable]]] :any]}
+(defn ^{:malli/schema [:=> [:cat :map :string] :any]}
   failed-upgrade
   "The upgrade the landings owed that failed, or was given up on: which commit nido's services are not
-   on, why, and what puts them there. `upgrade` is :unreadable when it could not be read, which is said."
-  [{:keys [commit words] :as upgrade}]
+   on, why, and what puts them there. `upgrade` is {:unreadable why} when whether one failed could not
+   be read, which is said, with what to ask. `nido` is what a command of nido's is typed as on the
+   machine the clutch runs on."
+  [{:keys [commit words unreadable]} nido]
   (ops-notice
-   {:title    "Failed upgrade"
-    :headline (if (= :unreadable upgrade) "could not be read" "nido's services were not upgraded")
-    :lines    (when (map? upgrade)
-                [(list "landed as " [:code (subs (str commit) 0 (min 8 (count (str commit))))]
+   (if unreadable
+     {:title    "Failed upgrade"
+      :headline "Whether an upgrade failed could not be read"
+      :lines    [unreadable
+                 (list "whether the core answers, and what it runs: on the machine the clutch runs on, run "
+                       [:code (str nido " core:status")])]}
+     {:title    "Failed upgrade"
+      :headline "nido's services were not upgraded"
+      :lines    [(list "landed as " [:code (subs (str commit) 0 (min 8 (count (str commit))))]
                        (when (seq words) (str " — " words)))
-                 (list "nido tries again with the next landing; to put it in now, run "
-                       [:code "nido core:upgrade"])])}))
+                 (list "nido tries again with the next landing; to put it in now, on the machine the clutch runs on, run "
+                       [:code (str nido " core:upgrade")])]})))
 
-(defn ^{:malli/schema [:=> [:cat :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :map :string] :any]}
   cut-off-upgrade
   "The upgrade cut off that the core gave up putting back: what stayed set aside, why, and what a
-   person does."
-  [{:keys [words]}]
+   person does. `nido` is as in `failed-upgrade`."
+  [{:keys [words]} nido]
   (ops-notice
    {:title    "Cut-off upgrade"
     :headline "nido could not put it back"
     :lines    [(str "an upgrade was cut off with " words)
-               (list "repair the cause, then run " [:code "nido core:upgrade"]
-                     ", which puts it back before it upgrades")]}))
+               (list "repair the cause; then, on the machine the clutch runs on, run "
+                     [:code (str nido " core:upgrade")] ", which puts it back before it upgrades")]}))

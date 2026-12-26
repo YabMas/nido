@@ -55,6 +55,12 @@
     (is (str/includes? (tag html "ws-ask") "data-dock-present=\"false\""))
     (is (not (str/includes? html "Ship it?")))))
 
+(deftest the-detail-says-all-of-why-its-rebase-waits
+  (let [words "somebody is in /w/a: a shell is open in container nido-m-nido-a"
+        pane  (views/workstream-pane (assoc quiet :rebase-held-back {:since 1790000000000 :words words}) {} {})]
+    (is (re-find (re-pattern (str "Behind main since [^:]*:\\d\\d: " words "<")) pane))
+    (is (not (str/includes? (views/workstream-pane quiet {} {}) "Behind main")))))
+
 (deftest the-board-pane-still-shows-the-ask-inline
   (let [pane (views/workstream-pane asking {} {})]
     (is (str/includes? pane "Ship it?"))
