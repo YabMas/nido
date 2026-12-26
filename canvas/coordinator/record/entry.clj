@@ -1,6 +1,7 @@
 (ns canvas.coordinator.record.entry
   "Self-spec: `nido.coordinator.record.entry` — reading a ledger entry's content from the core."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.client :as client]
             [canvas.coordinator.reading.ledger :as ledger :refer [Ledger]]
@@ -31,6 +32,14 @@
      gives nil for left out."
     {:signature [:=> [:catn [:w :any] [:kind :keyword]] [:sequential :map]]
      :delegates [parsed]})
+  (Operation every-of
+    "Every entry of a kind as `parsed-of` gives them, for a writer that appends only what is not there
+     yet: refused where the content of one could not be read."
+    {:signature [:=> [:catn [:w :any] [:kind :keyword]] [:sequential :map]]
+     :delegates [text parsed-of]}
+    (Claim an-entry-unread-is-not-one-that-says-something-else
+      "Whoever appends an entry only where its ledger does not already say the same appends nothing, and is told which entry it was, where the content of one it would have compared could not be read: only an entry whose content was read counts as saying something else."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation ledger-of
     "The ledger of a workstream record as a reading is handed it: each entry parsed, and its text,
      read when asked for."

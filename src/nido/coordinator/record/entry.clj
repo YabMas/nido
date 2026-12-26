@@ -26,21 +26,32 @@
 
 (defn- text-key [w n] [(str (core/nido-root)) (client/ws-key (:project w) (:id w)) n])
 
+(defn- fetch
+  "seq → content of the entries `seqs` of `w`, asked of the core in one request."
+  [w seqs]
+  (client/value! (client/entry-contents (client/ws-key (:project w) (:id w)) seqs) :entries))
+
 (defn ^{:malli/schema [:=> [:cat :any :int] [:maybe :string]]}
   text
   "The content of the entry at `seq-n` on the workstream record `w` (a record `read-ws` answers),
    as it was written — EDN for a typed kind, markdown for any other — or nil when its ledger holds
    no such entry. A miss asks the core, in one request, for every entry of `w` of the same kind not
    yet read: a reader of one entry is usually folding that kind. (Every entry of the ledger was
-   asked for before — 198MB for one review:figures, of which it read a fraction.)"
+   asked for before — 198MB for one review:figures, of which it read a fraction.) The core answers
+   that request whole or not at all, so where it gives nothing for this entry, this one is asked for
+   alone: another entry whose content is lost never makes it read as lost too."
   [w seq-n]
   (when (some #(= seq-n (:seq %)) (:entries w))
     (or (io/cache-lookup texts (text-key w seq-n))
         (let [kind    (some #(when (= seq-n (:seq %)) (:kind %)) (:entries w))
               missing (vec (remove #(io/cache-lookup texts (text-key w %))
                                    (keep #(when (= kind (:kind %)) (:seq %)) (:entries w))))
-              got     (client/value! (client/entry-contents (client/ws-key (:project w) (:id w)) missing)
-                                     :entries)]
+              bulk    (when (next missing) (try (fetch w missing) (catch Exception _ nil)))
+              got     (if (get bulk seq-n)
+                        bulk
+                        ;; a core restart was waited out by the request before, where there was one
+                        (binding [client/*restart-wait-ms* (when-not (next missing) client/*restart-wait-ms*)]
+                          (merge bulk (fetch w [seq-n]))))]
           (doseq [[n t] got] (io/cache-store texts cap (text-key w n) t))
           (get got seq-n)))))
 
@@ -53,15 +64,37 @@
   (doseq [[n t] contents] (io/cache-store texts cap (text-key w n) t))
   nil)
 
+(def ^:dynamic *deciding*
+  "Bound true while what a ledger already says decides whether to append to it: an entry read
+   meanwhile whose content could not be read is refused, as `every-of` refuses it, rather than read
+   as absent. It holds for what is read before the binding ends, not for a lazy value it answers.
+   The checks an append makes once it is decided run with it false again."
+  false)
+
+(defn- text-or-refuse
+  "The content of the entry the index row names on `w`; throws, naming the entry, where it could not
+   be read."
+  [w {:keys [seq kind]}]
+  (let [[t cause] (try [(text w seq) nil] (catch Throwable e [nil e]))]
+    (or t
+        (throw (ex-info (str "Entry " seq " of " (:id w) ", a " kind ", could not be read, so whether it already"
+                             " says what is to be recorded is not known; nothing was appended")
+                        {:reason :entry-unread :project (:project w) :ws-id (:id w) :seq seq :kind kind}
+                        cause)))))
+
 (defn- parsed-row
-  "The entry index row `row` of `w` names, parsed and stamped as `parsed` answers it."
-  [w {:keys [seq kind at]}]
-  (try (let [k (conj (text-key w seq) kind)]
-         (some-> (or (io/cache-lookup parsed-cache k)
-                     (when-let [t (text w seq)]
-                       (io/cache-store parsed-cache cap k (report/parse-event kind (edn/read-string t)))))
-                 (assoc :seq seq :at at)))
-       (catch Throwable _ nil)))
+  "The entry index row `row` of `w` names, parsed and stamped as `parsed` answers it — refused,
+   while `*deciding*`, where its content could not be read."
+  [w {:keys [seq kind at] :as row}]
+  (let [k (conj (text-key w seq) kind)]
+    (some-> (or (io/cache-lookup parsed-cache k)
+                ;; the content is read once, so what is refused and what is parsed are one reading
+                (when-let [t (if *deciding*
+                               (text-or-refuse w row)
+                               (try (text w seq) (catch Throwable _ nil)))]
+                  (try (io/cache-store parsed-cache cap k (report/parse-event kind (edn/read-string t)))
+                       (catch Throwable _ nil))))
+            (assoc :seq seq :at at))))
 
 (defn ^{:malli/schema [:=> [:cat :any :int] [:maybe :map]]}
   parsed
@@ -79,6 +112,16 @@
   [w kind]
   (into [] (keep #(parsed-row w %))
         (->> (:entries w) (filter #(= kind (:kind %))) (sort-by :seq))))
+
+(defn ^{:malli/schema [:=> [:cat :any :keyword] [:sequential :map]]}
+  every-of
+  "Every entry of `kind` on `w` as `parsed-of` gives them, for a writer that appends only what is not
+   there yet: throws, naming the entry, where the content of one could not be read, since one unread
+   is not one that says something else. One whose content was read and does not parse is left out."
+  [w kind]
+  (doseq [row (:entries w) :when (= kind (:kind row))]
+    (text-or-refuse w row))
+  (parsed-of w kind))
 
 (defn ^{:malli/schema [:=> [:cat :any :any [:maybe :map]] :Ledger]}
   ledger-of

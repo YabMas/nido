@@ -6,6 +6,8 @@
    [nido.boot.intake :as intake]
    [nido.coordinator.lane.notion-sync :as ns-sync]
    [nido.coordinator.source.notion-pages :as np]
+   [nido.coordinator.record.entry :as entry]
+   [nido.core.client :as client]
    [nido.coordinator.record.workstream :as ws]
    [nido.notion.client :as notion]))
 
@@ -154,6 +156,20 @@
 
 (defn- ws-with [project stage page-id]
   (ws/create! project {:external-refs [{:adapter :notion :id (str "BR-" page-id) :page-id page-id}]}))
+
+(deftest a-report-whose-record-cannot-be-read-is-not-recorded-again
+  (with-tmp
+    (fn [_]
+      (let [id    (:id (ws-with :brian :triage "P-1"))
+            event {:event-id "P-1@1" :page-id "P-1" :edited-time "2026-12-26T10:00:00.000Z" :status "In progress"}
+            held  #(count (filter (comp #{:notion-status} :kind) (:entries (ws/read-ws :brian id))))]
+        (is (true? (ns-sync/record-status! :brian id event)))
+        (run! #(reset! % {}) [@#'entry/texts @#'entry/parsed-cache])
+        (with-redefs [client/entry-contents (constantly {:error {:message "a blob the log names is not held"} :entries {}})]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"could not be read" (ns-sync/record-status! :brian id event))))
+        (is (= 1 (held)))
+        (is (false? (ns-sync/record-status! :brian id event)) "read again, it is found")
+        (is (= 1 (held)))))))
 
 (deftest poll-reacts-close-drop-advance
   (with-tmp

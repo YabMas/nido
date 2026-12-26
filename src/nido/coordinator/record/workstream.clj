@@ -235,6 +235,12 @@
 ;; kind to that one target), so a dispatch of the same event again is answered by the core with
 ;; what it recorded instead of committing twice. See [applied-once-per-identity].
 
+(defn- deciding
+  "Answer `f`, which decides whether to append, or what to act on: an entry it reads whose content
+   could not be read is refused (`entry/*deciding*`)."
+  [f]
+  (binding [entry/*deciding* true] (f)))
+
 (def ^:dynamic ^:private *write*
   "The bound write: {:write-key :store :counts (atom {})}, or nil outside one."
   nil)
@@ -286,14 +292,17 @@
   "The units or asks of `target` (a workstream id, or another write's own name) a command `kind` acts on: under
    a bound write key holding a choice for that target and kind, exactly the recorded ones, whatever
    is open now; under one holding none, those `choose` answers, recorded in the applied store
-   before any is acted on; outside a bound key, those `choose` answers."
+   before any is acted on; outside a bound key, those `choose` answers. An entry `choose` reads
+   whose content could not be read is refused by name (`entry/*deciding*`): what is chosen is kept,
+   and would be acted on once the entry reads again."
   [target kind choose]
-  (if-let [{:keys [store]} *write*]
-    (or ((:choice store) (str target) kind)
-        (let [ids (vec (choose))]
-          ((:choose! store) (str target) kind ids)
-          ids))
-    (vec (choose))))
+  (let [choose #(deciding (fn [] (vec (choose))))]
+    (if-let [{:keys [store]} *write*]
+      (or ((:choice store) (str target) kind)
+          (let [ids (choose)]
+            ((:choose! store) (str target) kind ids)
+            ids))
+      (choose))))
 
 (defn ^{:malli/schema [:=> [:cat :string :keyword] [:maybe [:sequential :string]]]}
   chosen
@@ -406,14 +415,17 @@
           (read-ws project (:id w)))
       w)))
 
-(declare record-status! closure newest-choice locked)
+(declare record-status! closure newest-choice ledger-of locked)
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword [:? [:enum :person :nido :backfill]]] :Workstream]}
   advance-stage!
   "Choose `new-stage` for a workstream: append a :stage-set entry naming it. `by` is who decided
    it — a person, or nido itself (the default). No-op when the newest choice already names
    `new-stage` (`newest-choice`) — except that a person's choice is recorded even then: it is a
-   decision, and one made after work moved past the earlier choice puts the work back. Throws if
+   decision, and one made after work moved past the earlier choice puts the work back. Their
+   :in-progress is a start, and is not recorded again while one still holds
+   (`standing-reading/chosen-stage`): decided here, on what the append reads, whatever the caller
+   read. A choice it is compared with that could not be read is refused by name. Throws if
    the workstream is absent, or if `new-stage` is outside session/storable-stages — checked ahead
    of the no-op, so re-choosing a foreign stage is refused rather than quietly accepted. Returns
    the record."
@@ -423,8 +435,12 @@
    (when-not (read-ws project ws-id)
      (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))
    (record-status! project ws-id
-                   (fn [w] (when (or (= :person by) (not= new-stage (:stage (newest-choice w))))
-                             {:format :stage-set :stage new-stage :by by})))))
+                   (fn [w]
+                     (let [said (cond
+                                  (not= :person by)          (:stage (newest-choice w))
+                                  (= :in-progress new-stage) (standing-reading/chosen-stage (ledger-of w)))]
+                       (when (not= new-stage said)
+                         {:format :stage-set :stage new-stage :by by}))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :Workstream]}
   set-facets!
@@ -515,9 +531,11 @@
   [project ws-id]
   (record-status! project ws-id
                   (fn [w]
-                    (core-act! project ws-id {:command :close-workstream :stop? true :outcome :dismissed} #{:workstream-closed})
-                    (when-not (= :dismissed (:outcome (closure w)))
-                      {:format :closed :outcome :dismissed :by :person}))))
+                    ;; read before the core acts, so a close that cannot be read leaves both as they were
+                    (let [dismissed? (= :dismissed (:outcome (closure w)))]
+                      (core-act! project ws-id {:command :close-workstream :stop? true :outcome :dismissed} #{:workstream-closed})
+                      (when-not dismissed?
+                        {:format :closed :outcome :dismissed :by :person})))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :map :keyword] :any]] [:maybe [:vector :map]]]}
   carry-close!
@@ -552,9 +570,11 @@
   [project ws-id]
   (record-status! project ws-id
                   (fn [w]
-                    (core-act! project ws-id {:command :reopen-workstream} #{:workstream-not-closed})
-                    (when-not (and (nil? (closure w)) (= :triaging (:stage (newest-choice w))))
-                      {:format :reopened :stage :triaging :by :person}))))
+                    ;; read before the core acts, so an entry that cannot be read leaves both as they were
+                    (let [restored? (and (nil? (closure w)) (= :triaging (:stage (newest-choice w))))]
+                      (core-act! project ws-id {:command :reopen-workstream} #{:workstream-not-closed})
+                      (when-not restored?
+                        {:format :reopened :stage :triaging :by :person})))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] :Workstream]}
   reopen!
@@ -1461,10 +1481,12 @@
   (cstate/append-lock-path project ws-id))
 
 (defn- locked
-  "Answer `f` holding workstream `ws-id`'s append lock, every read under it asked of the core."
+  "Answer `f` holding workstream `ws-id`'s append lock, every read under it asked of the core. What
+   is read under it decides whether to append, so an entry whose content could not be read is
+   refused there by name (`entry/*deciding*`) — for every writer, none of them asking for it."
   [project ws-id f]
   (io/with-file-lock (append-lock-path project ws-id)
-    (fn [] (binding [*under-lock* true] (f)))))
+    (fn [] (binding [*under-lock* true] (deciding f)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :int]}
   latest-seq
@@ -1947,17 +1969,66 @@
                                (pr-str (or (:refused o) (:error o))))
                           {:ws-id ws-id :kind (:kind row) :outcome o}))))))
 
+(def ^:private compared
+  "For a kind appended only where the ledger does not already say the same: `:with`, the kinds whose
+   entries say whether it does; `:since`, the seq on `w` after which they count, where not all do;
+   and `:same`, what two entries that say the same agree in. A blocker is answered once, a verdict
+   accepted once until a dismissal of it is restored, and a census's exit observed once per opening
+   of its drain."
+  {:blocker-answered {:with #{:blocker-answered} :same :blocker-seq}
+   :triage-accepted  {:with  (standing-reading/weighs :verdict)
+                      :since #(standing-reading/restored-at (ledger-of %))
+                      :same  :triage-seq}
+   :exit-observed    {:with  #{:exit-observed}
+                      :since #(reduce max 0 (keep (fn [e] (when (#{:closed :reopened} (:kind e)) (:seq e))) (:entries %)))
+                      :same  :census}})
+
+(defn- said-already
+  "The entry of `w` that says what one of `kind` holding `payload` would, or nil — refused, naming
+   the entry, where the content of one it is compared with could not be read. Compared here, on what
+   this append reads, because its caller may have decided from a read that left out an entry it could
+   not read, though it reads now."
+  [w kind payload]
+  (when-let [{:keys [with since same] :or {since (constantly 0)}} (compared kind)]
+    (let [w' (if (= #{kind} with)
+               (let [n (since w)] (update w :entries (partial filterv #(> (:seq %) n))))
+               w)
+          _  (run! #(entry/every-of w' %) with)
+          n  (since w)
+          k  (same (edn/read-string payload))]
+      (some #(when (and (> (:seq %) n) (= k (same %))) %) (entry/every-of w' kind)))))
+
+(defn- append-said!
+  "Answer for the append of `row` with `payload`, which entry `e` of `w` says already. Made again
+   under the bound write key it was committed under — its process died after the commit, or the
+   answer was lost — it is answered the seq it was committed at, so what follows from it is done:
+   asked of the core as the entry after which `e` stands, which the core answers by the key where
+   it committed it and refuses as stale where it did not. Any other is refused, naming `e`."
+  [project ws-id w {:keys [kind] :as row} payload how {:keys [seq]}]
+  (or (when *write*
+        (try (commit-entry! project ws-id (update w :entries (partial filterv #(< (:seq %) seq))) row payload how)
+             (catch clojure.lang.ExceptionInfo e
+               (when-not (= :stale (get-in (ex-data e) [:outcome :refused :reason])) (throw e)))))
+      (throw (ex-info (str "Entry " seq " of " (:id w) ", a " kind ", already says what is to be recorded;"
+                           " nothing was appended")
+                      {:reason :entry-already-said :project (:project w) :ws-id (:id w) :seq seq :kind kind}))))
+
 (defn- append-locked!
   "The append, for a caller already holding the append lock over `w`: make every check, then
    commit the entry to the core after the ledger `w` was read as. Returns the entry's seq.
    An entry implies no change to the record beside its index row: whatever it decides, the ledger
-   is where it is read from."
+   is where it is read from. One of a `compared` kind is appended only where the ledger does not say
+   the same (`said-already`), whatever its caller read; made again under its write key it is answered
+   as it was the first time (`append-said!`)."
   ([project ws-id w entry content] (append-locked! project ws-id w entry content nil))
   ([project ws-id w entry content how]
-   (let [[ext payload] (report/entry-payload (:kind entry) content)
-         _       (check-append! project w (:kind entry) payload)
-         payload (stamp-implementation-claims w (:kind entry) payload)]
-     (commit-entry! project ws-id w (index-row entry payload ext) payload how))))
+   (binding [entry/*deciding* false]
+     (let [[ext payload] (report/entry-payload (:kind entry) content)]
+       (if-let [e (said-already w (:kind entry) payload)]
+         (append-said! project ws-id w (index-row entry payload ext) payload how e)
+         (let [_       (check-append! project w (:kind entry) payload)
+               payload (stamp-implementation-claims w (:kind entry) payload)]
+           (commit-entry! project ws-id w (index-row entry payload ext) payload how)))))))
 
 (defn- record-status!
   "Append the status entry `entry-of` makes of the record, or nothing when it answers nil because
@@ -1976,7 +2047,7 @@
                   (do (append-locked! project ws-id w {:kind (:format r)} (pr-str r))
                       (read-ws project ws-id))
                   w)]
-         (when after (after w'))
+         (when after (binding [entry/*deciding* false] (after w')))
          w')))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string] :int]}
@@ -2068,7 +2139,8 @@
           {:refused :stale :latest latest}
           ;; Re-entering append-entry! would deadlock on the lock this holds, so
           ;; the checks are made inline before the same commit.
-          (let [[ext payload] (report/entry-payload (:kind entry) content)
+          (binding [entry/*deciding* false]
+           (let [[ext payload] (report/entry-payload (:kind entry) content)
                 _     (refuse-design-between-phases! w (:kind entry))
                 _     (check-design-intent! w (:kind entry) payload)
                 _     (check-standing-citations! w (:kind entry) payload)
@@ -2089,7 +2161,7 @@
                 _     (check-clearance-earned! w (:kind entry) payload latest)
                 payload (stamp-implementation-claims w (:kind entry) payload)
                 row   (index-row (dissoc entry :person?) payload ext)]
-            (commit-entry! project ws-id w row payload (select-keys entry [:person?]))))))))
+            (commit-entry! project ws-id w row payload (select-keys entry [:person?])))))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string :any] :map]}
   append-entry-once!
@@ -2099,7 +2171,8 @@
 
    `same?` is the caller's identity for the record: a predicate over an entry parsed through the
    read contract, so only a kind whose entries are EDN can ever match. Asked under the append
-   lock."
+   lock. Throws, appending nothing, where the content of an entry of that kind could not be read
+   (`nido.coordinator.record.entry/every-of`)."
   [project ws-id entry content same?]
   (refuse-unguarded-gate! (:kind entry))
   (locked project ws-id
@@ -2107,10 +2180,7 @@
       (let [w       (or (read-ws project ws-id)
                         (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))
             kind    (:kind entry)
-            match?  (fn [row]
-                      (try (boolean (same? (report/parse-event kind (edn/read-string (entry-text w (:seq row))))))
-                           (catch Throwable _ false)))
-            indexed (->> (:entries w) (filter #(= kind (:kind %))) (filter match?) first)]
+            indexed (first (filter same? (entry/every-of w kind)))]
         (if indexed
           {:existing (:seq indexed)}
           {:appended (append-locked! project ws-id w entry content)})))))
@@ -2137,7 +2207,7 @@
         (if (not= expected-seq latest)
           {:refused :stale :latest latest}
           (let [[ext payload] (report/entry-payload :sent-back (pr-str sent-back))
-                _     (check-append! project w :sent-back payload)
+                _     (binding [entry/*deciding* false] (check-append! project w :sent-back payload))
                 after (or (:seq (peek (vec (:entries w)))) 0)
                 k     (client/ws-key project ws-id)
                 ck    (command-key k :sent-back ws-id (str "send-back/" k "/" (random-uuid)))
@@ -2265,7 +2335,8 @@
    stamped by the caller — answering the absolute path. So the caller checks every entry it means
    to write before it writes any, writes several, and acts on each once it is taken, as one step
    that no other append and no design approval falls between. Neither takes the lock
-   again: `f` must append through `append!` alone."
+   again: `f` must append through `append!` alone. An entry `f` reads whose content could not be
+   read is refused, not read as absent (`entry/*deciding*`)."
   [project ws-id f]
   (locked project ws-id
     (fn []
@@ -2280,7 +2351,7 @@
             :check!  (fn [entry content]
                        (guard! entry)
                        (let [[_ payload] (report/entry-payload (:kind entry) content)]
-                         (check-append! project (read) (:kind entry) payload)
+                         (binding [entry/*deciding* false] (check-append! project (read) (:kind entry) payload))
                          nil))
             :append! (fn [entry content]
                        (guard! entry)
@@ -2305,9 +2376,7 @@
                          (when-not (or (contains? report/drain-kinds kind) (= :blocker kind))
                            (throw (ex-info (str "appending-drain! takes a drain's kinds and a :blocker, not " kind)
                                            {:kind kind})))
-                         (let [w (read)]
-                           (append-locked! project ws-id w {:kind kind} (pr-str payload))
-                           (:seq (last (:entries (read)))))))})))))
+                         (append-locked! project ws-id (read) {:kind kind} (pr-str payload))))})))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :map] :any]] :any]}
   appending-establish!
@@ -2327,15 +2396,13 @@
                          (when-not (contains? report/establish-kinds kind)
                            (throw (ex-info (str "appending-establish! takes an Establish workstream's kinds, not " kind)
                                            {:kind kind})))
-                         (let [w (read)]
-                           (append-locked! project ws-id w {:kind kind} (pr-str payload))
-                           (:seq (last (:entries (read)))))))})))))
+                         (append-locked! project ws-id (read) {:kind kind} (pr-str payload))))})))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :Workstream] :any]] :any]}
   holding-ledger
   "Answer `f` of the workstream read under its append lock — the lock every append holds —
-   so what `f` decides from that read stays true until it returns. `f` must not append:
-   the lock is not reentrant."
+   so what `f` decides from that read stays true until it returns. An entry `f` reads whose content
+   could not be read is refused (`locked`). `f` must not append: the lock is not reentrant."
   [project ws-id f]
   (locked project ws-id
     (fn []
@@ -2392,6 +2459,15 @@
   [project ws-id kind]
   (if-let [w (read-ws project ws-id)]
     (entry/parsed-of w kind)
+    []))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] [:sequential :LedgerEntry]]}
+  every-entry-of
+  "`entries-of` for a writer that appends only what is not there yet: throws where the content of an
+   entry of `kind` could not be read (`nido.coordinator.record.entry/every-of`)."
+  [project ws-id kind]
+  (if-let [w (read-ws project ws-id)]
+    (entry/every-of w kind)
     []))
 
 
@@ -2515,27 +2591,45 @@
   [project f]
   (replica/within #(f (project-records project))))
 
+(defn- lists-pr?
+  "Whether implementation record `e` lists the PR of ref `id`/`url` among its :artifacts."
+  [e {:keys [id url]}]
+  (boolean (some #(and (= :pr (:kind %))
+                       (or (and id (= (str/lower-case id) (some-> (:ref %) str/lower-case)))
+                           (and url (= url (:url %)))))
+                 (:artifacts e))))
+
 (defn- published-design
-  "The design the work a PR publishes was done under: what the publisher names,
-   else what an implementation record listing this PR among its :artifacts names.
-   nil when neither does.
+  "The design the work a PR publishes was done under, as {:design seq}: what the
+   publisher names, else what the newest implementation record listing this PR
+   among its :artifacts names. nil when neither does.
+
+   {:unread why} when the records leave it unknown: one whose content could not
+   be read may be the newest listing the PR, and no readable one settles the
+   design in its place. An unread record older than the one that answers, or
+   made under the same design as it, leaves nothing unknown.
 
    NEVER the newest design. A PR publishes work already done, and a design
    appended while it was being done is one the work was never made under — citing
    the newest would record D1's work as published under D2, and the merge poller
    copies this citation onto the landing."
-  [w {:keys [id url]} design]
-  (or design
-      (->> (:entries w)
-           (filter #(and (:under %) (= :implementation-completed (:kind %))))
-           (filter (fn [e]
-                     (some #(and (= :pr (:kind %))
-                                 (or (and id (= (str/lower-case id)
-                                                (some-> (:ref %) str/lower-case)))
-                                     (and url (= url (:url %)))))
-                           (:artifacts (read-entry-at w (:seq e))))))
-           last
-           :under)))
+  [w ref design]
+  (if design
+    {:design design}
+    (loop [rows   (reverse (filter #(and (:under %) (= :implementation-completed (:kind %))) (:entries w)))
+           unread []]
+      (if-let [{:keys [under] :as row} (first rows)]
+        (let [[e why] (try [(deciding #(read-entry-at w (:seq row))) nil]
+                           (catch clojure.lang.ExceptionInfo x
+                             (when-not (= :entry-unread (:reason (ex-data x))) (throw x))
+                             [nil (ex-message x)]))]
+          (cond
+            why                (recur (rest rows) (conj unread {:under under :why why}))
+            (lists-pr? e ref)  (if-let [other (first (remove #(= under (:under %)) unread))]
+                                 {:unread (:why other)}
+                                 {:design under})
+            :else              (recur (rest rows) unread)))
+        (when-let [u (first unread)] {:unread (:why u)})))))
 
 (defn- marked-under?
   "Whether a :pr-opened written since the newest :merged already cites design `d`
@@ -2574,15 +2668,19 @@
    Skipped (loudly) without a :url and :title, which PrOpened requires, and on a
    ledger holding a design when nothing names the one the work was done under —
    the append would refuse it, and a guessed citation is the thing it refuses.
+   Nothing names one, too, where the record that may do so could not be read and
+   no other settles it (`published-design`); the warning then names that entry.
    The ref is already written by then: correlation is what the merge poller
    needs, and it must never be lost to a malformed event."
   [project w {:keys [url title] :as ref} {:keys [summary design]}]
-  (let [d    (published-design w ref design)
+  (let [{d :design unread :unread} (published-design w ref design)
         skip (cond
                (or (str/blank? url) (str/blank? title))
                "carries no :url/:title"
                (and (nil? d) (holds-design? w))
-               "names no :design, and no implementation record listing it does")]
+               (if unread
+                 (str "names no :design, and which one it was made under is not known: " unread)
+                 "names no :design, and no implementation record listing it does"))]
     (cond
       skip
       (binding [*err* *err*]

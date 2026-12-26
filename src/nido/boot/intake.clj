@@ -235,8 +235,8 @@ exit \"${PIPESTATUS[0]}\"")
   (let [project (keyword (:project r))
         owner   (:owner r)]
     (when owner
-      (let [asked    (retry/caused-seqs (dissoc r :lineage) (ws/entries-of project owner :blocker) [])
-            answered (set (map :blocker-seq (ws/entries-of project owner :blocker-answered)))]
+      (let [asked    (retry/caused-seqs (dissoc r :lineage) (ws/every-entry-of project owner :blocker) [])
+            answered (set (map :blocker-seq (ws/every-entry-of project owner :blocker-answered)))]
         (doseq [b (sort asked) :when (not (answered b))]
           (ws/append-entry! project owner {:kind :blocker-answered}
                             (pr-str {:format :blocker-answered :blocker-seq b :by :nido
@@ -398,7 +398,7 @@ exit \"${PIPESTATUS[0]}\"")
    one's seq instead of asking twice."
   [r project owner body]
   (let [k   (get-in body [:retry :key])
-        old (some #(when (= k (get-in % [:retry :key])) (:seq %)) (ws/entries-of project owner :blocker))]
+        old (some #(when (= k (get-in % [:retry :key])) (:seq %)) (ws/every-entry-of project owner :blocker))]
     (retry/blocker-kept! r (or old (ws/append-entry! project owner {:kind :blocker} (pr-str body))))))
 
 (defn- unsettled-now?

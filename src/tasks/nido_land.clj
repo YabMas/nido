@@ -947,7 +947,7 @@
     (let [mark (fs/path (recorded-dir) (str ws-id "__" commit))
           same? #(= commit (:commit %))]
       (if (fs/exists? mark)
-        (if (some same? (cws/entries-of project ws-id :merged))
+        (if (some same? (cws/every-entry-of project ws-id :merged))
           {:existing true}
           (println (str "land:record · the :merged was tried once and is not on the ledger; it is not tried again"
                         " by itself · " (by-name project ws-id commit))))

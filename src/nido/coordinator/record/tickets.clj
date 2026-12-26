@@ -9,6 +9,7 @@
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
@@ -120,7 +121,9 @@
                    (into {} (map (juxt (comp name :name) :skill)) (triggers/load-for-project project)))
           open   (into #{} (keep skill) opened)
           closed (cws/closure w)
-          v      (standing/verdict project ws-id w)]
+          ;; read only where nothing before it answers: an entry the verdict alone weighs, and that
+          ;; could not be read, refuses no start a stage choice already settles
+          v      (delay (standing/verdict project ws-id w))]
       (cond
         (= :dismissed (:outcome closed))                            :dismissed
         (= :in-progress (standing/chosen-stage project ws-id w))    :planning
@@ -128,9 +131,9 @@
             (some #(not (or (triage-kinds (:kind %)) (cws/status-kinds (:kind %))
                             (<= (:seq %) (standing/restored-at project ws-id w))))
                   (:entries w)))                                    :implementing
-        (:accepted? v)                                              :triaged
+        (:accepted? @v)                                             :triaged
         (some investigating-skills open)                            :investigating
-        v                                                           :awaiting-input))))
+        @v                                                          :awaiting-input))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :TicketId] [:maybe :keyword]]}
   status
@@ -195,14 +198,17 @@
   "Terminal completion of a triage verdict: accept the newest verdict on the ticket's workstream
    — a :triage-accepted citing it, or citing nothing when the ledger holds no verdict, so the
    ticket is accepted as reported — unless an acceptance already stands. A ticket no workstream
-   carries gets one by its ref. No-op for a nil/blank br-id. (Off-radar tickets use dismiss!.)"
+   carries gets one by its ref. Where an entry that says so could not be read, nothing is recorded
+   and that entry is named (`entry/*deciding*`): an acceptance a dismissal set aside would otherwise
+   read as standing. No-op for a nil/blank br-id. (Off-radar tickets use dismiss!.)"
   [project br-id]
   (when-not (blank-br? br-id)
-    (let [w (cws/find-or-mint-by-ref! project br-id)
-          v (standing/verdict project (:id w) w)]
-      (when-not (:accepted? v)
-        (cws/append-entry! project (:id w) {:kind :triage-accepted}
-                           (pr-str (acceptance project (:id w) (:seq v))))))))
+    (let [w      (cws/find-or-mint-by-ref! project br-id)
+          accept (binding [entry/*deciding* true]
+                   (let [v (standing/verdict project (:id w) w)]
+                     (when-not (:accepted? v) (acceptance project (:id w) (:seq v)))))]
+      (when accept
+        (cws/append-entry! project (:id w) {:kind :triage-accepted} (pr-str accept))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :TicketId] :any]}
   dismiss!

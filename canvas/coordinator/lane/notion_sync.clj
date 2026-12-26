@@ -43,7 +43,7 @@
      workstream, for a report newer-report? admits and not yet recorded — whatever status it
      names, the status absent where the page shows none; its only writer."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:event :map]] :any]
-     :delegates [newer-report? workstream/append-entry!]})
+     :delegates [newer-report? workstream/every-entry-of workstream/append-entry!]})
   (Operation on-page-status!
     "Consume a Notion view's page-status event of a project — a linked page's report of its
      status and ball holders at an edit, the same sync facts the :notion-pages report of that

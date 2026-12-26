@@ -206,8 +206,9 @@
      :delegates [mint-id validate client/command! clock/now-iso]})
   (Operation advance-stage!
     "Choose a stage for a workstream: append a :stage-set entry naming it and who decided. A no-op
-     when the newest choice already names it, so a repeated event does not litter the ledger —
-     save that a person's choice is recorded even then, validated like any other."
+     when the newest choice already names it, so a repeated event does not litter the ledger. A
+     person's choice is recorded even then, validated like any other, save their start while an
+     earlier one still says where the work is: once work moved past it, a start is recorded again."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:new-stage :keyword]
                       [:by [:? [:enum :person :nido :backfill]]]] Workstream]
      :delegates [read-ws newest-choice append-lock-path]})
@@ -443,7 +444,7 @@
      entry an interrupted append wrote included, which a read holds — rather than write a second.
      Answers {:appended seq} or {:existing seq}."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:entry :map] [:content :string] [:same? :any]] :map]
-     :delegates [append-lock-path read-ws report/parse-event
+     :delegates [append-lock-path read-ws entry/every-of
                  generation/opened-by generation/current generation/generation-of
                  generation/closed-design generation/fixed-ids generation/defining-ids]})
   (Operation latest-entry
@@ -459,6 +460,11 @@
     "Every entry of a kind, oldest first, each parsed through the READ contract."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:kind :keyword]] [:sequential LedgerEntry]]
      :delegates [read-ws entry/parsed-of]})
+  (Operation every-entry-of
+    "Every entry of a kind as `entries-of` answers them, for a writer that appends only what is not
+     there yet: refused where the content of one could not be read."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:kind :keyword]] [:sequential LedgerEntry]]
+     :delegates [read-ws entry/every-of]})
   (Operation entry-at-seq
     "The entry at one position, parsed through the READ contract — how a record cites another
      and gets back what it cited rather than what has since been written."

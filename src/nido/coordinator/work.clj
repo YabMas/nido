@@ -2176,7 +2176,7 @@
    {:decision :refused :message …} for a slice or a drain whose exit is not observed.
 
    A person's choice is recorded even when it names the stage already stored — `advance-stage!`
-   records every `:person` choice, validated like any other move — because status reads the
+   records it, validated like any other move — because status reads the
    choice off the ledger: a ticket Notion settled since, or one minted at the stage and never
    chosen there, is moved only by an entry, so a choice reported :advanced must be one."
   [project ws-id target]
@@ -2488,7 +2488,7 @@
     (when-not (tickets/read-meta project tid)
       (tickets/open! project tid {:url (:source-url ticket) :title (:title ticket)
                                   :opened-by :slack-thread}))
-    (when-not (seq (cws/entries-of project (:id tw) :proposed-ticket))
+    (when-not (seq (cws/every-entry-of project (:id tw) :proposed-ticket))
       (cws/append-entry! project (:id tw) {:kind :proposed-ticket} (pr-str ticket)))
     (cws/read-ws project (:id tw))))
 
@@ -2764,6 +2764,9 @@
   [project ws-id at-seq letters checked?]
   (if-let [w (cws/read-ws project ws-id)]
     (let [report  (gate-report project ws-id)
+          ;; Refused before the verdict is carried out where whether one was accepted cannot be read:
+          ;; the acceptance could not be recorded after it.
+          stood   (binding [entry/*deciding* true] (standing/verdict project ws-id w))
           ;; Resolved against the CURRENT report, never against what the browser
           ;; was showing — the same discipline choose-option! holds, and for the
           ;; same reason: the ledger decides what each letter meant, and the
@@ -2780,8 +2783,7 @@
         ;; more, and would carry the verdict out again. The CLI path is not a click and stays
         ;; repeatable; a failed write records no acceptance, so its retry is not refused here.
         (and checked?
-             (let [v (standing/verdict project ws-id w)]
-               (and (:accepted? v) (= (:seq v) (:seq report)))))
+             (:accepted? stood) (= (:seq stood) (:seq report)))
         {:decision :triage-stale}
 
         :else
@@ -2796,7 +2798,8 @@
           ;; is not recorded twice: a Slack accept records its own before it
           ;; claims the drive (apply-proposed!).
           (when (and (contains? #{:applied :created} (:decision outcome))
-                     (not (:accepted? (standing/verdict project ws-id (cws/read-ws project ws-id)))))
+                     (not (:accepted? (binding [entry/*deciding* true]
+                                         (standing/verdict project ws-id (cws/read-ws project ws-id))))))
             (cws/append-entry!
              project ws-id {:kind :triage-accepted}
              (pr-str (cond-> {:format :triage-accepted}
@@ -3385,7 +3388,7 @@
       ;; written, the dispatch cut off before the pen — is completed on its replay.
       (if (or (empty? (:entries existing))
               (and (born-of? existing fk)
-                   (not-any? #(= :incoming (:stage %)) (cws/entries-of project (:id existing) :stage-set))))
+                   (not-any? #(= :incoming (:stage %)) (cws/every-entry-of project (:id existing) :stage-set))))
         (do (pen! (:id existing)) (cws/read-ws project (:id existing)))
         existing)
       (let [w (cws/create! project {:activated?    true
@@ -3473,13 +3476,17 @@
    (`start/start-ticket!`, which makes its workstream where none carries it yet), its ticket record
    opened, and its unit opened in the core, which provisions its session. A start refused there
    records nothing. Answers {:decision :driving :ref :continuing? :ws-id} or {:decision :unresolved
-   :error <why> :ref}."
+   :error <why> :ref}. Whether the ticket is already being worked decides whether the person's choice
+   is recorded, so an entry that says so and could not be read is refused by name
+   (`entry/*deciding*`): work a dismissal set aside would otherwise read as standing, and the choice
+   be left out with nobody told."
   [project {:keys [id page-id url title] :as r}]
   (let [existing (cws/find-by-ref-id project id)
-        s        (start/start-ticket! project (if existing
-                                                {:ws-id (:id existing)}
-                                                {:ref {:adapter :notion :id id :page-id page-id
-                                                       :url url :title title}}))
+        s        (binding [entry/*deciding* true]
+                   (start/start-ticket! project (if existing
+                                                  {:ws-id (:id existing)}
+                                                  {:ref {:adapter :notion :id id :page-id page-id
+                                                         :url url :title title}})))
         ws-id    (:ws-id s)
         d        (when (= :started (:decision s))
                    (tickets/open! project id {:notion-page-id page-id :url url :title title :opened-by :pickup})
@@ -3801,7 +3808,7 @@
    written before landing left the questions grants nothing. Answers {:decision :answered-unresumed}."
   [project ws-id action-id payload]
   (let [p      (keyword (name project))
-        n      (pipeline/owed-blocker p ws-id)
+        n      (binding [entry/*deciding* true] (pipeline/owed-blocker p ws-id))
         {:keys [ledger]} (active-ledger p ws-id)
         report (report-at ledger n)
         at     (click-seq payload)
@@ -3929,6 +3936,58 @@
         (notice! n)
         {:decision :option-stale}))))
 
+(defn- resolve-gate-action!
+  "`resolve-gate!`'s dispatch, an entry that could not be read thrown."
+  [project ws-id action-id payload]
+  (cond
+    (nil? (cws/read-ws project ws-id)) {:decision :no-workstream}
+
+    ;; An answer is resolved at the source its card was built from, which the click carries —
+    ;; a ledger record (here, `answer-blocker!`, which refuses one no longer owed) or a core
+    ;; ask's id (`core-resolve!`, which refuses one no longer open) — never redirected to the
+    ;; other. A click naming neither (the CLI) is a ledger answer while the ledger owes a
+    ;; blocker and the core asks nothing.
+    (and (or (option-action? action-id) (#{:reply :answer-questions} action-id))
+         (not (click-ask payload))
+         (or (click-seq payload)
+             (and (not (core-asking? project ws-id))
+                  (pipeline/owed-blocker (keyword (name project)) ws-id))))
+    (answer-blocker! project ws-id action-id payload)
+
+    ;; A drain's acts, as the drains page makes them: approve its recipe, close it, land a slice.
+    (= :approve-recipe action-id) (drain-decision (drain-act! project ws-id :approve payload))
+    (= :approve-claim action-id)  (drain-decision (drain-act! project ws-id :approve-claim payload))
+    (= :close-drain action-id)    (drain-decision (drain-act! project ws-id :close nil))
+    (= :land-slice action-id)
+    (drain-decision (try {:ok (drain-land! (keyword (name project)) ws-id)}
+                         (catch clojure.lang.ExceptionInfo e {:refused (ex-message e)})))
+
+    ;; The person's answer to the third refusal in a row: try again under their Land, or send
+    ;; the work back.
+    (#{:try-again :send-back} action-id) (answer-refusal! project ws-id action-id payload)
+
+    ;; Coordination is the core's: every action it answers is the person's command to it.
+    (contains? #{:reply :withdraw :wake :land :retry-start :promote :done :drop :answer-questions} action-id)
+    (or (core-resolve! project ws-id action-id payload) {:decision :core-refused :because "nothing to do"})
+
+    ;; Not a `case` branch: the id set is derived from report/option-letters, and case needs
+    ;; literals — spelling six of them here is a second copy of that vector.
+    (option-action? action-id)
+    (core-resolve! project ws-id action-id payload)
+
+    :else
+    (case action-id
+      ;; An Accept answers every question it was shown, open ones as nil: one that carried no
+      ;; answers answers none, so a report that asks is refused it — only Defer leaves all open.
+      :apply   (apply! project ws-id (if (map? payload)
+                                       {:at-seq (:seq payload) :answers (vec (:answers payload))}
+                                       {:at-seq payload :answers []}))
+      :defer   (apply! project ws-id {:at-seq payload})
+      :assert-gate  (advance-phase! project ws-id payload)
+      :restore      (restore! project ws-id)
+      :dismiss      (dismiss! project ws-id)
+      (throw (ex-info "Unknown gate action" {:action-id action-id :ws-id ws-id})))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:? :any]] :map]}
   resolve-gate!
   "Apply a gate follow-action, dispatching on `action-id`. A workstream-less ws-id is a no-op —
@@ -3959,57 +4018,16 @@
    position-carrying-action? names — for :apply, {:seq <that> :answers [<letter or
    nil per question>]} when the gate asked questions, else the :seq alone.
    Every other action resolves entirely nido-side and ignores it.
+   An act that appends only what the ledger does not already say, where an entry it compares with
+   could not be read, appends nothing and is {:decision :core-refused}, :because naming the entry.
    Returns the resolver's result map."
   ([project ws-id action-id] (resolve-gate! project ws-id action-id nil))
   ([project ws-id action-id payload]
-   (cond
-     (nil? (cws/read-ws project ws-id)) {:decision :no-workstream}
-
-     ;; An answer is resolved at the source its card was built from, which the click carries —
-     ;; a ledger record (here, `answer-blocker!`, which refuses one no longer owed) or a core
-     ;; ask's id (`core-resolve!`, which refuses one no longer open) — never redirected to the
-     ;; other. A click naming neither (the CLI) is a ledger answer while the ledger owes a
-     ;; blocker and the core asks nothing.
-     (and (or (option-action? action-id) (#{:reply :answer-questions} action-id))
-          (not (click-ask payload))
-          (or (click-seq payload)
-              (and (not (core-asking? project ws-id))
-                   (pipeline/owed-blocker (keyword (name project)) ws-id))))
-     (answer-blocker! project ws-id action-id payload)
-
-     ;; A drain's acts, as the drains page makes them: approve its recipe, close it, land a slice.
-     (= :approve-recipe action-id) (drain-decision (drain-act! project ws-id :approve payload))
-     (= :approve-claim action-id)  (drain-decision (drain-act! project ws-id :approve-claim payload))
-     (= :close-drain action-id)    (drain-decision (drain-act! project ws-id :close nil))
-     (= :land-slice action-id)
-     (drain-decision (try {:ok (drain-land! (keyword (name project)) ws-id)}
-                          (catch clojure.lang.ExceptionInfo e {:refused (ex-message e)})))
-
-     ;; The person's answer to the third refusal in a row: try again under their Land, or send
-     ;; the work back.
-     (#{:try-again :send-back} action-id) (answer-refusal! project ws-id action-id payload)
-
-     ;; Coordination is the core's: every action it answers is the person's command to it.
-     (contains? #{:reply :withdraw :wake :land :retry-start :promote :done :drop :answer-questions} action-id)
-     (or (core-resolve! project ws-id action-id payload) {:decision :core-refused :because "nothing to do"})
-
-     ;; Not a `case` branch: the id set is derived from report/option-letters, and case needs
-     ;; literals — spelling six of them here is a second copy of that vector.
-     (option-action? action-id)
-     (core-resolve! project ws-id action-id payload)
-
-     :else
-     (case action-id
-       ;; An Accept answers every question it was shown, open ones as nil: one that carried no
-       ;; answers answers none, so a report that asks is refused it — only Defer leaves all open.
-       :apply   (apply! project ws-id (if (map? payload)
-                                        {:at-seq (:seq payload) :answers (vec (:answers payload))}
-                                        {:at-seq payload :answers []}))
-       :defer   (apply! project ws-id {:at-seq payload})
-       :assert-gate  (advance-phase! project ws-id payload)
-       :restore      (restore! project ws-id)
-       :dismiss      (dismiss! project ws-id)
-       (throw (ex-info "Unknown gate action" {:action-id action-id :ws-id ws-id}))))))
+   (try (resolve-gate-action! project ws-id action-id payload)
+        (catch clojure.lang.ExceptionInfo e
+          (if (= :entry-unread (:reason (ex-data e)))
+            {:decision :core-refused :because (ex-message e)}
+            (throw e))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:? [:map [:brief {:optional true} [:maybe :string]]
                                                                    [:unit {:optional true} :string]]]] :map]}
@@ -4492,7 +4510,8 @@
    :note? :session?}. Appends the event, seeds the tracker, reopens to :in-progress, on the ledger
    and in the core, and then says what is to hear of it: for a ticket it started again its unit is
    opened, whose session coming up wakes the conductor; any other activated workstream's conductor
-   is told of the round. One never activated has no conductor, and waits for the person."
+   is told of the round, and of why its ticket did not start again where it did not. One never
+   activated has no conductor, and waits for the person."
   [project ws-id opts]
   (let [r (findings/file! project ws-id opts)]
     (wcore/act! project ws-id {:command :reopen-workstream})
@@ -4504,7 +4523,9 @@
       ;; By the entry, not the round's number, which a new generation counts from 1 again: the core
       ;; keeps a notice's id once for the workstream's life.
       (tell-conductor! project ws-id (str "findings/entry-" (:seq r))
-                       (str "The person filed findings round " (:round r) " on this workstream.")))
+                       (str "The person filed findings round " (:round r) " on this workstream."
+                            (when-let [why (get-in r [:start :error])]
+                              (str " Its ticket was not started again: " why)))))
     r))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int :string [:maybe :string]] :map]}

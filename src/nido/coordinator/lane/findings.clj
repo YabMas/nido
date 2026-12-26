@@ -39,7 +39,8 @@
    Appends the immutable :findings event, reopens to :in-progress as the person's
    choice, and starts a ticket-backed workstream again (`start/start-ticket!`). Returns
    {:round n :seq <the seq of the entry that filed it> :start <the start's answer, or nil when nothing could be started>}. Throws if
-   the workstream is absent or not settled.
+   the workstream is absent or not settled. A start that throws is answered as {:decision :failed
+   :error why}: the round is recorded by then and cannot be filed again.
 
    A round filed on a workstream closed :between-phases names the design that close
    named, as :between-phases: the round is about the phase that landed, and resolving
@@ -62,7 +63,9 @@
         (ws/reopen! project ws-id :in-progress :person)
         {:round round-n
          :seq   filed
-         :start (when (startable? w) (start/start-ticket! project {:ws-id ws-id}))}))))
+         :start (when (startable? w)
+                  (try (start/start-ticket! project {:ws-id ws-id})
+                       (catch Exception e {:decision :failed :error (or (ex-message e) (str e))})))}))))
 
 (defn- published-since-round?
   "Whether a :pr-opened was appended after the newest :findings — a fix for the

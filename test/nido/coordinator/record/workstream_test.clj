@@ -8,6 +8,7 @@
    [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.record.clock :as clock]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.history :as history]
    [nido.coordinator.record.session :as sess]
    [nido.coordinator.record.standing :as standing]
@@ -1040,6 +1041,211 @@
         (is (= [1 2] (mapv :seq (:entries (ws/read-ws :brian id)))))
         (is (= "o/r#2" (:pr (ws/latest-entry :brian id :merged))))))))
 
+(deftest an-entry-that-cannot-be-read-is-not-taken-for-another
+  (with-tmp
+    (fn [_]
+      (let [id     (:id (ws/create! :brian {:external-refs []}))
+            landed (fn [pr] (pr-str {:format :merged :pr pr :url (str "https://x/" pr) :title "t"}))
+            once   (fn [pr] (ws/append-entry-once! :brian id {:kind :merged} (landed pr) #(= pr (:pr %))))
+            forget #(run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])]
+        (ws/append-entry! :brian id {:kind :merged} (landed "o/r#1"))
+        (doseq [[how reply] [["the core answers an error" {:error {:message "a blob the log names is not held"} :entries {}}]
+                             ["the core does not answer" {:unavailable {:message "no core" :socket "s"}}]]]
+          (testing how
+            (forget)
+            (with-redefs [client/entry-contents (constantly reply)]
+              (is (thrown? clojure.lang.ExceptionInfo (once "o/r#1")) "the same entry")
+              (is (thrown? clojure.lang.ExceptionInfo (once "o/r#2")) "or one that may be another"))
+            (is (= 1 (count (:entries (ws/read-ws :brian id)))) "nothing is appended")))
+        (testing "and the refusal names the entry"
+          (forget)
+          (with-redefs [client/entry-contents (constantly {:entries {}})]
+            (is (= {:reason :entry-unread :project :brian :ws-id id :seq 1 :kind :merged}
+                   (try (once "o/r#1") (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
+        (forget)
+        (is (= {:existing 1} (once "o/r#1")) "read again, it is found")))))
+
+(deftest the-entry-refused-is-the-one-that-could-not-be-read
+  ;; The core builds a reply whole: one content lost fails the request that asks for it, whatever
+  ;; else the request asks for.
+  (with-tmp
+    (fn [_]
+      (let [id     (:id (ws/create! :brian {:external-refs []}))
+            landed (fn [n] (pr-str {:format :merged :pr (str "o/r#" n) :url (str "https://x/" n) :title "t"}))
+            real   client/entry-contents
+            asked  (atom [])
+            losing (fn [reply f]
+                     (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+                     (reset! asked [])
+                     (with-redefs [client/entry-contents (fn [k seqs]
+                                                           (swap! asked conj (vec seqs))
+                                                           (if (some #{3} seqs) reply (real k seqs)))]
+                       (try (f) (catch clojure.lang.ExceptionInfo e ((juxt :reason :seq :kind) (ex-data e))))))
+            w      (do (doseq [n [1 2 3 4]] (ws/append-entry! :brian id {:kind :merged} (landed n)))
+                       (ws/read-ws :brian id))]
+        (doseq [[how reply] [["an error" {:error {:message "a blob the log names is not held"} :entries {}}]
+                             ["no reply" {:unavailable {:message "no reply" :socket "s"}}]]]
+          (testing how
+            (is (= [:entry-unread 3 :merged] (losing reply #(entry/every-of w :merged))))
+            (is (= [:entry-unread 3 :merged]
+                   (losing reply #(binding [entry/*deciding* true] (entry/parsed-of w :merged)))))
+            (is (= [:entry-unread 3 :merged]
+                   (losing reply #(ws/append-entry-once! :brian id {:kind :merged} (landed 5) (constantly false)))))
+            (is (= [1 2 4] (losing reply #(mapv :seq (entry/parsed-of w :merged))))
+                "and the others read as they are")))
+        (is (= 4 (count (:entries (ws/read-ws :brian id)))) "nothing is appended")
+        (testing "with none lost, a kind is still read in one request"
+          (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+          (reset! asked [])
+          (with-redefs [client/entry-contents (fn [k seqs] (swap! asked conj (vec seqs)) (real k seqs))]
+            (is (= 4 (count (entry/every-of w :merged)))))
+          (is (= [[1 2 3 4]] @asked)))))))
+
+(deftest whoever-appends-what-is-not-there-yet-refuses-an-entry-it-cannot-read
+  (with-tmp
+    (fn [_]
+      (let [mint     #(:id (ws/create! :brian {:external-refs []}))
+            add!     (fn [id kind body] (ws/append-entry! :brian id {:kind kind} (pr-str (assoc body :format kind))))
+            entries  #(mapv :kind (:entries (ws/read-ws :brian %)))
+            refused  (fn [id f]
+                       (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+                       (let [before (entries id)
+                             data   (with-redefs [client/entry-contents (constantly {:entries {}})]
+                                      (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))]
+                         (is (= before (entries id)) "nothing is appended")
+                         ((juxt :reason :seq :kind) data)))
+            answered {:blocker-seq 1 :summary "yes"}]
+        (testing "a stage nido chose already"
+          (let [id (mint)]
+            (ws/advance-stage! :brian id :triage)
+            (is (= [:entry-unread 1 :stage-set] (refused id #(ws/advance-stage! :brian id :triage))))
+            (is (= [:entry-unread 1 :stage-set] (refused id #(ws/reopen! :brian id :triage))))))
+        (testing "a person's start, which is made once while it holds"
+          (let [id     (mint)
+                start! #(ws/advance-stage! :brian id :in-progress :person)]
+            (start!)
+            (is (= [:entry-unread 1 :stage-set] (refused id start!)))
+            (start!)
+            (is (= [:stage-set] (entries id)) "whatever its caller could not read, it reads here")
+            (ws/advance-stage! :brian id :ready :person)
+            (start!)
+            (is (= 3 (count (entries id))) "one another choice replaced is made anew")
+            (testing "and one work moved past, which no longer says where the work is"
+              (add! id :blocker {:summary "Two ways are open." :needs "Which one?" :after "It is built that way."})
+              (is (= :in-progress (:stage (ws/newest-choice (ws/read-ws :brian id)))))
+              (start!)
+              (start!)
+              (is (= [:blocker :stage-set] (subvec (entries id) 3)) "recorded, once")
+              (is (= {:stage :in-progress :by :person} (peek (choices id)))))))
+        (testing "a dismissal, which leaves the core as it was too"
+          (let [id (mint)]
+            (ws/close! :brian id :dismissed)
+            (is (= [:entry-unread 1 :closed] (refused id #(ws/dismiss! :brian id))))
+            (ws/reopen! :brian id :triaging)
+            (is (= [:entry-unread 2 :reopened] (refused id #(ws/restore! :brian id))))))
+        (testing "a blocker's answer, whatever its caller read"
+          (let [id (mint)]
+            (ws/append-entry! :brian id {:kind :note} "a note")
+            (add! id :blocker-answered answered)
+            (is (= [:entry-unread 2 :blocker-answered] (refused id #(add! id :blocker-answered answered))))))
+        (testing "an acceptance"
+          (let [id (mint)]
+            (add! id :triage-accepted {})
+            (is (= [:entry-unread 1 :triage-accepted] (refused id #(add! id :triage-accepted {}))))))
+        (testing "a drain's exit observed, against the same census of the same opening"
+          (let [id       (mint)
+                observe! (fn [census] (ws/appending-drain! :brian id (fn [{:keys [append!]}]
+                                                                       (append! {:format :exit-observed :census census :by :person}))))
+                said     (fn [f] (try (f) nil (catch clojure.lang.ExceptionInfo e ((juxt :reason :seq :kind) (ex-data e)))))]
+            (ws/append-entry! :brian id {:kind :note} "a note")
+            (observe! 1)
+            (is (= [:entry-unread 2 :exit-observed] (refused id #(observe! 1))))
+            (is (= [:entry-already-said 2 :exit-observed] (said #(observe! 1))))
+            (ws/reopen! :brian id :triaging)
+            (is (nil? (said #(observe! 1))) "observed anew once reopened")))
+        (testing "one its caller could not read and the append can"
+          (let [id   (mint)
+                said (fn [f] (try (f) nil (catch clojure.lang.ExceptionInfo e ((juxt :reason :seq :kind) (ex-data e)))))]
+            (dotimes [_ 2] (ws/append-entry! :brian id {:kind :note} "a note"))
+            (add! id :blocker-answered answered)
+            (add! id :triage-accepted {})
+            (is (= [:entry-already-said 3 :blocker-answered] (said #(add! id :blocker-answered answered))))
+            (is (= [:entry-already-said 4 :triage-accepted] (said #(add! id :triage-accepted {}))))
+            (is (= 4 (count (entries id))) "nothing is appended")
+            (is (nil? (said #(add! id :blocker-answered (assoc answered :blocker-seq 2)))) "another blocker's answer is")
+            (ws/close! :brian id :dismissed)
+            (ws/reopen! :brian id :triaging)
+            (is (nil? (said #(add! id :triage-accepted {}))) "and an acceptance after a restored dismissal")))
+        (testing "what an append made under one lock was decided from"
+          (let [id (mint)]
+            (add! id :merged {:pr "o/r#1" :url "https://x/1" :title "t"})
+            (is (= [:entry-unread 1 :merged]
+                   (refused id #(ws/appending! :brian id
+                                               (fn [{:keys [append!]}]
+                                                 (when (empty? (ws/entries-of :brian id :merged))
+                                                   (append! {:kind :note} "again")))))))))
+        (testing "while a reader is still answered without it"
+          (let [id (mint)]
+            (add! id :triage-accepted {})
+            (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+            (with-redefs [client/entry-contents (constantly {:entries {}})]
+              (is (= [] (ws/entries-of :brian id :triage-accepted))))))))))
+
+;; A dispatch cut off after its commit is made again under the same write key: were its append refused
+;; for what it appended itself, what follows from it — a grant, a drive, a drain's close — would never be done.
+(deftest an-append-made-again-under-its-write-key-is-answered-as-it-was-the-first-time
+  (with-tmp
+    (fn [_]
+      (let [entries #(mapv :kind (:entries (ws/read-ws :brian %)))
+            add!    (fn [id kind body] (ws/append-entry! :brian id {:kind kind} (pr-str (assoc body :format kind))))
+            said    (fn [f] (try (f) (catch clojure.lang.ExceptionInfo e ((juxt :reason :seq :kind) (ex-data e)))))]
+        (doseq [[kind append!]
+                {:blocker-answered #(add! % :blocker-answered {:blocker-seq 1 :summary "yes"})
+                 :triage-accepted  #(add! % :triage-accepted {})
+                 :exit-observed    #(ws/appending-drain! :brian % (fn [{:keys [append!]}]
+                                                                    (append! {:format :exit-observed :census 1 :by :nido})))}]
+          (testing (name kind)
+            (let [id       (:id (ws/create! :brian {:external-refs []}))
+                  refusals (atom {})
+                  store    {:refusals (fn [k] (get @refusals k)) :refused! (fn [k] (swap! refusals update k (fnil inc 0)))}
+                  dispatch (fn [event] (said #(ws/with-write-key event store (fn [] (append! id)))))
+                  real     client/command!]
+              (ws/append-entry! :brian id {:kind :note} "a note")
+              (with-redefs [client/command! (fn [k key c & more]
+                                              (apply real k key c more)
+                                              (throw (ex-info "the answer is lost" {})))]
+                (is (thrown-with-msg? Exception #"the answer is lost"
+                                      (ws/with-write-key "event/1" store #(append! id)))))
+              (is (= [:note kind] (entries id)) "committed all the same")
+              (is (= 2 (dispatch "event/1")) "made again, it is answered the seq it was committed at")
+              (ws/append-entry! :brian id {:kind :note} "what follows")
+              (is (= 2 (dispatch "event/1")) "and when more was recorded since")
+              (is (= [:entry-already-said 2 kind] (dispatch "event/2")) "another event's is refused")
+              (is (= [:entry-already-said 2 kind] (dispatch "event/2")) "however often it is made")
+              (is (= [:entry-already-said 2 kind] (said #(append! id))) "and one made under no key")
+              (is (= [:note kind :note] (entries id)) "none is appended twice"))))))))
+
+;; What is read under the append lock decides an append, whichever verb took it.
+(deftest a-target-is-not-chosen-from-an-entry-that-could-not-be-read
+  (with-tmp
+    (fn [_]
+      (let [id     (:id (ws/create! :brian {:external-refs []}))
+            kept   (atom {})
+            store  {:refusals (constantly 0) :refused! (constantly nil)
+                    :choice   (fn [t k] (get @kept [t k])) :choose! (fn [t k ids] (swap! kept assoc [t k] ids))}
+            choose #(ws/chosen-targets id :landing-outcome
+                                       (fn [] (map :pr (ws/entries-of :brian id :merged))))
+            blind  (fn [f]
+                     (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+                     (with-redefs [client/entry-contents (constantly {:entries {}})]
+                       (try (f) (catch clojure.lang.ExceptionInfo e ((juxt :reason :seq :kind) (ex-data e))))))]
+        (ws/append-entry! :brian id {:kind :merged} (pr-str {:format :merged :pr "o/r#1" :url "https://x/1" :title "t"}))
+        (is (= [:entry-unread 1 :merged] (blind #(ws/with-write-key "event/1" store choose))))
+        (is (= {} @kept) "nothing is kept to act on")
+        (is (= ["o/r#1"] (ws/with-write-key "event/1" store choose)))
+        (is (= [:entry-unread 1 :merged]
+               (blind #(ws/holding-ledger :brian id (fn [w] (count (entry/parsed-of w :merged)))))))))))
+
 (deftest a-persons-entry-is-appended-as-their-input
   (with-tmp
     (fn [_]
@@ -1255,6 +1461,78 @@
         (is (nil? (opened none)) "nothing names one, so the event is skipped, not guessed")
         (is (= [pr] (:external-refs (ws/read-ws :brian none)))
             "and the ref the merge poller correlates on is stamped regardless")))))
+
+;; The record listing the PR names the design its mark is compared by: unread, an older record's design,
+;; already marked, would answer for it, and the PR go unmarked with nobody told.
+(deftest a-pr-whose-implementation-record-cannot-be-read-is-not-marked-and-the-entry-is-named
+  (with-tmp
+    (fn [_]
+      (let [w     (ws/create! :brian {:external-refs []})
+            id    (:id w)
+            pr    (fn [n] {:adapter :github :id (str "o/r#" n) :url (str "https://gh/" n) :title "Round the total"})
+            built (fn [n] (ws/append-entry! :brian id {:kind :implementation-completed}
+                                            (pr-str (assoc an-implementation :design {:seq 3}
+                                                           :artifacts [{:kind :pr :ref (str "o/r#" n)}]))))
+            marks #(count (filter (comp #{:pr-opened} :kind) (:entries (ws/read-ws :brian id))))]
+        (seed-baseline! w)                                                      ; 1, 2
+        (ws/append-entry! :brian id {:kind :design} (pr-str (design-citing 2))) ; 3
+        (decide! id 3)
+        (clear! id 3)
+        (let [lost (built 1)
+              real client/entry-contents
+              err  (java.io.StringWriter.)]
+          (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+          (with-redefs [client/entry-contents (fn [k seqs] (if (some #{lost} seqs)
+                                                             {:error {:message "a blob the log names is not held"} :entries {}}
+                                                             (real k seqs)))]
+            (binding [*err* (java.io.PrintWriter. err true)]
+              (ws/add-ref! :brian id (pr 1))))
+          (is (zero? (marks)) "nothing is recorded")
+          (is (str/includes? (str err) (str "Entry " lost " of " id)) "and the entry is named")
+          (is (= [(pr 1)] (:external-refs (ws/read-ws :brian id))) "the ref is stamped all the same")
+          (built 2)
+          (ws/add-ref! :brian id (pr 2))
+          (is (= 1 (marks)) "read again, the PR is marked"))))))
+
+;; An unread record keeps a PR unmarked only while it leaves the PR's design unknown.
+(deftest an-unread-implementation-record-costs-no-mark-another-record-settles
+  (with-tmp
+    (fn [_]
+      (let [pr     {:adapter :github :id "o/r#1" :url "https://gh/1" :title "Round the total"}
+            ;; the implementation records of `under`, oldest first, each made under design :d1 or :d2;
+            ;; the one at index `lost` cannot be read, and all but it list the PR
+            marked (fn [under lost]
+                     (let [w     (ws/create! :brian {:external-refs []})
+                           id    (:id w)
+                           _     (seed-baseline! w)                                  ; 1, 2
+                           _     (ws/append-entry! :brian id {:kind :design} (pr-str (design-citing 2))) ; 3
+                           _     (decide! id 3)
+                           _     (clear! id 3)
+                           built (fn [d i]
+                                   (ws/append-entry! :brian id {:kind :implementation-completed}
+                                                     (pr-str (assoc an-implementation :design {:seq d}
+                                                                    :artifacts [{:kind :pr :ref (if (= i lost) "o/r#9" "o/r#1")}]))))
+                           d2    (delay (let [n (inc (ws/latest-seq :brian id))]
+                                          (ws/append-entry! :brian id {:kind :design}
+                                                            (pr-str (assoc (design-citing 2)
+                                                                           :supersedes {:seq 3 :why "the shape could not hold"})))
+                                          (decide! id n)
+                                          (clear! id n)
+                                          n))
+                           seqs  (vec (map-indexed (fn [i u] (built (if (= :d1 u) 3 @d2) i)) under))
+                           gone  (seqs lost)
+                           real  client/entry-contents]
+                       (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+                       (with-redefs [client/entry-contents (fn [k seqs] (if (some #{gone} seqs)
+                                                                          {:error {:message "a blob the log names is not held"} :entries {}}
+                                                                          (real k seqs)))]
+                         (binding [*err* (java.io.PrintWriter. (java.io.StringWriter.) true)]
+                           (ws/add-ref! :brian id pr)))
+                       (mapv #(cond (= 3 (:under %)) :d1 (= @d2 (:under %)) :d2)
+                             (filter #(= :pr-opened (:kind %)) (:entries (ws/read-ws :brian id))))))]
+        (is (= [:d2] (marked [:d1 :d2] 0)) "a newer readable record answers over an older unread one")
+        (is (= [:d1] (marked [:d1 :d1] 1)) "a newer unread one made under the same design changes no answer")
+        (is (= [] (marked [:d1 :d2] 1)) "a newer unread one made under another design leaves it unknown")))))
 
 (deftest a-pr-under-a-newer-design-is-a-new-shipment
   ;; An earlier design's PR still open does not swallow the mark of a rebuild

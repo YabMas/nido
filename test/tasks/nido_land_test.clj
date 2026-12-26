@@ -7,6 +7,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.work :as work]
@@ -286,7 +287,7 @@
         short (subs sha 0 10)
         [code _ calls] (record-run (assoc opts :args [":commit" short]))]
     (is (= [0 sha] [code (:commit (nth (first calls) 2))]))
-    (with-redefs [cws/entries-of (constantly [{:commit sha}])]
+    (with-redefs [cws/every-entry-of (constantly [{:commit sha}])]
       (doseq [args [[":commit" sha] [":commit" short] []]]
         (is (= [:close] (mapv first (nth (record-run (assoc opts :args args)) 2))) "never a second :merged")))))
 
@@ -318,14 +319,31 @@
   (let [root (str (fs/create-temp-dir))
         opts {:held? true :standing {:cleared? true} :root root}]
     (record-run (assoc opts :append-fails? true))
-    (with-redefs [cws/entries-of (constantly [])]
+    (with-redefs [cws/every-entry-of (constantly [])]
       (let [[code out calls] (record-run opts)]
         (is (= [0 [:close]] [code (mapv first calls)]))
         (is (str/includes? out "not recorded"))))
-    (with-redefs [cws/entries-of (constantly [{:commit sha}])]
+    (with-redefs [cws/every-entry-of (constantly [{:commit sha}])]
       (let [[code out calls] (record-run opts)]
         (is (= [0 [:close]] [code (mapv first calls)]))
         (is (str/includes? out "already on the ledger"))))))
+
+(deftest a-landing-recorded-again-over-a-merged-it-cannot-read-names-the-entry
+  (let [root (str (fs/create-temp-dir))]
+    (with-redefs [core/nido-root (constantly root)]
+      (let [{:keys [id]} (cws/create! :nido {:external-refs []})
+            again #(with-out-str
+                     (#'land/append-merged! :nido (cws/read-ws :nido id) {:format :merged :commit sha :url sha :title "t"}
+                                            "/wt" {:outcome :done} false))
+            _     (again)
+            n     (:seq (last (:entries (cws/read-ws :nido id))))]
+        (run! #(reset! % {}) [@#'entry/texts @#'entry/parsed-cache])
+        (let [out (with-redefs [client/entry-contents (constantly {:entries {}})] (again))]
+          (is (str/includes? out (str "Entry " n " of " id ", a :merged, could not be read")))
+          (is (not (str/includes? out "is not on the ledger")))
+          (is (str/includes? out (str "bb nido:land:record :project nido :ws " id " :commit " sha))))
+        (is (= 1 (count (cws/entries-of :nido id :merged))))
+        (is (= "" (again)) "read again, it is found")))))
 
 ;; ── Recording a landing by name ─────────────────────────────────────────────
 

@@ -3,10 +3,12 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.tickets :as tickets]
    [nido.coordinator.record.workstream :as ws]
+   [nido.core.client :as client]
    [nido.test.units :as units]))
 
 (def ^:private brian-triggers
@@ -164,6 +166,32 @@
         (tickets/complete! :brian "BR-4")
         (is (= [n] (map :triage-seq (ws/entries-of :brian (:id (ws-of "BR-4")) :triage-accepted)))
             "an accepted verdict is not accepted again")))))
+
+;; The dismissal set the first acceptance aside; with its entry unread that acceptance would read as
+;; standing, and nothing would be recorded while the caller is told it completed.
+(deftest complete-refuses-an-entry-it-cannot-read-and-names-it
+  (with-tmp
+    (fn [_]
+      (let [n    (verdict! "BR-6")
+            _    (tickets/complete! :brian "BR-6")
+            id   (:id (ws-of "BR-6"))
+            _    (tickets/dismiss! :brian "BR-6")
+            shut (:seq (last (filter #(= :closed (:kind %)) (:entries (ws/read-ws :brian id)))))
+            _    (ws/reopen! :brian id :triaging :person)
+            real client/entry-contents
+            kept #(map :triage-seq (ws/entries-of :brian id :triage-accepted))
+            lost (fn [seq-n]
+                   (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+                   (with-redefs [client/entry-contents
+                                 (fn [k seqs] (if (some #{seq-n} seqs)
+                                                {:error {:message "a blob the log names is not held"} :entries {}}
+                                                (real k seqs)))]
+                     (try (tickets/complete! :brian "BR-6") :recorded-or-silent
+                          (catch clojure.lang.ExceptionInfo e ((juxt :reason :seq) (ex-data e))))))]
+        (is (= [:entry-unread shut] (lost shut)))
+        (is (= [n] (kept)) "nothing is recorded")
+        (tickets/complete! :brian "BR-6")
+        (is (= 2 (count (kept))) "read again, the acceptance is recorded")))))
 
 (deftest tickets-no-longer-writes-entries
   (is (nil? (resolve 'nido.coordinator.record.tickets/append-entry!))

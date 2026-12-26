@@ -181,7 +181,7 @@
   (let [ia (instant a) ib (instant b)]
     (boolean (and ia ib (.isAfter ia ib)))))
 
-(defn- recorded [project ws-id] (ws/entries-of project ws-id :notion-status))
+(defn- recorded [project ws-id] (ws/every-entry-of project ws-id :notion-status))
 
 (defn- admits?
   "Whether recorded :notion-status entries `rs` admit report `event` (`newer-report?`). Its own

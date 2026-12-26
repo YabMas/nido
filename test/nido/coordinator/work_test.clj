@@ -3403,6 +3403,93 @@
           (is (= :intake (:at (pipeline/of :brian (:id fired))))
               "activation is a status entry: the arc still starts at the intent"))))))
 
+;; The dismissal set the blocker aside; with its close unread the blocker would read as standing work,
+;; and the person's choice would be left out while they are told the ticket started.
+(deftest a-start-refuses-an-entry-it-cannot-read-and-names-it
+  (with-tmp
+    (fn [_]
+      (let [id     (:id (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-80"}]}))
+            _      (workstream/append-entry! :brian id {:kind :ticket} "already told")
+            _      (workstream/append-entry! :brian id {:kind :blocker}
+                                             (pr-str {:format :blocker :summary "Two ways are open."
+                                                      :needs "Which one?" :after "It is built that way."}))
+            _      (workstream/dismiss! :brian id)
+            shut   (:seq (last (:entries (workstream/read-ws :brian id))))
+            _      (workstream/restore! :brian id)
+            real   client/entry-contents
+            chosen #(map (juxt :stage :by) (workstream/entries-of :brian id :stage-set))
+            start! #(with-redefs [notion-client/keychain-token (constantly nil)]
+                      (#'work/start-ticket! :brian {:id "BR-80"}))]
+        (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+        (is (= [:entry-unread shut]
+               (with-redefs [client/entry-contents
+                             (fn [k seqs] (if (some #{shut} seqs)
+                                            {:error {:message "a blob the log names is not held"} :entries {}}
+                                            (real k seqs)))]
+                 (try (start!) (catch clojure.lang.ExceptionInfo e ((juxt :reason :seq) (ex-data e)))))))
+        (is (empty? (chosen)) "nothing is recorded")
+        (start!)
+        (is (= [[:in-progress :person]] (chosen)) "read again, the person's start is recorded")))))
+
+;; The round's own reopen is the person's choice, which settles where the ticket stands: an older
+;; dismissal the start does not weigh, lost, must not cut the filing off after the round is recorded.
+(deftest findings-are-filed-whole-past-an-older-entry-nothing-weighs
+  (with-tmp
+    (fn [_]
+      (let [id   (:id (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-81"}]}))
+            _    (workstream/append-entry! :brian id {:kind :ticket} "already told")
+            _    (workstream/dismiss! :brian id)
+            shut (:seq (last (:entries (workstream/read-ws :brian id))))
+            _    (workstream/restore! :brian id)
+            _    (workstream/close! :brian id :done)
+            text entry/text]
+        (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+        (with-redefs [notion-client/keychain-token (constantly nil)
+                      entry/text (fn [w n] (when-not (= shut n) (text w n)))]
+          (is (= :started (get-in (work/file-findings! :brian id {:items [{:summary "broken" :severity :blocker}]})
+                                  [:start :decision]))))
+        (is (empty? (workstream/entries-of :brian id :stage-set))
+            "the reopen is the choice, so the start records no second one")))))
+
+;; [a-findings-round-reaches-the-conductor] The round is recorded before its ticket is started, and
+;; cannot be filed again.
+(deftest a-round-recorded-reaches-the-core-whatever-its-start-throws
+  (with-tmp
+    (fn [_]
+      (let [round   {:items [{:summary "broken" :severity :blocker}]}
+            shipped (fn [br]
+                      (let [id (:id (workstream/create! :brian {:external-refs [{:adapter :notion :id br}] :activated? true}))]
+                        (workstream/append-entry! :brian id {:kind :ticket} "already told")
+                        (workstream/advance-stage! :brian id :ready :person)
+                        (workstream/close! :brian id :done)
+                        (client/command! (client/ws-key :brian id) (str id "/close") {:command :close-workstream})
+                        (is (:closed? (core-state* id)))
+                        id))
+            rounds  #(count (workstream/entries-of :brian % :findings))]
+        (testing "an older stage choice that cannot be read: the ticket is started, its unit opened"
+          (let [id   (shipped "BR-82")
+                lost (:seq (first (filter #(= :stage-set (:kind %)) (:entries (workstream/read-ws :brian id)))))
+                text entry/text]
+            (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+            (with-redefs [notion-client/keychain-token (constantly nil)
+                          entry/text (fn [w n] (when-not (and (= id (:id w)) (= lost n)) (text w n)))]
+              (is (= {:round 1 :start {:decision :started :ws-id id}}
+                     (dissoc (work/file-findings! :brian id round) :seq))))
+            (is (= 1 (rounds id)))
+            (is (not (:closed? (core-state* id))))
+            (is (some #(= :open (:status %)) (vals (:units (core-state* id)))))))
+        (testing "a start that fails whatever is read: the conductor is told of the round, and why"
+          (let [id (shipped "BR-83")]
+            (with-redefs [nido.coordinator.lane.start/start-ticket! (fn [& _] (throw (ex-info "no start" {})))]
+              (is (= {:decision :failed :error "no start"} (:start (work/file-findings! :brian id round)))))
+            (is (= 1 (rounds id)))
+            (is (not (:closed? (core-state* id))))
+            (is (nido.core.buffer/wake-owed? (core-state* id) 3))))
+        (testing "a filing refused before anything is recorded still throws"
+          (let [id (:id (workstream/create! :brian {:external-refs []}))]
+            (is (thrown-with-msg? Exception #"settled" (work/file-findings! :brian id round)))
+            (is (zero? (rounds id)))))))))
+
 (deftest a-pickup-whose-ticket-cannot-be-read-records-nothing
   (with-tmp
     (fn [_]
