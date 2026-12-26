@@ -1297,15 +1297,20 @@
 
 (deftest a-project-whose-red-triggers-are-not-known-keeps-its-other-gates
   (let [card (fn [project id] {:project (name project) :ws-id id})]
-    (with-redefs [nido.platform.project/list-projects (constantly (array-map "nido" {} "brian" {}))
+    (with-redefs [nido.platform.project/list-projects (constantly (array-map "nido" {} "fukan" {} "brian" {}))
                   wcore/asking            (constantly {"ws-1" {}})
                   work/asking-gate        (fn [project ws-id _held] (card project ws-id))
                   work/stall-gates        (constantly [])
                   work/held-ledger-gates  (constantly [])
-                  schedules/red           (fn [project] (if (= :nido project) {:unknown "not recorded yet"} {:red []}))]
+                  schedules/red           (fn [project]
+                                            (case project
+                                              :nido  {:unknown "not recorded yet"}
+                                              :fukan (throw (ex-info "its runs were not answered" {}))
+                                              {:red []}))]
       (let [{:keys [gates unavailable]} (work/read-gates)]
-        (is (= [["nido" "ws-1"] ["brian" "ws-1"]] (map (juxt :project :ws-id) gates)))
-        (is (= {"nido" "not recorded yet"} unavailable) "named beside them, so it never reads as fully read")))))
+        (is (= [["nido" "ws-1"] ["fukan" "ws-1"] ["brian" "ws-1"]] (map (juxt :project :ws-id) gates)))
+        (is (= {"nido" "not recorded yet" "fukan" "its runs were not answered"} unavailable)
+            "named beside them, so it never reads as fully read")))))
 
 (deftest shared-rows-memo-does-not-outlive-its-render
   ;; Scoped, never global: the rows project the ledger on disk and nothing here

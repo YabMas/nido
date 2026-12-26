@@ -1587,7 +1587,11 @@
   []
   (reduce (fn [acc [pname _entry]]
             (try (let [gates (project-gates pname)
-                       {:keys [red unknown]} (schedules/red (keyword pname))]
+                       ;; A redness that cannot be read is as unknown as one not recorded: it
+                       ;; costs this project none of the gates just read.
+                       {:keys [red unknown]} (try (schedules/red (keyword pname))
+                                                  (catch Throwable t
+                                                    {:unknown (or (ex-message t) (str t))}))]
                    (cond-> (update acc :gates into (concat gates (map red-schedule-gate red)))
                      unknown (assoc-in [:unavailable (name pname)] unknown)))
                  (catch Throwable t
