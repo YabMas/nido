@@ -103,7 +103,7 @@
 ;; ── the brakes, as every trigger has them ───────────────────────────────────
 
 (Claim halt-is-downtime
-  "An event a source instance hands to deliver! while intake is halted is refused; a delivery already under way when the halt is recorded may finish. Once a tick! made while intake is halted returns, no source instance runs — a :schedule instance among them — except one whose pass or delivery did not end within about a minute of its stop, which the host's log says. tick! starts instances again only once intake resumes. A dispatch pass already running when intake is halted finishes the arrivals accepted before the halt."
+  "An event a source instance hands to deliver! while intake is halted is refused; a delivery already under way when the halt is recorded may finish. Once a tick! made while intake is halted returns, no source instance runs — a :schedule instance among them — except one whose pass or delivery did not end within about a minute of its stop, which the host's log says. tick! starts instances again only once intake resumes. A pass already running when the halt is recorded starts nothing further [a-halt-stops-the-dispatch-under-way] [a-halt-stops-the-retries-under-way] [a-halt-stops-the-releases-under-way]."
   {:evidence "round" :owner intake/tick! :reads [intake/tick!] :kind "guarantee" :source "judged"})
 
 (Claim stopping-sources-is-bounded
@@ -143,7 +143,7 @@
   {:evidence "round" :owner intake/dispatch! :reads [intake/dispatch!] :kind "guarantee" :source "judged"})
 
 (Claim claimed-envelope-dispatched-again
-  "dispatch-claims! dispatches again, on its next pass, every envelope claimed and not retired."
+  "dispatch-claims! dispatches again, on its next pass that no halt cuts short, every envelope claimed and not retired; one that a pass a halt cut short did not reach stays claimed until then."
   {:evidence "round" :owner intake/dispatch-claims! :reads [intake/dispatch-claims!] :kind "guarantee" :source "judged"})
 
 ;; ── the :command trigger and its Job ────────────────────────────────────────

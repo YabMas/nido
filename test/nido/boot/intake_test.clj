@@ -314,6 +314,39 @@
           (is (= ["b" "a"] @seen) "and is dispatched on the next pass")
           (is (empty? (queue/claimed))))))))
 
+;; [a-halt-stops-the-dispatch-under-way]: the halt is recorded as the first thing starts, so the
+;; pass under way has more to start in the same envelope and another envelope behind it.
+(deftest a-halt-recorded-between-two-starts-stops-the-dispatch-pass-there
+  (with-home
+    (fn [c]
+      (sources/register-source! {:type :test-src :schema [:map] :events [:map]
+                                 :start! (fn [_ _] {:stop! (fn [])})})
+      (let [tbp     {:brian [watched (assoc watched :name :second)]}
+            open    work/open-reaction!
+            started (atom [])
+            units   #(reduce + (map (comp count :units) (vals @(:states c))))]
+        (doseq [n [1 2]]
+          (sources/emit-broadcast! {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
+                                    :event-id (str "e" n) :payload {:id (str "BR-" n) :title "Crash"}}))
+        (with-redefs [work/open-reaction! (fn [routed]
+                                            (let [r (open routed)]
+                                              (when (= :opened (:result r))
+                                                (swap! started conj [(:event-id routed) (-> routed :trigger :name)]))
+                                              (when (= 1 (count @started)) (halt/halt! {:source :user}))
+                                              r))]
+          (let [out (with-out-str (binding [*err* *out*] (intake/dispatch-claims! tbp)))]
+            (is (= [1 1] [(count @started) (units)]) "nothing starts after the halt is recorded")
+            (is (= #{"e1" "e2"} (set (map :id (queue/claimed)))) "both events stay due")
+            (is (empty? (queue/refused)) "and neither is a dispatch that threw")
+            (is (not (str/includes? out "dispatch failed"))))
+          (intake/dispatch-claims! tbp)
+          (is (= 1 (count @started)) "nor does a pass made while it stands")
+          (halt/resume!)
+          (intake/dispatch-claims! tbp)
+          (is (empty? (queue/claimed)))
+          (is (= #{["e1" :watch] ["e1" :second] ["e2" :watch] ["e2" :second]} (set @started)))
+          (is (= 4 (units)) "one unit for each trigger and event, the one opened before the halt opened once"))))))
+
 (deftest a-thrown-dispatch-is-kept-with-the-refusal-under-its-wrapper
   ;; [refused-dispatch-shown]: a consumer that aggregates or wraps the core's refusal on its way
   ;; out still has that refusal listed, not only its own words.

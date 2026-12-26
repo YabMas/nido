@@ -290,6 +290,15 @@ exit \"${PIPESTATUS[0]}\"")
                event-id)))
   :held)
 
+(defn- not-halted!
+  "Read the halt right before something is started: throws `::halted` once one is recorded, so what
+   was about to start is left where it stands, for the first pass after resume."
+  []
+  (when (halt/halted?)
+    (throw (ex-info "intake is halted: nothing further is started" {::halted true}))))
+
+(defn- stopped-by-halt? [t] (boolean (::halted (ex-data t))))
+
 (defn- route-fire!
   "One routed fire. An identity the held-fires store already records starts nothing and stores
    nothing — unless this is the intake host's release of it (`:release?`, `held-pass!`). Then,
@@ -310,6 +319,7 @@ exit \"${PIPESTATUS[0]}\"")
         say-dry! (fn [why] (println "nido intake: dry run —" label "would fire" (str "(" why ")")
                                     (or (:event-id routed) "")))
         start! (fn []
+                 (not-halted!)
                  (if (work/run-trigger? (:trigger routed))
                    (let [{:keys [result run-id]} (work/start-reaction! routed)]
                      (println "nido intake:" label "run" (name result) (or (-> routed :payload :id) ""))
@@ -429,10 +439,12 @@ exit \"${PIPESTATUS[0]}\"")
    its reaction is idle and unsettled and its trigger is no dry run. An attempt held back waits
    and is not counted. A reaction
    whose owner closed or was deactivated is settled, neither attempted nor asked. A superseded
-   record's kept blocker still unanswered is answered, as nido."
+   record's kept blocker still unanswered is answered, as nido. A halt recorded while it runs is
+   read before each record and right before each attempt: what was not reached stays as it was, due
+   and uncounted."
   [triggers-by-project]
   (retry/heal!)
-  (doseq [r (retry/records)]
+  (doseq [r (retry/records) :while (not (halt/halted?))]
     (try
       (let [project (keyword (:project r))
             r       (counted! r)]
@@ -471,7 +483,7 @@ exit \"${PIPESTATUS[0]}\"")
                       (ask-exhausted! (retry/record project (:trigger r) (:identity r))))))))))
       (catch Throwable t
         (warn "retry of " (:trigger r) " / " (:identity r) " — " (ex-message t)))))
-  (doseq [{:keys [record attempt]} (retry/due)]
+  (doseq [{:keys [record attempt]} (retry/due) :while (not (halt/halted?))]
     (try
       (let [project (keyword (:project record))
             trigger (trigger-of triggers-by-project project (:trigger record))
@@ -489,6 +501,7 @@ exit \"${PIPESTATUS[0]}\"")
           (let [routed {:project project :trigger trigger :payload (:payload record)
                         :event-id (:identity record) :attempt attempt
                         :refusals (retry/refusals record attempt)}
+                _ (not-halted!)
                 {:keys [result target]} (work/attempt! routed (:target record)
                                                        #(retry/plan! record attempt (:refusals routed) %))]
             (println "nido intake: retry" (str (name project) "/" (:trigger record))
@@ -497,7 +510,8 @@ exit \"${PIPESTATUS[0]}\"")
               (retry/attempted! record attempt target)
               (retry/refused! record attempt)))))
       (catch Throwable t
-        (warn "retry attempt of " (:trigger record) " / " (:identity record) " — " (ex-message t))))))
+        (when-not (stopped-by-halt? t)
+          (warn "retry attempt of " (:trigger record) " / " (:identity record) " — " (ex-message t)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   held-pass!
@@ -506,9 +520,11 @@ exit \"${PIPESTATUS[0]}\"")
    original identity and payload — `route-fire!`, past the held-record check that answers its
    envelope dispatched again — and made :fired once that dispatch returned without the breaker
    holding it again. A release cut off part-way is dispatched again by the next pass, the core
-   answering what it already committed under the fire's key. Nothing :held is dispatched."
+   answering what it already committed under the fire's key. Nothing :held is dispatched. A halt
+   recorded while it runs is read before each release and right before what it opens: a record not
+   released stays :firing."
   [triggers-by-project]
-  (doseq [r (held/awaiting) :when (= :firing (:state r))]
+  (doseq [r (held/awaiting) :while (not (halt/halted?)) :when (= :firing (:state r))]
     (try
       (let [project (keyword (name (:project r)))
             trigger (trigger-of triggers-by-project project (:trigger r))]
@@ -524,7 +540,8 @@ exit \"${PIPESTATUS[0]}\"")
             (when-not (= :held (route-fire! routed {:release? true}))
               (held/fired! r)))))
       (catch Throwable t
-        (warn "release of held fire " (:trigger r) " / " (:identity r) " — " (ex-message t))))))
+        (when-not (stopped-by-halt? t)
+          (warn "release of held fire " (:trigger r) " / " (:identity r) " — " (ex-message t)))))))
 
 (def ^:private core-settlement
   "How the Lane consumers read and settle a workstream: in the core."
@@ -720,6 +737,7 @@ exit \"${PIPESTATUS[0]}\"")
                 :when (and (= :event (:kind on)) (= src (:source on))
                            (>= at (:set-at w))
                            (source-filter/accept? (:filter on {}) payload))]
+          (not-halted!)
           (wcore/committed!
            (wcore/request! {:op :command :ws k :key (str "intake/watch/" k "/" (:id w) "/" (:id env))
                             :command {:command :fire-watch :watch (:id w) :how :fired :observer :intake
@@ -748,11 +766,14 @@ exit \"${PIPESTATUS[0]}\"")
     (let [payload (get-in env [:broadcast :payload])
           k       (write-key (:project payload) :drain (:id env))]
       (event-watches! env)
+      (not-halted!)
       (ws/with-write-key k (applied-store k) #(work/drain-fire! payload)))
 
     :else (do (event-watches! env)
+              (not-halted!)
               (consume! env)
               (doseq [routed (events/route env triggers-by-project)]
+                (not-halted!)
                 (if (:error routed)
                   ;; aimed at a project or trigger this clutch does not hold: no later pass can
                   ;; route it either, so it is kept for a person, said once, and retired — never
@@ -782,17 +803,21 @@ exit \"${PIPESTATUS[0]}\"")
    said with a word and counted beside its claim for intake status to list, and is dispatched
    again on the next pass; it stops no other. No order of
    dispatch is promised: every outcome an envelope produces is keyed by its identity, and a Lane
-   consumer that settles an item changing more than once orders its changes itself."
+   consumer that settles an item changing more than once orders its changes itself. A halt recorded
+   while it runs is read before each envelope and right before each thing one starts: an envelope
+   not reached, or stopped part-way, stays claimed and is no failed dispatch, and the first pass
+   after resume dispatches it whole."
   [triggers-by-project]
   (queue/drain!)
-  (doseq [env (queue/claimed)]
+  (doseq [env (queue/claimed) :while (not (halt/halted?))]
     (try (dispatch! env triggers-by-project)
          (queue/retire! env)
          (catch Throwable t
-           (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
-                 (refusal-of t))
-           (try (queue/dispatch-threw! env (refusal-of t))
-                (catch Throwable t2 (warn "thrown dispatch not recorded — " (ex-message t2))))))))
+           (when-not (stopped-by-halt? t)
+             (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
+                   (refusal-of t))
+             (try (queue/dispatch-threw! env (refusal-of t))
+                  (catch Throwable t2 (warn "thrown dispatch not recorded — " (ex-message t2)))))))))
 
 ;; ── sources ──────────────────────────────────────────────────────────────────
 
@@ -1131,7 +1156,8 @@ exit \"${PIPESTATUS[0]}\"")
   tick!
   "One pass of the loop: a dispatch pass, a retry pass and a held pass. A halt stops intake —
    every source instance is stopped, nothing is dispatched, no retry attempt is made and no held
-   fire is released — and nothing else."
+   fire is released — and nothing else. The three passes read the halt again before each start, so
+   one recorded while they run stops them there."
   []
   (let [now-ms (System/currentTimeMillis)
         tbp    (load-all-triggers)]

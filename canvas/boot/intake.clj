@@ -55,7 +55,10 @@
      only once its dispatch returned; one that throws stays claimed and stops no other. No order
      is promised. A Lane consumer is run through the applied store's
      guard."
-    {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch! apply-once! queue/drain! queue/claimed queue/retire! queue/dispatch-threw!]})
+    {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch! apply-once! queue/drain! queue/claimed queue/retire! queue/dispatch-threw!]}
+    (Claim a-halt-stops-the-dispatch-under-way
+      "A dispatch pass reads the halt before each envelope and, within one, right before each thing it starts, and once it reads one recorded it starts nothing further. What it starts is the firing of one open watch, the hand-over of the event to its project's Lane consumers, a drain fire's slice, and the unit or run of one trigger the event matches. What it started before stays. An envelope it did not reach, or stopped part-way, stays claimed, is not counted as a dispatch that threw, and is dispatched whole by the first pass after the halt is lifted, under the same identity, so what it had already started is answered rather than started again."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation apply-once!
     "Run one project's Lane consumer on one event once: not at all when the applied store holds
      its mark; else under its write key (record-workstream's with-write-key) — the project, the
@@ -69,7 +72,10 @@
      exhausted one to the person on its owner, read the answers to the blockers it kept, and
      dispatch each attempt due — through the trigger's breaker, not the triage gate, only while
      its reaction is idle and unsettled. A closed or deactivated owner settles its reaction."
-    {:signature [:=> [:catn [:triggers-by-project :map]] :any]})
+    {:signature [:=> [:catn [:triggers-by-project :map]] :any]}
+    (Claim a-halt-stops-the-retries-under-way
+      "A retry pass reads the halt before each retry record and right before each attempt, and once it reads one recorded it makes no further attempt and puts no further exhausted reaction to the person. An attempt it did not reach stays due and is counted neither as made nor as refused, so the first pass after the halt is lifted makes it."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation held-pass!
     "One pass releasing what a person chose to fire: each :firing held record whose trigger's
      breaker is closed is dispatched as a first fire under its original identity, past the
@@ -77,7 +83,10 @@
      once that dispatch returned without the breaker holding it again.
      Nothing :held is dispatched."
     {:signature [:=> [:catn [:triggers-by-project :map]] :any]
-     :delegates [brakes/awaiting brakes/fired!]})
+     :delegates [brakes/awaiting brakes/fired!]}
+    (Claim a-halt-stops-the-releases-under-way
+      "A held pass reads the halt before each release and right before the unit or run it opens, and once it reads one recorded it releases nothing further. A record it did not release stays :firing, so the first pass after the halt is lifted releases it."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation tick!
     "One pass of the loop: a dispatch pass, a retry pass and a held pass. A halt holds back all three — no envelope
      is dispatched and no retry attempt is made — and starts and hands off nothing; the host calls

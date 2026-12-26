@@ -8,10 +8,12 @@
    [clojure.test :refer [deftest is testing]]
    [nido.boot.intake :as intake]
    [nido.coordinator.daemon.breakers :as breakers]
+   [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.daemon.held-fires :as held]
    [nido.coordinator.lane.reaction-retry :as retry]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.source.registry :as sources]
+   [nido.coordinator.work :as work]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.test.fake-core :as fake-core]))
@@ -152,3 +154,26 @@
       (breakers/disable-by-user! :brian :watch "paused")
       (intake/dispatch! (envelope "page-1@E1" "BR-1") {:brian [(assoc watched :dry-run? true)]})
       (is (nil? (held/record :brian :watch "page-1@E1"))))))
+
+;; [a-halt-stops-the-releases-under-way]
+(deftest a-halt-recorded-between-two-releases-leaves-the-second-to-be-released-after-resume
+  (with-home
+    (fn [_]
+      (breakers/disable-by-user! :brian :watch "paused")
+      (doseq [n [1 2]]
+        (intake/dispatch! (envelope (str "page-" n "@E1") (str "BR-" n)) tbp)
+        (held/decide! :brian :watch (str "page-" n "@E1") :fire))
+      (breakers/enable! :brian :watch)
+      (let [open   work/open-reaction!
+            states (fn [] (sort (map #(:state (held/record :brian :watch %)) ["page-1@E1" "page-2@E1"])))]
+        (with-redefs [work/open-reaction! (fn [routed] (let [r (open routed)] (halt/halt! {:source :user}) r))]
+          (intake/held-pass! tbp))
+        (is (= [:fired :firing] (states)))
+        (testing "one recorded after the pass looked at a record, before it opened anything, stops that one too"
+          (halt/resume!)
+          (let [looks (atom 0)]
+            (with-redefs [halt/halted? (fn [] (< 1 (swap! looks inc)))]
+              (intake/held-pass! tbp)))
+          (is (= [:fired :firing] (states))))
+        (intake/held-pass! tbp)
+        (is (= [:fired :fired] (states)))))))

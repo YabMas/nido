@@ -6,6 +6,7 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.boot.intake :as intake]
+   [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.lane.reaction-retry :as retry]
    [nido.coordinator.record.state :as cstate]
@@ -122,6 +123,32 @@
         (try (intake/retry-pass! t)
              (is (= :settled (:state (the-record))) "settled meanwhile, it is not attempted")
              (finally (retry/register-settled! :fix nil)))))))
+
+;; [a-halt-stops-the-retries-under-way]: the pass reads the halt as clear, and it is recorded before
+;; the attempt is made.
+(deftest an-attempt-a-halt-stops-stays-due-and-is-made-after-resume
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (let [{:keys [target]} (the-record)
+              k (wcore/ws-key :brian (:ws-id target))]
+          (end-turn! c target :failed)
+          (intake/retry-pass! t)
+          (make-due!)
+          (let [due (the-record) turns (turns-of c k)
+                read-reaction work/reaction-reading]
+            (with-redefs [work/reaction-reading (fn [& args]
+                                                  (let [r (apply read-reaction args)] (halt/halt! {:source :user}) r))]
+              (is (= "" (with-out-str (binding [*err* *out*] (intake/retry-pass! t)))) "and no failure is said"))
+            (intake/retry-pass! t)
+            (is (= due (the-record)) "due as it was, counted neither as made nor as refused")
+            (is (= turns (turns-of c k)))
+            (halt/resume!)
+            (intake/retry-pass! t)
+            (is (= 1 (:attempts (the-record))))
+            (is (= (inc (count turns)) (count (turns-of c k))))))))))
 
 ;; A trigger turned to a dry run after its reaction failed: its fire is only ever said, so no
 ;; attempt starts a turn — the due attempt waits uncounted, and so does a newer change's takeover.
