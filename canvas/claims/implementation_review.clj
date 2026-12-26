@@ -79,6 +79,10 @@
   "review-cmd's review follows every unmet premise from the claims at stake, at any depth, within one reading, and asks the judge of each one it reaches that is due only for want of a verdict, so a claim at stake never waits on a premise nothing asks to be judged."
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
 
+(Claim a-refuted-premise-waited-on-is-asked-again
+  "review-cmd's review asks the judge again, until it answers and then no more that run, of each claim judged failing or with a finding open against it that a claim at stake which does not itself fail on main waits on, at any depth, where that premise fails on main too or is not at stake: a verdict that it holds lets what waits on it stand, and one that it fails leaves both as they were."
+  {:evidence "test" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
 (Claim a-disputed-claim-goes-back-to-the-judge
   "review-cmd's review asks the judge again, once a run, of a claim the fixer disputed, showing the judge the fixer's why beside what was raised against it, before the claim is the agent's: the judge's verdict on the code as it is now decides, and the claim is routed to the agent as disputed only if the judge refutes it again."
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})

@@ -429,6 +429,10 @@
    failing at the base too never excuses them: never pre-existing, always on the agenda) and
    `:records` (the fabric records findings are read from).
 
+   `:stuck-on` are the claims judged failing that a claim at stake waits on, at any depth, and that
+   nobody here is asked about: failing on main too, or not at stake. `review!` puts each to the
+   judge once, since the claim waiting on it can never be clear otherwise.
+
    A `:raised` or `:must-hold` claim the tip reading does not produce is STALE: its element was
    renamed or removed, or stopped matching. It is routed to the agent as `:stale`, never dropped,
    so the change is not clear while any is — except a `:must-hold` INSTANCE (`<generic>@<player>`)
@@ -501,6 +505,21 @@
         routed-j (into (set judge-j) (map :node refuted-j))
         note     (into {} (keep (fn [r] (when (:aim r) [(:id r) (:text r)]))) records)
         pre      (into #{} (remove must) pre)
+        ;; the failing premises a claim at stake waits on, at any depth, that nothing here acts on:
+        ;; main's, or never put at stake. The claims main fails itself wait for nobody here.
+        stuck    (loop [todo (vec (remove pre ids)) seen #{} out #{}]
+                   (if-let [id (peek todo)]
+                     (let [ps (for [{:keys [because premises]} (:why (rows id))
+                                    :when (= :premise-not-met because)
+                                    p premises :when (and (rows p) (not (seen p)))]
+                                p)]
+                       (recur (into (pop todo) ps) (into seen ps)
+                              (into out (filter #(and (or (pre %) (not (stake %)))
+                                                      (= :refuted (ev/claim-actor (rows %) (contains? compound %)))
+                                                      (some (fn [w] (or (= :failed (:because w)) (seq (:by w))))
+                                                            (:why (rows %)))))
+                                    ps)))
+                     (vec (sort out))))
         fixer    (for [r (of :refuted) :when (not (or (contains? disputed (:node r)) (pre (:node r))))]
                    {:id (:node r) :found (get texts (:node r) [])})
         agent    (concat
@@ -529,6 +548,7 @@
      ;; a claim live only on a judgement given without the judge's rule is the judge's, not live
      :live     (vec (keep #(when (and (= :live (:status %)) (not (:unruled %))) (:node %)) at))
      :pre-existing (vec (filter pre ids))
+     :stuck-on stuck
      :left-role left
      :at-stake ids
      :clear?   (boolean (and (empty? judge) (empty? judge-j) (empty? fixer) (empty? agent)
@@ -1333,6 +1353,13 @@
                     routedr (cond-> routedr
                               (seq unanswered) (-> (update :fixer (fn [xs] (vec (remove (comp (set unanswered) :id) xs))))
                                                    (assoc :clear? false)))
+                    ;; a claim main fails, or one not at stake, that a claim of the change waits on is
+                    ;; asked of the judge once a run: what was found of it may no longer be true, or
+                    ;; never have been, and nobody else would ask
+                    stuck   (vec (remove (into (set unanswered) (:asked-premises run)) (:stuck-on routedr)))
+                    routedr (cond-> routedr
+                              (seq stuck) (-> (update :judge #(vec (distinct (into (vec %) stuck))))
+                                              (assoc :clear? false)))
                     routed  (put-back routedr (:rejudge run))
                     ;; spent only where the claim did go back: one whose code the repair moved is the
                     ;; judge's anyway, and keeps its turn for when nothing is left to repair
@@ -1393,7 +1420,15 @@
                         ;; is written: a judge that answered others but not it has not refuted it again
                         answered (set (map :subject written))
                         unheard  (vec (remove answered (filter (set (keys (:disputed run))) (:judge routed))))
+                        held     (into #{} (comp (filter #(and (= :truth (keyword (:aspect %)))
+                                                               (= :holds (keyword (:verdict %)))))
+                                                 (map :subject))
+                                       written)
                         run'     (-> run
+                                     ;; asked and answered; a silent judge is asked again
+                                     (update :asked-premises (fnil into #{}) (filter answered stuck))
+                                     ;; one that holds after all is no failure of main's to report
+                                     (update :pre #(apply dissoc % (filter held stuck)))
                                      (update :raised #(vec (distinct (concat % (:raised lf)))))
                                      (update :gaps into (:gaps lf))
                                      (update :dropped + (:dropped lf 0))

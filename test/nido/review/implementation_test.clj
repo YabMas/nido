@@ -126,6 +126,19 @@
                         {:claims ["fine" "assumed"] :unaccounted []} {})]
       (is (true? (:clear? r))))))
 
+(deftest a-refuted-premise-a-claim-at-stake-waits-on-is-named
+  (let [waits (fn [id p] (claim id :due :root-cause false
+                                :why [{:because :premise-not-met :justification "j" :premises [p]}]))
+        fails (fn [id] (claim id :due :why [{:because :failed} {:because :rebutted :by ["rb"]}]))
+        stuck (fn [rows claims run] (:stuck-on (impl/route (apply reading {} rows) {:claims claims :unaccounted []} run)))]
+    (is (= ["p"] (stuck [(waits "c" "p") (fails "p")] ["c" "p"] {:pre ["p"]})) "main fails it too")
+    (is (= ["p"] (stuck [(waits "c" "p") (fails "p")] ["c"] {})) "nobody put it at stake")
+    (is (= ["p"] (stuck [(waits "c" "m") (waits "m" "p") (fails "p")] ["c"] {})) "at any depth")
+    (is (= [] (stuck [(waits "c" "p") (fails "p")] ["c" "p"] {})) "the change's own failure is the fixer's")
+    (is (= [] (stuck [(claim "c" :live) (fails "p")] ["c" "p"] {:pre ["p"]})) "nothing waits on it")
+    (is (= [] (stuck [(waits "c" "p") (claim "p" :due :computed true :why [{:because :rebutted :by []}])] ["c"] {}))
+        "a rule that answers fails is no judge's to answer")))
+
 (deftest a-claim-standing-on-a-judgement-given-without-the-judge-s-rule-is-the-judge-s-again
   (let [rb  {:id "rb-1" :aim "c" :against :truth :by "reviewer" :at (java.util.Date. 100) :text "drops archived runs"}
         old (fn [v] {:id "ev-1" :subject "c" :aspect :truth :verdict v :by "judge" :at (java.util.Date. 200)
@@ -600,6 +613,43 @@
         (is (false? (:clear? r)))
         (is (= :stalled (:status o)) "the landing reads the same outcome"))
       (finally (fs/delete-tree home)))))
+
+(deftest a-refuted-premise-is-asked-of-the-judge-once-a-run
+  ;; "c" waits on "p", which main fails too: before, no judge was asked and "c" was owed for ever
+  (doseq [verdict [:holds :fails]]
+    (testing (name verdict)
+      (let [home    (str (fs/create-temp-dir {:prefix "nido-impl-stuck"}))
+            wt      (repo! home)
+            asked   (atom [])
+            holds?  (atom false)
+            failing (claim "p" :due :footprint [] :why [{:because :failed} {:because :rebutted :by ["rb"]}])
+            tip     #(if @holds?
+                       (reading {"c" "1" "p" "1" ev/rule-id "r"} (claim "c" :live :footprint []) (claim "p" :live :footprint []))
+                       (reading {"c" "1" "p" "1" ev/rule-id "r"} failing
+                                (claim "c" :due :root-cause false :footprint []
+                                       :why [{:because :premise-not-met :justification "j" :premises ["p"]}])))]
+        (try
+          (with-redefs [nido.coordinator.record.fabric/project-fabric-dir (constantly (str (fs/path home "fabric")))
+                        nido.coordinator.record.fabric/read-project-records (constantly [])
+                        nido.coordinator.record.fabric/write-project-records! (fn [_ _ rs] rs)
+                        impl/read-change! (fn [& _] {:tip (tip) :change (impl/change wt)
+                                                     :agenda {:claims ["c" "p"] :unaccounted []}})]
+            (let [r (impl/review! {:project "p" :worktree wt :max-rounds 4 :budget "1m"
+                                   :judge (fn [_ _ routed & _]
+                                            (swap! asked into (:judge-truth routed))
+                                            (when (= :holds verdict) (reset! holds? true))
+                                            (for [id (:judge-truth routed)] {:id id :aspect "truth" :verdict (name verdict) :reason "r"}))
+                                   :lens (fn [& _] [])
+                                   :base (fn [_ ids _] {:pre (zipmap ids (repeat "main")) :regress #{} :unknown #{}})
+                                   :fix (fn [& _] (throw (ex-info "main's failure is not the fixer's" {})))})]
+              (is (= ["p"] @asked) "once, whatever the answer")
+              (if (= :holds verdict)
+                (do (is (= :converged (:status r)))
+                    (is (empty? (:pre-existing r)) "and it is no longer called main's failure"))
+                (do (is (= :agent (:status r)))
+                    (is (= [["c" :waiting]] (map (juxt :id :why) (:agent r))))
+                    (is (= ["p"] (keys (:pre-existing r))))))))
+          (finally (fs/delete-tree home)))))))
 
 (deftest a-claim-the-change-states-refuted-before-its-code-existed-is-judged-again
   ;; At design time the claim's footprint held only the element; once built it reads the code
