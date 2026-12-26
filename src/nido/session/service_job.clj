@@ -14,9 +14,14 @@
 (def ^:dynamic *port*
   "The job port — a map, or a delay of one, of:
      :session-key (fn [project instance-id]) -> the Session's key, its Owner's id
-     :down        (fn [{:session :project :dirs}]) -> the job-client's DownCommitted, its chat
-                  metered over the directories `:dirs` and those of every session of `:project`
-                  the Session carried since the down before
+     :up          (fn [{:session :project :instance-id :name :member}]) -> the job-client's answer
+                  recording that the session `:name` is up on that Session, registered as `:member`
+     :stopped     (fn [{:session :name :registered-at :looked-at}]) -> the job-client's answer recording that
+                  one was taken down while another is up there
+     :down        (fn [{:session :project :dirs :stopped}]) -> the job-client's DownCommitted, its
+                  chat metered over the directories `:dirs` and those of every session of `:project`
+                  the Session carried since the down before; `:stopped` the {:name :registered-at
+                  :looked-at} of the session whose stop commits it, with when it looked who else is up
      :runner      (fn [type]) -> a runner of a command as a Job of JobType `type`
                   (`command-runner`)
      :chat-enclosure    (fn [{:session :project :instance-id}]) -> the job-client's answer naming
@@ -44,22 +49,44 @@
                              "in an Enclosure recorded on it")
                         {:reason :no-job-port})))))
 
+(defn- on-session
+  "What the port's `op` answers of runtime `instance-id`'s Session, handed `more` beside its key:
+   :no-port where no port is bound, :no-session where no project names it."
+  [op project instance-id more]
+  (let [p *port*
+        p (if (delay? p) @p p)]
+    (cond
+      (not p)        {:answer :no-port}
+      (nil? project) {:answer :no-session}
+      :else          ((op p) (assoc more :session ((:session-key p) project instance-id))))))
+
+(defn ^{:malli/schema [:=> [:cat :any :string :string :map] :map]}
+  session-up!
+  "Record that session `name` is up on runtime `instance-id`'s Session, as its registry entry says
+   (`member`, `nido.session.state/member`)."
+  [project instance-id name member]
+  (on-session :up project instance-id {:project project :instance-id instance-id :name name :member member}))
+
+(defn ^{:malli/schema [:=> [:cat :any :string :map] :map]}
+  session-stopped!
+  "Record that the session `stopped` names, {:name :registered-at}, was taken down while another is up
+   on runtime `instance-id`."
+  [project instance-id stopped]
+  (on-session :stopped project instance-id stopped))
+
 (defn ^{:malli/schema [:function [:=> [:cat :any :string] :map]
-                       [:=> [:cat :any :string [:sequential :string]] :map]]}
+                       [:=> [:cat :any :string [:sequential :string]] :map]
+                       [:=> [:cat :any :string [:sequential :string] [:maybe :map]] :map]]}
   commit-down!
   "Commit a down of runtime `instance-id`'s Session as the last container on it stops, its chat
    metered over `chat-dirs`, the directories of the session stopped, and those of every session it
    carried since the down before [session-row]: {:answer :committed …}, the core's refusal, or that it was not
-   reached — :no-port where no port is bound, :no-session where no project names it."
+   reached — :no-port where no port is bound, :no-session where no project names it. `stopped`,
+   {:name :registered-at :looked-at}, is that session, with when its stop looked who else is up."
   ([project instance-id] (commit-down! project instance-id []))
-  ([project instance-id chat-dirs]
-   (let [p *port*
-         p (if (delay? p) @p p)]
-     (cond
-       (not p)       {:answer :no-port}
-       (nil? project) {:answer :no-session}
-       :else
-       ((:down p) {:session ((:session-key p) project instance-id) :project project :dirs (vec chat-dirs)})))))
+  ([project instance-id chat-dirs] (commit-down! project instance-id chat-dirs nil))
+  ([project instance-id chat-dirs stopped]
+   (on-session :down project instance-id {:project project :dirs (vec chat-dirs) :stopped stopped})))
 
 (defn ^{:malli/schema [:=> [:cat :keyword] [:maybe fn?]]}
   command-runner

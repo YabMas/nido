@@ -112,6 +112,7 @@
         :owed   [(ev :main-landed-on {:commit (:commit r) :at (:at r) :dashboard-only? (:dashboard-only r)})]
         :paid   [(ev :upgrade-answered {:commits (:commits r) :paid? true :at (:at r)})]
         :failed [(ev :upgrade-answered {:commits (:commits r) :paid? false :words (:words r) :at (:at r)})]
+        :widened [(ev :upgrade-widened {:commits (:commits r)})]
         :put-off [(ev :upgrade-put-off {:commits (:commits r) :tries (:tries r) :retry-at (:retry-at r)
                                         :words (:words r) :at (:at r)})]
         [])
@@ -194,6 +195,8 @@
       :session-member    [(case (:op r)
                             :joined (ev :session-member-joined {:name (:name r) :member (:member r) :at (:at r)})
                             :left   (ev :session-member-left {:name (:name r) :at (:at r)}))]
+      :session-presence  [(ev (case (:op r) :came-up :session-came-up :went-down :session-went-down)
+                              (select-keys r [:name :why :since :at]))]
       :operator-day      [(ev :operator-day-accounted {:day (:day r) :at (:at r) :row (:row r)})]
       :recipe-bound      [(ev :recipe-bound {:qa (:qa r) :landing (:landing r) :by (:by r)})]
       :running-release   [(ev :running-release-recorded {:release (:release r)})]

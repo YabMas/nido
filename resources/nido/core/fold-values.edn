@@ -39,6 +39,7 @@
  :session-member [:joined :left],
  :session-name [],
  :session-outcome [],
+ :session-presence [:came-up :went-down],
  :stream-opened
  [:journal :loop :operator :session :unit-of-work :workstream],
  :triggers-loaded [],

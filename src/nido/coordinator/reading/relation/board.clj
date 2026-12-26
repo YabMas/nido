@@ -91,3 +91,11 @@
   [{k :ws} {:keys [row]}]
   (let [{:keys [project workers]} (get-in (workstream/only row) [:entry :wind])]
     (for [w (distinct workers)] {:ws k :project project :worker w})))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} winding-down
+  "`:winding-down`: a finished workstream's row of the winding-down band, while a session of it is up
+   (`board/still-live`)."
+  [{k :ws} {:keys [row live]}]
+  (when-let [wind (get-in (workstream/only row) [:entry :wind])]
+    (when-let [w (board/still-live wind (into #{} (map :worker) (vals live)))]
+      [{:ws k :project (:project wind) :wind w}])))

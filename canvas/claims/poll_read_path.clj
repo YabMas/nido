@@ -6,7 +6,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.work :refer [gate held? hold! live-session-names read-gates refresh-list! refresh-selected! sweep! workstream]]
+            [canvas.coordinator.work :refer [bring-down! gate held? hold! live-session-names read-gates refresh-list! refresh-selected! sweep! workstream]]
             [canvas.ui.surface :refer [coalesce-polls derive-screen handle-request start! ui-server]]))
 
 (Claim renders-make-no-refresh
@@ -32,6 +32,14 @@
 (Claim held-rows-staleness
   "With dashboard renders making no refresh, what the held rows show is current as of the last refresh that reached it. A change the core feed makes a refresh for, whether of a workstream's row or of which sessions are up, shows once that refresh installs. Every other change to what they show, one the feed missed among them, shows at the latest once a sweep run started after it installs [refresh-paths]: while the sweep's runs can read the project from the core, within the longer of sweep-period-ms (10 s) and one sweep run, plus one sweep run. Which sessions are up, and with it which finished workstreams the winding-down band shows, is live-session-names' answer, and where it reads that is its own to say. A review claim says what a working turn is doing, never that something runs. While what the core does on the workstream is a working turn, the row shows the review whose claim the core holds, whichever turn took it: a review that died, alone or with its turn, shows beside a working turn until the core ends its claim. While it is anything else, the row shows no review, whether or not the core still holds a claim."
   {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [sweep! refresh-selected! hold! live-session-names workstream] :kind "guarantee" :source "judged"})
+
+(Claim shown-from-the-log-acted-on-by-the-runtime
+  "What says on the dashboard or in the TUI that a session is up — the board, its winding-down band, a pane's machine facts, the revives owed, the fleet card — goes by live-session-names, read from what the core committed, which asks no heartbeat, port or registry. Two say what the runtime holds instead: the machine page, whose rows are the memory of what runs, and the dev environment's control in a workstream's pane, which says what its start or stop would act on."
+  {:evidence "test" :owner live-session-names :reads [live-session-names] :kind "guarantee" :source "judged"})
+
+(Claim a-workstream-s-stop-asks-the-runtime
+  "bring-down! stops each session of a workstream that runs now — whose heartbeat is fresh, or which runs no service and is registered in this host boot — whatever the core last committed of it."
+  {:evidence "test" :owner bring-down! :reads [bring-down!] :kind "guarantee" :source "judged"})
 
 (Claim held-rows-staleness-read-per-call
   "What derive-screen reads on each call is not held and is as fresh as the request: the pane's detail and its question card [pane-gate-from-the-core], read-gates' core asks and stalls, and the machine facts (session ports, memory) beside a pane or a winding-down row."

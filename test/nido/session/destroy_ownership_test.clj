@@ -14,7 +14,8 @@
    [nido.session.service-job]
    [nido.session.engine :as engine]
    [nido.session.launcher :as launcher]
-   [nido.session.lifecycle :as lifecycle]
+   [nido.platform.vcs-guard :as vcs-guard]
+            [nido.session.lifecycle :as lifecycle]
    [nido.session.links :as links]
    [nido.session.state :as state]
    [nido.test.repos :as repos]
@@ -306,8 +307,8 @@
                 locked @#'lifecycle/with-verb-lock]
             (spit (str (fs/path wt "new.txt")) "late")
             (with-redefs [engine/runtime-key-of       (fn [_] @on)
-                          lifecycle/with-verb-lock (fn [lock k verb f]
-                                                     (locked lock k verb #(do (reset! on "proj/ws-late") (f))))]
+                          lifecycle/with-verb-lock (fn [lock k verb f & more]
+                                                     (apply locked lock k verb #(do (reset! on "proj/ws-late") (f)) more))]
               (is (= {:destroyed true ::exit 0} (destroy-through-verb! "late" wt))))
             (is (str/includes? (:out (jj! proj "--ignore-working-copy" "log" "--no-graph" "-T" "description"
                                           "-r" "description(substring:\"Uncommitted work of session late,\")"))
@@ -393,6 +394,31 @@
               (is (= [:uncommitted-work (str wt) 1] ((juxt :refused :path ::exit) res)) (pr-str res))
               (is (re-find #"a\.txt" (:error res))))
             (lifecycle/destroy! "g" {:project "proj" :path (str wt) :force true}))
+          (testing "a repository nested in it, which git does not look into where the clutch's credentials are"
+            (add!)
+            (let [sub (fs/path wt "sub")]
+              (fs/create-dirs sub)
+              (git! sub "init")
+              (spit (str (fs/path sub "s.txt")) "s")
+              (git! sub "add" ".")
+              (git! sub "commit" "-m" "s")
+              (git! wt "add" "sub")
+              (git! wt "commit" "-m" "sub")
+              (spit (str (fs/path sub "s.txt")) "work")
+              (testing "elsewhere git says so itself"
+                (is (re-find #"1 uncommitted file: M sub" (:error (destroy-through-verb! "g" wt)))))
+              (with-redefs [vcs-guard/holds-secrets? (constantly true)
+                            lifecycle/git-status-unflagged (fn [_] {:exit 0 :out "" :err ""})]
+                (let [res (destroy-through-verb! "g" wt)]
+                  (is (= [:uncommitted-work (str wt) 1] ((juxt :refused :path ::exit) res)) (pr-str res))
+                  (is (re-find #"repository of its own at sub.*`git -C sub status`.*`git submodule deinit sub`" (:error res))))
+                (is (= "work" (slurp (str (fs/path sub "s.txt")))))
+                (testing "one recorded and not there is none"
+                  (fs/delete-tree sub)
+                  (fs/create-dirs sub)
+                  (is (= {:destroyed true ::exit 0} (destroy-through-verb! "g" wt))))))
+            ;; the branch is not the first commit's again: every case after this makes it anew
+            (git! src "worktree" "prune"))
           (testing "marked files that hold no work do not keep it"
             (add!)
             (git! wt "update-index" "--assume-unchanged" "a.txt")

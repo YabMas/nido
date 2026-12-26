@@ -66,6 +66,7 @@
    {:why "admitted by a stream that is not a workstream: a UnitOfWork, a Session's, the operator's, a journal, a loop, the sources stream, the release stream, the triggers stream, each its own aggregate, to be declared beside this one"
     :commands #{:start-unit-of-work :open-journal :open-session :open-operator :commit-session-down
                 :open-chat-enclosure :record-session-member :record-session-member-left
+                :record-session-beat :record-session-silence :record-session-stopped
                 :record-chat-conversation :append-record :open-loop :account-operator-day :end-loop
                 :import-loop :record-running-sources :record-running-release :record-triggers
                 :open-job}}

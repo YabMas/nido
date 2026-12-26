@@ -88,7 +88,7 @@
          (apply r/commit! w "q/a" asked)
          (r/a-walk w seed 160 (fn [rng w] (case (int (r/pick rng (range 4))) 0 (run-command rng) 1 (session-command rng) (work-command rng w)))
                    (fn [i]
-                     (doseq [rel [:finished-worker :landing-order :project-gate :board]]
+                     (doseq [rel [:live-session :winding-down :landing-order :project-gate :board]]
                        (swap! seen update rel (fnil max 0) (count (r/rows w rel))))
                      (is (= [] (r/differences w)) (str "seed " seed " at " i))))
          (is (= {} (r/undeclared w))))))

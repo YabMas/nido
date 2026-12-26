@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.answers :as answers]
             [canvas.core.domain :as domain]
+            [canvas.core.replica :as replica]
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.coordinator.lane.start :as start]
             [canvas.coordinator.lane.work :as lanes]
@@ -313,10 +314,10 @@
   (Operation facet-match? "Whether a row satisfies every active facet selection."
     {:signature [:=> [:catn [:facet-filter :map] [:row :map]] :boolean]})
   (Operation live-session-names
-    "The sessions of a project that are up: each the registry records whose container runs now,
-     read off its heartbeat by any container of the clutch. Of the sessions named alone, when
-     some are."
-    {:signature [:=> [:catn [:project :project/id] [:names [:? [:set :string]]]] :any]})
+    "The sessions of a project that are up, as the core last committed it. Of the sessions named
+     alone, when some are."
+    {:signature [:=> [:catn [:project :project/id] [:names [:? [:set :string]]]] :any]
+     :delegates [domain/session-members-up replica/project]})
   (Operation owed-revivals
     "The unsettled casualties a person is owed a revive of, one per workstream: each whose
      workstream is open and no drain's slice and holds a session a person works in — an open unit
@@ -325,7 +326,7 @@
     {:signature [:=> [:catn] casualties/Unsettled]
      :delegates [casualties/unsettled workstream/read-ws workstream/closure workstream/units
                  workstream/sessions lifecycle/session-coords]})
-  (Operation bring-down! "Down every live session of a workstream's units."
+  (Operation bring-down! "Down every session of a workstream's units that runs."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
      :delegates [workstream/sessions lifecycle/down!]})
   (Operation activate!

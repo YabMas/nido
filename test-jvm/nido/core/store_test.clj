@@ -120,31 +120,25 @@
     (is (= [0 1] (map #(get-in s2 [:jobs % :started]) ["j1" "j2"])))
     (is (@#'mstore/reads-back? s2 (@#'mstore/printed s2)) "its state reads back as a snapshot holds it")))
 
-(deftest which-of-a-sessions-jobs-serve-outlives-a-reopening
-  (let [home (temp-home)
-        k    "session:nido/inst-1"
-        job  (fn [id svc] {:command :open-job :job id :type (keyword "service" svc)
-                           :owner {:kind :session :id k} :spec {:service svc}})
-        s    (store/open (db-of home))
-        held (try
-               (doseq [[i [now c]] (map-indexed vector
-                                                [[1 {:command :open-session
-                                                     :session {:id k :project "nido" :instance-id "inst-1"}}]
-                                                 [2 (job "old" "repl")]
-                                                 [3 {:command :commit-session-down}]
-                                                 [4 (job "pg" "pg")]
-                                                 [4 (job "repl" "repl")]
-                                                 [4 (job "app" "app")]
-                                                 [5 {:command :record-outcome :job "app" :attempt 1 :outcome :failed
-                                                     :exit {:unrecorded true}}]])]
-                 (is (nil? (peek (commit! s k (str "k" i) c :now now))) (pr-str c)))
-               (store/state s k)
-               (finally (store/close s)))
-        r    (store/open (db-of home))]
+(deftest who-is-up-on-a-session-outlives-a-reopening
+  (let [home  (temp-home)
+        k     "session:nido/inst-1"
+        joins (fn [n] {:command :record-session-member :name n :up? true
+                       :member {:worktree (str "/" n) :registered-at "2026-01-01T00:00:00Z"}})
+        s     (store/open (db-of home))
+        held  (try
+                (doseq [[i c] (map-indexed vector [{:command :open-session :session {:id k :project "nido" :instance-id "inst-1"}}
+                                                   (joins "a") (joins "b") (joins "c")
+                                                   {:command :record-session-stopped :name "a" :registered-at "2026-01-01T00:00:00Z"}
+                                                   {:command :record-session-silence :name "b" :heard-at 1000}])]
+                  (is (nil? (peek (commit! s k (str "k" i) c :now (inc i)))) (pr-str c)))
+                (store/state s k)
+                (finally (store/close s)))
+        r     (store/open (db-of home))]
     (try
-      (is (= #{"repl"} (:serving held)))
-      (is (= #{"repl"} (:serving (store/state r k))) "the log folds to it again")
-      (is (= held (store/state r k)))
+      (is (= #{"c"} (d/session-members-up held)))
+      (is (= [:stopped :silence :brought-up] (map #(get-in held [:presence % :why]) ["a" "b" "c"])))
+      (is (= held (store/state r k)) "the log folds to it again")
       (finally (store/close r)))))
 
 (deftest the-same-failure-again-before-it-is-heard-is-one-item-live-and-replayed

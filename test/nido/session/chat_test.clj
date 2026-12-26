@@ -925,6 +925,8 @@
                (reset! @#'chat/chats {})
                (chat/send! c "go on" [] [])
                (await-idle c)
+               ;; written after it reads idle: the next one's file, or its removal, would meet that write
+               (within #(history-kept? c))
                (map (juxt :kind :text) (:items (chat/transcript c))))
         whole [[:user "go on"] [:agent "A1"] [:user "go on"] [:agent "A2"]]]
     (keep-id! "acp-old")

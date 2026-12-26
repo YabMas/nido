@@ -31,6 +31,24 @@
   (testing "an unknown boot classifies nothing"
     (is (not (casualties/pre-boot? (entry "a" "/w" nil) nil)))))
 
+(deftest a-loss-is-told-by-the-boot-an-entry-names-whatever-the-clock-says
+  ;; a clock set forward after a sleep moves the instant the kernel says it booted at
+  (let [here  (assoc (entry "brian--a" "/w" "2026-10-24T12:00:00Z") :host-boot (:id boot))
+        lost  (assoc (entry "brian--b" "/w" "2026-10-25T13:00:00Z") :host-boot "1760000000")]
+    (is (false? (casualties/pre-boot? here boot)))
+    (is (true? (casualties/pre-boot? lost boot)))
+    (let [registry (atom {})]
+      (with-dirs registry
+        (fn [tmp]
+          (let [wt   (fn [e n] (assoc e :project-dir (str (fs/create-dirs (fs/path tmp n)))))
+                owed #(mapv :instance-id (:casualties (casualties/unsettled)))
+                here (wt here "a") lost (wt lost "b")]
+            (reset! registry {"a" here "b" lost})
+            (casualties/record! [here lost])
+            (is (= ["brian--b"] (owed)) "one that runs is owed no revive, one the reboot stopped is")
+            (swap! registry assoc "b" (assoc lost :host-boot (:id boot) :created-at "2026-10-25T09:00:00Z"))
+            (is (= [] (owed)) "until it is brought up in this boot, by whatever clock")))))))
+
 (deftest record-holds-pre-boot-entries-once-and-unsettled-derives-the-rest
   (let [registry (atom {})]
     (with-dirs registry

@@ -241,17 +241,28 @@
     {:key (str "boot/" boot-id "/" ws "/" (:id u)) :ws ws
      :command {:command :record-session-lost :unit (:id u)}}))
 
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :map] :int] [:sequential :map]]} presence-lost
+  "The keyed commands taking down, at host boot `boot-id`, every session a Session of `wss` holds up
+   at `at`: the boot stopped it, and one brought up since beats again. Keyed as `sessions-lost` is."
+  [boot-id wss at]
+  (for [{:keys [ws state]} wss
+        n (sort ((requiring-resolve 'nido.core.domain/session-members-up) state))]
+    {:key (str "boot/" boot-id "/" ws "/" n) :ws ws
+     :command {:command :record-session-silence :name n :heard-at at :why :host-booted}}))
+
 (defn- account-for-boot!
-  "Record lost every ready session of an open unit when the host booted since the boot recorded
-   in `boot-file`, then record this one. The boot is recorded only once those commands are
+  "Record lost every ready session of an open unit, and down every session held up, when the host
+   booted since the boot recorded in `boot-file`, then record this one. The boot is recorded only once those commands are
    answered, so a daemon killed before then records them at its next start. A home with no boot
    recorded yet assumes nothing: it records this boot and loses no session."
   [boot-file submit wss]
   (when-let [boot (host-boot-id)]
     (let [was (try (:id (edn/read-string (slurp boot-file))) (catch Exception _ nil))]
       (when (and was (not= was boot))
-        (let [cs (sessions-lost boot wss)]
-          (log "host booted since the last start: recording" (count cs) "sessions lost")
+        (let [lost (sessions-lost boot wss)
+              cs   (into (vec lost) (presence-lost boot wss (System/currentTimeMillis)))]
+          (log "host booted since the last start: recording" (count lost) "sessions lost and"
+               (- (count cs) (count lost)) "down")
           (doseq [p (mapv submit cs)] (deref p 60000 nil))))
       (spit boot-file (pr-str {:id boot})))))
 
@@ -1224,6 +1235,16 @@
                                                                     :floor @floor}))
                                                                 (catch Throwable t (log "lapsing claims failed:" (.getMessage t)))))
                                    every every java.util.concurrent.TimeUnit/MILLISECONDS))
+        ;; which sessions are up, off their heartbeats, on a thread of its own: never the writer's
+        (let [look ((req 'nido.core.reconcile/presence-look)
+                    {:states #(deref reaped) :submit submit
+                     :beats (fn [sessions] ((req 'nido.platform.heartbeat/beats) (:home ps) sessions))})
+              ex (java.util.concurrent.Executors/newSingleThreadScheduledExecutor
+                  (reify java.util.concurrent.ThreadFactory
+                    (newThread [_ r] (doto (Thread. ^Runnable r "nido-presence") (.setDaemon true)))))
+              every (policy/of [:presence :look-ms])]
+          (.scheduleWithFixedDelay ex ^Runnable (fn [] (try (look) (catch Throwable t (log "looking which sessions are up failed:" (.getMessage t)))))
+                                   0 every java.util.concurrent.TimeUnit/MILLISECONDS))
         ;; the upgrade the landings owe: a commit makes one due and so does time, so it is looked
         ;; for on a clock, every [:landing :upgrade-check-ms]
         (let [port (assoc (upgrade-port ps :upgrade)

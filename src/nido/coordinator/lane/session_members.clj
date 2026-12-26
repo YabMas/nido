@@ -29,20 +29,9 @@
   [registry]
   (reduce-kv
    (fn [acc worktree e]
-     (let [phase (sstate/entry-phase e)
-           project (:project-name e)
-           instance (:instance-id e)
-           name (:session-name e)]
-       (if (and (#{:serving :lite} phase) project instance (not (str/blank? (str name)))
-                (not (sstate/registered-before-boot? e)))
-         (assoc-in acc [(client/session-key project instance) (str name)]
-                   (cond-> {:worktree (str worktree) :lite? (= :lite phase)}
-                     (:runtime-key e)              (assoc :runtime-key (str (:runtime-key e)))
-                     (pos-int? (:app-port e))      (assoc :app-port (:app-port e))
-                     (pos-int? (:nrepl-port e))    (assoc :nrepl-port (:nrepl-port e))
-                     (:url e)                      (assoc :url (str (:url e)))
-                     (:created-at e)               (assoc :registered-at (str (:created-at e)))))
-         acc)))
+     (if-let [m (sstate/member worktree e)]
+       (assoc-in acc [(client/session-key (:project-name e) (:instance-id e)) (str (:session-name e))] m)
+       acc))
    {} registry))
 
 (defn- held
@@ -72,18 +61,32 @@
          (for [[k ms] wanted, [n m] ms :when (not= m (get-in held [k n]))]
            {:op :joined :session k :name n :member m})
          (for [[k ms] held, [n _] ms :when (not (contains? (get wanted k) n))]
-           {:op :left :session k :name n}))))
+           {:op :left :session k :name n :registered-at (:registered-at (get ms n))}))))
 
 (defonce ^{:private true
            :doc "What this process last saw the core hold, or nil to read it again."}
   last-held
   (atom nil))
 
+(def ^:private reread-ms
+  "How long this process goes by what it last read of the core: a verb records its own session's
+   coming up there too, which nothing here sees, and one it brought up and stopped between two
+   passes leaves only by being read."
+  60000)
+
+(defonce ^{:private true :doc "When `last-held` was last read of the core, in epoch ms."} read-at (atom 0))
+
 (defonce ^{:private true
            :doc "Changes the core refused for good, each as {:op :session :name :member}: said once,
                  not sent again by this process, so one bad entry costs nothing each pass."}
   refused
   (atom #{}))
+
+(defonce ^{:private true
+           :doc "Changes the core refused because it holds a newer registration, each by how often: one
+                 is so for as long as the entry stands where the clock was set back before it was made."}
+  newer
+  (atom {}))
 
 (defn- applied
   "Held members `h` with change `c` applied."
@@ -150,9 +153,10 @@
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
   observe!
   "Record in the core whatever the registry's membership says that the core does not hold, and
-   answer the changes recorded. Reads the core only when this process has not seen it; otherwise
-   compares with what it holds there, with every change it recorded applied. A change the core
-   refuses as already so (the same member recorded, a member already gone) counts as recorded;
+   answer the changes recorded. Reads the core only when this process has not for `reread-ms`, or was
+   answered, of a change for the first time, that a newer registration is held there than it knew —
+   refused so again, that is said once, and made again only when the core is next read; otherwise compares with what it
+   holds there, with every change it recorded applied. A change the core refuses as already so (the same member recorded, a member already gone) counts as recorded;
    one it did not answer is made again on the next pass; one it refused otherwise is said once and
    not made again by this process."
   []
@@ -161,32 +165,42 @@
        (catch Exception e (binding [*out* *err*] (println "nido session-members: casualties not held —" (ex-message e)))))
   (try (hold-stopped! (sstate/read-registry))
        (catch Exception e (binding [*out* *err*] (println "nido session-members: stopped sessions not held —" (ex-message e)))))
-  (if-let [h (try (or @last-held (reset! last-held (held)))
-                  ;; the core is away (a release swapping): looked at again on the next pass
-                  (catch Exception e (when-not (= :unreachable (:core (ex-data e))) (throw e))))]
+  (if-let [[h read?] (try (let [t (System/currentTimeMillis)]
+                            (or (when-let [h (and (< (- t @read-at) reread-ms) @last-held)] [h false])
+                                (let [h (reset! last-held (held))] (reset! read-at t) [h true])))
+                          ;; the core is away (a release swapping): looked at again on the next pass
+                          (catch Exception e (when-not (= :unreachable (:core (ex-data e))) (throw e))))]
     (let [registry (sstate/read-registry)
-          todo     (remove @refused (changes h (wanted registry)))
-          results  (mapv (fn [{:keys [op session name member] :as c}]
+          todo     (remove #(or (@refused %) (and (not read?) (@newer %))) (changes h (wanted registry)))
+          results  (mapv (fn [{:keys [op session name member registered-at] :as c}]
                           (let [[project instance] (project-and-instance session)
                                 o (if (= :joined op)
                                     (agent/record-session-member! {:session session :project project
                                                                    :instance-id instance :name name :member member})
-                                    (agent/record-session-member-left! {:session session :name name}))]
+                                    (agent/record-session-member-left! {:session session :name name :registered-at registered-at}))]
                             [c (cond
                                  (= :recorded (:answer o))                                 :done
                                  ;; already so: the core holds what this would record
                                  (#{:member-recorded :not-a-member} (:reason o))           :done
                                  (= :unreachable (:answer o))                              :later
+                                 (= :newer-registration (:reason o))                       :reread
                                  ;; a core from before members: the next release it runs may take it
                                  (= :not-a-session-command (:reason o))                    :later
                                  :else                                                     (:reason o))]))
                         todo)]
-      (doseq [[c why] results :when (not (#{:done :later} why))]
+      (doseq [[c why] results :when (not (#{:done :later :reread} why))]
         (swap! refused conj c)
         (binding [*out* *err*]
           (println "nido session-members: the core refused" (name (:op c)) (:name c) "on" (:session c) "—" why)))
+      (doseq [[c why] results :when (= :reread why)]
+        (when (= 2 (get (swap! newer update c (fnil inc 0)) c))
+          (binding [*out* *err*]
+            (println "nido session-members: the core refused" (name (:op c)) (:name c) "on" (:session c) "— :newer-registration:"
+                     "it holds one registered later than" (str (or (:registered-at c) (:registered-at (:member c))) ",")
+                     "as after a clock set back. Asked again each time the core is read; stopping the session and bringing it up ends it"))))
       ;; what is held now: what was, with every change the core holds applied — one still to make
       ;; is in the next pass's difference again
-      (reset! last-held (reduce applied h (keep (fn [[c why]] (when (= :done why) c)) results)))
+      (reset! last-held (when-not (some (fn [[c why]] (and (= :reread why) (= 1 (@newer c)))) results)
+                          (reduce applied h (keep (fn [[c why]] (when (= :done why) c)) results))))
       (into [] (keep (fn [[c why]] (when (= :done why) c))) results))
     []))

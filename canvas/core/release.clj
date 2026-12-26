@@ -4,6 +4,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.domain :as domain]
             [canvas.platform.clutch :as clutch]
             [fukan.common.typing.malli]))
 
@@ -42,6 +43,10 @@
      what a start owes once the host booted since the last one, so a session the core records
      ready is one that is up."
     {:signature [:=> [:catn [:boot-id :string] [:wss [:sequential :map]]] [:sequential :map]]})
+  (Operation presence-lost
+    "The keyed commands that take down, at a host boot, every session a Session holds up."
+    {:signature [:=> [:catn [:boot-id :string] [:wss [:sequential :map]] [:at :int]] [:sequential :map]]
+     :delegates [domain/session-members-up]})
   (Operation on-path
     "The executable a command names as a process with a given PATH would find it, or nil."
     {:signature [:=> [:catn [:cmd :string] [:path-env :string]] [:maybe :string]]})
@@ -107,8 +112,8 @@
     "Why a release whose core serves is not kept for want of the readings' store it was to go on from,
      or nil once that core says it goes on from it."
     {:signature [:=> [:catn [:paths :map] [:timeout-ms :int]] [:maybe :string]]}
-    (Claim a-release-without-its-readings-is-not-kept
-      "Where an upgrade names the readings' store a release goes on from, the release is kept only once its own core process says it goes on from a store that stands, told by the mark that core made at its start and wrote beside both, never by its pid, which two cores in containers share. One that makes it anew, fails to open it, or says neither within the time a release has to serve, is put back for that reason, and each reason is told apart. The store named then stands as ready no longer, unless it is the previous release's too. The previous release is started whether or not it has its own, so no upgrade goes back and forth between two releases; where the new core has written what the previous one may not read, it is not put back for want of its data, and the board makes it."
+    (Claim what-a-core-goes-on-from-is-told-by-its-mark
+      "Whether the core of a release goes on from the readings' store named for it is told by the mark that core made at its start and wrote beside both, never by its pid, which two cores in containers share. That it makes the store anew, that it fails to open it, and that it says neither within the time a release has to serve are three reasons told apart."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation forget-readings!
     "Have a readings' store stand as ready no longer: deleted, and no commit said to have its made."

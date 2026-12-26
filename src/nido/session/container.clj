@@ -42,6 +42,7 @@
             [nido.platform.core :as core]
             [nido.platform.docker-gate :as gate]
             [nido.platform.enclosure.container :as container]
+            [nido.platform.heartbeat :as heartbeat]
             [nido.platform.host :as host]
             [nido.platform.lock :as lock]
             [nido.platform.runtime :as runtime]
@@ -229,10 +230,10 @@
          ;; (`nido.session.state/container-alive?`), with no runtime to ask; and beside it the
          ;; container's memory peak since it started, its own cgroup's, which the :session-start
          ;; bench reads a bring-up's peak from (`nido.bench.memory`)
-         "( while :; do touch " (sq (str state-dir "/alive")) "; "
+         "( while :; do touch " (sq (heartbeat/file state-dir)) "; "
          "cat /sys/fs/cgroup/memory.peak > " (sq (str state-dir "/memory-peak.tmp")) " 2>/dev/null"
          " && mv " (sq (str state-dir "/memory-peak.tmp")) " " (sq (str state-dir "/memory-peak")) "; "
-         "sleep 15; done ) &\n"
+         "sleep " heartbeat/beat-s "; done ) &\n"
          "while [ ! -f " (sq (str state-dir "/setup-done")) " ]; do sleep 1; done\n"
          "cd " (sq worktree) " || exit 1\n"
          "svc() { while :; do echo \"nido: $1 starting $(date -u +%FT%TZ)\"; sh \"$2\"; "
@@ -724,7 +725,7 @@
     (when state-dir
       (fs/delete-if-exists (services-file state-dir))
       ;; read down at once, not a lease later
-      (fs/delete-if-exists (fs/path state-dir "alive")))
+      (fs/delete-if-exists (heartbeat/file state-dir)))
     (cond-> (cond (ok? r) {:container n :did :stopped}
                   (none? r) {:container n :did :absent}
                   :else (throw (ex-info (why (str "stopping " n) r) {})))
@@ -746,7 +747,7 @@
       (throw (ex-info (why (str "removing " n) r) {})))
     (when state-dir
       (fs/delete-if-exists (services-file state-dir))
-      (fs/delete-if-exists (fs/path state-dir "alive")))
+      (fs/delete-if-exists (heartbeat/file state-dir)))
     (let [released (declared/release! call {:clutch clutch :project project :cli cli :log log} decl session state-dir)]
       (doseq [s released] (log (str s ": " session "'s copy released")))
       ;; what its CI kept beside the worktree, in the directory the CI gate gave it alone

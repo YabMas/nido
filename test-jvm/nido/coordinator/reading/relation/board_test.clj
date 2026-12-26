@@ -90,18 +90,24 @@
          (is (= [1 2] (on-row "p/a")))
          (is (= [] (r/differences w))))))))
 
-(deftest a-finished-workstream-names-the-sessions-that-can-wind-it-down
+(deftest a-finished-workstream-winds-down-while-a-session-of-it-is-up
   (r/call-in-world
    (fn [w]
-     (let [workers #(into #{} (map (juxt :ws :project :worker)) (r/rows w :finished-worker))]
+     (let [winds #(map (juxt :ws (comp :sessions :wind)) (r/rows w :winding-down))
+           up    (fn [project] {:command :open-session :session {:id "s1" :project project :instance-id "s1"}})
+           joins {:command :record-session-member :name "s" :member {:lite? true}}]
        (r/commit! w k (r/born "p" {:qa nil :landing :push-main})
                   {:command :open-unit :unit "u" :project "p" :goal "g"}
                   {:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :done
                    :session-name "s" :cwd (str r/home "/sessions/p/s")})
-       (is (empty? (workers)) "it is not finished")
+       (r/commit! w "session:p/s1" (up "p") joins)
+       (is (= [["p" "s"]] (map (juxt :project :name) (r/rows w :live-session))))
+       (is (empty? (winds)) "it is not finished")
        (r/commit! w k (r/append {:format :closed :outcome :done :by :nido}))
-       (is (= #{[k "p" "s"]} (workers)))
+       (is (= [[k ["s"]]] (winds)))
        (is (= [] (r/differences w)))
-       (r/commit! w k (r/append {:format :reopened :stage :in-progress :by :person}))
-       (is (empty? (workers)) "reopened, it is finished no more")
-       (is (= [] (r/differences w)))))))
+       (testing "not for a session of that name in another project"
+         (r/commit! w "session:p/s1" {:command :record-session-member-left :name "s"})
+         (r/commit! w "session:q/s1" (up "q") joins)
+         (is (empty? (winds)))
+         (is (= [] (r/differences w))))))))

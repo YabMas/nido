@@ -41,6 +41,12 @@
    ;; Review claims' leases, control's (`nido.core.reconcile/lapse-claims!`).
    :claim       {:lapse-grace-ms (* 30 second-ms)  ; a lease is lapsed this long after it passed
                  :check-ms       (* 10 second-ms)} ; how often the leases are looked over
+   ;; Which sessions are up (`nido.core.domain/presence-owed`), their heartbeats looked over.
+   :presence    {:look-ms (* 5 second-ms)           ; how often
+                 :read-ms (* 10 second-ms)          ; reading them all takes no longer, or that look decides nothing
+                 ;; a container still beating this long after its session was taken down was not
+                 ;; stopped: a stop waits 30 s in the container and gives up at 120
+                 :stop-ms (* 150 second-ms)}
    ;; The read socket (`nido.core.read`).
    :read        {:wait-ms (* 10 second-ms)         ; a read naming a position waits this long for it
                  :concurrent 8}                    ; reads answered at once; the rest wait their turn

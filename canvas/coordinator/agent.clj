@@ -131,6 +131,10 @@
      first when it is not yet. Answered as a value: recorded, the core's refusal, or that it was
      not reached."
     {:signature [:=> [:catn [:opts :map]] :any]})
+  (Operation record-session-stopped!
+    "Record that a session was taken down on purpose while its Session goes on for another. Answered
+     as record-session-member! is."
+    {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation record-session-member-left!
     "Record that a Session no longer carries a session. Answered as record-session-member! is."
     {:signature [:=> [:catn [:opts :map]] :any]})

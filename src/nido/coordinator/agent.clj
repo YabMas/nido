@@ -1030,11 +1030,14 @@
    it, with its Enclosure, and records it succeeded. Answers, a value and never thrown,
    :committed, the core's refusal (:not-a-session for a Session no service Job was ever opened
    under), or that it was not reached. `:measured` — what its chat was metered at, {:conversations} —
-   goes on the Session's AccountingRow [session-row]. The Session's chat ends with it
-   [session-enclosure]."
-  [{:keys [session measured]}]
+   goes on the Session's AccountingRow [session-row]; `:stopped`, {:name :registered-at :looked-at}, is
+   the session whose stop commits it, with when it looked who else is up: where another was registered
+   since, that session alone is recorded down. The Session's chat ends with it [session-enclosure]."
+  [{:keys [session measured stopped]}]
   (let [o (client/command! session (str "down/" session "/" (random-uuid))
-                           (cond-> {:command :commit-session-down} measured (assoc :measured measured)))]
+                           (cond-> {:command :commit-session-down}
+                             measured (assoc :measured measured)
+                             stopped  (assoc :stopped stopped)))]
     (or (not-reached o) {:answer :committed :session session})))
 
 ;; ── a chat's Enclosure and conversations ─────────────────────────────────────
@@ -1062,22 +1065,34 @@
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   record-session-member!
   "Record that Session `(:session opts)` carries the session named `(:name opts)` as `(:member
-   opts)` says — opening the Session first when it is not yet, as a runtime that runs no service
+   opts)` says, and with `:up?` that it is up — opening the Session first when it is not yet, as a runtime that runs no service
    opens none otherwise. Answers, a value and never thrown, :recorded, the core's refusal (the same
    member recorded already among them), or that it was not reached."
-  [{:keys [session name member] :as opts}]
+  [{:keys [session name member up?] :as opts}]
   (or (not-reached (open-session! opts))
       (not-reached (client/command! session (str "member/" session "/" name "/" (random-uuid))
-                                    {:command :record-session-member :name (str name) :member member}))
+                                    (cond-> {:command :record-session-member :name (str name) :member member}
+                                      up? (assoc :up? true))))
+      {:answer :recorded}))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  record-session-stopped!
+  "Record that the session named `(:name opts)`, registered at `(:registered-at opts)` — where that
+   is not known, one registered no later than `(:looked-at opts)` — was taken down on purpose while Session `(:session opts)` goes on for another. Answers as
+   `record-session-member!` does."
+  [{:keys [session name registered-at looked-at]}]
+  (or (not-reached (client/command! session (str "stopped/" session "/" name "/" (random-uuid))
+                                    {:command :record-session-stopped :name (str name)
+                                     :registered-at registered-at :looked-at looked-at}))
       {:answer :recorded}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   record-session-member-left!
-  "Record that Session `(:session opts)` no longer carries the session named `(:name opts)`.
-   Answers as `record-session-member!` does."
-  [{:keys [session name]}]
+  "Record that Session `(:session opts)` no longer carries the session named `(:name opts)`,
+   registered at `(:registered-at opts)`. Answers as `record-session-member!` does."
+  [{:keys [session name registered-at]}]
   (or (not-reached (client/command! session (str "member-left/" session "/" name "/" (random-uuid))
-                                    {:command :record-session-member-left :name (str name)}))
+                                    {:command :record-session-member-left :name (str name) :registered-at registered-at}))
       {:answer :recorded}))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:or [:map {:closed true} [:answer [:= :recorded]]]

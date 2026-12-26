@@ -208,6 +208,9 @@
 (defn of-the-clutch
   "What today's functions answer of the whole clutch, by reading, over store `s`:
 
+   - :live-session — the sessions that are up, as [project name] (`work/live-session-names`), the ports of
+     a Session that never opened a Job never probed: a copy's are nobody's;
+   - :winding-down — each finished workstream's row of the winding-down band, by its key;
    - :board — the workstreams the board shows, by key;
    - :held-start — each [project session] of a kept start failure `work/held-start?` answers for;
    - :red-schedule — each registered project's red scheduled triggers;
@@ -225,7 +228,9 @@
   (with-redefs [local/answer answer
                 proc/tcp-open? (constantly false)]
     (let [ks       (keys (:states @(:db s)))
+          of       (fn [re] (into (sorted-set) (keep #(second (re-matches re %))) ks))
           projects (into (sorted-set) (map #(first (str/split % #"/" 2))) (workstream-keys s))
+          live     (into {} (for [p (of #"session:([^/]+)/.*")] [p (work/live-session-names (keyword p))]))
           rows     (into {} (for [p projects] [p (work/list-workstreams (keyword p))]))
           by-ws    (fn [p xs] (into {} (map (fn [x] [(str p "/" (:ws-id x)) x])) xs))
           asked    (into {} (for [p projects] (by-ws p (#'work/project-gates (keyword p)))))
@@ -233,7 +238,9 @@
                               ;; one that throws is as unknown as one not recorded (`work/read-gates`)
                               [p (try (schedules/red (keyword p)) (catch Throwable t {:unknown (or (ex-message t) (str t))}))]))
           red      (update-vals redness :red)]
-      {:board            (into #{} (for [[p rs] rows r rs :when (not= :done (:stage r))] (str p "/" (:ws-id r))))
+      {:live-session     (into #{} (for [[p ns] live n ns] [p n]))
+       :winding-down     (into {} (for [p projects] (by-ws p (#'work/winding-down* (keyword p) (get live p) (get rows p)))))
+       :board            (into #{} (for [[p rs] rows r rs :when (not= :done (:stage r))] (str p "/" (:ws-id r))))
        :held-start       (into #{} (for [{:keys [project session]} (start-failures/kept-index)
                                          :when (and session (#'work/held-start? (keyword project) session))]
                                      [(name project) session]))

@@ -131,6 +131,8 @@ differ where the comments say):
 c=mothership                 # the clutch, as ~/.nido/clutches.edn names it (the devbox: brian)
 n=$c                         # its name in the runtime: the same
 M=$HOME/.nido                # the machine directory its home is in
+U=$HOME                      # the home directory of the person the clutch runs as, on the machine it leaves: its
+SM=$M                        #   records name it, and that machine's directory (another machine's: step 6 sets both)
 N=$HOME/nido-cutover         # the checkout of the landed commit the host steps run from (step 1)
 X=$HOME/nido-cutover-$c      # where its export goes: a new directory (it stays small)
 R=$(cat "$X-image" 2>/dev/null)   # the release image, by its content id: step 2 writes it there, and sets it
@@ -157,7 +159,16 @@ project's alias overrides the user-level one with, so brian's readings run that 
 the cache volume at its first reading — and on the mothership **`brian`**: nido's mirrored harness (`.claude/harness.edn`,
 the agents and skills it links) borrows from `/nido/code/brian`, a checkout of brian's `main` made
 for it in step 1 — never the person's working checkout. The preflight refuses a `CODE` that leaves
-one of these out.
+one of these out. A name is where the directory goes, `/nido/code/<name>` — a project's checkout goes under
+the base name of the directory its registry names — and what is copied there is what every recorded path
+under that directory becomes. So the import refuses, before it copies anything: two directories that would
+land in one place (two projects whose checkouts have one base name are never renamed apart: move one, and
+its `:directory`, first); one directory named twice; a project whose checkout is not named; and a worktrees
+directory named otherwise than where its project's `session.edn` has the runtime look (`<project>-worktrees`
+unless it says). It also refuses worktrees nothing in `CODE` accounts for, where a session of the clutch lay
+there or the project names a directory of its own for them: name that directory, an empty one where there
+are none. A directory may be named by the path it had where the clutch came from, `{"/work/wip" "/here/wip"}`:
+it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it.
 
 1. **The checkout.** The host steps run from a fresh checkout of the landed commit, never from
    `~/Code/nido`, which the host's live sessions run out of until step 3 ends them:
@@ -246,10 +257,17 @@ one of these out.
    seconds (1800) for every Attempt the host started to end — a turn, a check, a suite — and says
    how each ended: one that wrote its exit is carried with it, and the runtime's core records the
    outcome it wrote, never a failure. It then ends every other process a record under the home
-   names, by its recorded pid — each session's REPL, its fronts and the service Jobs they run under
+   names, by its recorded pid, where it is shown to be the one recorded: it started no later than its entry says, and its
+   command line or its directory names the clutch's home, a checkout or worktree of its projects, or the
+   session — each session's REPL, its fronts and the service Jobs they run under
    (`launch/jobs/session:…`, which end with their session, never on their own), a preview, the
    private, shared, template and test clusters (`test-pg/`), a postmaster by SIGINT, Postgres's fast
-   shutdown — and checks the dashboard's port is free. **Your own agents**: every `claude` or
+   shutdown — and checks the dashboard's port is free. A pid the host has given to another process since
+   is left alone. One it cannot tell is never ended: it is named with what it runs and where (`IN DOUBT, not
+   ended · pid …`), and the retire stays INCOMPLETE until you end it, or run the block again with
+   `:leave [<pid> …]`, your word that it is not the clutch's, which `retired-host.edn` keeps. A systemd unit
+   whose `disable` failed is `failed` while its file is there, stopped or not: a login would start it.
+   **Your own agents**: every `claude` or
    `codex` working under the clutch's home, checkouts or worktrees that does not descend from one of
    the host's Attempts is yours — an interactive session in a session home or a worktree, a tab you
    left open — and each is named (`AGENT RUNS · pid …`): checked before anything moves, and again
@@ -292,13 +310,15 @@ one of these out.
 
    ```sh
    # cutover 4 · export
-   mkdir -p "$X" && docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$M:$M" -v "$X:$X" -e NIDO_MACHINE="$M" -e NIDO_HOME="$M/homes/$c" "$R" bb --config /opt/nido/src/bb.edn nido:clutch:export :to "$X" && ls "$X"
+   mkdir -p "$X" && docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$M:$M" -v "$X:$X" -e NIDO_MACHINE="$M" -e NIDO_HOME="$M/homes/$c" "$R" bb --config /opt/nido/src/bb.edn nido:clutch:export :to "$X" :user-home "$U" :source-machine "$SM" && ls "$X"
    ```
 
    It lists `manifest.edn`, `sessions.edn`, `secrets`, `home-filter.txt`, `home-recent-logs.txt`
    and `fukan-readings` (the machine's readings log, which the import merges into the runtime's,
    so `nido:design:readings` keeps its history) — no copy of the home: the manifest names where it lies, and the filter
-   what the import leaves of it behind and on the host as history. The directory is made first, so
+   what the import leaves of it behind and on the host as history. `:user-home` is told, because in a
+   container only the container's own can be read: it is what the records and the person's agent files name
+   (`~/.claude/hooks/…`), and the export refuses without it. Every credential is copied byte for byte. The directory is made first, so
    the bind mount does not make it as root; export takes a new or empty one. Run right after the
    retire, it waits out the intake's last heartbeat (it reads fresh for two minutes after the
    intake stopped) rather than refusing for it; a heartbeat written after the retire is an intake
@@ -324,9 +344,39 @@ one of these out.
    `nido-github` or no `nido-committer` — a commit with no author is refused by the push. Nothing is
    printed of a value.
 
-6. **To another machine** only: the home is not in the export, so a clutch moved to another
-   machine is exported there with its home rsynced over first (`rsync -a <source>:$M/homes/$c/
-   $M/homes/$c/` on the target, then steps 4–5 there); its history then lies on the target.
+6. **To another machine** only. Steps 1–3 run on the machine the clutch leaves, as above. Everything
+   after runs on the target, in a directory of its own beside the target's `~/.nido`, which holds the
+   target's clutches and is not touched. In a terminal there, set the names of *The names* first, then
+   these, which replace four of them, and take the home, its registry entry, the machine's readings log
+   and the person's agent files over:
+
+   ```sh
+   # cutover 6 · another machine
+   S=${S:?the ssh name this machine reaches the source by}; U=${SU:?the home directory of the person on the source, in full, e.g. /home/p}
+   SM=$U/.nido; M=$HOME/nido-cutover-$c-from; AGENT=$M/person
+   mkdir -p "$M/homes/$c" "$M/fukan-gate/readings" "$AGENT/.claude" "$AGENT/.codex"
+   rsync -a "$S:$SM/homes/$c/" "$M/homes/$c/" --exclude '/state/*/' --exclude /templates --exclude /shared --exclude /test-pg --exclude /core/releases --exclude '*.sock' &&
+   rsync -a "$S:$SM/clutches.edn" "$M/clutches.edn" &&
+   { rsync -a "$S:$SM/fukan-gate/readings/" "$M/fukan-gate/readings/" || echo "no readings log came with it"; } &&
+   { rsync -a --copy-unsafe-links --exclude /.credentials.json "$S:$U/.claude/" "$AGENT/.claude/" || echo "~/.claude: READ what rsync names above"; } &&
+   { rsync -a --copy-unsafe-links --exclude /auth.json --exclude /sessions "$S:$U/.codex/" "$AGENT/.codex/" || echo "~/.codex: READ what rsync names above"; } &&
+   rsync -a "$S:$U/.claude.json" "$AGENT/.claude.json" && cat "$M/homes/$c/retired-host.edn" && grep -c "\"$c\"" "$M/clutches.edn"
+   ```
+
+   It ends by showing the retire's record, without which the export refuses, and that the registry which
+   came over (`clutches.edn`: the clutch's band, its sources, whether it is the mothership) names the clutch.
+   Where it says READ, a link whose target is not there (`no referent`) is no loss; anything else rsync names did
+   not come over: make it readable at the source and run this again.
+   The export says of each other clutch the registry lists that it is not carried. `CODE`
+   then names directories **of the target**, under the same names: clone or `rsync` each checkout and
+   worktrees directory there first (`rsync -a "$S:$U/Code/nido/" "$HOME/Code/nido/"`; a clone brings no unpushed work and
+   no worktrees). Worktrees the source kept in a place of their own are named
+   by it, `"/work/wip" "$HOME/wip"`. What the records name as `$U/Code/nido` goes where the target's directory of that name was copied. Go on
+   with steps 1 (the checkout), 2 (the image), 1b (the preflight) and 4 there, in the same terminal. Step 5 reads the credentials of the machine
+   it runs on, so from a Mac, whose Keychain holds them, run it on the source: take the export over and
+   back (`rsync -a "$X/" "$S:$U/nido-cutover-$c/"`, step 5 there with `X` that directory, `rsync -a "$S:$U/nido-cutover-$c/" "$X/"`),
+   then remove the source's copy, which holds the credentials. Then step 7. The history lies in `$M/homes/$c` on the target from then on: keep
+   `$M` until *History, and its end*. The way back is the source's: *back · host* there.
 
 7. **Import**: the volumes made, the code copied onto the code volume, what is carried of the
    person's agent files onto the claude volume, the home streamed onto the machine volume and
@@ -347,8 +397,12 @@ one of these out.
    `:zone` is this host's own zone, which the clutch keeps (*The clutch's zone*): give another
    name there where the clutch is to run in another. It shows the core serving, the credentials on the secrets volume and the history mounted
    (`jobs runs`). The home is streamed by a container that binds it read-only — on the Mac
-   through OrbStack's share of `/Users`, on Linux the host path itself — and refuses, before it
-   writes anything, where the machine volume has less free than the home needs and a tenth more.
+   through OrbStack's share of `/Users`, on Linux the host path itself. One import of a clutch runs at a time: a
+   second is refused, naming the first, and one cut off is taken over by the next. Everything that can refuse the
+   import is asked before the first byte is copied: that `CODE` lands where the records will look (*The
+   names*), that the runtime holds no home and no code of a clutch of this name that this very import did not put there, that every directory named
+   is there, that no service ran on the old home since the export, that the machine volume has free what
+   the home needs and a tenth more, and all the import itself refuses for — the band, the mothership, a session.edn below.
    `:declarations cutover/<c>` names the runtime's session files for every project of the clutch,
    committed with nido's source (`cutover/mothership/`, `cutover/brian/`): each project's
    `session.edn` (and `session-profiles.edn`, `session.Dockerfile`) replaces the carried one, which
@@ -378,13 +432,30 @@ one of these out.
    stays up serving nothing, and the import starts no container that runs: once what refused it is
    repaired, `docker restart nido-<c>-core` first, then run the block again.
 
+   **The board's data is made before the core first serves.** What the board is worked out from is made
+   again from the whole log, by a container of the release that will run (`nido-<n>-data-import`), over the
+   home at the path the core has it at and with the paths the import moved: `runtime:import · making the
+   board's data from the log`. For brian, whose log is the long one, that takes some minutes; it needs 6 GiB
+   of the runtime's memory. Where it cannot be made the import says so (`NOTE the board's data could not be
+   made`) and goes on: the core makes it while it serves, and the board shows no rows until then.
+
+   **Check that the first start made nothing anew**, in the rehearsal and on the day: ask
+   `nido core:status` as soon as the core answers. Its readings line must not say
+   `making the board's data, <n>% done`, unless the import printed the NOTE above. Said without that
+   NOTE, the core looked for data of another name than the import made: a fault to report, not a wait.
+
+   Until intake's first pass
+   or the first session, the core may also log once that the sessions' heartbeats cannot be read:
+   the home comes without their state, and nothing is wrong.
+
    **Run again after a failure.** Once the import has printed `import · <c> is in, relocated and
    registered — from here a run again resumes` — the home moved in, its files, checkout pointers and
    log relocated, the casualties and declarations placed, the clutch registered — running the same
    block again resumes after it: nothing is copied or streamed again, and it completes the
    credentials, the cutover's settling and the clutch's start. A failure before that line (a copy,
    the stream, the move, a relocation — `import · <c> moved to …` alone is not it) is undone exactly
-   by taking out what the run made, then running the block again. Only then: the clutch never ran, so
+   by taking out what the run made, then running the block again. (One interrupted while it still copied may be run
+   again as it is: the machine volume says which import began there.) Only then: the clutch never ran, so
    its volumes hold nothing the host does not. After that line this removes a clutch that may have
    worked — that is *The way back*, never this:
 
@@ -573,12 +644,18 @@ changes nothing at the source. Import streams the home onto the machine volume
 (`<machine>/.imports/<c>/home`, `tasks.nido-clutch/home-in-argv`), then moves it into place by
 renames on that volume, and rewrites every path it names under the source's home or a project's
 checkout or worktrees — in files (but the metrology series, which keep the names they were measured
-under), in the checkouts' own pointers to their repositories, in the Murmur log's rows and control's columns (`nido.core.store/relocate!`, which keeps each relocated key
+under), in the checkouts' own pointers to their repositories and remotes, the links outside a working copy and a session's own inside one, however deep, in the Murmur log's rows and control's columns (`nido.core.store/relocate!`, which keeps each relocated key
 canonical), and in the Job specs kept as blobs, which are content-addressed and so relocated as they
 are read (`core/relocated.edn`) — to the runtime's (`/nido/code/<name>` as `:code` names them). It
 renames each conversation directory on the claude volume (`.claude/projects/<the directory it ran
 in>`) to the runtime's path, so `claude --resume` from the relocated directory finds it — a turn
-parked at an ask resumes once answered — and rewrites the paths the person's agent files name. A
+parked at an ask resumes once answered — and rewrites the paths the person's agent files name.
+A link inside a working copy is left, since the repository may track it, unless it is a session's
+worktree — it lies where a session of the export lay, or directly in a project's worktrees directory —
+and git and jj say they do not track it. The import names those left that lead to where a moved
+directory was (`import · N link(s) inside … left as they are`): in a
+worktree of nido's these are the harness's links into brian, which resolve once the worktree is
+rebased onto the main whose links name `/nido/code/brian`. A
 Job the old core had admitted and not started starts in the runtime in its relocated directory; one
 whose Attempt the host retired with its exit written is recorded with that outcome; one whose
 Attempt ended writing none is recorded failed, its launcher gone, for its conductor to decide.
@@ -595,7 +672,10 @@ home's), and its credentials step reads nothing of the host: the copy carries st
 each step's effect, that the history stays on the host and is mounted read-only, that every
 workstream the copy holds open is on the board, that a command Job written into the copy's log
 before the export runs after the import in its relocated directory, that the revived sessions serve,
-and — on brian — two readings. brian declares no canvas, so its `nido:design:check` answers that it has
+that a clutch already there and a `CODE` whose paths would not follow refuse the import with nothing copied, that an ssh key reads
+as it did, that a hook named by the person's home directory runs, that a repository without a commit and
+two of one bundle's name come out or are named, that a second import beside one is refused and one cut off
+taken over, that no link outside a working copy leads to a checkout's old place, that a hidden edit and a deep worktree come out, and — on brian — two readings. brian declares no canvas, so its `nido:design:check` answers that it has
 no design and reads nothing through any fukan; the rehearsal checks only that it answers. What it
 checks for real is a fabric liveness reading of brian, run as a Job of the clutch through brian's own
 `:fukan` alias — a git dependency on fukan at the commit brian's `deps.edn` names (ed78c1a1 on
@@ -687,7 +767,11 @@ branch held when the volume last fetched it. A pushed branch is taken too, since
 deleted at the remote since. It names each branch and each head of work — an uncommitted edit,
 untracked files included, as a commit of its own (`work-<commit>`) — and each `git stash`
 (`stash-<n>`), and counts the branches only a remote had (`remote/<remote>/<branch>`). Ignored files
-are in none. What it could not read it names `NOT TAKEN` and exits 1: that is then only on the
+are in none. An edit git was told not to look for (`assume-unchanged`, `skip-worktree`) is; so is a
+worktree, however deep it lies. A repository with no commit yet comes as one holding its files. No bundle is written over another's:
+of two repositories whose directories flatten to one name (`a-b` and `a/b`) the second is not taken, and the
+command that takes it alone is named. Run again, or on a later move, it keeps the bundle that
+was there under `$X-back/earlier/`, dated. What it did not take it names `NOT TAKEN` and exits 1: that is then only on the
 volume. Then into the host's clones, each under `from-runtime/`, touching no branch or working copy
 there; a bundle asks of the clone only commits of the remote's main:
 
@@ -721,6 +805,9 @@ rm -f "${M:?}/homes/${c:?}/retired-host.edn"
 systemctl --user enable --now "nido-$c-core.service" "nido-$c-intake.service" "nido-$c-dashboard.service"
 systemctl --user is-active "nido-$c-core.service"
 ```
+
+The host's core makes its relations again from its log, in the background, while it serves: for
+brian some minutes, whose effect on the other checks has not been measured.
 
 The retire ended the sessions' services too: bring each up as you need it (`nido session:up`, by the
 wrapper restored next).

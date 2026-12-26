@@ -7,8 +7,10 @@
             [canvas.platform.launch :as launch]
             [canvas.platform.enclosure :as enclosure]
             [canvas.platform.process :as process]
+            [canvas.core.domain :as domain]
             [canvas.core.landing :as core-landing]
             [canvas.core.turn :as turn]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module core-reconcile
@@ -76,11 +78,25 @@
     {:signature [:=> [:catn [:opts :map]] :nil]
      :delegates [core-landing/upgrade-due core-landing/preparation-due]}
     (Claim an-upgrade-s-data-is-made-while-the-core-runs
-      "Within a minute of a full upgrade being owed whose release has nothing to go on from yet, whatever the landing queue holds, the reconciler starts a run that makes it, unless an upgrade is due, such a run is under way, or one for the same commit was tried within the retry bound core-policy states. A run under way is let finish whatever lands meanwhile, and it takes no merge lane, so changes are prepared and landed beside it."
+      "Within a minute of a full upgrade being owed whose release has nothing to go on from yet, whatever the landing queue holds, the reconciler starts a run that makes it, unless an upgrade is due or under way, whoever began it, such a run is under way, or the upgrade owed waits for its next try. A run under way is let finish whatever lands meanwhile, and it takes no merge lane, so changes are prepared and landed beside it."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation lapse-claims!
     "Post the lapse of every review claim whose lease has passed, from control's leases."
     {:signature [:=> [:catn [:opts :map]] :nil]})
+  (Operation presence-look
+    "A look at the heartbeats of every session a Session carries, to be made again and again: it
+     submits what takes the committed state to what was heard, and answers how much that was."
+    {:signature [:=> [:catn [:opts :map]] fn?]
+     :delegates [domain/presence-owed]}
+    (Claim unread-is-not-silent
+      "A look that could not read the heartbeats at all — the reading threw, did not answer within its time limit, or an earlier one has still not answered — submits nothing, and no session goes down for silence before a whole span has passed since the last such look. The same span is waited after the process starts, and after a time longer than its bounds allow passed between two looks or within one, as where the host slept. A session whose own file is missing while the reading answers is silent."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim one-unread-is-undecided-alone
+      "Of a session whose own heartbeat the reading leaves out, a look submits nothing, and it goes down for silence no earlier than a whole span after the last look that found it so; every other session is decided as if it were read."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-look-that-finds-no-change-commits-nothing
+      "A look submits a command only for a session held up that has been silent for longer than the span, or one not held up that is heard again, and none for a heartbeat that goes on or is merely late, nor one the writer has not answered yet a second time."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation start
     "Start a reconciler converging on events, resyncing at most once a minute."
     {:signature [:=> [:catn [:opts :map]] :map]})

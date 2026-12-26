@@ -179,10 +179,11 @@
         (units/open-unit! :p (:id w) "u1" {:session "live1"})
         (units/open-unit! :p (:id w) "u2" {:session "dead1"})
         (workstream/close! :p (:id w) :done)
-        (with-redefs [work/live-session-names (constantly #{"live1"})
+        (with-redefs [work/live-session-names    (constantly #{"dead1"})
+                      work/running-session-names (constantly #{"live1"})
                       nido.session.lifecycle/down! (fn [n _] (swap! downed conj n))]
           (is (= {:downed ["live1"]} (work/bring-down! :p (:id w))))
-          (is (= ["live1"] @downed)))))))
+          (is (= ["live1"] @downed) "what the runtime runs, not what the board shows"))))))
 
 (deftest bring-down!-tries-every-session-and-names-each-that-failed
   ;; round 13, 17
@@ -191,7 +192,7 @@
       (let [w (workstream/create! :p {:external-refs []}) tried (atom [])]
         (doseq [[u s] [["u1" "one"] ["u2" "two"] ["u3" "three"]]] (units/open-unit! :p (:id w) u {:session s}))
         (workstream/close! :p (:id w) :done)
-        (with-redefs [work/live-session-names (constantly #{"one" "two" "three"})
+        (with-redefs [work/running-session-names (constantly #{"one" "two" "three"})
                       nido.session.lifecycle/down! (fn [n _] (swap! tried conj n)
                                                      (when-not (= "two" n) (throw (ex-info (str "no answer of " n) {}))))]
           (let [e (try (work/bring-down! :p (:id w)) nil (catch clojure.lang.ExceptionInfo e e))]

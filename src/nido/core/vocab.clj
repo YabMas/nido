@@ -98,6 +98,10 @@
    :chat-enclosure  {:enclosure :any :at :any :moved [:maybe :map]}
    :chat-conversation {:conversation :string :at :any}
    :session-member    {:op :keyword :name :string :member [:maybe :map] :at :any}
+   ;; a session a Session carries came up or went down, or was stopped again. :name is the
+   ;; session's, as the workstream it works for lists it; :since the registration (`:registered-at`)
+   ;; that came up, or was taken down. A family of its own, so a release before it folds it to nothing
+   :session-presence  {:op :keyword :name :string :why :keyword :since [:maybe :string] :at :any}
    :operator-day    {:day :string :at :any :row :any}
    ;; the recipe a workstream runs, as its project's registry declared it when bound; :by is
    ;; :opened, :activated or :backfill

@@ -30,6 +30,7 @@
             [canvas.coordinator.lane.rebase :as coordinator-lane-rebase]
             [canvas.coordinator.lane.reentry :as coordinator-lane-reentry]
             [canvas.coordinator.lane.restore :as coordinator-lane-restore]
+            [canvas.coordinator.lane.session-members :as coordinator-lane-session-members]
             [canvas.coordinator.lane.start :as coordinator-lane-start]
             [canvas.coordinator.lane.work :as coordinator-lane-work]
             [canvas.coordinator.reading.activity :as coordinator-reading-activity]
@@ -155,6 +156,7 @@
             [canvas.platform.desk :as platform-desk]
             [canvas.platform.docker-api :as platform-docker-api]
             [canvas.platform.docker-gate :as platform-docker-gate]
+            [canvas.platform.heartbeat :as platform-heartbeat]
             [canvas.platform.occupancy :as platform-occupancy]
             [canvas.platform.plain-http :as platform-plain-http]
             [canvas.platform.desktop :as platform-desktop]
@@ -199,6 +201,7 @@
             [canvas.tasks.nido-attach :as tasks-nido-attach]
             [canvas.tasks.nido-bench :as tasks-nido-bench]
             [canvas.tasks.nido-clutch :as tasks-nido-clutch]
+            [canvas.tasks.nido-retire :as tasks-nido-retire]
             [canvas.tasks.nido-commit-gate :as tasks-nido-commit-gate]
             [canvas.tasks.nido-coordinator :as tasks-nido-coordinator]
             [canvas.tasks.nido-core :as tasks-nido-core]
@@ -255,6 +258,7 @@
             coordinator-lane-rebase/lane-rebase
             coordinator-lane-reentry/lane-reentry
             coordinator-lane-restore/lane-restore
+            coordinator-lane-session-members/lane-session-members
             coordinator-lane-start/lane-start
             coordinator-lane-work/lane-findings coordinator-lane-work/lane-phase
             coordinator-reading-activity/reading-activity
@@ -374,6 +378,7 @@
             metrology-throughput/metrology-throughput
             platform-admission/platform-admission
             platform-chat/platform-chat platform-chat/platform-chat-relay platform-occupancy/platform-occupancy
+            platform-heartbeat/platform-heartbeat
             platform-claude-accounts/platform-claude-accounts
             platform-clutch/platform-clutch
             platform-core/platform-core
@@ -421,6 +426,7 @@
             tasks-nido-attach/nido-attach
             tasks-nido-bench/nido-bench
             tasks-nido-clutch/nido-clutch
+            tasks-nido-retire/nido-retire
             tasks-nido-commit-gate/nido-commit-gate
             tasks-nido-coordinator/nido-coordinator
             tasks-nido-core/nido-core

@@ -47,7 +47,8 @@
    [nido.platform.desk :as desk]
    [nido.platform.enclosure.container :as container]
    [nido.platform.jj :as pjj]
-   [nido.platform.launch :as launch]
+   [nido.platform.vcs-guard :as vcs-guard]
+            [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
    [nido.platform.process :as proc]
    [nido.platform.runtime :as runtime]
@@ -658,17 +659,36 @@
                   (clear! "--no-skip-worktree" skipped)
                   (run status :env env)))))))))
 
+(defn- nested-repositories
+  "The paths in the git worktree at `wt-path` that hold a repository of their own the worktree records — a
+   submodule that is checked out — or {:err} where git could not say."
+  [wt-path]
+  (let [{:keys [exit out err]} (git! wt-path ["ls-files" "--stage" "-z"] :continue? true)]
+    (if (zero? (or exit 1))
+      (vec (distinct (for [e (str/split (str out) #"\u0000")
+                           :let [[_ path] (re-matches #"(?s)160000 [^\t]*\t(.+)" e)]
+                           :when (and path (fs/exists? (fs/path wt-path path ".git") {:nofollow-links true}))]
+                       path)))
+      {:err err})))
+
 (defn- git-work-problem
   "What the git worktree at `wt-path` holds that no commit does — changed files, those git was told
    not to look at included, and new ones not ignored — in words, or that git could not say; nil when
    it holds nothing. Git is not asked about one whose `.git` is missing: it would answer for
-   whatever repository lies above it."
+   whatever repository lies above it. Where this process holds the clutch's credentials, git does not
+   look for changes inside a repository nested there (`nido.platform.vcs-guard`), so one that is there
+   counts as work."
   [wt-path]
   (let [{:keys [exit out err]} (if (fs/exists? (fs/path wt-path ".git"))
                                  (git-status-unflagged wt-path)
                                  {:exit 1 :err "its .git is missing"})
-        files (remove str/blank? (str/split-lines (str out)))]
+        files (remove str/blank? (str/split-lines (str out)))
+        nested (when (and (zero? exit) (empty? files) (vcs-guard/holds-secrets?)) (nested-repositories wt-path))]
     (cond
+      (:err nested) (str "git could not say whether a repository of its own is in it: " (str/trim (str (:err nested))))
+      (seq nested) (str "it holds a repository of its own at " (str/join ", " nested) ", and what is uncommitted in that one "
+                        "is not looked at from here. In the session, `git -C " (first nested) " status` says, and "
+                        "`git submodule deinit " (first nested) "` takes it out where nothing is")
       (not (zero? exit)) (str "git could not say what is uncommitted there: " (str/trim (str err)))
       (seq files)        (str (count files) " uncommitted file" (when (next files) "s") ": "
                               (str/join ", " (map str/trim (take 5 files)))
@@ -1089,16 +1109,18 @@
    the holder, so it cannot serialize threads on its own. It is taken only at the outermost hold,
    because the file lock's release is not counted: a nested verb (reset! -> up!) would drop it
    early."
-  [lock-name key verb f]
-  (let [l (local-lock lock-name)]
-    (when-not (.tryLock l session-wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)
+  [lock-name key verb f & [{:keys [wait-ms] :or {wait-ms session-wait-ms}}]]
+  (let [l     (local-lock lock-name)
+        until (+ (System/currentTimeMillis) wait-ms)]
+    (when-not (.tryLock l wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)
       (throw (ex-info (str "Another " key " lifecycle verb in this process is still running")
-                      {:session key :verb verb :waited-ms session-wait-ms})))
+                      {:session key :verb verb :waited-ms wait-ms})))
     (try
       (if (> (.getHoldCount l) 1)
         (f)
         (lock/with-lock* lock-name (str (name verb) " " key)
-          {:wait-ms session-wait-ms
+          {:wait-ms (max 0 (- until (System/currentTimeMillis)))
+           :poll-ms (min 2000 (max 50 (quot wait-ms 10)))
            :on-wait (fn [{:keys [label pid]}]
                       (core/log-step (str "Waiting for `" label "` (pid " pid
                                           ") to finish before " (name verb) "...")))}
@@ -1119,8 +1141,8 @@
    asking who else is up on that runtime until its own container is stopped and its registry entry
    gone. So of two sessions stopped at once the second finds the first gone, and one of them commits
    the down. Taken inside the session's own lock, never the other way round."
-  [{:keys [instance-id]} verb f]
-  (with-verb-lock (str "runtime-" (state/file-safe instance-id)) (str "runtime " instance-id) verb f))
+  [{:keys [instance-id]} verb f & [opts]]
+  (with-verb-lock (str "runtime-" (state/file-safe instance-id)) (str "runtime " instance-id) verb f opts))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :map]}
   session-coords
@@ -1265,6 +1287,7 @@
                                   :runtime-key  runtime-key
                                   :session-name name
                                   :created-at   (core/now-iso)}
+                                 (when-let [b (:id (proc/host-boot))] {:host-boot b})
                                  extra))
   (state/write-session! (session-state-id project-name name)
                         {:project-dir (str wt-path) :name name :project-name project-name}))
@@ -1435,6 +1458,50 @@
         (core/log-step (str "Bringing " project-name "/" name " up in the background (pid " pid ", log: " log ")"))
         {:session name :boot-pid pid :log log}))))
 
+(def ^:private presence-ms
+  "How long a verb waits, for the runtime's lock and the core together, to record that a session came
+   up or was stopped beside another: past it the core's own look at the heartbeats says it."
+  10000)
+
+(defn- say-presence!
+  "What the core answered of `f`, the recording that session `ctx` `what`, asked off this thread for
+   until `until`, in epoch ms, bound as this one is. One it did not take is logged and nothing else;
+   what of `presence-ms` was gone before it was asked went on the runtime's lock."
+  [{:keys [name]} what until f]
+  (let [said (promise)
+        left (max 1 (- until (System/currentTimeMillis)))
+        secs #(format "%.1fs" (/ % 1000.0))
+        f    (bound-fn* f)]
+    (doto (Thread. ^Runnable #(deliver said (try (f) (catch Throwable t {:cause (or (ex-message t) (str t))}))))
+      (.setDaemon true) (.start))
+    (let [{:keys [answer cause]} (deref said left
+                                      {:cause (if (< left (/ presence-ms 2))
+                                                (str "another verb on its runtime took " (secs (- presence-ms left)) " of the "
+                                                     (secs presence-ms) ", and the core did not say in the rest")
+                                                (str "the core did not say within " (secs left)))})]
+      ;; a refusal says the core holds it already, or holds no such session: neither is a failure
+      (when-not (#{:recorded :core-refused :no-port :no-session} answer)
+        (core/log-step (str "the core does not know yet that " name " " what " (" (or cause answer)
+                            "); it reads it off the heartbeat"))))
+    nil))
+
+(defn- commit-up!
+  "Record in the core that session `ctx`, just brought up, is up — under the lock a stop on its
+   runtime holds, so one that found it still coming up has committed what it does before this
+   [comes-up-in-the-log-with-its-bring-up]. The session is up whatever comes of it: nothing here
+   throws, and the wait is bounded."
+  [{:keys [project-name instance-id wt-path name] :as ctx}]
+  (try
+    (let [until (+ (System/currentTimeMillis) presence-ms)]
+      (with-runtime-stop ctx :up
+        ;; read under the lock: a stop that ended meanwhile left no entry, and nothing is up to record
+        #(when-let [m (state/member wt-path (registry-entry wt-path))]
+           (say-presence! ctx "is up" until (fn [] (service-job/session-up! project-name instance-id name m))))
+        {:wait-ms presence-ms}))
+    (catch Throwable t
+      (core/log-step (str "the core does not know yet that " name " is up (" (or (ex-message t) (str t))
+                          "); it reads it off the heartbeat")))))
+
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   up!
   "Bring the named session up: make its worktree where missing, then its container from its
@@ -1497,6 +1564,7 @@
                       (let [r (bring-up! ctx profile opts)]
                         ;; what its last down ended may start again
                         ((of-preview 'allow!) project-name name)
+                        (commit-up! ctx)
                         r))
                     (catch Throwable e
                       ;; A bring-up that failed — by an Exception or an Error — leaves the session
@@ -1536,28 +1604,33 @@
 (defn- commit-down!
   "Commit the down of the Session `ctx`'s session is on for `verb`, so its chat is metered and its
    chat's Enclosure ends — unless another session is up on that runtime (`others-up`), whose chat
-   that down would end: none is owed then, and the last one stopped commits it
-   [down-committed-by-the-last-session]. Called under `with-runtime-stop`. One owed that the core
+   that down would end: none is owed then, only this session is recorded down, and the last one
+   stopped commits it [down-committed-by-the-last-session]. Called under `with-runtime-stop`. One owed that the core
    did not take is said and a :down or a :restart goes on — a
    session's container is the person's to stop whatever the core holds. A :reset or a :destroy
    throws {:reason :down-not-committed}, before it stops or removes anything: it takes away what
    the core still holds the Session to have, and :force? is no answer to that."
-  [{:keys [project-name instance-id name] :as ctx} verb]
-  (if-let [others (seq (others-up ctx))]
-    (core/log-step (str "no down of " instance-id " is committed: " (str/join ", " others) " still up on it"))
-    (let [a (try (service-job/commit-down! project-name instance-id (chat-dirs ctx))
-                 (catch Exception e {:answer :unreached :cause (or (ex-message e) (str e))}))]
-      (when-not (or (#{:committed :no-port :no-session} (:answer a))
-                    ;; the core holds no such Session: there is no down to commit
-                    (and (= :core-refused (:answer a)) (= :not-a-session (:reason a))))
-        (let [why (or (some-> (:reason a) clojure.core/name) (:cause a) (pr-str a))]
-          (if (#{:reset :destroy} verb)
-            (throw (ex-info (str "Refusing to " (clojure.core/name verb) " session " name
-                                 ": the core did not commit its down (" why "). Nothing was stopped or removed. "
-                                 "See that the core runs (`bb nido:core:status`), then run the " (clojure.core/name verb)
-                                 " again; `bb nido:session:down` stops the session meanwhile.")
-                            {:reason :down-not-committed :session name :down a}))
-            (core/log-step (str "warning: the down of " instance-id " was not committed: " why))))))))
+  [{:keys [project-name instance-id wt-path name] :as ctx} verb]
+  (let [now     (core/now-iso)
+        at      (:created-at (registry-entry wt-path))
+        stopped (cond-> {:name name :looked-at now} at (assoc :registered-at at))]
+    (if-let [others (seq (others-up ctx))]
+      (do (core/log-step (str "no down of " instance-id " is committed: " (str/join ", " others) " still up on it"))
+          (say-presence! ctx "is taken down" (+ (System/currentTimeMillis) presence-ms)
+                         #(service-job/session-stopped! project-name instance-id stopped)))
+      (let [a (try (service-job/commit-down! project-name instance-id (chat-dirs ctx) stopped)
+                   (catch Exception e {:answer :unreached :cause (or (ex-message e) (str e))}))]
+        (when-not (or (#{:committed :no-port :no-session} (:answer a))
+                      ;; the core holds no such Session: there is no down to commit
+                      (and (= :core-refused (:answer a)) (= :not-a-session (:reason a))))
+          (let [why (or (some-> (:reason a) clojure.core/name) (:cause a) (pr-str a))]
+            (if (#{:reset :destroy} verb)
+              (throw (ex-info (str "Refusing to " (clojure.core/name verb) " session " name
+                                   ": the core did not commit its down (" why "). Nothing was stopped or removed. "
+                                   "See that the core runs (`bb nido:core:status`), then run the " (clojure.core/name verb)
+                                   " again; `bb nido:session:down` stops the session meanwhile.")
+                              {:reason :down-not-committed :session name :down a}))
+              (core/log-step (str "warning: the down of " instance-id " was not committed: " why)))))))))
 
 (defn- end-chats-and-preview!
   "End what the dashboard runs in session `ctx` before its container goes by `verb`, :down or

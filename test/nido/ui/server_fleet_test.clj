@@ -69,6 +69,15 @@
 
 (defn- ops [] (:body (server/handle-request {:request-method :get :uri "/_fragment/ops"})))
 
+(deftest the-card-is-of-the-sessions-the-core-holds-up
+  (let [asked (promise)]
+    (with-redefs [fleet/snapshot (fn [_ up?] (deliver asked up?) [])
+                  nido.coordinator.work/live-session-names (fn [p] (get {"brian" #{"idle"}} p #{}))]
+      (panel)
+      (let [up? (deref asked 5000 nil)]
+        (is (true? (up? {:project-name "brian" :session-name "idle"})))
+        (is (not-any? up? [{:project-name "brian" :session-name "gone"} {:project-name "nido" :session-name "idle"}]))))))
+
 (defn- eventually [pred]
   (loop [n 400] (cond (pred) true (zero? n) false :else (do (Thread/sleep 5) (recur (dec n))))))
 
@@ -80,7 +89,7 @@
         answer   (promise)
         reads    (atom 0)
         ended    (promise)]
-    (with-redefs [fleet/snapshot   (fn [_] (let [rows @up]
+    (with-redefs [fleet/snapshot   (fn [& _] (let [rows @up]
                                             ;; the second reading sees the session up, and answers late
                                             (when (= 2 (swap! reads inc))
                                               (deliver begun true)
@@ -123,7 +132,7 @@
         (is (str/includes? (ops) down-button) "a session up again is offered again")))))
 
 (deftest a-wound-down-workstreams-session-is-not-offered-from-an-older-reading
-  (with-redefs [fleet/snapshot   (fn [_] [(assoc idle-row :instance-id "brian--wound" :session "wound")])
+  (with-redefs [fleet/snapshot   (fn [& _] [(assoc idle-row :instance-id "brian--wound" :session "wound")])
                 fleet/candidates (fn [rows] rows)
                 nido.coordinator.work/bring-down! (fn [_ _] {:downed ["wound"]})
                 nido.coordinator.work/refresh-selected! (fn [_ _] nil)
@@ -138,7 +147,7 @@
 (deftest a-stopped-session-is-not-offered-from-an-older-reading-whatever-its-state-since
   (let [row (assoc idle-row :instance-id "brian--marked" :session "marked")
         button "/ops/fleet/brian/marked/down"]
-    (with-redefs [fleet/snapshot   (fn [_] [row])
+    (with-redefs [fleet/snapshot   (fn [& _] [row])
                   fleet/candidates (fn [rows] rows)]
       (try
         (is (str/includes? (panel) button))
@@ -160,7 +169,7 @@
         (finally (dev/clear-app-state! "brian--marked"))))))
 
 (deftest a-wind-down-marks-a-session-an-earlier-stop-had-failed-on
-  (with-redefs [fleet/snapshot   (fn [_] [(assoc idle-row :instance-id "brian--retried" :session "retried")])
+  (with-redefs [fleet/snapshot   (fn [& _] [(assoc idle-row :instance-id "brian--retried" :session "retried")])
                 fleet/candidates (fn [rows] rows)
                 nido.coordinator.work/bring-down! (fn [_ _] {:downed ["retried"]})
                 nido.coordinator.work/refresh-selected! (fn [_ _] nil)

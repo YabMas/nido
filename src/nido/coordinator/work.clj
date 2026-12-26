@@ -4261,20 +4261,27 @@
 (defn ^{:malli/schema [:=> [:cat :project/id [:? [:set :string]]] :any]}
   live-session-names
   "Set of session names for `project` that are up — of `names` alone when given, no other session's
-   liveness being asked: every session the registry records whose container runs now, read off its
-   heartbeat (`sstate/session-live?`) — which any container of the clutch reads without the runtime,
-   and which a stopped, crashed or rebooted container stops. THE liveness oracle of the surfaces: the
-   TUI, the board's held rows and winding-down band, the pane's machine facts and bring-down! read
-   this one fn."
+   liveness being asked: those its Sessions hold as up (`domain/session-members-up`), as the core
+   last committed it. THE liveness oracle of what is shown: the TUI, the board's held rows and
+   winding-down band and the pane's machine facts read this one fn, and nothing that stops, starts
+   or removes a session does — that asks the runtime (`running-session-names`)
+   [shown-from-the-log-acted-on-by-the-runtime]. Read through the replica's copy of the project's
+   Session streams (`session:<project>/…`, their own project as the store keys them), so a render
+   reading it is told when a Session moves."
   ([project] (live-session-names project nil))
   ([project names]
-   (let [p (name project)]
-     (into #{}
-           (keep (fn [[_ e]] (when (and (= p (:project-name e)) (:session-name e)
-                                        (or (nil? names) (contains? names (:session-name e)))
-                                        (sstate/session-live? e))
-                               (:session-name e))))
-           (sstate/read-registry)))))
+   (into #{}
+         (comp (mapcat (fn [[_ st]] (domain/session-members-up st)))
+               (filter #(or (nil? names) (contains? names %))))
+         (:states (replica/project (str "session:" (name project)) [])))))
+
+(defn- running-session-names
+  "The sessions of `project` that run now: every session its registry records whose heartbeat is
+   fresh (`sstate/session-live?`). What `bring-down!` stops."
+  [project]
+  (let [p (name project)]
+    (into #{} (keep (fn [[_ e]] (when (and (= p (:project-name e)) (sstate/session-live? e)) (:session-name e))))
+          (sstate/read-registry))))
 
 (defn- activation-unit
   "The unit workstream `ws-id`'s newest activation opened, as its entry names it; one that names
@@ -4351,12 +4358,12 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   bring-down!
-  "Down every live session of a workstream — the winding-down band's one action.
+  "Down every session of a workstream that runs, whatever the board shows — the winding-down band's one action.
    Synchronous and slow (lifecycle/down! per session); callers own async + UI
    optimism. Every one is tried; where any failed this then throws, naming each with why.
    Returns {:downed [names]}."
   [project ws-id]
-  (let [live  (live-session-names project)
+  (let [live  (running-session-names project)
         names (->> (cws/sessions project ws-id)
                    (map :name)
                    (filterv live))]

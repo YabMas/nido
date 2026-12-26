@@ -24,6 +24,7 @@
             [nido.core.turn :as turn]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.enclosure.container :as container]
+            [nido.platform.heartbeat :as heartbeat]
             [nido.platform.launch :as launch])
   (:import [java.lang ProcessHandle]
            [java.util.concurrent LinkedBlockingQueue TimeUnit]))
@@ -755,6 +756,80 @@
         ls (into {} (filter (fn [[_ l]] (and (int? (:until l)) (< (+ (max (:until l) floor) grace) t)))) (leases))]
     (doseq [c (d/claims-lapsing ls t grace)] (submit c)))
   nil)
+
+;; ── which sessions are up ──────────────────────────────────────────────────────
+
+(defn- one-at-a-time
+  "`f`, called on a daemon thread of its own and awaited `ms`: throws where it did not answer in
+   that time, and, started no second time, while that call still has not."
+  [f ms]
+  (let [asked (atom nil)]
+    (fn [& args]
+      (when-let [p @asked] (when-not (realized? p) (throw (ex-info "the reading before it has not ended" {}))))
+      (let [p (promise)]
+        (reset! asked p)
+        (doto (Thread. ^Runnable #(deliver p (try {:ok (apply f args)} (catch Throwable t {:threw t}))) "nido-heartbeats")
+          (.setDaemon true) (.start))
+        (let [{:keys [ok threw]} (deref p ms {:threw (ex-info (str "not read within " ms " ms") {})})]
+          (if threw (throw threw) ok))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] fn?]} presence-look
+  "A look at the heartbeats of every session a Session carries, to be made every `:every` ms: (fn [])
+   submits, and awaits a while, the commands that take the committed state to what was heard
+   (`d/presence-owed`), and answers how many — none where nothing changed. `:states` (fn []) the
+   committed state by stream, `:beats` (fn [[project session] …]) → {[project session] ms-or-nil},
+   `:submit` the writer's.
+
+   Silence counts from when this process began to listen, anew after a look that came long after the
+   one before or took longer than its bounds allow (the host slept) and after one whose heartbeats
+   could not be read, within `:read-ms`, at all: a look that slept as it read, or could not, decides
+   nothing [unread-is-not-silent]. One session's that could not be read is left undecided alone. A
+   command the writer has not answered yet is not sent again."
+  [{:keys [states beats submit now every read-ms span log]
+    :or {now #(System/currentTimeMillis) every (policy/of [:presence :look-ms])
+         read-ms (policy/of [:presence :read-ms]) span heartbeat/span-ms
+         log #(binding [*out* *err*] (println "nido.core.reconcile:" %))}}]
+  (let [floor (atom (now)) seen (atom @floor) unread (atom {}) told (atom #{}) sent (atom {})
+        read!  (one-at-a-time beats read-ms)
+        slept? (fn [bound] (let [t (now) was @seen]
+                             (reset! seen t)
+                             (when (> (- t was) bound) (reset! floor t))))
+        ;; which could not be read, said when that changes
+        tell!  (fn [which why]
+                 (when (not= which @told)
+                   (reset! told which)
+                   (log (cond (= :all which) (str "the sessions' heartbeats cannot be read, so none is taken to be down: " why)
+                              (seq which)    (str "no heartbeat can be read of " (pr-str (sort which)) ", so nothing is taken to have changed there")
+                              :else          "the sessions' heartbeats are read again"))))]
+    (fn []
+      (slept? (* 3 every))
+      (try
+        (let [sessions (for [[k st] (states) :when (and (:session-stream st) (seq (:members st)))]
+                         [k (str (get-in st [:session-stream :project])) st])
+              asked    (vec (for [[_ project st] sessions [n m] (:members st) :when (not (:lite? m))] [project n]))
+              heard    (try (if (seq asked) (read! asked) {})
+                            (catch Throwable t
+                              (reset! floor (now))
+                              (tell! :all (or (ex-message t) (str t)))
+                              nil))]
+          (if (or (slept? (+ read-ms (* 3 every))) (nil? heard))
+            0
+            (let [t    @seen ; when `slept?` just read the clock: a step of it since would be silence
+                  not-read (into #{} (remove #(contains? heard %)) asked)
+                  _    (tell! not-read nil)
+                  _    (swap! unread #(merge (select-keys % asked) (zipmap not-read (repeat t))))
+                  of   (fn [m project st] (into {} (for [n (keys (:members st)) :when (contains? m [project n])] [n (get m [project n])])))
+                  open (swap! sent #(into {} (remove (comp realized? val)) %))
+                  cs   (for [[k project st] sessions
+                             c (d/presence-owed st {:now t :floor @floor :span span :beats (of heard project st) :unread (of @unread project st)})
+                             :let [what [k (:name c) (:command c)]]
+                             :when (not (contains? open what))]
+                         [what {:key (str "presence/" k "/" (:name c) "/" (random-uuid)) :ws k :command c}])
+                  said (mapv (fn [[what c]] (let [p (submit c)] (swap! sent assoc what p) p)) cs)
+                  end  (+ (System/currentTimeMillis) read-ms)]
+              (doseq [p said] (deref p (max 0 (- end (System/currentTimeMillis))) nil))
+              (count said))))
+        (finally (slept? (+ read-ms (* 3 every))))))))
 
 ;; ── reconcilers ──────────────────────────────────────────────────────────────
 

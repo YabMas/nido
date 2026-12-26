@@ -127,9 +127,9 @@
                         ; `settled-client-jobs-held` (`:jobs-settled`).
    ;; :job-seq     n    ; how many Jobs the stream has ever opened, which numbers the next one's
                         ; :started. Absent until the first.
-   ;; :serving     #{}  ; on a Session's stream alone, from its opening: the ids of its service Jobs,
-                        ; not its database's, opened after its latest down and not ended
-                        ; (`serves?`). Who is up is read off the sessions' heartbeats, never here.
+   ;; :presence    {}   ; on a Session's stream alone: member name -> {:up? :why :since :at}, whether it
+                        ; is up as last committed (`session-members-up`), and :since which registration.
+                        ; A member with none has not been seen up; one that left has none.
    ;; :settled-clients [] ; the settled client Jobs held, oldest to settle first. Absent until the first.
    :operator-asks {}    ; ask-id  -> {:id :binds #{job-id} :concerns unit-id|nil :status :content}
    :landing-order #{}   ; #{[before after]}: `after` lands only once `before` has merged
@@ -1071,25 +1071,8 @@
 (defmethod evolve :loop-opened [state {:keys [loop]}]
   (assoc state :loop loop))
 
-(def ^{:malli/schema [:set :string]} database-services
-  "The services a Session runs only to hold its sessions' data — the Postgres a session starts for
-   itself, which `session.services.postgresql` opens as service \"pg\". It answers whether the
-   session's own program does or not, so its Job never says a member is up."
-  #{"pg"})
-
-(defn- serves?
-  "Whether Job `t` of a Session last down at `down` (epoch ms, nil when it never was) says the
-   Session's serving members are up: a service Job, not its database's (`database-services`), opened
-   after that down by the times recorded on both, that has not ended."
-  [down t]
-  (and (not (contains? job-ended-statuses (:status t)))
-       (not (contains? database-services (str (get-in t [:spec :service]))))
-       (> (or (get-in t [:machine :opened-at]) 0) (or down 0))))
-
 (defmethod evolve :session-opened [state {:keys [session]}]
-  ;; :serving is a Session's alone, so it starts here and not in `empty-state`: the Job events every
-  ;; stream shares keep it only where it is held.
-  (assoc state :session-stream session :serving #{}))
+  (assoc state :session-stream session))
 
 (defmethod evolve :operator-opened [state {:keys [operator]}]
   (assoc state :operator-stream operator))
@@ -1101,11 +1084,16 @@
   ;; The Session's latest down, which ends its chat with it. It ends nothing here: the reaper ends
   ;; every service Job opened before it, and its Enclosure [service-launch-unawaited], and each
   ;; chat's; the Session's Owner stays held, so its next bring-up opens Jobs under it again.
-  ;; Which Jobs serve is worked out of them all, since the times of a log written before
-  ;; `next-times` gave them may step back: a Job the log holds before this down can read as opened
-  ;; after it.
+  ;; Whoever is still held up goes down with it: a release from before `:session-went-down`
+  ;; commits this alone.
   (cond-> (-> state (assoc :down-at at) (dissoc :members-left))
-    (:serving state) (assoc :serving (into #{} (keep (fn [[id t]] (when (serves? at t) id))) (:jobs state)))))
+    (:presence state)
+    (update :presence (fn [ps] (into {} (map (fn [[n p]]
+                                               [n (if (:up? p)
+                                                    {:up? false :why :stopped :at at
+                                                     :since (get-in state [:members n :registered-at])}
+                                                    p)]))
+                                     ps)))))
 
 (defmethod evolve :chat-enclosure-opened [state {:keys [enclosure at moved]}]
   ;; Every chat Enclosure the Session opened, kept so the reaper ends each one opened before a
@@ -1115,6 +1103,21 @@
   (cond-> state
     (not (:to moved)) (update :chat-enclosures (fnil conj []) {:enclosure enclosure :at at})))
 
+(defn- instant [s] (try (some-> s str java.time.Instant/parse) (catch Exception _ nil)))
+
+(defn- registered-after?
+  "Whether registration time `a` is later than `b`. One that cannot be read is later than none."
+  [a b]
+  (let [a (instant a) b (instant b)]
+    (boolean (and a (or (nil? b) (.isAfter ^java.time.Instant a b))))))
+
+(defn- latest-registration
+  "The latest registration of session `name` the Session whose stream state is `state` holds or held:
+   its member's, the one last brought up or taken down, and one that left; nil where none is known."
+  [state name]
+  (reduce #(if (registered-after? %2 %1) %2 %1) nil
+          [(get-in state [:members name :registered-at]) (get-in state [:presence name :since]) (get-in state [:registered name])]))
+
 (defmethod evolve :session-member-joined [state {:keys [name member at]}]
   (assoc-in state [:members name] (assoc member :at at)))
 
@@ -1123,7 +1126,24 @@
   ;; session that leaves others up commits no down of its own [session-row].
   (let [worktree (get-in state [:members name :worktree])]
     (cond-> (update state :members dissoc name)
+      ;; and that it was up, or taken down: one that joins under its name again starts afresh, but
+      ;; for its latest registration, which none older than it takes back
+      (:presence state) (update :presence dissoc name)
+      (latest-registration state name) (assoc-in [:registered name] (latest-registration state name))
       worktree (update :members-left (fnil conj #{}) [name worktree]))))
+
+(defmethod evolve :session-came-up [state {:keys [name why since at]}]
+  (assoc-in state [:presence name] {:up? true :why why :since since :at at}))
+
+(defmethod evolve :session-went-down [state {:keys [name why since at]}]
+  (assoc-in state [:presence name] {:up? false :why why :since since :at at}))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:set :string]]} session-members-up
+  "The names of the members of the Session whose stream state is `state` that are up, as the core
+   last committed it. What shows a session reads this; what acts on one asks the runtime
+   [shown-from-the-log-acted-on-by-the-runtime]."
+  [state]
+  (into #{} (keep (fn [[n p]] (when (:up? p) n))) (:presence state)))
 
 (defmethod evolve :chat-conversation-recorded [state {:keys [conversation at]}]
   ;; conversation id -> when it was last recorded: a chat records its conversation at each start
@@ -1429,8 +1449,7 @@
                              :requests (vec requests) :timeouts (or timeouts {})}
                       ;; the commit that opened it, in the log's order
                       position (assoc :opened-pos position))}]
-    (cond-> (assoc-in (started-next state) [:jobs job] t)
-      (and (:serving state) (serves? (:down-at state) t)) (update :serving conj job))))
+    (assoc-in (started-next state) [:jobs job] t)))
 
 (defn- starved-ended
   "Job `t` with the Starved wait it was in, if any, closed at `at` into its :starved-ms — the time
@@ -1671,8 +1690,6 @@
                                             ;; the report its Attempt carried, whatever it ended as
                                             (and (:output e) (command-spec? (:spec t))) (assoc :output (:output e))))
                 (under-merge job outcome))
-      (:serving state) (update :serving disj job)
-
       (core-rebase? t) (rebase-tried t (rebase-outcome state t (:output e) detail) at)
 
       (and actions-unknown? unit)
@@ -1917,6 +1934,9 @@
           (partial mapv #(cond-> % (some #{(:commit %)} commits)
                                  (-> (assoc :tried-at at :retry-at retry-at)
                                      (cond-> tries (assoc :tries tries :words words)))))))
+
+(defmethod evolve :upgrade-widened [state {:keys [commits]}]
+  (update state :unpaid-landings (partial mapv #(cond-> % (some #{(:commit %)} commits) (assoc :dashboard-only false)))))
 
 (defmethod evolve :upgrade-answered [state {:keys [commits paid? words at]}]
   (let [named? (comp (set commits) :commit)]
@@ -2269,11 +2289,82 @@
     :else (accept {:event :operator-opened
                    :operator (cond-> (select-keys operator [:id]) now (assoc :at now))})))
 
-(defmethod decide :commit-session-down [state {:keys [now]}]
-  (cond
-    (not (:session-stream state)) (refuse :not-a-session)
-    (nil? now)                    (refuse :down-needs-a-clock)
-    :else (accept {:event :session-down :at now})))
+(defn- newer-held?
+  "Whether a registration of session `name` later than `at` is or was held. A core that stood still
+   takes the requests that waited in any order, those their senders gave up on among them, so each
+   names its registration, and one about an older one is refused
+   [a-late-request-touches-no-newer-registration]. One that names none, as an older release sends
+   it, is decided as that release did: nothing is newer than it."
+  [state name at]
+  (boolean (and at (registered-after? (latest-registration state name) at))))
+
+(defn- came-since?
+  "Whether session `name` was registered, or its bring-up recorded, after a stop looked at `looked-at`
+   who else is up."
+  [state name looked-at]
+  (let [{:keys [up? why at]} (get-in state [:presence name])]
+    (or (newer-held? state name looked-at)
+        (boolean (and up? (= :brought-up why) (some-> (instant looked-at) (.toEpochMilli) (< at)))))))
+
+(defn- chat-opened-since?
+  "Whether the Session's chat runs in an Enclosure opened after a stop looked at `looked-at` who else
+   is up: another session's, of which no record has come yet."
+  [{:keys [chat-enclosures down-at]} looked-at]
+  (let [at (:at (peek chat-enclosures))]
+    (boolean (and at (> at (or down-at 0)) (some-> (instant looked-at) (.toEpochMilli) (< at))))))
+
+(defn- stays-down
+  "Why what is heard of member `m` — a heartbeat at `beat-at`, or that it was brought up, which has
+   none — does not bring it up, its presence being `p`, or nil: :beat-before-the-down, and
+   :taken-down while it is the registration taken down, where a stop took it down unless it beats so
+   long after that the stop cannot have ended it ([:presence :stop-ms]), counted from `floor` where
+   that is later, and always where it runs no service, which has no heartbeat to say so."
+  [p {:keys [registered-at lite?]} beat-at & [floor]]
+  ;; Two cases are accepted as they are. A stop that takes longer than :stop-ms reads up again while
+  ;; its container still beats, and down once it ends: it heals by itself. And one that runs no
+  ;; service, whose stop was cut off before its registry entry went, reads down while that entry
+  ;; stands.
+  (when (and p (not (:up? p)))
+    (cond
+      (and beat-at (<= beat-at (or (:at p) 0)))    :beat-before-the-down
+      (registered-after? registered-at (:since p)) nil
+      lite?                                        :taken-down
+      (and (= :stopped (:why p))
+           (not (and beat-at (> (- beat-at (max (:at p) (or floor 0))) (policy/of [:presence :stop-ms])))))
+      :taken-down)))
+
+(defn- went-down [state name why since now]
+  {:event :session-went-down :name name :why why :at now
+   :since (or since (get-in state [:members name :registered-at]))})
+
+(defn- stopped-events
+  "What taking session `name`, registered at `registered-at`, down on purpose commits: that it is
+   down, though it was already — a stop made again gives the container as long again to end — and
+   though no such registration is recorded as a member yet, which may still come while the container
+   is being stopped. Nothing where neither names one."
+  [state name registered-at now]
+  (when (or registered-at (contains? (:members state) name))
+    [(went-down state name :stopped registered-at now)]))
+
+(defmethod decide :commit-session-down [state {:keys [now stopped]}]
+  ;; Every session it still holds up goes down in this commit, and `stopped`, the one whose stop
+  ;; commits it, held up or not: what is heard of it from now on is of a container being stopped.
+  ;; Where another came up since the stop looked who else is, at :looked-at, or a chat was opened, that
+  ;; chat is not to end: the session stopped goes down alone, as beside any other. Where that chat was
+  ;; the stopped session's own after all, its Enclosure stands until the Session's next down.
+  (let [{:keys [name registered-at looked-at]} stopped
+        others (disj (into (session-members-up state) (keys (:members state))) name)]
+    (cond
+      (not (:session-stream state)) (refuse :not-a-session)
+      (nil? now)                    (refuse :down-needs-a-clock)
+      (and stopped (newer-held? state name (or registered-at looked-at))) (refuse :newer-registration :name name)
+      :else (apply accept
+                   (concat (stopped-events state name registered-at now)
+                           (when-not (and stopped (or (chat-opened-since? state looked-at)
+                                                      (some #(came-since? state % looked-at) others)))
+                             (concat (for [n (sort others) :when (get-in state [:presence n :up?])]
+                                       (went-down state n :stopped nil now))
+                                     [{:event :session-down :at now}])))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :boolean]} session-command?
   "Whether `command`, decided against stream state `state`, is on a Session's stream: one the state
@@ -2338,25 +2429,93 @@
    runs no services — never whether any of them answers now."
   [:worktree :runtime-key :app-port :nrepl-port :url :lite? :registered-at])
 
-(defmethod decide :record-session-member [state {:keys [name member now]}]
-  ;; A session nido brought up on this runtime, as its registry holds it [session-members].
+(defmethod decide :record-session-member [state {:keys [name member up? now]}]
+  ;; A session nido brought up on this runtime, as its registry holds it [session-members]. It is up
+  ;; with this where the bring-up itself says so (`up?`), and where it runs no service, which is up
+  ;; while it is a member.
   (cond
     (not (:session-stream state))               (refuse :not-a-session)
     (nil? now)                                  (refuse :member-needs-a-clock)
     (not (and (string? name) (seq name)))       (refuse :member-needs-a-name)
     (not (map? member))                         (refuse :member-needs-a-record)
+    (newer-held? state name (:registered-at member)) (refuse :newer-registration :name name)
     :else
-    (let [m (select-keys member member-keys)]
-      (if (= m (some-> (get-in state [:members name]) (dissoc :at)))
+    (let [m      (select-keys member member-keys)
+          held?  (= m (some-> (get-in state [:members name]) (dissoc :at)))
+          p      (get-in state [:presence name])
+          comes? (and (or up? (:lite? m)) (not (:up? p)) (not (stays-down p m nil)))]
+      (if (and held? (not comes?))
         (refuse :member-recorded :name name)
-        (accept {:event :session-member-joined :name name :member m :at now})))))
+        (accept* (when-not held? {:event :session-member-joined :name name :member m :at now})
+                 (when comes? {:event :session-came-up :name name :why :brought-up :since (:registered-at m) :at now}))))))
 
-(defmethod decide :record-session-member-left [state {:keys [name now]}]
+(defmethod decide :record-session-member-left [state {:keys [name registered-at now]}]
+  ;; Only a newer member stays: one registered again and stopped before it was recorded has left too.
   (cond
     (not (:session-stream state))               (refuse :not-a-session)
     (nil? now)                                  (refuse :member-needs-a-clock)
     (not (contains? (:members state) name))     (refuse :not-a-member :name name)
-    :else (accept {:event :session-member-left :name name :at now})))
+    (and registered-at (registered-after? (get-in state [:members name :registered-at]) registered-at))
+    (refuse :newer-registration :name name)
+    :else (accept* (when (get-in state [:presence name :up?]) (went-down state name :left nil now))
+                   {:event :session-member-left :name name :at now})))
+
+(defmethod decide :record-session-beat [state {:keys [name beat-at now]}]
+  ;; A member's heartbeat, at `beat-at`: it says something only of one not held up.
+  (let [m (get-in state [:members name])
+        p (get-in state [:presence name])]
+    (cond
+      (nil? now)           (refuse :presence-needs-a-clock)
+      (not (int? beat-at)) (refuse :beat-needs-its-time :name name)
+      (nil? m)             (refuse :not-a-member :name name)
+      (:up? p)             (refuse :already-up :name name)
+      :else (if-let [why (stays-down p m beat-at)]
+              (refuse why :name name)
+              (accept {:event :session-came-up :name name :why :beat :since (:registered-at m) :at now})))))
+
+(defmethod decide :record-session-silence [state {:keys [name heard-at why now]}]
+  ;; A member not heard since `heard-at`, longer than it may be silent, or, `why` :host-booted, one
+  ;; no boot of its host left running. It ends no chat and commits no down of the Session.
+  (let [p (get-in state [:presence name])]
+    (cond
+      (nil? now)                 (refuse :presence-needs-a-clock)
+      (not (int? heard-at))      (refuse :silence-needs-its-time :name name)
+      (not (:up? p))             (refuse :not-up :name name)
+      (> (or (:at p) 0) heard-at) (refuse :came-up-since :name name)
+      :else (accept (went-down state name (or why :silence) nil now)))))
+
+(defmethod decide :record-session-stopped [state {:keys [name registered-at looked-at now]}]
+  ;; One session taken down on purpose while another is up on its runtime, so no down of the Session.
+  (cond
+    (nil? now)                    (refuse :presence-needs-a-clock)
+    (not (:session-stream state)) (refuse :not-a-session)
+    (newer-held? state name (or registered-at looked-at)) (refuse :newer-registration :name name)
+    :else (if-let [es (seq (stopped-events state name registered-at now))]
+            (apply accept es)
+            (refuse :not-a-member :name name))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} presence-owed
+  "The commands that take which members of the Session whose stream state is `state` are up to what
+   was heard of them at `:now`: none where nothing changed. `:beats` is {name epoch-ms-or-nil}, the
+   last heartbeat of each, one that could not be read left out, of which nothing is said. One held up
+   goes down once `:span` ms passed since it was last heard, which is no earlier than `:floor` —
+   since when this core has been listening, from which the time a stop has is counted too — nor than
+   it was last not read (`:unread`, {name epoch-ms}), nor than its coming up; one not held up comes up
+   on a heartbeat within that span, unless `stays-down`. One that runs no service has no heartbeat:
+   it is up from its registration until it is taken down, by a stop or a host boot."
+  [state {:keys [beats unread now floor span]}]
+  (for [[n {:keys [lite?] :as m}] (sort-by key (:members state))
+        :when (or lite? (contains? beats n))
+        :let [p    (get-in state [:presence n])
+              beat (if lite? now (get beats n))
+              c    (if (:up? p)
+                     (let [heard (max (or beat 0) (or floor 0) (get unread n 0) (or (:at p) 0))]
+                       (when (> (- now heard) span)
+                         {:command :record-session-silence :name n :heard-at heard}))
+                     (when (and beat (< (- now beat) span) (not (stays-down p m beat floor)))
+                       {:command :record-session-beat :name n :beat-at beat}))]
+        :when c]
+    c))
 
 (defmethod decide :record-chat-conversation [state {:keys [conversation now]}]
   ;; A chat's conversation, recorded on the Session or the operator it runs for, which is how its
@@ -3830,10 +3989,13 @@
                                    (when-not behind? {:words words})
                                    (select-keys off [:tries :retry-at]))))))
 
-(defmethod decide :answer-upgrade [state {:keys [commits paid? tries behind? words now] :as command}]
+;; `wider?`: the dashboard alone may not be moved onto it, so what is owed is the whole clutch's. No try, and
+;; no failure: the counts stay.
+(defmethod decide :answer-upgrade [state {:keys [commits paid? tries behind? wider? words now] :as command}]
   (let [owed (filterv (set commits) (map :commit (:unpaid-landings state)))]
     (cond
       (empty? owed)                (refuse :no-such-landing-owed)
+      (and wider? (not paid?))     (accept {:event :upgrade-widened :commits owed})
       (and (not paid?) (or behind? (pos-int? tries))) (put-off-upgrade state command)
       :else (accept (cond-> {:event :upgrade-answered :commits owed :paid? (boolean paid?)}
                       now (assoc :at now)
@@ -4692,10 +4854,12 @@
 
 (def session-commands
   "The commands a Session's stream admits: its service Jobs opened, their Attempts recorded and
-   ended, its chat's Enclosure and conversations recorded, and its downs — and its opening again,
+   ended, its chat's Enclosure and conversations recorded, which sessions it carries and which of
+   them came up or went down, and its downs — and its opening again,
    which it refuses as already recorded."
   #{:open-session :open-job :record-attempt :record-outcome :commit-session-down
-    :open-chat-enclosure :record-chat-conversation :record-session-member :record-session-member-left})
+    :open-chat-enclosure :record-chat-conversation :record-session-member :record-session-member-left
+    :record-session-beat :record-session-silence :record-session-stopped})
 
 (def operator-commands
   "The commands a clutch's operator stream admits: its opening, the Jobs a person's verb opens

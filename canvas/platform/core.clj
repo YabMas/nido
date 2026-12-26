@@ -34,6 +34,11 @@
     "Path to a per-project definition file under the home's projects/<project>/."
     {:signature [:=> [:catn [:project [:or :string :keyword]] [:filename :string]] :string]
      :delegates [nido-root]})
+  (Operation keyed-id
+    "`<project>--<key>`, with `/` written `~` so the id is one path segment, and a `%` or `~`
+     already in the key escaped first so distinct keys keep distinct ids — the one spelling of a
+     key-derived id: a runtime's instance id, and a session's own key."
+    {:signature [:=> [:catn [:project-name [:or :string :keyword]] [:key :string]] :string]})
   (Operation log-step
     "Print one nido status line, synchronised so concurrent futures cannot interleave."
     {:signature [:=> [:catn [:message :string]] :nil]})

@@ -10,10 +10,10 @@
   (let [tmp (fs/create-temp-dir)]
     (try (with-redefs [core/nido-root (constantly (str tmp))]
            (reset! @#'members/last-held nil)
-           (reset! @#'members/refused #{})
+           (reset! @#'members/refused #{}) (reset! @#'members/newer {})
            (reset! @#'members/offered #{})
            (f))
-         (finally (reset! @#'members/last-held nil) (reset! @#'members/refused #{}) (reset! @#'members/offered #{})
+         (finally (reset! @#'members/last-held nil) (reset! @#'members/refused #{}) (reset! @#'members/newer {}) (reset! @#'members/offered #{})
                   (fs/delete-tree tmp)))))
 
 (defn- entry [session instance & {:as more}]
@@ -64,6 +64,28 @@
             (reset! @#'members/last-held nil)
             (is (= [] (members/observe!)))))))))
 
+(deftest one-another-process-recorded-is-seen-to-leave
+  (with-tmp
+    (fn []
+      (let [registry (atom {}) e (entry "a" "p--a" :nrepl-port 7001) k (client/session-key "p" "p--a")
+            record!  (fn [e] (nido.coordinator.agent/record-session-member!
+                              {:session k :project "p" :instance-id "p--a" :name "a" :member (sstate/member "/wt/a" e) :up? true}))]
+        (with-redefs [sstate/read-registry (fn [] @registry)]
+          (is (= [] (members/observe!)))
+          (record! e)
+          (is (= [] (members/observe!)) "brought up and stopped between two passes, by a verb")
+          (with-redefs [members/reread-ms 0]
+            (is (= [["a" :left]] (map (juxt :name :op) (members/observe!)))))
+          (is (= {} (members-of "p" "p--a")))
+          (testing "and a newer registration is not taken out by the leaving of the one before"
+            (reset! registry {"/wt/a" e})
+            (members/observe!)
+            (record! (assoc e :created-at (str (.plusSeconds (java.time.Instant/now) 5))))
+            (reset! registry {})
+            (is (= [] (members/observe!)))
+            (is (= #{"a"} (set (keys (members-of "p" "p--a")))))
+            (is (= [["a" :left]] (map (juxt :name :op) (members/observe!))) "read again at once, not in a minute")))))))
+
 (deftest a-change-the-core-refuses-for-good-is-said-once-and-not-sent-again
   (with-tmp
     (fn []
@@ -78,6 +100,28 @@
         (is (= 1 @sent) "sent once")
         (is (= 1 (count (re-seq #"refused" (str err)))) "and said once")))))
 
+(deftest a-registration-the-core-holds-a-newer-one-of-is-said-once-and-asked-again-a-minute-on
+  ;; the clock was set back, so what runs was registered earlier than what the core holds
+  (with-tmp
+    (fn []
+      (let [k       (client/session-key "p" "p--a")
+            record! #(nido.coordinator.agent/record-session-member!
+                      {:session k :project "p" :instance-id "p--a" :name "a" :member (sstate/member "/wt/a" %) :up? true})
+            e       (entry "a" "p--a" :nrepl-port 7001)
+            reads   (atom 0) sent (atom 0) err (java.io.StringWriter.)
+            states  client/states send nido.coordinator.agent/record-session-member!]
+        (record! (assoc e :created-at (str (.plusSeconds (java.time.Instant/now) 3600))))
+        (with-redefs [sstate/read-registry (constantly {"/wt/a" e})
+                      client/states        (fn [& a] (swap! reads inc) (apply states a))
+                      nido.coordinator.agent/record-session-member! (fn [o] (swap! sent inc) (send o))]
+          (binding [*err* err]
+            (dotimes [_ 20] (is (= [] (members/observe!))))
+            (is (= [2 2] [@reads @sent]) "read again at once, once, and then not for a minute")
+            (reset! @#'members/read-at 0)
+            (dotimes [_ 20] (members/observe!))
+            (is (= [3 3] [@reads @sent]))))
+        (is (= 1 (count (re-seq #"refused joined a on session:p/p--a — :newer-registration" (str err)))))))))
+
 (deftest a-change-the-core-did-not-answer-is-made-on-the-next-pass
   (with-tmp
     (fn []
@@ -88,32 +132,24 @@
           (reset! answer {:answer :recorded})
           (is (= ["a"] (map :name (members/observe!)))))))))
 
-(deftest the-liveness-oracle-reads-the-members-the-core-holds
+(deftest who-is-up-is-read-from-the-core-and-asked-of-nothing-else
   (with-tmp
     (fn []
-      (with-redefs [sstate/read-registry (constantly {"/wt/l" (entry "lite-1" "p--l")
-                                                      "/wt/s" (entry "old-jvm" "p--s" :nrepl-port 1)})
-                    nido.platform.process/tcp-open? (fn [port] (= 1 port))]
-        (members/observe!)
-        (is (= #{"lite-1" "old-jvm"} ((requiring-resolve 'nido.coordinator.work/live-session-names) "p"))
-            "a lite member, and one on a runtime from before service Jobs, probed")))))
-
-(deftest the-liveness-of-named-sessions-asks-of-no-other
-  (with-tmp
-    (fn []
-      (let [probed (atom [])]
-        (with-redefs [sstate/read-registry (constantly {"/wt/a" (entry "mine" "p--w" :nrepl-port 1)
-                                                        "/wt/b" (entry "beside" "p--w" :nrepl-port 2)
-                                                        "/wt/c" (entry "other" "p--o" :nrepl-port 3)
-                                                        "/wt/d" (entry "down" "p--d" :nrepl-port 4)
-                                                        "/wt/l" (entry "lite-1" "p--l")})
-                      nido.platform.process/tcp-open? (fn [port] (swap! probed conj port) (not= 4 port))]
+      (let [up    (requiring-resolve 'nido.coordinator.work/live-session-names)
+            asked (atom 0)]
+        (with-redefs [sstate/read-registry (constantly {"/wt/l" (entry "lite-1" "p--l")
+                                                        "/wt/a" (entry "mine" "p--w" :nrepl-port 1)
+                                                        "/wt/b" (entry "beside" "p--w" :nrepl-port 2)})
+                      sstate/session-live? (fn [& _] (swap! asked inc) true)]
           (members/observe!)
-          (reset! probed [])
-          (is (= #{"mine" "lite-1"}
-                 ((requiring-resolve 'nido.coordinator.work/live-session-names) "p" #{"mine" "down" "lite-1" "unknown"}))
-              "each named session as the whole reading has it, whatever runtime holds it")
-          (is (= [1 4] (sort @probed)) "no other session is probed, not even one on the same runtime"))))))
+          (is (= #{"lite-1"} (up "p")) "one that runs services has not been seen up by being registered")
+          (client/value! (client/command! (client/session-key "p" "p--w") "b1"
+                                          {:command :record-session-beat :name "mine" :beat-at (System/currentTimeMillis)})
+                         :events)
+          (is (= #{"lite-1" "mine"} (up "p")))
+          (is (= #{"mine"} (up "p" #{"mine" "beside" "unknown"})) "of those named, whichever runtime holds each")
+          (is (= #{} (up "q")))
+          (is (= 0 @asked) "no session's heartbeat or port is asked"))))))
 
 (deftest the-sessions-a-reboot-stopped-are-held-for-their-revive-once
   (with-tmp

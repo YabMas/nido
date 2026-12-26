@@ -4,6 +4,8 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
+            [canvas.platform.core :as core]
+            [canvas.platform.heartbeat :as heartbeat]
             [canvas.platform.io :as io]
             [canvas.platform.process :as proc]
             [canvas.vocab.claim :refer [Claim]]
@@ -23,7 +25,8 @@
         [:pg-port {:optional true} [:maybe :int]]
         [:repl-pid {:optional true} [:maybe :int]]
         [:boot-pid {:optional true} :int]
-        [:created-at {:optional true} :string]])
+        [:created-at {:optional true} :string]
+        [:host-boot {:optional true} :string]])
 
 (Module session-state
   "Where the session substrate keeps everything: per-session state, session homes, and the
@@ -39,10 +42,9 @@
      lock's or a jj workspace's name built from a runtime key, distinct for distinct ids."
     {:signature [:=> [:catn [:id :string]] :string]})
   (Operation keyed-id
-    "`<project>--<key>`, with `/` written `~` so the id is one path segment, and a `%` or `~`
-     already in the key escaped first so distinct keys keep distinct ids — the one spelling of a
-     key-derived id: a runtime's instance id, and a session's own key."
-    {:signature [:=> [:catn [:project-name :project/id] [:key :string]] :string]})
+    "A runtime's instance id, or a session's own key, in the one spelling of a key-derived id."
+    {:signature [:=> [:catn [:project-name :project/id] [:key :string]] :string]
+     :delegates [core/keyed-id]})
   (Operation session-key "One session's key, whatever runtime it is on: what its links are kept under."
     {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] :string]
      :delegates [keyed-id]})
@@ -100,7 +102,8 @@
     {:signature [:=> [:catn [:entry [:maybe RegistryEntry]]] [:maybe [:enum :serving :booting :lite]]]})
   (Operation registered-before-boot?
     "Whether a registry entry was registered before this host boot began: one a reboot stopped,
-     with no word to the registry. False when either instant cannot be read."
+     with no word to the registry. By the id of the boot the entry names, which no clock moves; by
+     the instant the boot began where it names none. False when neither can be read."
     {:signature [:=> [:catn [:s :map]] :boolean]})
   (Operation session-live?
     "Whether the session a registry entry records is up RIGHT NOW: one naming its container while
@@ -116,7 +119,13 @@
   (Operation container-alive?
     "Whether the container a registry entry names runs now: its heartbeat in the session's state
      directory is fresh."
-    {:signature [:=> [:catn [:entry [:maybe :map]]] :boolean]})
+    {:signature [:=> [:catn [:entry [:maybe :map]]] :boolean]
+     :delegates [session-key instance-state-dir heartbeat/last-beat]})
+  (Operation member
+    "What the core records of a registered session as a member of its runtime's Session, or nil for
+     one that is none: still coming up, from before this host boot, or naming no runtime."
+    {:signature [:=> [:catn [:worktree :any] [:e [:maybe :map]]] [:maybe :map]]
+     :delegates [entry-phase registered-before-boot?]})
   (Operation upsert-registry!
     "Record or update one worktree's entry.
 

@@ -40,9 +40,11 @@
     {:signature [:=> [:catn [:rows [:vector :map]]] :boolean]})
   (Operation snapshot
     "Every session up in the runtime, what its container holds — of the {container-name bytes}
-     handed in, unknown without it — and what has touched it."
+     handed in, unknown without it — and what has touched it. Up is by the container's heartbeat, or
+     as the test handed in says."
     {:signature [:function [:=> [:catn] [:vector :map]]
-                 [:=> [:catn [:usage [:maybe [:map-of :string number?]]]] [:vector :map]]]
+                 [:=> [:catn [:usage [:maybe [:map-of :string number?]]]] [:vector :map]]
+                 [:=> [:catn [:usage [:maybe [:map-of :string number?]]] [:up? fn?]] [:vector :map]]]
      :delegates [session-homes agent-last-seen transcripts-available?]})
   (Operation totals "What the fleet holds, and what one more would cost."
     {:signature [:=> [:catn [:rows [:vector :map]] [:project [:maybe :project/id]]] :map]

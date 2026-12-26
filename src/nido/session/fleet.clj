@@ -166,7 +166,8 @@
   (every? :signals-ok? rows))
 
 (defn ^{:malli/schema [:function [:=> [:cat] [:vector :map]]
-                        [:=> [:cat [:maybe [:map-of :string number?]]] [:vector :map]]]}
+                        [:=> [:cat [:maybe [:map-of :string number?]]] [:vector :map]]
+                        [:=> [:cat [:maybe [:map-of :string number?]] fn?] [:vector :map]]]}
   snapshot
   "Every session up in the runtime with what it costs and what has touched it lately.
 
@@ -180,15 +181,16 @@
    workstream share a runtime key, never a container). A session is up while the registry names
    its container and that container's heartbeat is fresh (`state/container-alive?`) — a container
    a crash or a reboot left stopped is not; one whose container has no reading is listed with its
-   memory unknown."
+   memory unknown. Given `up?`, asked of an entry, that says which are up instead."
   ([] (snapshot nil))
-  ([usage]
+  ([usage] (snapshot usage state/container-alive?))
+  ([usage up?]
    (let [homes   (session-homes)
          signals {:transcripts? (transcripts-available?)
                   :usage?       (some? usage)}
          seen?   (:transcripts? signals)
          now     (System/currentTimeMillis)
-         live    (->> (state/read-registry) vals (filter :container) (filter state/container-alive?))
+         live    (->> (state/read-registry) vals (filter :container) (filter up?))
          on      (frequencies (map :container live))]
      (->> live
           (map (fn [{:keys [instance-id project-name project-dir session-name container]}]

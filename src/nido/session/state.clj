@@ -3,6 +3,7 @@
    [babashka.fs :as fs]
    [clojure.string]
    [nido.platform.core :as core]
+   [nido.platform.heartbeat :as heartbeat]
    [nido.platform.io :as io]
    [nido.platform.process :as proc]
    [nido.platform.runtime :as runtime]))
@@ -20,16 +21,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string] :string]}
   keyed-id
-  "`<project>--<key>`, a `/` in `key` written `~` so the id is one path segment. The one spelling
-   of a key-derived id: a runtime's instance id, and a session's own key. A `%` or `~` already in
-   `key` is written `%25` or `%7E` first, so two keys never spell one id — `a/b` and `a~b` are
-   two runtimes — while a key holding neither, as every session name does, is spelled as before."
+  "A runtime's instance id, or a session's own key, spelled as `nido.platform.core/keyed-id` does."
   [project-name key]
-  (str project-name "--"
-       (-> (str key)
-           (clojure.string/replace "%" "%25")
-           (clojure.string/replace "~" "%7E")
-           (clojure.string/replace "/" "~"))))
+  (core/keyed-id project-name key))
 
 (defn ^{:malli/schema [:=> [:cat :string] :string]}
   file-safe
@@ -220,11 +214,6 @@
   (boolean (cond (string? (:boot-verb entry)) (runtime/verb-running? (:boot-verb entry))
                  (pos-int? (:boot-pid entry)) (proc/process-alive? (:boot-pid entry)))))
 
-(def ^:private alive-ms
-  "How long after a session container's last heartbeat it reads as running: it touches its heartbeat
-   every fifteen seconds (`nido.session.container/supervise-script`)."
-  60000)
-
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
   container-alive?
   "Whether the container registry entry `entry` names runs now, as every container of the clutch
@@ -232,22 +221,30 @@
   [{:keys [project-name session-name]}]
   (boolean
    (when (and project-name session-name)
-     (let [f (java.io.File. (str (instance-state-dir (session-key project-name session-name))) "alive")]
-       (and (.exists f) (< (- (System/currentTimeMillis) (.lastModified f)) alive-ms))))))
+     (when-let [beat (try (heartbeat/last-beat (instance-state-dir (session-key project-name session-name)))
+                          (catch java.io.IOException _ nil))]
+       (< (- (System/currentTimeMillis) beat) heartbeat/span-ms)))))
 
 (def ^:private boot-began
   "The instant this host boot began, read once: a process outlives no boot. Nil when unreadable."
   (delay (some-> (proc/host-boot) :began-at java.time.Instant/parse)))
 
+(def ^:private boot-id
+  "The kernel's id of this host boot, read once. Nil when unreadable."
+  (delay (:id (proc/host-boot))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
   registered-before-boot?
-  "Whether registry entry `s` was registered before this host boot began. False when either
-   instant cannot be read."
+  "Whether registry entry `s` was registered before this host boot began: by the boot's id where the
+   entry names the one it was registered in (:host-boot), since the instant a boot began moves with a
+   clock set forward after a sleep; by that instant otherwise. False when neither can be read."
   [s]
   (boolean
-   (when-let [began @boot-began]
-     (when-let [at (try (java.time.Instant/parse (str (:created-at s))) (catch Exception _ nil))]
-       (.isBefore ^java.time.Instant at began)))))
+   (if (and (:host-boot s) @boot-id)
+     (not= (:host-boot s) @boot-id)
+     (when-let [began @boot-began]
+       (when-let [at (try (java.time.Instant/parse (str (:created-at s))) (catch Exception _ nil))]
+         (.isBefore ^java.time.Instant at began))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
   session-live?
@@ -276,6 +273,23 @@
                             (and (pos-int? (:nrepl-port s)) (proc/tcp-open? (:nrepl-port s))))))
     :lite    (not (registered-before-boot? s))
     false))
+
+(defn ^{:malli/schema [:=> [:cat :any [:maybe :map]] [:maybe :map]]}
+  member
+  "What the core records of the session registry entry `e` under `worktree` is of, as a member of its
+   runtime's Session: nil for one still coming up, one from before this host boot, and an entry
+   naming no project, runtime or session."
+  [worktree e]
+  (let [phase (entry-phase e)]
+    (when (and (#{:serving :lite} phase) (:project-name e) (:instance-id e)
+               (not (clojure.string/blank? (str (:session-name e))))
+               (not (registered-before-boot? e)))
+      (cond-> {:worktree (str worktree) :lite? (= :lite phase)}
+        (:runtime-key e)           (assoc :runtime-key (str (:runtime-key e)))
+        (pos-int? (:app-port e))   (assoc :app-port (:app-port e))
+        (pos-int? (:nrepl-port e)) (assoc :nrepl-port (:nrepl-port e))
+        (:url e)                   (assoc :url (str (:url e)))
+        (:created-at e)            (assoc :registered-at (str (:created-at e)))))))
 
 (defn- update-registry!
   "Apply `f` to the merged registry and write the result to the canonical file,

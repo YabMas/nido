@@ -69,6 +69,15 @@
         (is (false? (state/session-live? e)) "a heartbeat past its lease: down"))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-session-is-of-the-boot-its-entry-names-whatever-the-clock-says
+  ;; a clock set forward after a sleep moves the instant the kernel says it booted at
+  (with-redefs [state/boot-id    (delay "B1")
+                state/boot-began (delay (java.time.Instant/parse "2026-12-26T12:00:00Z"))]
+    (let [before? #(state/registered-before-boot? (merge {:created-at "2026-12-26T10:00:00Z"} %))]
+      (is (false? (before? {:host-boot "B1"})))
+      (is (true? (before? {:host-boot "B0" :created-at "2026-12-26T13:00:00Z"})))
+      (is (true? (before? {})) "one that names none, by the instant"))))
+
 (deftest a-placeholder-names-the-bring-up-still-starting-it
   (is (= :booting (state/entry-phase {:instance-id "i" :boot-verb "0123456789ab"})))
   (is (= :booting (state/entry-phase {:instance-id "i" :boot-pid 4321})))

@@ -362,6 +362,49 @@
     (is (< ahead (get (run {} [["b-down" "session/b" down]]) "session/b"))
         "though the system's clock now stands before the first down")))
 
+(deftest requests-that-waited-on-the-socket-take-nothing-from-a-newer-registration
+  ;; each connection is served on a thread of its own, so those a core that stood still finds
+  ;; waiting are taken in any order
+  (with-writer [w s db {}]
+    (doseq [round (range 20)]
+      (let [k    (str "session:p/r" round) go (promise) sock (str (temp-dir) "/s")
+            reg  (fn [at] {:command :record-session-member :name "a" :up? true :member {:worktree "/a" :registered-at at}})
+            r1   "2026-01-01T00:00:00Z" r2 "2026-01-01T00:00:25Z"
+            late [{:command :record-session-stopped :name "a" :registered-at r1}
+                  {:command :commit-session-down :stopped {:name "a" :registered-at r1 :looked-at "2026-01-01T00:00:20Z"}}
+                  {:command :record-session-member-left :name "a" :registered-at r1}
+                  (reg r1) (reg r2)]]
+        (doseq [[i c] (map-indexed vector [{:command :open-session :session {:id k :project "p" :instance-id "r"}} (reg r1)])]
+          (is (:events (answer (writer/submit! w {:key (str k i) :ws k :command c})))))
+        (let [taken (atom 0)
+              srv   (api/serve! {:socket sock :submit (fn [e] @go (let [p (writer/submit! w e)] (swap! taken inc) p))})]
+          (try
+            (let [asked (doall (map-indexed (fn [i c] (future (let [conn (api/connect sock)]
+                                                                (try (api/request conn {:op :command :key (str k "late" i) :ws k :command c})
+                                                                     (finally (api/disconnect conn))))))
+                                            late))]
+              (Thread/sleep 5)
+              (deliver go true)
+              (doseq [f asked] (is (some? (deref f 20000 nil))))
+              (is (= 5 @taken))
+              (is (= [#{"a"} r2] ((juxt d/session-members-up #(get-in % [:members "a" :registered-at])) (store/state s k)))))
+            (finally (api/close! srv))))))))
+
+(deftest a-writer-started-again-goes-on-from-when-a-session-was-last-taken-down
+  (let [db   (str (temp-dir) "/core.db") k "session:p/a"
+        time (atom (+ (System/currentTimeMillis) 3600000))
+        run  (fn [opts commands]
+               (let [s (store/open db) w (writer/start s opts)]
+                 (try (doseq [[i c] commands] (is (:events (answer (writer/submit! w {:key i :ws k :command c})))))
+                      (get-in (store/state s k) [:presence "a" :at])
+                      (finally (writer/stop! w) (store/close s)))))
+        stop {:command :record-session-stopped :name "a"}
+        at   (run {:clock #(swap! time + 60000)}
+                  [["open" {:command :open-session :session {:id k :project "p" :instance-id "a"}}]
+                   ["join" {:command :record-session-member :name "a" :member {:worktree "/a"} :up? true}]
+                   ["stop" stop]])]
+    (is (< at (run {} [["again" stop]])))))
+
 (deftest a-lease-is-judged-at-the-writers-clock-not-the-senders
   (let [clock (atom 1000)]
     (with-writer [w s db {:clock #(deref clock)}]

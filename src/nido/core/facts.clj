@@ -155,6 +155,7 @@
                                                   :dashboard-only (boolean (:dashboard-only? e))}]]
       :upgrade-answered       [[:landing-upgrade {:op (if (:paid? e) :paid :failed) :commits (vec (:commits e))
                                                   :words (:words e) :at (:at e)}]]
+      :upgrade-widened        [[:landing-upgrade {:op :widened :commits (vec (:commits e))}]]
       :upgrade-put-off        [[:landing-upgrade {:op :put-off :commits (vec (:commits e)) :tries (:tries e)
                                                   :retry-at (:retry-at e) :words (:words e) :at (:at e)}]]
 
@@ -264,6 +265,8 @@
       :chat-conversation-recorded [[:chat-conversation {:conversation (:conversation e) :at (:at e)}]]
       :session-member-joined [[:session-member {:op :joined :name (:name e) :member (:member e) :at (:at e)}]]
       :session-member-left   [[:session-member {:op :left :name (:name e) :member nil :at (:at e)}]]
+      :session-came-up   [[:session-presence {:op :came-up :name (:name e) :why (:why e) :since (:since e) :at (:at e)}]]
+      :session-went-down [[:session-presence {:op :went-down :name (:name e) :why (:why e) :since (:since e) :at (:at e)}]]
       :operator-day-accounted [[:operator-day {:day (:day e) :at (:at e) :row (:row e)}]]
 
       (throw (ex-info (str "no translation for event kind " k) {:event k})))))

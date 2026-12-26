@@ -27,13 +27,16 @@
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :map]] :boolean]}
   pre-boot?
-  "Whether a registry entry was registered before the host boot. False when the boot is unknown —
-   nothing can be classified against it."
+  "Whether a registry entry was registered before the host boot: by the boot's id where the entry
+   names the one it was registered in, as `sstate/registered-before-boot?` reads it, by the instant
+   the boot began otherwise. False when the boot is unknown — nothing can be classified against it."
   [entry boot]
   (boolean
-   (when-let [began (some-> (:began-at boot) instant)]
-     (let [at (some-> (:created-at entry) str instant)]
-       (or (nil? at) (.isBefore ^java.time.Instant at began))))))
+   (if (and (:host-boot entry) (:id boot))
+     (not= (:host-boot entry) (:id boot))
+     (when-let [began (some-> (:began-at boot) instant)]
+       (let [at (some-> (:created-at entry) str instant)]
+         (or (nil? at) (.isBefore ^java.time.Instant at began)))))))
 
 (defn- record-path [boot-id]
   (str (fs/path (sstate/casualties-dir) (str boot-id ".edn"))))
@@ -150,8 +153,9 @@
 
 (defn- registered-since?
   "Whether the registry names casualty `c`'s session in an entry registered after `began-at` — the
-   session came back up after the boot it died at. One of the two that names no session is
-   compared by its instance."
+   session came back up after the boot it died at — or in one that names that boot, whatever the
+   clock said; the entry it was held with is none. One of the two that names no session is compared
+   by its instance."
   [registry c began-at]
   (let [began (instant began-at)
         same? (fn [entry]
@@ -162,8 +166,10 @@
     (boolean
      (some (fn [entry]
              (and (same? entry)
-                  (when-let [at (some-> (:created-at entry) str instant)]
-                    (and began (.isAfter ^java.time.Instant at began)))))
+                  (not= (:created-at entry) (:registered-at c))
+                  (or (= (:host-boot entry) (:boot-id c))
+                      (when-let [at (some-> (:created-at entry) str instant)]
+                        (and began (.isAfter ^java.time.Instant at began))))))
            (vals registry)))))
 
 (defn- read-record

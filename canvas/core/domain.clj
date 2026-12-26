@@ -79,10 +79,7 @@
     {:signature [:=> [:catn [:content [:maybe :map]]] [:sequential :string]]})
   (Operation evolve
     "Fold one event into a workstream's state."
-    {:signature [:=> [:catn [:state :map] [:event :map]] :map]}
-    (Claim a-session-keeps-which-jobs-serve
-      "The state a Session's events fold to holds, as :serving after every event, exactly the ids of its service Jobs that are not its database's, were opened after its latest down by the times recorded on both, and have not ended; no other stream's state holds :serving."
-      {:evidence "test" :kind "guarantee" :source "judged"}))
+    {:signature [:=> [:catn [:state :map] [:event :map]] :map]})
   (Operation fold
     "The state a workstream's events fold to, from its first."
     {:signature [:=> [:catn [:events [:sequential :map]]] :map]})
@@ -209,6 +206,34 @@
      gives the next at the system's time: later than every Session's before it for one on a
      Session's stream, and never before the latest given for any."
     {:signature [:=> [:catn [:times :map] [:session :boolean] [:wall :int]] :map]})
+  (Operation session-members-up
+    "The names of a Session's members that are up, as the core last committed it."
+    {:signature [:=> [:catn [:state :map]] [:set :string]]}
+    (Claim silence-never-ends-a-session-s-chats
+      "A member that comes up, goes silent or is lost to a host boot is recorded so and nothing else: no down of its Session is committed for it, so no chat of the Session's ends and no other member goes down."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-stop-is-down-in-its-own-commit
+      "The commit that records a session taken down on purpose records it down. It is the registration the stop itself read that is taken down, whether or not the core has recorded it yet."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-session-s-down-takes-all-it-held-up
+      "The commit of a Session's down takes every session it then holds up down with it."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim one-taken-down-stays-down
+      "While it is a member, a session a stop took down comes up again only by a registration later than the one taken down, or by a heartbeat more than [:presence :stop-ms] after it was last taken down, counted only while the core was listening, which says it was not stopped. One that runs no service has no heartbeat: whatever took it down, it comes up by a later registration alone."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-late-request-touches-no-newer-registration
+      "A request that a session was brought up, was stopped or has left names the registration it is about, and is refused, changing nothing, where the Session holds a later registration of that name, or held one that left, whenever and in whatever order it arrives. One that names none, as an older release sends it, is decided without this."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-late-down-ends-no-session-that-came-since
+      "The down of a Session names when its stop looked who else is up: where another session was registered on the Session, or recorded brought up, after that look, or the Enclosure the Session's chat runs in was opened after it, only the session stopped goes down, and no down of the Session is committed, so no chat and no service Job of it ends."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim one-that-left-holds-nothing-up
+      "A session that leaves its Session, whichever release recorded it leaving, is up on it no more and leaves no trace of having been up or taken down: one that joins under its name again, registered no earlier than it, starts as one never seen."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation presence-owed
+    "The commands that take which members of a Session are up to what was heard of them: none where
+     nothing changed."
+    {:signature [:=> [:catn [:state :map] [:heard :map]] [:sequential :map]]})
   (Operation session-chat-conversations
     "The conversations the Session whose stream state it is recorded its chat running since its
      latest down: those its next down's AccountingRow carries."

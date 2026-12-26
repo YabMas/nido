@@ -112,8 +112,9 @@
                            nido.session.state/container-alive? #(= "a" (:session-name %))
                            sut/session-homes          (constantly {})
                            sut/transcripts-available? (constantly false)]
-               (sut/snapshot {"nido-c-brian-a" gb "nido-c-brian-b" gb}))]
-    (is (= ["a"] (mapv :session rows)))))
+               [(sut/snapshot {"nido-c-brian-a" gb "nido-c-brian-b" gb})
+                (sut/snapshot nil #(= "b" (:session-name %)))])]
+    (is (= [["a"] ["b"]] (mapv #(mapv :session %) rows)) "or by whom it is handed to ask")))
 
 (deftest a-session-is-up-while-the-registry-names-its-container
   (let [rows (with-redefs [nido.session.state/read-registry

@@ -90,13 +90,13 @@
 
 (defn- latest-session-time
   "The latest time committed on any Session's stream of `store`, in epoch ms, 0 with none: of its
-   downs, its chats' Enclosures, its conversations, its members and its service Jobs'
-   opening — the times one Session's are told from another's by."
+   downs, its chats' Enclosures, its conversations, its members, their coming up and going down
+   and its service Jobs' opening — the times one Session's are told from another's by."
   [store]
   (transduce (comp (filter :session-stream)
-                   (mapcat (fn [{:keys [down-at chat-enclosures chat-conversations members jobs]}]
+                   (mapcat (fn [{:keys [down-at chat-enclosures chat-conversations members presence jobs]}]
                              (concat [down-at] (map :at chat-enclosures)
-                                     (vals chat-conversations) (map :at (vals members))
+                                     (vals chat-conversations) (map :at (vals members)) (map :at (vals presence))
                                      (map #(get-in % [:machine :opened-at]) (vals jobs)))))
                    (filter int?))
              max 0 (vals (store/states store ""))))

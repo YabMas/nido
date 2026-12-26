@@ -3,6 +3,7 @@
    platform-clutch's to resolve; this namespace builds paths under it."
   (:require [babashka.fs :as fs]
             [clojure.java.io :as io]
+            [clojure.string :as str]
             [nido.platform.clutch :as clutch]))
 
 (defn ^{:malli/schema [:=> [:cat] :string]}
@@ -70,6 +71,17 @@
    rebuilt at each call site."
   [project filename]
   (str (fs/path (nido-root) "projects" (name project) filename)))
+
+(defn ^{:malli/schema [:=> [:cat [:or :string :keyword] :string] :string]}
+  keyed-id
+  "`<project>--<key>`, a `/` in `key` written `~` so the id is one path segment. The one spelling
+   of a key-derived id: a runtime's instance id, and a session's own key, which its state directory
+   is named by. A `%` or `~` already in `key` is written `%25` or `%7E` first, so two keys never
+   spell one id — `a/b` and `a~b` are two runtimes — while a key holding neither, as every session
+   name does, is spelled as before."
+  [project-name key]
+  (str project-name "--"
+       (-> (str key) (str/replace "%" "%25") (str/replace "~" "%7E") (str/replace "/" "~"))))
 
 (def ^:private log-lock (Object.))
 

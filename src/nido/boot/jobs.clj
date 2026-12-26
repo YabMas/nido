@@ -69,9 +69,13 @@
   "The job port, over this process's core client."
   []
   {:session-key client/session-key
-   :down        (fn [{:keys [session project dirs]}]
+   :up          (fn [{:keys [session project instance-id name member]}]
+                  (agent/record-session-member! {:session session :project project :instance-id instance-id
+                                                 :name name :member member :up? true}))
+   :stopped     agent/record-session-stopped!
+   :down        (fn [{:keys [session project dirs stopped]}]
                   (agent/commit-session-down!
-                   {:session session
+                   {:session session :stopped stopped
                     :measured {:conversations (chat-conversations session project dirs)}}))
    :chat-enclosure    agent/open-chat-enclosure!
    :chat-conversation agent/record-chat-conversation!

@@ -332,7 +332,8 @@
   30000)
 
 (defn- read-fleet
-  "The fleet card's facts, read now: `lsof` twice and `ps` once.
+  "The fleet card's facts, read now, of the sessions the core holds up, as the board shows them
+   [shown-from-the-log-acted-on-by-the-runtime].
 
    `totals` is asked for no project on purpose: its `:typical` estimates the
    cost of an INCOMING session, and this card is not about one. Without it
@@ -340,7 +341,9 @@
    what ambient chrome should say."
   [_]
   (let [rows (fleet/snapshot (machine-view/container-usage (str (fs/path (core/nido-home) "metrology"))
-                                                           (System/currentTimeMillis)))
+                                                           (System/currentTimeMillis))
+                             (let [up (memoize work/live-session-names)]
+                               #(contains? (up (:project-name %)) (:session-name %))))
         t    (fleet/totals rows nil)]
     (assoc (select-keys t [:sessions :fleet :in-use :machine])
            :over?       (fleet/over-budget? t)
@@ -539,7 +542,7 @@
         ws   (some-> (re-find #"(?:^|&)ws=([A-Za-z0-9-]+)" q) second)]
     [(if (and days (<= 1 days 400)) days 1) ws]))
 
-(defn- spend-query [[days ws]] (str "days=" days (when ws (str "&ws=" ws))))
+(defn- spend-query [[days ws]] [[:days days] [:ws ws]])
 
 (defn- compute-spend [[days ws]]
   (let [now (System/currentTimeMillis)]
@@ -1132,6 +1135,7 @@
       ;; refusal when the records did not support it.
       (and (#{4 5} (count segs)) (= "drains" (first segs)))
       (let [[_ project ws-id act arg] segs
+            arg   (some-> ^String arg (java.net.URLDecoder/decode "UTF-8"))
             tab   (drain-tab req)
             posted (when (= "reject" act) (forms/posted (forms/form :drain-reject arg) (some-> body slurp)))
             {:keys [refused]}
@@ -1904,7 +1908,7 @@
   ;; Through the vars, on every request: a value captured here would go on answering with the code
   ;; the server started on, whatever the REPL redefines.
   ;; The published port is the session route's front, which joins a connection naming a session's
-  ;; app to that app byte for byte and every other to this server, on a loopback port of its own.
+  ;; app to that app and every other to this server, on a loopback port of its own.
   (let [inner   (http/run-server (fn [req] ((#'wrap-page-policy (#'session-route/wrap (#'wrap-own-pages (#'wrap-person-key (#'wrap-slow-request-log (#'coalesce-polls #'handle-request)))))) req))
                                  {:ip "127.0.0.1" :port 0})
         front   (session-route/front! {:ip (or (System/getenv "NIDO_UI_BIND") "127.0.0.1") :port port
