@@ -95,25 +95,25 @@
      its batch, as record-workstream's slice-unlandable says, else whatever reading-pipeline's
      unsettled says of where it stands. Nil for a workstream that is no slice."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
-     :delegates [of reading/unsettled drain/slice? workstream/read-ws workstream/slice-unlandable]}
+     :delegates [of reading/unsettled drain/slice? workstream/asked-in-core? workstream/read-ws workstream/slice-unlandable]}
     (Claim slice-held-until-everything-settled
-      "slice-held answers nil of a drain's slice only when record-workstream's slice-unlandable admits it and reading-pipeline's unsettled says nothing of the position `of` places it at; otherwise its :message names what holds it. Of a workstream that is no slice it answers nil."
+      "slice-held answers nil of a drain's slice only when record-workstream's slice-unlandable admits it and reading-pipeline's unsettled says nothing of the position `of` places it at and the core holds no question on it the person has not answered; otherwise its :message names what holds it. A machine failure the core puts to the person is no question. Of a workstream that is no slice it answers nil."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation landing-held
     "Why any workstream may not be landed now, or nil when it may: a drain's slice as slice-held says,
      any other nido's recipe runs on as reading-pipeline's unsettled says of where it stands. Nil for
      one the recipe does not run on."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
-     :delegates [of slice-held reading/unsettled reading/activated? drain/slice? workstream/read-ws]}
+     :delegates [of slice-held reading/unsettled reading/activated? drain/slice? workstream/asked-in-core? workstream/read-ws]}
     (Claim landing-held-by-the-one-rule
-      "landing-held answers a drain's slice as slice-held does, and any other workstream nido's recipe runs on as reading-pipeline's unsettled answers the position `of` places it at. A workstream the recipe does not run on it holds by nothing: having recorded no review, QA or design is not the same as having left one unsettled."
+      "landing-held answers a drain's slice as slice-held does, and any other workstream nido's recipe runs on as reading-pipeline's unsettled answers the position `of` places it at, or, where that answers nil of one not closed, with a question the core holds on it that the person has not answered. A workstream the recipe does not run on it holds by nothing: having recorded no review, QA or design is not the same as having left one unsettled."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation close-held
     "Why a drain may not be closed now though its exit holds, or nil when nothing on it is open."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id]] [:maybe :map]]
-     :delegates [of reading/unsettled]}
+     :delegates [of reading/unsettled workstream/asked-in-core?]}
     (Claim close-held-while-something-is-open
-      "close-held answers words for a drain `of` places at an unanswered question or at open findings, and nil at every other position."
+      "close-held answers words for a drain `of` places at an unanswered question or at open findings, and for one on which the core holds a question the person has not answered, and nil of every other."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation owed-by
     "Who owes a position's next move, by its mode: what a row reads off the one position it is

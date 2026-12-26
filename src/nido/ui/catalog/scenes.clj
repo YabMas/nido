@@ -167,7 +167,11 @@
                              [{:at :qa-unplanned :stage :plan-qa :by :nido}
                               {:at :qa-owed :stage :walk-qa :by :nido}
                               {:at :qa-failed :stage :address-qa :by :nido}
+                              {:at :slice-implemented :stage :review-slice :by :nido}
+                              {:at :review-owed :stage :address-findings :by :nido}
                               {:at :findings-open :stage :address-findings :by :nido}
+                              {:at :slice-cleared :by :agent :why "it rests on plans not yet landed: 4"}
+                              {:at :slice-autonomous :by :nido :why "nido lands it"}
                               {:at :blocked :stage :answer-blocker :by :person}]
                              (fn [w] (state/slice-state-tag :awaiting-land w)))}]}
    {:name "drain-phase-steps"

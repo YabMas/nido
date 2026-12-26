@@ -5,6 +5,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [hiccup2.core :as h]
+   [nido.coordinator.reading.pipeline :as pipeline]
    [nido.ui.components.control :as c]
    [nido.ui.components.state :as state]))
 
@@ -70,11 +71,25 @@
   ;; [drain-words-own-table]: a cleared slice something still holds says what, never that it is yours to land
   (doseq [[waits words hue] [[{:at :qa-unplanned :stage :plan-qa :by :nido} "QA plan owed" "tag-working"]
                              [{:at :qa-owed :stage :walk-qa :by :nido} "QA walk owed" "tag-working"]
+                             [{:at :slice-cleared :by :agent :why "ws-1 rests on plans not yet landed: 4"}
+                              "rests on plans not yet landed" "tag-working"]
                              [{:at :blocked :stage :answer-blocker :by :person} nil "tag-you"]]
           :let [h (html (state/slice-state-tag :awaiting-land waits))]]
     (is (str/includes? h (or words "chip")))
     (is (str/includes? h hue))
     (is (not (re-find #"awaiting Land|yours to land" h))))
+  (doseq [column [:awaiting-land :landing]
+          :let [h (html (state/slice-state-tag column {:at :slice-implemented :stage :review-slice :by :nido}))]]
+    (is (str/includes? h "Review owed") "a fix built after its review passed owes the review again")
+    (is (str/includes? h "review its batch"))
+    (is (not (str/includes? h "slice-implemented"))))
+  (doseq [at (filter #(str/starts-with? (name %) "slice-") (keys @#'pipeline/next-by-position))]
+    (is (not (str/includes? (html (state/slice-state-tag :landing {:at at :by :nido})) (name at)))
+        (str at " is said in words, never as its keyword")))
   (is (str/includes? (html (state/slice-state-tag :awaiting-land nil)) "yours to land"))
-  (is (str/includes? (html (state/slice-state-tag :landing {:at :qa-owed})) "landing") "only the cleared column is reworded")
+  (let [h (html (state/slice-state-tag :landing {:at :qa-owed :stage :walk-qa :by :nido}))]
+    (is (str/includes? h "QA walk owed") "one whose landing was granted before it settled says so too")
+    (is (not (str/includes? h "under way"))))
+  (is (not (re-find #"tag-you|yours" (html (state/slice-state-tag :awaiting-land {:at :slice-autonomous :by :nido :why "nido lands it"})))))
+  (is (str/includes? (html (state/slice-state-tag :building {:at :qa-owed})) "building") "no other column is reworded")
   (is (str/includes? (html (state/owner-tag :person)) "tag-you")))

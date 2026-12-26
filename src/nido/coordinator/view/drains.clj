@@ -185,7 +185,11 @@
         position (when (and sw (not between?)) (drain/slice-position project sw))
         version  (when sw (drain/slice-version sw))
         p        (plans-by-seq plan)
-        held     (if p (drain/batch-held w p) [])]
+        held     (if p (drain/batch-held w p) [])
+        unlandable (cond
+                     between?                             {:reason  :between-phases
+                                                           :message (str ws-id " landed a phase and waits for its next to open")}
+                     (and sw (not landed?) (not closed?)) (ws/slice-unlandable project sw))]
     (merge s
            {:instances  held
             :rests-on   (vec (:rests-on p))
@@ -196,12 +200,16 @@
             :pr         (when sw (pr-of project sw))
             :version    version
             :review     (when sw (review-of project sw))
-            :unlandable (cond
-                          between?                              {:reason  :between-phases
-                                                                 :message (str ws-id " landed a phase and waits for its next to open")}
-                          (and sw (not landed?) (not closed?)) (ws/slice-unlandable project sw))
+            :unlandable unlandable
             :lands      (:lands (get observed ws-id))
-            :waits      (:waits (get observed ws-id))
+            ;; The pipeline places a cleared slice at :slice-cleared though what it rests on or its
+            ;; batch's review still holds it, so what holds it is said beside that position; and one
+            ;; nido lands waits on nobody but nido.
+            :waits      (or (:waits (get observed ws-id))
+                            (when (and unlandable (= :slice-cleared position))
+                              {:at position :stage nil :by :agent :why (:message unlandable)})
+                            (when (= :slice-autonomous position)
+                              {:at position :stage nil :by :nido :why "nido lands it"}))
             :cleared?   (drain/cleared? w ws-id)
             :moved-off  (vec (remove (set held) (:instances p)))
             :misfits    (count (filter #(and (= ws-id (:slice %)) (not (:answer %))) (drain/misfits w)))
@@ -423,7 +431,7 @@
                                      (name (:failed (:outcome poll))) ")")}
 
       (and (#{:drain-exhausted :drain-closing} position) (:close-held conductor))
-      {:owner :coordinator :why (:close-held conductor)}
+      {:owner (if (= :blocked (:at (:waits conductor))) :person :coordinator) :why (:close-held conductor)}
 
       (= :drain-closing position)
       {:owner :nido :why "nido closes the drain: every instance of its claim is live or exempt"}

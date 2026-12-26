@@ -16,6 +16,7 @@
    [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.qa-test :as qt]
    [nido.coordinator.record.establish :as establish]
+   [nido.coordinator.record.history :as history]
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work :as work]
@@ -31,6 +32,7 @@
    [nido.session.change :as change]
    [tasks.nido-envision :as envision]
    [tasks.nido-land :as land]
+   [tasks.nido-commit-gate :as gate]
    [tasks.nido-owed :as owed]
    [tasks.nido-workstream :as task]))
 
@@ -224,7 +226,85 @@
           (is (some #(= (str "wake:dropped:" slice) (:id %)) (wakes d)))
           (lane/wakes! p *core*)
           (is (= 1 (count (filter #(= :closed (:kind %)) (:entries (ws/read-ws p slice))))))
-          (is (= 1 (count (filter #(= (str "wake:dropped:" slice) (:id %)) (wakes d))))))))))
+          (is (= 1 (count (filter #(= (str "wake:dropped:" slice) (:id %)) (wakes d))))))
+        (testing "restored and given up again, it is a second close, woken for once of its own"
+          (swap! (:states *core*) update slice dissoc :closed?)
+          (ws/reopen! p slice :in-progress)
+          (ws/close! p slice :dropped nil :nido)
+          (lane/wakes! p *core*)
+          (lane/wakes! p *core*)
+          (is (= 2 (count (filter #(str/starts-with? (str (:id %)) (str "wake:dropped:" slice)) (wakes d))))))))))
+
+(deftest a-slice-that-lands-again-after-a-reopening-wakes-the-coordinator-again
+  ;; [drain-wakes-are-census-and-landings]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            {:keys [slice]} (start-slice! d plan)
+            heard  (fn [] (lane/wakes! p *core*) (lane/wakes! p *core*)
+                     (count (filter #(str/starts-with? (str (:id %)) (str "wake:landed:" slice)) (wakes d))))]
+        (passed-review! slice)
+        (ws/close! p slice :done nil :nido)
+        (is (ws/stands-landed? p slice))
+        (is (= 1 (heard)))
+        (ws/reopen! p slice :in-progress)
+        (is (= 1 (heard)))
+        (passed-review! slice)
+        (ws/close! p slice :done nil :nido)
+        (is (= 2 (heard)))))))
+
+(deftest a-landing-after-a-reopening-is-told-once-though-its-close-is-recorded-later
+  ;; [slice-landing-heard-by-slice-drain-hears]: a landing records its :merged, then its :closed
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            {:keys [slice]} (start-slice! d plan)
+            heard  (fn [] (lane/wakes! p *core*)
+                     (count (filter #(str/starts-with? (str (:id %)) (str "wake:landed:" slice)) (wakes d))))
+            merge! #(ws/append-entry! p slice {:kind :merged}
+                                      (pr-str {:format :merged :commit "abcdef1" :url "u" :title "t"}))]
+        (ws/close! p slice :dropped nil :nido)
+        (ws/reopen! p slice :in-progress)
+        (doseq [n [1 2]]
+          (passed-review! slice)
+          (merge!)
+          (is (= n (heard)) "told at the merge")
+          (ws/close! p slice :done nil :nido)
+          (is (= n (heard)) "and not again at its close")
+          (ws/reopen! p slice :in-progress)
+          (is (= n (heard)) "nor when it is reopened"))))))
+
+(deftest a-slice-whose-review-no-longer-passes-is-placed-where-its-recipe-has-it
+  ;; [newest-walk-decides-placement]: uncleared, its QA owed
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            {:keys [slice]} (start-slice! d plan)
+            qa*    (var-get #'nido.coordinator.reading.standing/qa*)
+            at     #(:at (pipeline/of p slice))
+            built! #(ws/append-entry! p slice {:kind :implementation-completed}
+                                      (pr-str {:format :implementation-completed :summary "s" :artifacts []}))]
+        (with-redefs [nido.coordinator.reading.standing/qa* (fn [& args] (assoc (apply qa* args) :state :owed))]
+          (built!)
+          (unresolved-review! slice)
+          (is (= :slice-implemented (at)) "no review of it has passed: its recipe places it")
+          (passed-review! slice)
+          (is (#{:qa-owed :qa-unplanned} (at)))
+          (built!)
+          (is (= :slice-implemented (at)))
+          (unresolved-review! slice)
+          (is (= :slice-implemented (at)) "as after its first review")
+          (passed-review! slice)
+          (is (#{:qa-owed :qa-unplanned} (at))))))))
 
 (deftest a-slice-the-core-closed-as-landed-is-not-recorded-dropped
   ;; the landing closes it in the core first, and its own records follow
@@ -1524,6 +1604,122 @@
                 (is (= :answer-blocker (get-in (pipeline/of p s) [:next :stage])))
                 (is (re-find #"it is the person's to do" (conductor-told s)))))))))))
 
+;; ── a review withdrawn since holds the landing, whatever the QA ───────────────────
+
+(defn- built! [s] (slice-append! s :implementation-completed {:summary "s" :artifacts []}))
+
+(defn- walked! [s] (slice-append! s :qa-walk (qt/walk (slice-plan! s (qt/product-plan 1)) [["open" :pass] ["check" :pass]])))
+
+(def ^:private settled-qa
+  "Every way a slice's QA holds nothing: [what its project declares, (fn [slice]) recording it]."
+  {:off            [nil (fn [_])]
+   :not-applicable [:browser #(slice-plan! % nothing-visible)]
+   :passed         [:browser walked!]})
+
+(deftest a-slice-built-on-since-its-review-is-landed-by-nobody-until-it-is-reviewed-again
+  ;; [landing-granted-in-two-places]
+  (doseq [[state [declared settle!]] settled-qa, autonomous? [false true]]
+    (testing (str state (if autonomous? " autonomous" " supervised"))
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly declared)]
+            (let [[d c] (coordinated-drain)
+                  s     (cleared-slice d c)]
+              (in-mode! d autonomous?)
+              (built! s)
+              (settle! s)
+              (is (= state (:state (:qa (pipeline/of p s)))))
+              (is (= [:slice-implemented :review-slice] ((juxt :at (comp :stage :next)) (pipeline/of p s))))
+              (is (= :unsettled (refused #(lane/land! *core* p s))))
+              (lane/advance! p *core*)
+              (is (false? (:granted? (grants-of d s))) "neither the person's Land nor nido grants it")
+              (lane/wakes! p *core*)
+              (is (= [true] (mapv #(boolean (re-find #"its review has not passed" (:text %))) (held-notices s))))
+              (passed-review! s)
+              (is (true? (:granted? (lands! d s autonomous?))) "reviewed again, it lands"))))))))
+
+(deftest a-slice-fixed-after-a-findings-round-owes-its-review-before-its-qa
+  ;; [newest-walk-decides-placement] [a-held-slice-is-told-what-it-owes]: one that landed, reopened by the round
+  (with-tmp
+    (fn []
+      (with-redefs [project/qa (constantly :browser)]
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)
+              at    #(:at (pipeline/of p s))
+              ;; what a pass posts it, once heard
+              told  (fn []
+                      (let [before (set (map :id (held-notices s)))]
+                        (lane/wakes! p *core*)
+                        (swap! (:states *core*) assoc-in [s :inbox] {})
+                        (mapv :text (remove (comp before :id) (held-notices s)))))]
+          (walked! s)
+          (slice-append! s :merged {:commit "abcdef1" :url "u" :title "t"})
+          (is (empty? (told)) "landed, its close still to be recorded: nothing is owed")
+          (slice-append! s :closed {:outcome :done :note "landed"})
+          (findings/file! p s {:items [{:id "f1" :summary "off" :severity :tweak}]})
+          (is (ws/stands-landed? p s) "one reopened stands landed still")
+          (is (= :findings-open (at)))
+          (is (re-find #"findings are open" (str (first (told)))))
+          (is (empty? (told)) "once")
+          (findings/resolve! p s ["f1"] "abcdef2")
+          (built! s)
+          (is (= [:slice-implemented :review-slice] ((juxt :at (comp :stage :next)) (pipeline/of p s))))
+          (is (re-find #"its review has not passed" (str (first (told)))))
+          (passed-review! s)
+          (is (= :qa-owed (at)) "reviewed again, its QA is next")
+          (is (re-find #"QA has not been walked" (str (first (told))))))))))
+
+(deftest a-slice-reopened-after-its-drain-closed-is-told-what-it-owes
+  ;; [a-held-slice-is-told-what-it-owes]
+  (with-tmp
+    (fn []
+      (with-redefs [project/qa (constantly :browser)]
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)]
+          (walked! s)
+          (slice-append! s :merged {:commit "abcdef1" :url "u" :title "t"})
+          (slice-append! s :closed {:outcome :done :note "landed"})
+          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
+          (lane/close! *core* p d)
+          (is (some? (ws/closure (ws/read-ws p d))))
+          (lane/wakes! p *core*)
+          (is (empty? (held-notices s)) "landed and closed, it owes nothing")
+          (findings/file! p s {:items [{:id "f1" :summary "off" :severity :tweak}]})
+          (dotimes [_ 2] (lane/wakes! p *core*))
+          (is (= [true] (mapv #(boolean (re-find #"findings are open" (:text %))) (held-notices s))) "once")
+          (findings/resolve! p s ["f1"] "abcdef2")
+          (built! s)
+          (swap! (:states *core*) assoc-in [s :inbox] {})
+          (lane/wakes! p *core*)
+          (is (some #(re-find #"its review has not passed" (:text %)) (held-notices s))))))))
+
+(defn- ask!
+  "The conductor of `s` asks the person a question, which the core alone holds."
+  [s]
+  (slice-cmd! s "turn" {:command :start-job :job "q1" :unit nil :spec {:executor :fake :instructions "i"}})
+  (slice-cmd! s "asked" {:command :record-outcome :job "q1" :attempt 1 :outcome :asked :call {:id "call-1" :question "Which one?"}})
+  (slice-cmd! s "asks" {:command :raise-operator-ask :ask "a1" :binds #{"q1"} :content {:question "Which one?"}}))
+
+(deftest a-question-only-the-core-holds-holds-the-slices-landing
+  ;; [landing-granted-in-two-places]
+  (doseq [autonomous? [false true]]
+    (testing (if autonomous? "autonomous" "supervised")
+      (with-tmp
+        (fn []
+          (let [[d c] (coordinated-drain)
+                s     (cleared-slice d c)]
+            (in-mode! d autonomous?)
+            (is (:events (ask! s)))
+            (is (re-find #"a question on it waits" (str (:message (pipeline/slice-held p s)))))
+            (is (= :unsettled (refused #(lane/land! *core* p s))))
+            (let [seen (get (#'work/drain-observed p [s]) s)]
+              (is (nil? (:lands seen)) "Land slice is not offered")
+              (is (= {:at :blocked :stage :answer-blocker :by :person} (:waits seen))))
+            (lane/advance! p *core*)
+            (is (= [0 false] ((juxt (comp count :requests) :granted?) (grants-of d s))) "and spends none of nido's requests")
+            (slice-cmd! s "answers" {:command :answer-operator-ask :ask "a1" :answer "the first" :by :person})
+            (is (true? (:granted? (lands! d s autonomous?))) "answered, it lands")))))))
+
 (deftest a-slice-with-work-under-way-is-woken-for-nothing-it-waits-on
   (with-tmp
     (fn []
@@ -1569,11 +1765,55 @@
                                 (pr-str {:format :blocker-answered :blocker-seq (:seq (last (ws/entries-of p d :blocker)))
                                          :summary "The first."}))
               (do (lane/wakes! p *core*)
-                  (is (= 1 (count (filter #(str/starts-with? (:id %) "wake:findings:") (wakes d))))
-                      "its coordinator hears of the findings")
-                  (findings/resolve! p d ["f1"] "abcdef1")))
+                  (let [[wake & more] (filter #(str/starts-with? (:id %) "wake:findings:") (wakes d))
+                        named         (re-seq #"nido:[a-z:-]*[a-z]" (str (:text wake)))]
+                    (is (and wake (empty? more)) "its coordinator hears of the findings")
+                    ;; [no-wake-directs-what-only-the-person-may-run]
+                    (is (= ["nido:workstream:entry:add"] named))
+                    (is (not-any? @#'gate/person-tasks named)))
+                  (ws/append-entry! p d {:kind :findings-resolved}
+                                    (pr-str {:format :findings-resolved :round 1 :items ["f1"] :by "abcdef1"}))))
             (lane/advance! p *core*)
             (is (= :done (:outcome (ws/closure (ws/read-ws p d)))) "and closes it once settled")))))))
+
+(deftest a-question-only-the-core-holds-keeps-the-drain-open
+  ;; [close-held-while-something-is-open]
+  (with-tmp
+    (fn []
+      (let [d (exhausted-drain!)]
+        (ask! d)
+        (is (= :unsettled (refused #(lane/close! *core* p d))))
+        (lane/set-mode! p d :autonomous)
+        (lane/advance! p *core*)
+        (is (nil? (ws/closure (ws/read-ws p d))))
+        (let [seen (get (#'work/drain-observed p [d]) d)]
+          (is (re-find #"a question on it waits" (str (:close-held seen))))
+          (is (= [:blocked :person] ((juxt :at :by) (:waits seen))) "the person's to answer"))
+        (slice-cmd! d "answers" {:command :answer-operator-ask :ask "a1" :answer "the first" :by :person})
+        (lane/advance! p *core*)
+        (is (= :done (:outcome (ws/closure (ws/read-ws p d)))))))))
+
+(deftest one-slice-nobody-can-read-stops-no-other
+  ;; [wakes-pass-over-what-cannot-be-read] [advance-passes-over-what-cannot-be-read]
+  (with-tmp
+    (fn []
+      (with-redefs [project/qa (constantly :browser)]
+        (let [[d c]  (coordinated-drain)
+              broken (cleared-slice d c)
+              held   (cleared-slice d c)
+              ready  (cleared-slice d c)]
+          (slice-plan! ready nothing-visible)
+          (slice-append! broken :findings {:round 1 :items [{:id "f1" :summary "off" :severity :tweak}]})
+          (history/rewrite! p broken (:seq (last (filter #(= :findings (:kind %)) (:entries (ws/read-ws p broken)))))
+                            "{:format :findings :this-will-not")
+          (is (thrown? Exception (pipeline/of p broken)))
+          (in-mode! d true)
+          (lane/wakes! p *core*)
+          (is (not-any? #(re-find #"findings" (:text %)) (held-notices broken)))
+          (is (= 1 (count (held-notices held))) "one after it is told what it owes")
+          (lane/advance! p *core*)
+          (is (true? (:granted? (grants-of d ready))) "and another is landed")
+          (is (false? (:granted? (grants-of d broken)))))))))
 
 (deftest nido-grants-nothing-a-slice-the-land-checks-refuse-or-the-coordinator-did-not-clear
   (with-tmp

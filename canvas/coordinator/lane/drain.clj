@@ -146,6 +146,12 @@
     (Claim a-return-is-not-heard-under-a-landing
       "wakes! posts no return of a slice whose landing it reads as under way, whoever gave the grant: it waits until that landing lands or fails. A landing granted after that reading is put first by the notice itself, which tells the slice's conductor to start none of the returned work while a landing is under way. Under a :merge grant whose landing failed it posts one only once no turn of the slice runs, and then by who the core says gave the grant: one it names nido's is spent first, so the returned work starts under no grant nido gave on the withdrawn clearance, and a grant the person gives in the meantime is never the one spent; any other — the person's, or one whose giver the core does not name — is left held, and the notice says that the person's landing grant still stands and that the coordinator's return doesn't take it back."
       {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim wakes-pass-over-what-cannot-be-read
+      "Where reading what holds a slice's landing, or whether findings are open on a drain, throws, wakes! says so, posts nothing of that reading and goes on: every other event of that drain, and every other slice and drain of the project, is posted on the same pass."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim no-wake-directs-what-only-the-person-may-run
+      "No wake or notice wakes! posts tells a conductor to run a nido task the commit gate leaves to the person, nido:findings:resolve among them: findings left open on a drain whose exit holds are recorded settled by the :findings-resolved entry the coordinator may append itself."
+      {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-returned-slice-hands-back-anew
       "A slice with a standing return is handed back to its drain's coordinator again once that return was posted to it and nothing of it is running or waiting, whether or not its conductor gave a unit more work: the wake's key names the newest standing return."
       {:evidence "test" :kind "guarantee" :source "judged"}))
@@ -161,6 +167,9 @@
      :delegates [pipeline/slice-held]}
     (Claim nido-lands-no-slice-unsettled
       "advance! asks the core for no :merge grant of a slice, a request asked again and a renewal included, while lane-pipeline's slice-held says why it may not be landed: an autonomous drain needs no press of Land, and waits for everything a person's Land waits for."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim advance-passes-over-what-cannot-be-read
+      "Where reading what holds a slice's landing or a drain's close throws, advance! says so, grants or closes nothing on that reading and goes on to every other slice and drain of the project on the same pass."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim no-landing-granted-on-a-withdrawn-clearance
       "advance! gives a slice's :merge grant, a request asked again included, only while record-drain's cleared? answers the slice cleared, read under the drain's append lock it holds until the core answered the give — so a return and nido's grant fall one before the other, and a slice returned first is not landed by nido until it is cleared again."

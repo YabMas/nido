@@ -3660,10 +3660,14 @@
       ;; release candidate, or a refused landing of one. A grant given anywhere else would be
       ;; spent on whatever the arc reaches next. At a refused landing it first renews it, as Try
       ;; again does (`renew-refused-landing!`) — unless a Land is held already, which the core
-      ;; refuses to give twice: starting that landing again is Try again's.
+      ;; refuses to give twice: starting that landing again is Try again's. Nor while a question on it
+      ;; waits for them, which no position names: the core alone holds it.
       (= :land action-id)
       (let [{:keys [at refusal]} (pipeline/of project ws-id)]
         (cond
+          (some (complement domain/machine-ask?) open)
+          {:decision :core-refused :because "a question on it waits for your answer"}
+
           (= :release-candidate at)
           (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted)
 
@@ -4578,7 +4582,8 @@
    `reading.board/row-settled?` says), a drain and a slice sitting on the :drained band — with :lands,
    who lands it where the pipeline places it: :person (`card/person-lands?`), or :nido at
    :slice-autonomous — :waits, where the pipeline places it, the stage owed there and whose it is, while
-   something on it has not settled (`reading.pipeline/unsettled`), and :close-held, on a drain, why it may not close
+   something on it has not settled (`reading.pipeline/unsettled`) — at :blocked while the core holds a
+   question on it, which no position names — and :close-held, on a drain, why it may not close
    (`pipeline/close-held`). A workstream whose reading throws reads as nothing running and nobody's to
    land."
   [project ws-ids]
@@ -4593,12 +4598,15 @@
                                                           (get-in cw [:state :closed?]))
                               st      (when-not closed? (pipeline/status project id))
                               placed  (board/place-claim #(claim-landing project id %) (:position st))
-                              facts   (when st (assoc st :position placed :owed-by (pipeline/owed-by placed)))]
+                              facts   (when st (assoc st :position placed :owed-by (pipeline/owed-by placed)))
+                              asked?  (and (not closed?) (core-asking? project id))]
                           [(act/of (observation project id cw closed? :drained facts))
-                           (cond (card/person-lands? placed)         :person
+                           (cond asked?                              nil
+                                 (card/person-lands? placed)         :person
                                  (= :slice-autonomous (:at placed))  :nido)
-                           (when (pipeline-reading/unsettled placed)
-                             {:at (:at placed) :stage (get-in placed [:next :stage]) :by (pipeline/owed-by placed)})
+                           (cond asked? {:at :blocked :stage :answer-blocker :by :person}
+                                 (pipeline-reading/unsettled placed)
+                                 {:at (:at placed) :stage (get-in placed [:next :stage]) :by (pipeline/owed-by placed)})
                            (when (some-> w rdrain/drain?) (:message (pipeline/close-held project id)))])
                         (catch Throwable _ nil))]]
           [id (cond-> {:engagement (or (:engagement a) :settled)}

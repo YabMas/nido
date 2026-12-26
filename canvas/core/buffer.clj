@@ -38,6 +38,9 @@
     {:signature [:=> [:catn [:ws :string] [:state :map] [:items [:sequential :map]] [:owed [:? [:maybe :map]]]] :string]}
     (Claim a-slices-conductor-is-told-its-recipe
       "The brief of a drain's slice whose recipe nobody stopped says what the pipeline places it to owe next, as any activated workstream's brief does, though its ledger holds no :activated entry: a QA plan citing its batch, a walk, what a walk found, findings, the review of its batch. At its landing it is told to land under the grant that stands, and never while its QA is owed or failed, or findings or a question are open on it."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-slices-failed-landing-is-cleared-under-its-grant
+      "While the core holds a :merge grant on a drain's slice whose landing failed under it, and nothing else on the slice is owed first, the brief of the slice's conductor directs the unit to clear what the refusal named and to land nothing, whether or not the drain's coordinator has cleared the slice. Where the landing queue sent the slice's change back, its landing still under way, the brief says to clear what the refusal named first and then to land."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation drain-brief-reader
     "A drain's coordinator brief, asked of nido's own drain brief verb: the brief is lane-drain's,

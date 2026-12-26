@@ -129,6 +129,9 @@
     "The workstream the core turn this process runs in works on, from the environment the core
      gives every turn, or nil outside every turn."
     {:signature [:=> [:catn [:env [:? [:maybe [:map-of :string :string]]]]] [:maybe [:tuple :keyword :string]]]})
+  (Operation asked-in-core?
+    "Whether the core holds a question on a workstream the person has not answered."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]})
   (Operation sessions
     "The sessions of a workstream: one per unit the core holds for it, whatever became of the
      unit; none for a workstream the core holds none of."

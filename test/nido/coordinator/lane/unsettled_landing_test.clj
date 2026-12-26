@@ -122,6 +122,21 @@
               (is (= :ok (pr-land! id calls)))
               (is (= 1 @calls)))))))))
 
+(deftest a-question-only-the-core-holds-stops-the-landing-until-it-is-answered
+  ;; [landing-held-by-the-one-rule]
+  (landing-on :push-main
+    (fn []
+      (let [[id] (pressed-candidate! :push-main true)
+            cmd! #(client/command! (client/ws-key :brian id) %1 %2)]
+        (is (nil? (last-look id)))
+        (cmd! "turn" {:command :start-job :job "q1" :unit nil :spec {:executor :fake :instructions "i"}})
+        (cmd! "asked" {:command :record-outcome :job "q1" :attempt 1 :outcome :asked :call {:id "call-1" :question "Which one?"}})
+        (is (:events (cmd! "asks" {:command :raise-operator-ask :ask "a1" :binds #{"q1"} :content {:question "Which one?"}})))
+        (is (re-find #"a question on it waits" (str (:words (last-look id)))))
+        (cmd! "answers" {:command :answer-operator-ask :ask "a1" :answer "the first" :by :person})
+        (is (nil? (last-look id)))
+        (is (granted? id) "under the same press")))))
+
 (deftest a-workstream-nidos-recipe-does-not-run-on-owes-none-of-it
   ;; [landing-held-by-the-one-rule]: a session landing by hand records nothing, which is not unsettled
   (doseq [l [:push-main :pr-auto]]
@@ -145,3 +160,53 @@
         (qt/designed! add!)
         (add! :activated {:format :activated :by :nido})
         (is (str/includes? (:message (pipeline/landing-held :brian id)) "its review has not passed"))))))
+
+(deftest a-ticket-settled-in-notion-settles-nothing-of-the-landing
+  ;; [unsettled-is-the-one-landing-rule]
+  (doseq [[at [words raise!]] raised :when (not= :blocked at)]
+    (landing-on :push-main
+      (fn []
+        (let [[id add! q] (pressed-candidate! :push-main true)]
+          (add! :notion-status {:format :notion-status :page-id "abc" :status "Review" :by :poller})
+          (is (= :shipped (:at (pipeline/of :brian id))))
+          (is (nil? (last-look id)) "its review and its QA passed")
+          (raise! add! q)
+          (is (= :shipped (:at (pipeline/of :brian id))))
+          (is (re-find words (str (:words (last-look id)))) (str at)))))))
+
+(deftest a-passed-review-with-no-pull-request-standing-is-held-by-the-pull-request
+  ;; [unsettled-is-the-one-landing-rule]: a findings round restarts the trail, dropping the earlier :pr-opened
+  (landing-on :pr-auto
+    (fn []
+      (let [[id add! q] (pressed-candidate! :pr-auto true)
+            [_ raise!]  (raised :findings-open)
+            held        #(:message (pipeline/landing-held :brian id))]
+        (raise! add! q)
+        (findings/resolve! :brian id ["f1"] "abcdef1")
+        (reviews/review! :brian id :converged)
+        (add! :qa-walk (qt/walk q passing))
+        (is (= :reviewed (:at (pipeline/of :brian id))))
+        (is (str/includes? (held) "no pull request is recorded"))
+        (is (not (str/includes? (held) "has not passed")))))))
+
+(deftest a-goal-restated-over-an-envisioned-design-is-named-not-its-passed-review
+  ;; [unsettled-is-the-one-landing-rule]: such a design cites no survey, so it places the work at its goal
+  (landing-on :push-main
+    (fn []
+      (let [[id add!] (qt/ledger)
+            i (add! :intent {:format :intent :goal "g" :done-when ["d"]})
+            d (add! :design {:format :design :envisioned true :intent {:seq i} :summary "one summing path"
+                             :scope ["shop.totals"] :serves {"totals" [1]}
+                             :argue [{:element "totals" :part 1 :premises ["one-path"] :because "it agrees with itself"}]})
+            held #(:message (pipeline/landing-held :brian id))]
+        (add! :design-cleared {:format :design-cleared :design {:seq d}
+                               :fabric {:fukan "pin" :records 0} :claims []})
+        (add! :activated {:format :activated :by :nido})
+        (add! :implementation-completed {:format :implementation-completed :design {:seq d} :summary "done" :artifacts []})
+        (reviews/review! :brian id :converged)
+        (let [q (add! :qa-plan (qt/product-plan d))]
+          (add! :qa-walk (qt/walk q passing)))
+        (is (nil? (held)))
+        (add! :intent {:format :intent :goal "g2" :done-when ["d"] :supersedes {:seq i :why "restated"}})
+        (is (str/includes? (held) "its goal has no design"))
+        (is (not (str/includes? (held) "review")))))))

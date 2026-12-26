@@ -173,6 +173,13 @@
 
 (declare read-project closure ledger-of)
 
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
+  asked-in-core?
+  "Whether the core holds a question on workstream `ws-id` the person has not answered. A conductor's
+   question is the core's alone, so no ledger entry and no position names it."
+  [project ws-id]
+  (boolean (seq (answers/questions (core-state project ws-id)))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:vector :UnitSession]]}
   sessions
   "The sessions of workstream `ws-id`: one per unit the core holds for it, in unit order, whatever

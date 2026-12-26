@@ -82,7 +82,8 @@
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
-            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a" "g@b"] :rests-on [] :census c}) :nido)]
+        (drain/move-instance! p d {:instance "g@b" :from (:plan (drain/slice-birth (ws/read-ws p s))) :to :out})
         (drain/clear-slice! p d s)
         (is (= :slice-cleared (at s)))
         (let [qa* (var-get #'nido.coordinator.reading.standing/qa*)]
@@ -95,6 +96,12 @@
             (testing "a passed review, then a build since (a failed walk's fix): the review is owed again"
               (reviews/review! p s :converged)
               (is (#{:qa-owed :qa-unplanned} (at s)) "the passed review stands: QA is next")
+              (let [plan (:plan (drain/slice-birth (ws/read-ws p s)))]
+                (drain/move-instance! p d {:instance "g@b" :to {:plan plan}})
+                (is (= [:slice-implemented :review-slice] [(at s) (next-stage s)])
+                    "an instance moved onto its batch: the review was not of it, whatever the clearance says")
+                (drain/move-instance! p d {:instance "g@b" :from plan :to :out})
+                (is (#{:qa-owed :qa-unplanned} (at s)) "and moved off it, the review covers its batch again"))
               (ws/append-entry! p s {:kind :implementation-completed}
                                 (pr-str {:format :implementation-completed :summary "fix" :artifacts []}))
               (is (= :slice-implemented (at s)))

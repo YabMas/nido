@@ -413,4 +413,27 @@
       (is (nil? (reading/unsettled {:at at :qa qa})))))
   (testing "a refused landing waits on its review alone"
     (is (nil? (reading/unsettled {:at :landing-refused :refusal {:review-passed? true}})))
-    (is (= "its review has not passed" (reading/unsettled {:at :landing-refused :refusal {:review-passed? false}})))))
+    (is (= "its review has not passed" (reading/unsettled {:at :landing-refused :refusal {:review-passed? false}}))))
+  (testing "a reviewed change with no pull request is held by its review only while that has not passed"
+    (is (re-find #"pull request" (reading/unsettled {:at :reviewed :review-passed? true})))
+    (is (= "its review has not passed" (reading/unsettled {:at :reviewed :review-passed? false}))))
+  (testing "a design that no longer stands is named, not the review that may have passed over it"
+    (doseq [at [:premise-retracted :design-retracted :intent-retracted :design-invalidated
+                :goal-superseded :survey-predates-merge
+                :intake :intent-stated :baselined :designed :design-predates-fabric]]
+      (is (re-find #"design|goal" (reading/unsettled {:at at})) (str at))))
+  (testing "a proposed outcome waits for the person, not for a review that may have passed"
+    (is (re-find #"person's decision" (reading/unsettled {:at :establish-proposed}))))
+  (testing "a ticket settled in Notion closes no workstream: what its own records leave holds it"
+    (is (= "its QA failed" (reading/unsettled {:at :shipped :beneath {:at :qa-failed}})))
+    (is (nil? (reading/unsettled {:at :shipped :beneath {:at :release-candidate}})))
+    (is (nil? (reading/unsettled {:at :shipped})))))
+
+(deftest a-slice-whose-newest-walk-failed-owes-its-fix-wherever-its-recipe-would-place-it
+  ;; [newest-walk-decides-placement]
+  (let [place #(#'reading/place {:qa-state %1 :class-position %2 :qa-product? true})]
+    (doseq [at [:slice-started :implementing :slice-implemented :slice-reviewed :slice-cleared
+                :slice-autonomous :slice-landing]]
+      (is (= :qa-failed (place :failed at)) (str at)))
+    (is (= :slice-implemented (place :owed :slice-implemented)) "one whose batch owes its review is reviewed first")
+    (is (= :draining (place :failed :draining)) "a drain is no slice")))

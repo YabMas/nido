@@ -47,6 +47,11 @@
   [state]
   (position-of state (some-> state d/activity)))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:vector :map]]} questions
+  "The questions of `state` the person has not answered: its open asks but the machine's failures."
+  [state]
+  (into [] (remove d/machine-ask?) (d/awaiting-person state)))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} of
   "What a board row is handed of the core's `state` of a workstream (`reading.board`'s :core): the
    :state, its :activity, :failure, :held-units?, :position and :failed-start, whether the landing queue
@@ -63,7 +68,7 @@
      :failed-start (failed-start state)
      :moves-on?    (landing/moves-on? state)
      :failures     (filterv d/machine-ask? awaiting)
-     :questions    (into [] (remove d/machine-ask?) awaiting)}))
+     :questions    (questions state)}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} settled
   "`of` the workstream with `state` as it stands once its close has reached the core, which withdraws

@@ -36,7 +36,7 @@
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim conductor-told-the-review-owed
-  "At :review-owed the conductor is told to have the unit holding the change settle what the :review names — add each missing claim to the design, account for or privatize each public function, amend or argue each disputed claim — then run nido:review:loop again, and to direct no landing; never to record a :findings-resolved."
+  "At :review-owed the conductor is told to have the unit holding the change settle what the :review names — add each missing claim to the design, account for or privatize each public function, amend or argue each disputed claim — then run nido:review:loop again, and to direct no landing; never to record a :findings-resolved. On a drain's slice, which holds no design, what is settled is told instead as recording what its drain's recipe does not cover as a misfit and writing no design of its own; the rest is the same."
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim conductor-told-the-findings-open

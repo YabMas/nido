@@ -25,10 +25,14 @@
     "Where the workstream stands by its coordination alone: asking the person, under way, or nil."
     {:signature [:=> [:catn [:state [:maybe :map]]] [:maybe :map]]
      :delegates [domain/activity domain/core-rebase?]})
+  (Operation questions
+    "The questions the person has not answered: the open asks but the machine's failures."
+    {:signature [:=> [:catn [:state [:maybe :map]]] [:vector :map]]
+     :delegates [domain/awaiting-person domain/machine-ask?]})
   (Operation of
     "All of it, with whether the landing queue moves its change on by itself and the asks awaiting the person, the machine's apart from the questions."
     {:signature [:=> [:catn [:state :map]] :map]
-     :delegates [held-units? failed-start failure domain/activity domain/awaiting-person domain/machine-ask?
+     :delegates [held-units? failed-start failure questions domain/activity domain/awaiting-person domain/machine-ask?
                  landing/moves-on?]})
   (Operation settled
     "The same once the workstream's close has reached the core: nothing asked, and no failed start."

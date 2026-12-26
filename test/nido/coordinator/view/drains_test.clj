@@ -403,6 +403,9 @@
             read (fn [m] (view/drain p d {d (merge {:engagement :settled} m)}))]
         (drain/record-census! p d {:recipe v :remaining 0 :due []})
         (is (= [:close] (map :kind (:needs (read {})))))
+        (is (= :person (get-in (read {:close-held "a question on it waits" :waits {:at :blocked :stage :answer-blocker :by :person}})
+                               [:next :owner]))
+            "a question is the person's to answer")
         (let [r (read {:close-held "it may not close yet"})]
           (is (empty? (:needs r)))
           (is (= {:owner :coordinator :why "it may not close yet"} (:next r))))))))
@@ -481,3 +484,33 @@
         (phases/merged! p s n)
         (is (= :landed (:column (of))))
         (is (some? (:landed-at (of))))))))
+
+(deftest a-slice-nido-lands-is-not-shown-as-the-persons
+  ;; [drain-states-said-by-the-state-level]
+  (with-tmp
+    (fn []
+      (let [{:keys [d c]} (drain-with ["a"])
+            s (slice! d c ["a"])]
+        (implemented! s)
+        (passed! s)
+        (drain/clear-slice! p d s)
+        (with-redefs [drain/slice-position (constantly :slice-autonomous)]
+          (is (= {:at :slice-autonomous :by :nido}
+                 (select-keys (:waits (first (:slices (read-drain d)))) [:at :by]))))))))
+
+(deftest a-cleared-slice-whose-batch-owes-a-review-says-what-holds-it
+  ;; [new-controls-and-marks-are-house-components-state-words]
+  (with-tmp
+    (fn []
+      (let [{:keys [d c]} (drain-with ["a.x" "a.y"])
+            s     (slice! d c ["a.x" "a.y"])
+            shown #(first (filter (comp #{s} :ws-id) (:slices (read-drain d))))]
+        (drain/move-instance! p d {:instance "g@a.y" :from (:plan (shown)) :to :out})
+        (implemented! s)
+        (passed! s)
+        (drain/clear-slice! p d s)
+        (is (nil? (:waits (shown))) "nothing holds it")
+        (drain/move-instance! p d {:instance "g@a.y" :to {:plan (:plan (shown))}})
+        (is (= :awaiting-land (:column (shown))))
+        (is (= {:at :slice-cleared :stage nil :by :agent :why (:message (:unlandable (shown)))} (:waits (shown))))
+        (is (some? (:why (:waits (shown)))))))))

@@ -673,11 +673,12 @@
 (defn- recipe-position
   "Where drain or slice `w` stands on its own recipe, as `reading/of` is handed it, or nil for every
    other workstream, which the standard arc places: a drain's `drain/drain-placement`, a
-   slice's `drain/slice-position`."
+   slice's `drain/slice-position`, with whether its review passed against its batch as it is now."
   [project w]
   (cond
     (drain/drain? w) (drain/drain-placement w)
-    (drain/slice? w) {:position (drain/slice-position project w)}))
+    (drain/slice? w) {:position       (drain/slice-position project w)
+                      :review-passed? (delay (ws/slice-review-passed? w))}))
 
 (defn- held
   "What `reading/of` is handed beside the ledger `l` of record `w`. A workstream bound to no recipe
@@ -718,22 +719,35 @@
   [who act why]
   {:reason :unsettled :message (str who " may not " act " yet: " why)})
 
+(defn- asked-in-core
+  "In words, that the core holds a question on workstream `ws-id` the person has not answered, or nil."
+  [project ws-id]
+  (when (ws/asked-in-core? project ws-id)
+    "a question on it waits for the person's answer"))
+
+(defn- unsettled
+  "What holds workstream `ws-id`, placed at `position`, from its landing, in words, or nil: what
+   `reading/unsettled` says of the position, else a question the core alone holds (`asked-in-core`)."
+  [project ws-id position]
+  (or (reading/unsettled position)
+      (when-not (= :shipped (:at position)) (asked-in-core project ws-id))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   slice-held
   "Why drain slice `ws-id` may not be landed now, as {:reason :message}, or nil when it may, and nil
    for a workstream that is no slice: `ws/slice-unlandable` while what it rests on or its review of its
-   batch holds it, else :unsettled, saying what `reading/unsettled` says of where it stands."
+   batch holds it, else :unsettled, saying what `unsettled` says of where it stands."
   [project ws-id]
   (let [w (ws/read-ws project ws-id)]
     (when (and w (drain/slice? w))
       (or (ws/slice-unlandable project w)
-          (some->> (reading/unsettled (of project ws-id)) (unsettled-refusal ws-id "land"))))))
+          (some->> (unsettled project ws-id (of project ws-id)) (unsettled-refusal ws-id "land"))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   landing-held
   "Why workstream `ws-id` may not be landed now, as {:reason :message}, or nil when it may: a drain's
    slice as `slice-held` says, any other one nido's recipe runs on (`reading/activated?`) as
-   `reading/unsettled` says of where it stands. A workstream the recipe does not run on is held by
+   `unsettled` says of where it stands. A workstream the recipe does not run on is held by
    nothing here: it owes none of what the recipe asks, so having recorded none of it is not
    unsettled. What every landing is run on: lane-drain's, by the person or by nido, the landing
    verb's and the landing check's."
@@ -742,16 +756,19 @@
     (if (drain/slice? w)
       (slice-held project ws-id)
       (when (reading/activated? (of-record w))
-        (some->> (reading/unsettled (of project ws-id)) (unsettled-refusal ws-id "land"))))))
+        (some->> (unsettled project ws-id (of project ws-id)) (unsettled-refusal ws-id "land"))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   close-held
   "Why drain `drain-id` may not be closed now though its exit holds, as {:reason :message}, or nil when
-   nothing on it is open: a question on it waits for an answer, or findings are open on it."
+   nothing on it is open: a question on it waits for an answer, its coordinator's in the core
+   included, or findings are open on it."
   [project drain-id]
   (let [{:keys [at] :as position} (of project drain-id)]
-    (when (#{:blocked :findings-open} at)
-      (unsettled-refusal "The drain" "close" (reading/unsettled position)))))
+    (some->> (if (#{:blocked :findings-open} at)
+               (reading/unsettled position)
+               (asked-in-core project drain-id))
+             (unsettled-refusal "The drain" "close"))))
 
 ;; ── What every surface shows ───────────────────────────────────────────────
 

@@ -1114,6 +1114,28 @@
   [n]
   (str "slice:returned:" n))
 
+(defn- readable
+  "What `f` answers, or nil when it throws: what could not be read of `what` is said, and whatever the
+   pass does besides goes on, since one workstream with a record nobody can read must not stop the rest."
+  [what f]
+  (try (f)
+       (catch Exception e
+         (binding [*out* *err*]
+           (println (str "nido drain: " what " could not be read — " (ex-message e))))
+         nil)))
+
+(defn- closed-anew
+  "What the key of a wake for slice `sw`'s landing or close adds where it was reopened before it: the
+   seq of the newest :reopened older than its newest :merged or :closed, so each is told of once. A
+   landing records its :merged before its :closed, and the reopening is the one before both, so a pass
+   between the two and one after them post the same key. nil where none was reopened before it."
+  [sw]
+  (let [newest (fn [kinds before] (last (sort (keep #(when (and (kinds (:kind %)) (< (:seq %) before)) (:seq %))
+                                                    (:entries sw)))))]
+    (some->> (newest #{:merged :closed} Long/MAX_VALUE)
+             (newest #{:reopened})
+             (str ":"))))
+
 (defn- idle?
   "Whether core state `st` of a slice has nothing running, unheard or asked: every job ended, its
    conductor's inbox empty and no ask of it open."
@@ -1172,15 +1194,18 @@
    (for [{:keys [ws-id]} (drain/slices w) :when (source-drain/landed? project ws-id)]
      ;; A slice that landed in phases is told of once its last has: its key names that phase, so one
      ;; told of an earlier phase's landing is told again.
-     {:key  (str "wake:landed:" ws-id
-                 (when-let [at (some-> (ws/read-ws project ws-id) ws/phase-opened-at)] (str ":" at)))
+     ;; Likewise one that landed again after a findings round reopened it.
+     {:key  (let [sw (ws/read-ws project ws-id)]
+              (str "wake:landed:" ws-id (some->> sw ws/phase-opened-at (str ":")) (some-> sw closed-anew)))
       :text (str "Slice " ws-id " landed.")})
    (for [{:keys [ws-id]} (drain/slices w)
          :let [sw (ws/read-ws project ws-id)]
          ;; One closed between phases goes on: nothing it holds is due again.
          :when (and sw (ws/closure sw) (not (ws/between-phases? sw))
                     (not (source-drain/landed? project ws-id)))]
-     {:key (str "wake:dropped:" ws-id)
+     ;; One reopened since an earlier close is told of again when it closes again: the key of a later
+     ;; close names that reopening.
+     {:key (str "wake:dropped:" ws-id (closed-anew sw))
       :text (str "Slice " ws-id " was closed without landing: the instances it held are due again. "
                  "Plan them again.")})
    (for [{:keys [slice instance] n :seq} (drain/open-misfits w)]
@@ -1207,11 +1232,15 @@
                   " with a law of the same statement. Plan that as the drain's last slice — nido:drain:plan :graduation true, naming no "
                   "instance — and, once it has landed, record it with nido:drain:graduate :commit <sha>.")}])
    ;; Findings filed on a drain whose exit holds keep it from closing, whoever closes it.
-   (when-let [n (and (drain/exit-holds? w) (= :findings-open (:at (pipeline/of project (:id w))))
+   (when-let [n (and (drain/exit-holds? w)
+                     (readable (:id w) #(= :findings-open (:at (pipeline/of project (:id w)))))
                      (:seq (last (filter #(= :findings (:kind %)) (:entries w)))))]
      [{:key  (str "wake:findings:" n)
        :text (str (:message (pipeline/close-held project (:id w))) " (entry " n "). Plan what each asks, or ask the "
-                  "person, and mark each one settled with nido:findings:resolve.")}])
+                  "person. Record what is settled as a :findings-resolved naming the round, the item ids and what "
+                  "resolved them ({:format :findings-resolved :round N :items [..] :by \"..\"}), with "
+                  "nido:workstream:entry:add :project " (name project) " :ws-id " (:id w)
+                  " :kind :findings-resolved :file <edn>.")}])
    (for [{:keys [slice seq step]} (refused-landing-steps core project w)]
      {:key (str "wake:landing-refused:" slice ":" seq)
       :text (str "Slice " slice "'s landing failed: its :landing step (entry " seq ") was "
@@ -1400,9 +1429,10 @@
    coordinator is woken for it, and nido's acts on a drain given up stop, on the same pass — the
    grants nido gave to land its slices withdrawn before that (`withdraw-landings!`), so a pass cut
    off between the two is made again. Post too, to the conductor of each slice neither landed nor
-   closed, each event of its drain it is woken for (`slice-events`) and what holds its landing while
-   nothing of it runs (`held-events`), once by the same means, and
-   each standing return of it (`return-events`) once it may hear it (`post-return!`). Answers what
+   closed, each event of its drain it is woken for (`slice-events`), once by the same means, and
+   each standing return of it (`return-events`) once it may hear it (`post-return!`); and to that of
+   each open slice, one reopened after it landed and one whose drain has closed included, what holds
+   its landing while nothing of it runs (`held-events`), once too. Answers what
    each close and post answered."
   [project core]
   (let [ds (drains project)]
@@ -1432,14 +1462,19 @@
             e (wake-events core project w)
             :when (not (done (:key e)))]
         (wake! core project (:id w) e))
-      ;; a slice's own conductor: what its drain's coordinator decided about its batch
+      ;; a slice's own conductor: what its drain's coordinator decided about its batch, while the drain
+      ;; is open, and what holds its landing whether or not it is — a slice may be reopened after its
+      ;; drain closed.
       (for [w ds
-            :when (and (nil? (ws/closure w)) (core-open? core project (:id w)))
+            :let [open? (and (nil? (ws/closure w)) (core-open? core project (:id w)))]
             {:keys [ws-id] :as s} (drain/slices w)
-            :when (and (has-coordinator? core project ws-id)
-                       (not (source-drain/landed? project ws-id))
-                       (nil? (some-> (ws/read-ws project ws-id) ws/closure)))
-            :let [es (concat (slice-events w s) (return-events w s) (held-events core project s))]
+            :let [sw (ws/read-ws project ws-id)]
+            :when (and (nil? (some-> sw ws/closure)) (has-coordinator? core project ws-id))
+            :let [landed? (source-drain/landed? project ws-id)]
+            ;; One reopened after it landed stands landed still, but has a landing ahead of it again.
+            :when (or (not landed?) (ws/reopened? sw))
+            :let [es (concat (when (and open? (not landed?)) (concat (slice-events w s) (return-events w s)))
+                             (readable ws-id #(held-events core project s)))]
             :let [done (posted ((:state core) project ws-id))]
             e es
             :when (not (done (:key e)))
@@ -1772,7 +1807,7 @@
                    (not (source-drain/landed? project ws-id))
                    (nil? (ws/closure sw))
                    (core-open? core project ws-id)
-                   (nil? (pipeline/slice-held project ws-id)))]
+                   (readable ws-id #(nil? (pipeline/slice-held project ws-id))))]
     ws-id))
 
 (defn- while-cleared

@@ -775,7 +775,8 @@
   (let [said (fn [landing & kinds]
                (b/brief "brian/ws" (cond-> {:units {} :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) kinds))}
                                      landing (assoc :binding {:qa :none :landing landing :by "nido"}))
-                        [{:kind :landing-granted :by "nido"}]))
+                        [{:kind :landing-granted :by "nido"}]
+                        {:at :slice-landing :stage :land :mode :working-copy :project :brian :ws-id "ws"}))
         opens? #(str/includes? % "open it with /prepare-draft-pr first")]
     (doseq [l [:pr-auto :pr-squash]]
       (is (opens? (said l :slice :review)) (str l " with no PR recorded"))
@@ -1266,3 +1267,94 @@
       (Thread/sleep 100)
       (is (= ["z"] (distinct (keep #(#{"z" "a"} (:ws %)) @sent))))
       (finally (b/stop! buf)))))
+
+(defn- slice-brief
+  "The brief of a slice's conductor under a held merge grant, hearing `items`, placed as `owed`."
+  [state items owed]
+  (b/brief "brian/ws" (merge {:units {} :grants {:merge {:by "person" :occurrence 1}}
+                              :binding {:qa :none :landing :push-main :by "nido"}
+                              :ledger [{:seq 1 :kind :slice}]}
+                             state)
+           items (when owed (merge {:project :brian :ws-id "ws"} owed))))
+
+(deftest a-slice-hears-its-grant-and-lands-only-at-its-landing
+  ;; [a-slices-conductor-is-told-its-recipe]
+  (let [granted [{:kind :landing-granted :by "person"}]
+        now?    #(str/includes? % "Direct it now, without asking anything")]
+    (is (now? (slice-brief {} granted {:at :slice-landing :stage :land :mode :working-copy})))
+    (doseq [owed [{:at :qa-owed :stage :walk-qa :mode :authoring}
+                  {:at :qa-unplanned :stage :plan-qa :mode :authoring}
+                  {:at :qa-failed :stage :address-qa :mode :working-copy}
+                  {:at :findings-open :stage :address-findings :mode :working-copy}
+                  {:at :blocked :stage :answer-blocker :mode :human :person :person}
+                  {:at :slice-cleared :stage :land :mode :human :person :person}
+                  nil]
+            :let [t (slice-brief {} granted owed)]]
+      (is (not (now? t)) (str (:at owed)))
+      (is (str/includes? t "the grant stands, but the slice is not placed at its landing now") (str (:at owed))))))
+
+(deftest a-slice-whose-granted-landing-failed-is-told-to-clear-it
+  ;; [a-slices-failed-landing-is-cleared-under-its-grant]
+  (doseq [at [:slice-cleared :slice-reviewed]
+          :let [owed {:at at :stage :land :mode :human :person :person}]]
+    (is (str/includes? (slice-brief {} [] owed) "direct the unit to clear that, and no landing") (str at))
+    (is (not (str/includes? (slice-brief {:grants {}} [] owed) "A landing of it failed")) "no grant, so no failed landing under one"))
+  (testing "one the landing queue sent back stands at its landing still"
+    (let [owed  {:at :slice-landing :stage :land :mode :working-copy}
+          told? #(str/includes? (slice-brief % [] owed) "direct the unit to clear that first")]
+      (is (told? {:queued-landing {:unit "u1" :step :needs-work}}))
+      (is (not (told? {}))))))
+
+(deftest a-slice-is-told-of-its-batch-and-never-of-a-design
+  (doseq [at [:slice-started :implementing]
+          :let [t (slice-brief {} [] {:at at :stage :implement :mode :working-copy})]]
+    (is (str/includes? t "Owed now: the batch its brief names"))
+    (is (not (str/includes? t "the cleared design says"))))
+  (is (str/includes? (slice-brief {} [] {:at :qa-owed :stage :walk-qa :mode :authoring}) "citing the same batch without that step")))
+
+(deftest a-slice-someone-activated-is-still-told-its-drains-recipe
+  ;; [a-slices-conductor-is-told-its-recipe] an activation stops no recipe: the pipeline places the
+  ;; slice by its drain's, so its brief says the same
+  (let [ledger  (fn [& kinds] {:ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) kinds))})
+        granted [{:kind :landing-granted :by "person"}]
+        now?    #(str/includes? % "Direct it now, without asking anything")]
+    (doseq [l [(ledger :slice :activated) (ledger :slice :activated :deactivated :activated)]]
+      (is (#'b/owed-wanted? l) "what it owes is asked of the pipeline")
+      (doseq [[at stage mode said] [[:slice-started :implement :working-copy "the batch its brief names"]
+                                    [:qa-unplanned :plan-qa :authoring "a slice's plan cites its batch and no design"]
+                                    [:qa-owed :walk-qa :authoring "citing the same batch without that step"]
+                                    [:review-owed :address-findings :working-copy "nido:drain:misfit"]
+                                    [:findings-open :address-findings :working-copy ":findings-resolved"]]
+              :let [t (slice-brief l granted {:at at :stage stage :mode mode})]]
+        (is (str/includes? t said) (str at))
+        (is (not (str/includes? t "the design is NOT cleared")) (str at))
+        (is (not (now? t)) (str at)))
+      (let [t (slice-brief l granted {:at :slice-landing :stage :land :mode :working-copy})]
+        (is (now? t))
+        (is (str/includes? t "the landing granted on this slice")))
+      (testing "the core still holds its code, and the brief never says otherwise"
+        (is (some? (d/code-held l)))
+        (is (not (str/includes? (slice-brief l [] nil) "unit jobs may change code"))))
+      (testing "a refused landing is not left waiting on a design it never owes"
+        (is (not (str/includes? (slice-brief l [] {:at :landing-refused :stage :clear-refusal :mode :working-copy
+                                                   :refusal {:words "red" :in-a-row 1 :row [{:words "red"}]}})
+                                "only once the design clears")))))
+    (testing "a recipe someone stopped is not told as running"
+      (is (str/includes? (slice-brief (ledger :slice :activated :deactivated) [] nil) "Recipe: not running")))))
+
+(deftest a-slices-qa-plan-is-asked-for-no-claim-the-ledger-refuses
+  ;; [qa-step-claims-asked]
+  (let [t (slice-brief {} [] {:at :qa-unplanned :stage :plan-qa :mode :authoring})]
+    (is (str/includes? t ":claims the ids of the design's claims the step exercises"))
+    (is (str/includes? t "a slice's plan cites its batch and no design"))
+    (is (not (str/includes? t "batch's instances")))))
+
+(deftest a-slice-whose-landing-failed-waits-for-the-turn-before-its-rebase
+  ;; [rebase-waits-for-the-units-turn]
+  (let [t (with-redefs [d/rebases-owed (constantly [{:unit "u1" :by :agent :project "brian" :onto "abc"}])]
+            (slice-brief {:units {"u1" {:id "u1" :status :open :project "brian" :goal "g"}}
+                          :jobs  {"u1-a" {:id "u1-a" :unit "u1" :status :running}}}
+                         [] {:at :slice-cleared :stage :land :mode :human :person :person}))]
+    (is (str/includes? t "A landing of it failed under the grant still held"))
+    (is (str/includes? t "It is not to be directed now"))
+    (is (not (str/includes? t "direct the unit to clear that")))))

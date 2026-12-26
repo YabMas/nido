@@ -72,6 +72,12 @@
    :qa-unplanned      "QA plan owed"
    :qa-failed         "QA failed"
    :review-owed       "Review owes the agent"
+   :slice-started     "Slice started"
+   :slice-implemented "Review owed"
+   :slice-reviewed    "Slice reviewed"
+   :slice-cleared     "Slice cleared"
+   :slice-autonomous  "Slice cleared"
+   :slice-landing     "Landing"
    :unplaceable       "Cannot place"
    :core-asking       "Asking you"
    :core-under-way    "Under way"})
@@ -82,6 +88,7 @@
    :decide-design         "converge it"
    :implement             "implement it"
    :review-implementation "review the diff"
+   :review-slice          "review its batch"
    :publish-draft-pr      "open the draft PR"
    :walk-qa               "walk the QA plan"
    :plan-qa               "write the QA plan"
@@ -211,13 +218,16 @@
   slice-state-tag
   "A drain slice's board column as a chip: the person's hue while it awaits their Land, the
    working hue while it is built, reviewed, cleared or landing, ok once landed, and muted as
-   closed once it was closed without landing. A cleared slice something still holds from landing is
-   nobody's to land: `waits`, where the pipeline places it ({:at :stage :by}), is said in place of
-   the column, in the pipeline's words for that position and in the hue of whom it waits on."
-  [column & [{:keys [at stage by]}]]
-  (if (and at (= :awaiting-land column))
+   closed once it was closed without landing. A cleared slice something still holds from landing,
+   its landing granted already or not, and one nido lands, is not the person's to land: `waits`,
+   where the pipeline places it ({:at :stage :by}, and :why where its position alone does not say
+   what holds it), is said in place of the column, in the pipeline's words for that position and in
+   the hue of whom it waits on."
+  [column & [{:keys [at stage by why]}]]
+  (if (and at (#{:awaiting-land :landing} column))
     (state-tag {at [(position-label at (name at)) (if (= :person by) :you :working)
-                    (str "cleared by the coordinator" (some->> (stage-label stage) (str " — ")))]}
+                    (str (if (= :landing column) "a landing is granted" "cleared by the coordinator")
+                         (some->> (or why (stage-label stage)) (str " — ")))]}
                at)
     (state-tag slice-state-word column)))
 

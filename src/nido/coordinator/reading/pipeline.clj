@@ -433,6 +433,25 @@
                   (or (nil? built) (> (:seq review) (:seq built)))
                   (= :agent (:status (ledger/entry-at ledger :review (:seq review))))))))
 
+(defn- newest-batch-review
+  "The newest :review of a slice's batch made in the phase it is in, or nil. Read off the whole ledger,
+   since the trail keeps nothing from before a restart."
+  [ledger]
+  (last (filter #(and (:batch %) (> (:seq %) (newest-phase-gate ledger)))
+                (ledger/of-kind ledger :review))))
+
+(defn- slice-review-withdrawn
+  "How the newest :review of a slice's batch made in the phase it is in stopped judging the slice as it
+   stands: :passed when that review had passed, :other when it ended any other way — or nil while no
+   build and no restart (`reentry/restart`: a findings round, a send-back) came after it, or there is
+   none. Beside `reading.drain/slice-review-passed?`, which asks what batch a pass covers and not what
+   came after."
+  [ledger]
+  (when-let [review (newest-batch-review ledger)]
+    (when (> (max (or (reentry/restart ledger) 0) (:seq (standing/newest-build ledger) 0))
+             (:seq review))
+      (if (#{:clean :converged} (:status review)) :passed :other))))
+
 (defn- qa-over
   "The QA reading of the current generation (`standing/qa*`), told whether the project declares :qa."
   [ledger declared?]
@@ -467,7 +486,7 @@
   [{:keys [closed? closed-outcome findings-open? blocker-seq retraction ks design-envisioned? approved?
            cleared? re-entry trail-records layers triage-unaccepted? class-position
            merge-granted? review-passed? review-owes-agent? lands-pr? qa-state qa-product? establish-position
-           refusal]}]
+           refusal slice-review-withdrawn batch-unreviewed?]}]
   ;; THE CLAMP. The four trail clauses below place a stage by whether a kind is
   ;; present in the index, and an index is append-only — so each of them, once
   ;; true, is true for ever. `re-entry` is the reading that says how far up the
@@ -525,7 +544,13 @@
     closed?                        :shipped
     blocker-seq                    :blocked
     findings-open?                 :findings-open
-    ;; A slice its recipe would place to land, whose QA holds the landing — owed or failed — is
+    ;; A slice whose newest walk failed owes that fix wherever its recipe would place it, as any
+    ;; workstream does: a batch that also owes its review again is reviewed after the build.
+    (and (= :failed qa-state)
+         (#{:slice-started :implementing :slice-implemented :slice-reviewed :slice-cleared
+            :slice-autonomous :slice-landing} class-position))
+    :qa-failed
+    ;; A slice its recipe would place to land, whose QA holds the landing — owed — is
     ;; placed by that QA instead, as any workstream is [newest-walk-decides-placement] — one whose
     ;; landing is granted included: the grant stands, no landing would be let through, and what is
     ;; owed is told, so the landing goes on under that grant once the QA has settled.
@@ -534,11 +559,20 @@
     ;; whatever the drain's clearance says, on the slice's own recipe (:slice-implemented, next
     ;; :review-slice); one that ended owing the agent is the agent's.
     (and qa-holds? (#{:slice-reviewed :slice-cleared :slice-autonomous :slice-landing} class-position))
+    ;; `slice-review-withdrawn` says it too of a review a findings round or a send-back put out of
+    ;; the trail, which the trail alone would read as no review at all, and `batch-unreviewed?` of one
+    ;; whose batch its drain has since moved an instance onto.
     (cond
-      (= :failed qa-state)                                    :qa-failed
       (and review-owes-agent? (contains? trail-ks :review))   :review-owed
-      (and (contains? trail-ks :review) (not review-stands?)) :slice-implemented
+      (or slice-review-withdrawn
+          (force batch-unreviewed?)
+          (and (contains? trail-ks :review) (not review-stands?))) :slice-implemented
       :else                                                   (if qa-product? :qa-owed :qa-unplanned))
+    ;; Its QA does not hold it, but the pass its recipe places it on is of the change as it was before
+    ;; a later build or restart: nothing lands on that, so its review is owed again.
+    (and (= :passed slice-review-withdrawn)
+         (#{:slice-reviewed :slice-cleared :slice-autonomous :slice-landing} class-position))
+    :slice-implemented
 
     ;; A drain or a slice is read against its own recipe, never the standard arc it does not owe.
     class-position                 class-position
@@ -806,6 +840,21 @@
    :qa-unplanned  "it has no QA plan yet"
    :review-owed   "its review left something to settle"
    :awaiting-gate "its next phase waits for its gate"
+   ;; A review may have passed before any of these: what is missing is the goal or the design, not a
+   ;; review. A goal restated under an envisioned design places the work at :intent-stated again.
+   :intake                 "its goal has not been stated"
+   :triage-awaiting        "its triage waits for the person's decision"
+   :intent-stated          "its goal has no design that stands for it"
+   :baselined              "its goal has no design that stands for it"
+   :designed               "nothing has cleared its design"
+   :design-predates-fabric "nothing has cleared its design"
+   :premise-retracted     "what its design rests on was retracted"
+   :design-retracted      "its design was retracted"
+   :intent-retracted      "its goal was retracted"
+   :design-invalidated    "its design was found wrong"
+   :goal-superseded       "its goal was replaced since its design"
+   :survey-predates-merge "its design predates its own last merge"
+   :establish-proposed    "the outcome its session proposed waits for the person's decision"
    :unplaceable   "where it stands cannot be read"})
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
@@ -814,11 +863,13 @@
    nothing is left but its landing: its review passed, its QA passed or is not owed, and neither
    findings nor a question stand open. THE one rule of when a workstream may be landed: whatever
    offers, gives or runs a landing asks it here and holds no condition of its own beside it. A closed
-   workstream has nothing unsettled. QA its project does not ask for, or a plan saying nothing a
-   user sees changes, holds nothing: it reads :off or :not-applicable, and no position waits on it."
-  [{:keys [at refusal] :as position}]
+   workstream has nothing unsettled; an open one whose ticket is settled in Notion has whatever its own
+   records leave (:beneath), since a ticket's status says nothing of its review or its QA. QA its
+   project does not ask for, or a plan saying nothing a user sees changes, holds nothing: it reads :off
+   or :not-applicable, and no position waits on it."
+  [{:keys [at refusal review-passed? beneath] :as position}]
   (cond
-    (= :shipped at)                          nil
+    (= :shipped at)                          (some-> beneath unsettled)
     (unsettled-words at)                     (unsettled-words at)
     (= :land (:stage (next-action at nil)))  nil
     ;; A refused landing nobody's Land is held for is placed with :land next only once its
@@ -826,6 +877,8 @@
     (and (= :landing-refused at)
          (or (:review-passed? refusal)
              (= :land (get-in position [:next :stage])))) nil
+    ;; Its review passed, and its project lands a pull request none of its standing records names.
+    (and (= :reviewed at) review-passed?)    "no pull request is recorded for the change its review passed"
     :else                                    "its review has not passed"))
 
 (defn- owed-stages
@@ -944,7 +997,8 @@
    :landing}), or nil; :standings, each design's standing by its :seq (`standing/of-design`), the
    governing one's at least; :recipe-position, for a drain or a slice, its :position on its own
    recipe, with the seqs of the drain records a person may owe a move over (:proposal, :claim,
-   :census); and :sessions, the names of its units' sessions.
+   :census), and for a slice :review-passed?, whether its newest review of its batch passed against
+   the batch as it is held now, a value or a delay — absent, that is not asked; and :sessions, the names of its units' sessions.
 
    Returns {:at <position> :next {:stage :mode (:from) (:owed)} :stage <spine stage>
             :intake <kind> :read {…}} — or {:at :unplaceable :why …} when the ledger cannot be
@@ -995,6 +1049,10 @@
           trail  (trail-records span design re)
           facts  {:class-position  (:position recipe-position)
                   :recipe-position recipe-position
+                  :slice-review-withdrawn (when recipe-position (slice-review-withdrawn ledger))
+                  ;; Reviewed once, and not of the batch as it is now. Read only where its QA holds it.
+                  :batch-unreviewed? (delay (boolean (and (newest-batch-review ledger)
+                                                          (false? (force (:review-passed? recipe-position))))))
                   ;; reading-establish's one reading of where an Establish workstream stands, and
                   ;; the proposal that placed it there.
                   :establish-position (establish/establish-position ledger)
@@ -1064,11 +1122,21 @@
                                                             (keep #(when (= :merge (:kind %)) (:seq %))
                                                                   (standing/unspent-grants ledger))))}
           pos    (place facts)
+          ;; Where its own records place an open workstream a Notion status settled.
+          beneath (when (and settled (not closed) (= :shipped pos)) (place (assoc facts :closed? false)))
           kind   (intake-kind ledger (kinds ledger))
           next-of (fn [p]
                     (cond
                       (= :landing-refused p) (refusal-next (:refusal facts))
                       :else (next-action p kind)))
+          ;; What `unsettled` reads beside a position. The refusal that placed it rides whole, so the
+          ;; brief and the row quote the same words, with whether the review passed: with no Land held,
+          ;; Land is offered only then. At :reviewed no pull request stands, and whether the review
+          ;; passed too says which of the two holds the landing.
+          read-beside (fn [p]
+                        (cond
+                          (= :landing-refused p) {:refusal (assoc (:refusal facts) :review-passed? (boolean (:review-passed? facts)))}
+                          (= :reviewed p)        {:review-passed? (boolean (:review-passed? facts))}))
           ;; What an amendment of the newest survey's goal still owes, carried beside the
           ;; stage fired whenever that stage is the first owed — the rungs the arc would
           ;; otherwise name one at a time, a design a review invalidated included. Where a
@@ -1120,10 +1188,9 @@
 
         layers (assoc :layers layers)
 
-        ;; The refusal that placed it, read once, so the brief and the row quote the same words.
-        ;; Whether the review passed rides on it: with no Land held, Land is offered only then.
-        (= :landing-refused pos) (assoc :refusal (assoc (:refusal facts) :review-passed?
-                                                        (boolean (:review-passed? facts))))
+        true (merge (read-beside pos))
+
+        beneath (assoc :beneath (merge {:at beneath :next (next-of beneath)} (read-beside beneath)))
 
         ;; Which settlement placed it, so a surface can tell a ticket Notion settled from one
         ;; nido closed without reading the entry a second time.

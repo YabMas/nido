@@ -72,7 +72,7 @@
     {:signature [:=> [:catn [:position [:maybe :map]]] [:maybe :string]]
      :delegates [next-action]}
     (Claim unsettled-is-the-one-landing-rule
-      "unsettled answers nil of a placed position only where the workstream is closed, or its next action is :land — or it is a refused landing whose review passed — and the QA reading the position carries is neither :owed nor :failed. Of any other it answers words naming what has not settled: a review not passed, QA not planned, not walked or failed, findings open, a question unanswered. QA the project does not ask for (:off), or that a plan of surface :none answers for (:not-applicable), counts as settled."
+      "unsettled answers nil of a placed position only where the workstream is closed — a ticket settled in Notion closes none, and is read by where the workstream's own records place it — or its next action is :land — or it is a refused landing whose review passed — and the QA reading the position carries is neither :owed nor :failed. Of any other it answers words naming what has not settled: a review not passed, QA not planned, not walked or failed, findings open, a question unanswered. QA the project does not ask for (:off), or that a plan of surface :none answers for (:not-applicable), counts as settled."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation amendment-owed
     "The stages the amendment of a goal still owes that goal's unit, in order, each with the live goal
