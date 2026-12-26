@@ -707,14 +707,15 @@
 (defn ^{:malli/schema [:=> [:cat :map fn? [:? :int]] :any]} while-swapping
   "Call `f`, which puts a release in place of another in the clutch of `ps`, and answer what it answers.
    No store of the readings is deleted meanwhile (`when-settled`): one being deleted as this is called
-   is waited for, `wait-ms` at most. The lock is the kernel's, so it ends with the process."
+   is waited for, `wait-ms` at most; after that it throws, `f` never called, saying so (::not-begun).
+   The lock is the kernel's, so it ends with the process."
   [ps f & [wait-ms]]
   (let [end (+ (System/currentTimeMillis) (or wait-ms 600000))
         ch  (loop []
               (or (lock-of ps swap-lock)
                   (if (< (System/currentTimeMillis) end)
                     (do (Thread/sleep 200) (recur))
-                    (throw (ex-info "the board's data is being deleted, or another upgrade runs, and did not end" {})))))]
+                    (throw (ex-info "the board's data is being deleted, or another upgrade runs, and did not end" {::not-begun true})))))]
     (with-open [_ ch] (f))))
 
 (defn- start-derivation!
@@ -728,6 +729,11 @@
     ((requiring-resolve 'nido.core.derivation/start)
      {:home home :commits (:commit-times writer) :code code-keys :mark mark :when-settled #(when-settled ps %)})
     (catch Throwable t (log "the readings' engine did not start:" (or (ex-message t) (str (class t)))) nil)))
+
+(def ^{:malli/schema :int} stays-owed-exit
+  "What the verb of the owed upgrade exits with where it moved nothing for want of the board's data and
+   told no landing so: the upgrade stays owed, the core has the data made again, and it was no try."
+  3)
 
 (def ^:private upgrade-runs
   "What the verb of the owed upgrade is started for: where each run is kept and what the core's log says."
@@ -772,11 +778,16 @@
                                (if (< (System/currentTimeMillis) end)
                                  (do (Thread/sleep 50) (recur))
                                  (throw (ex-info "another process says what was prepared, and did not end" {})))))]
-      (let [made (readings-made ps commit)]
-        (io/make-parents (prepared-file ps))
-        (spit (prepared-file ps) (pr-str (cond-> {:commit commit :groups (:readings ps) :onto (:onto ps)
+      (let [made (readings-made ps commit)
+            part (io/file (str (prepared-file ps) ".part"))]
+        (io/make-parents part)
+        ;; whole or as it was: a full disk leaves what was said last
+        (spit part (pr-str (cond-> {:commit commit :groups (:readings ps) :onto (:onto ps)
                                                   :made (cond-> made (and (:readings ps) (not (:stood? ps))) inc)}
-                                           (:image ps) (assoc :image (:image ps) :release (:release ps))))))))
+                                           (:image ps) (assoc :image (:image ps) :release (:release ps)))))
+        (java.nio.file.Files/move (.toPath part) (.toPath (prepared-file ps))
+                                  (into-array java.nio.file.CopyOption [java.nio.file.StandardCopyOption/ATOMIC_MOVE
+                                                                        java.nio.file.StandardCopyOption/REPLACE_EXISTING])))))
   nil)
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:maybe [:map [:groups [:maybe :string]] [:onto [:maybe :string]]
@@ -885,7 +896,8 @@
    and is kept as a file of its own in the directory `upgrade-runs` gives `run`, named for when it started and the
    commit it was for, holding what the runtime answered: one runs while the newest file's container
    does. `:ended` is that newest run once it does not — {:at :commit :words}, its commit cut to twelve
-   characters and why it did not start, or that it said nothing — or nil, so a core started since reads
+   characters and why it did not start, or that it said nothing — or nil, for one whose verb exited
+   saying how it went too (0, or `stays-owed-exit`): a core started since reads
    the same run and counts it as the one before would have. `:another?` says whether an upgrade
    somebody else began is under way, and `:served?` whether the release that serves holds a landing.
    A run whose file could not be written — the disk is full — is held in this process instead, its
@@ -922,7 +934,8 @@
                  ((req 'nido.platform.runtime/landing-served?) launch/call! commit (boolean dashboard-only)))
      :ended    (fn []
                  (when-let [{a :answer :keys [at commit unkept] :as last-run} (newest)]
-                   (when-not (runs? last-run)
+                   (when-not (or (runs? last-run)
+                                 (and (:started a) (#{0 stays-owed-exit} ((req 'nido.platform.runtime/verb-exit) (:started a)))))
                      {:at     at
                       :commit commit
                       :words  (str (when (= :prepare run) "the board's data could not be prepared: ")
@@ -936,9 +949,11 @@
                  (.mkdirs dir)
                  (doseq [^java.io.File old (drop-last 20 (runs))] (.delete old))
                  (log said (commit owed))
-                 (let [r  (try ((req 'nido.platform.runtime/start-landing-upgrade!) launch/call!
-                                {:commit (commit owed) :run run})
-                               (catch Throwable t {:refused (or (ex-message t) (str (class t)))}))
+                 (let [r  (cond-> (try ((req 'nido.platform.runtime/start-landing-upgrade!) launch/call!
+                                        {:commit (commit owed) :run run})
+                                       (catch Throwable t {:refused (or (ex-message t) (str (class t)))}))
+                            ;; what one that starts no container was to move, which its output would say
+                            (:dashboard-only owed) (assoc :dashboard-only true))
                        at (System/currentTimeMillis)
                        f  (io/file dir (str at "-" (commit owed) ".edn"))]
                    (when-not (:started r) (log "it did not start:" (pr-str (or (:refused r) r))))

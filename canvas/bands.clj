@@ -180,7 +180,7 @@
 
    Its own band rather than a move into Lane, because Review needs it and Review has no business
    reaching eighteen lanes to get it. This is what the split buys: Review's daemon-side reach
-   goes from eleven namespaces to one, and pid, halt, breakers, launchctl and the scheduler stop
+   goes from eleven namespaces to one, and pid, halt, breakers, the release and the scheduler stop
    being things a judgment loop is permitted to touch."
   {:prefix ["nido.coordinator.agent"]
    ;; Core, for nido.executor.registry alone: the provider behind a call is the adapter's secret,

@@ -134,11 +134,12 @@
   "The home's upgrade logs, the one written to last at the end: a landing's id (`land-…`) does not
    say when it started, as a person's does. A recovery's own log (`recover-…`,
    `runtime/recover-if-cut-off!`) is none of them: it gives the upgrade it puts back its verdict, in
-   that upgrade's log."
+   that upgrade's log. Nor is that of a making alone (`prep-…`, `runtime/start-landing!`), which moves
+   nothing; one by hand goes on as its upgrade, in the same log."
   []
   (let [dir (upgrades-dir)]
     (if (fs/directory? dir)
-      (vec (sort-by (juxt #(.toMillis (fs/last-modified-time %)) #(str (fs/file-name %))) (remove #(str/starts-with? (fs/file-name %) "recover-") (fs/glob dir "*.log"))))
+      (vec (sort-by (juxt #(.toMillis (fs/last-modified-time %)) #(str (fs/file-name %))) (remove #(re-find #"^(recover|prep)-" (str (fs/file-name %))) (fs/glob dir "*.log"))))
       [])))
 
 (def ^:private untold-line #"^core upgrade UNKNOWN — (.*)$")
@@ -248,12 +249,13 @@
    for when it started and the landing it was for), or nil while it runs: {:pays :dashboard-only?
    :log}, the commits its output says it pays and whether it moved the dashboard alone for them, with
    :words where it did not put the services onto them. One that started no container pays the landing
-   its file names, and its file is all it left."
+   its file names, for the services its file says, and its file is all it left."
   [file]
   (let [{:keys [started] :as answer} (edn/read-string (slurp (str file)))]
     (if-not started
       {:log   (str file)
        :pays  [(str/replace (str (fs/file-name file)) #"^\d+-|\.edn$" "")]
+       :dashboard-only? (boolean (:dashboard-only answer))
        :words (str (if (= "landing-prepares" (str (fs/file-name (fs/parent file))))
                      "the board's data could not be prepared: it did not start: "
                      "the upgrade did not start: ")

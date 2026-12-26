@@ -240,7 +240,12 @@
         (reset! up? false)
         (is (false? (running? owed)))
         (is (= ["0123456789ab" "it ended without saying how it went"] ((juxt :commit :words) ((:ended (port :upgrade)))))
-            "ended: a core started since reads the same run, to count it"))
+            "ended: a core started since reads the same run, to count it")
+        (testing "one whose verb said how it went is no try nobody told of: only one that said nothing is"
+          (doseq [run [:upgrade :prepare], [exit told?] [[0 true] [@#'release/stays-owed-exit true] [1 false] [124 false] [nil false]]]
+            (with-redefs [nido.platform.runtime/verb-exit (constantly exit)]
+              ((:start! (port run)) owed)
+              (is (= told? (nil? ((:ended (port run))))) (str run " that exited " exit))))))
       (testing "a run that only reads main for an unanswered push withholds no upgrade"
         (reset! up? true)
         ((:start! (port :settle)) owed)
@@ -284,7 +289,12 @@
         (start! other)
         (is (false? (running? other)))
         (is (= ["aaaaaaaaaaaa" "it did not start: no settings"] ((juxt :commit :words) (ended)))
-            "one the runtime would not start is kept too, with why, so it is counted")))))
+            "one the runtime would not start is kept too, with why, so it is counted")
+        (is (= [nil true] (for [alone? [false true]]
+                            (do (start! {:commit "bbbbbbbbbbbbbbbb" :dashboard-only alone?})
+                                (Thread/sleep 2)
+                                (:dashboard-only (read-string (slurp (last (sort (filter #(.isFile ^java.io.File %) (file-seq (.toFile core)))))))))))
+            "and which services it was to move, which no output of its own says")))))
 
 (deftest a-core-s-word-on-its-readings-is-told-by-its-mark-and-never-its-pid
   ;; two cores in containers of their own both run as pid 1

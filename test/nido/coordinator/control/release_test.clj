@@ -164,6 +164,8 @@
       (spit (str (fs/path dir "recover-0123456789ab.exit")) "0")
       (is (= "new" (:release (control-release/last-update)))
           "a recovery's own log, which holds no verdict line, stands for no upgrade")
+      (spit (str (fs/path dir "prep-0123456789ab.log")) "prepared: the board's data is ready\n")
+      (is (= "new" (:release (control-release/last-update))) "nor does a making that only prepares")
       (let [landing (str (fs/path dir "land-fedcba987654.log"))]
         (spit landing "core upgraded: release landed is live\n")
         (spit (str (fs/path dir "land-fedcba987654.exit")) "0")
@@ -354,5 +356,9 @@
     (is (false? (said? "" later nil)) "whoever put them there: the dashboard runs the core's release")
     (is (true? (said? "" old later)) "the dashboard alone is not the services")
     (is (false? (said? "the dashboard alone · " old later)) "but is all this upgrade was to move")
+    (testing "one that never started, by what the core kept of it"
+      (let [said? (fn [kept] (some? (landing-upgrade-of {:s s :landed landed :core old :dashboard later} {:at 90 :kept kept})))]
+        (is (true? (said? {:refused "no settings"})))
+        (is (false? (said? {:refused "no settings" :dashboard-only true})))))
     (is (true? (said? "" "dev" nil)) "a release built from no commit is not said to hold it")
     (is (true? (said? "" nil nil)) "nor one the home does not name")))
