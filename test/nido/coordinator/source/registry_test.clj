@@ -189,7 +189,7 @@
               release (promise)
               left    (promise)
               p       (sources/poller sc (fn [_]
-                                           (deliver entered true)
+                                           (deliver entered (Thread/currentThread))
                                            (while (not (realized? release))
                                              (try (Thread/sleep 20) (catch InterruptedException _ nil)))
                                            (deliver left true)
@@ -201,5 +201,8 @@
           (is (not (realized? left)) "the stop did not wait for ever")
           (is (re-find #"github pass still running" (str err)))
           (deliver release true)
-          (is (deref left 5000 nil))))
+          (is (deref left 5000 nil))
+          ;; the pass still writes its state on the way out, so the directory goes only after it
+          (.join ^Thread @entered 5000)
+          (is (not (.isAlive ^Thread @entered)))))
       (finally (babashka.fs/delete-tree tmp)))))
