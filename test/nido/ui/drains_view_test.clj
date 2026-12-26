@@ -8,11 +8,15 @@
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.coordinator.reading.card :as card]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.qa-test :as qt]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.drain :as source-drain]
    [nido.coordinator.view.drains :as view]
    [nido.platform.core :as core]
+   [nido.platform.project :as project]
    [nido.ui.views :as views]
    [nido.test.reviews :as reviews]))
 
@@ -43,13 +47,20 @@
                                       exempt (assoc :exempt exempt)))]
     {:d d :v v :c c}))
 
-(defn- frag [d tab] (views/drain-fragment (view/drain p d) tab nil))
+(defn- read-drain
+  "Drain `d` as its page shows it, each slice handed in as the pipeline places it."
+  [d]
+  (view/drain p d (into {} (for [{:keys [ws-id]} (drain/slices (ws/read-ws p d))]
+                             [ws-id {:engagement :settled
+                                     :lands? (card/person-lands? (pipeline/of p ws-id))}]))))
+
+(defn- frag [d tab] (views/drain-fragment (read-drain d) tab nil))
 
 (deftest the-index-lists-each-open-drain-linking-to-its-page
   (with-tmp
     (fn []
       (let [{:keys [d]} (a-drain)
-            html (views/drains-fragment [(view/drain p d) {:project "nido" :unreadable "ledger gone"}])]
+            html (views/drains-fragment [(read-drain d) {:project "nido" :unreadable "ledger gone"}])]
         (is (str/includes? html (str "/structure/drains/brian/" d)))
         (is (str/includes? html "wrap-conn deleted"))
         (is (str/includes? html "nido&apos;s drains could not be read: ledger gone"))
@@ -80,7 +91,7 @@
       (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"}})]
         (is (str/includes? (frag d :overview) (str "<h1>" d "</h1><p class=\"meta\">" (name p) " · established by"))
             "and the line under it does not say the id again")
-        (is (str/includes? (views/drains-fragment [(view/drain p d)])
+        (is (str/includes? (views/drains-fragment [(read-drain d)])
                            (str d "</a><div class=\"meta\">" (name p) "</div>"))
             "nor does its row in the list")))))
 
@@ -118,6 +129,22 @@
             (is (str/includes? html "bb test green"))
             (is (str/includes? html "the coordinator&apos;s clearance: given"))))))))
 
+(deftest no-land-on-a-slice-the-pipeline-places-elsewhere
+  (with-tmp
+    (fn []
+      (with-redefs [project/qa (constantly :browser)]
+        (let [{:keys [d c]} (a-drain)
+              plan  (drain/plan-slice! p d {:instances ["g@brian.a.x"] :rests-on [] :census c})
+              s     (drain/start-slice! p d plan :nido)
+              lands #(count (re-seq (re-pattern (str "/land/" s)) (frag d :overview)))]
+          (passed! s)
+          (is (zero? (lands)) "QA is owed: no override")
+          (drain/clear-slice! p d s)
+          (is (zero? (lands)) "cleared: on neither the card nor the board")
+          (ws/append-entry! p s {:kind :qa-plan}
+                            (pr-str (-> (qt/none-plan 1) (dissoc :design) (assoc :batch {:plan plan}))))
+          (is (= 2 (lands)) "no QA to walk: on both"))))))
+
 (deftest a-proposal-card-carries-its-reason-counts-diff-and-reject
   (with-tmp
     (fn []
@@ -144,7 +171,7 @@
           (is (str/includes? html "Take census now"))
           (is (str/includes? html "class=\"chart drain-burndown\""))
           (is (str/includes? html "exempt instances") "the exempt count beside the remaining"))
-        (let [dv   (update (view/drain p d) :marks conj {:kind :landing :at "2099-01-01T00:00:00Z" :ws-id "ws-late"})
+        (let [dv   (update (read-drain d) :marks conj {:kind :landing :at "2099-01-01T00:00:00Z" :ws-id "ws-late"})
               html (views/drain-fragment dv :overview nil)]
           (is (str/includes? html "ws-late landed") "a landing after the newest census is still marked"))))))
 
@@ -181,7 +208,7 @@
   (with-tmp
     (fn []
       (let [{:keys [d]} (a-drain)
-            page (str (views/drain-page {:scope "brian"} (view/drain p d) :coverage))]
+            page (str (views/drain-page {:scope "brian"} (read-drain d) :coverage))]
         (is (str/includes? page "data-signals__ifmissing"))
         (is (str/includes? page (str "/_fragment/drain/brian/" d "?tab=coverage")) "the poll fetches the tab it is on")
         (is (< (str/index-of page "data-signals__ifmissing") (str/index-of page "id=\"drain-tab\"")))))))
@@ -207,7 +234,7 @@
   (with-tmp
     (fn []
       (let [{:keys [d]} (a-drain)
-            dv   (update (view/drain p d) :entries conj
+            dv   (update (read-drain d) :entries conj
                          {:seq 99 :at "2026-11-30T10:00:00Z" :kind :recut :by {:as :person} :summary "recut"}
                          {:seq 100 :at "2026-11-30T10:01:00Z" :kind :tension
                           :by {:as :seat :seat "e1" :session "s-1"} :summary "tension"})
@@ -229,7 +256,7 @@
   (with-tmp
     (fn []
       (let [{:keys [d]} (a-drain)
-            row (fn [x] (views/drains-fragment [(assoc-in (view/drain p d) [:progress :exempt] x)]))]
+            row (fn [x] (views/drains-fragment [(assoc-in (read-drain d) [:progress :exempt] x)]))]
         (is (str/includes? (row :not-reported) "<td>not reported</td>"))
         (is (str/includes? (row 7) "<td>7</td>"))))))
 
@@ -239,7 +266,7 @@
       (let [{:keys [d]} (a-drain)
             detail (fn [status]
                      (views/drain-fragment
-                      (assoc (view/drain p d) :instances [{:instance "g@a" :generic "g" :element "a" :status status
+                      (assoc (read-drain d) :instances [{:instance "g@a" :generic "g" :element "a" :status status
                                                            :by {:plans [] :slices []} :moved :out}])
                       :coverage nil))]
         (is (str/includes? (detail :unbatched) "moved out of every batch — still due"))

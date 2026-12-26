@@ -4574,12 +4574,14 @@
 (defn- drain-observed
   "What runs on each workstream of `ws-ids` — a drain and its slices — keyed by ws-id: view-activity's
    `of` over each one's observation, composed as a board row's :doing is (`observation`, settled as
-   `reading.board/row-settled?` says), a drain and a slice sitting on the :drained band. A workstream whose
-   reading throws reads as nothing running."
+   `reading.board/row-settled?` says), a drain and a slice sitting on the :drained band — with :lands?
+   where its position is the person's to land (`card/person-lands?`). A workstream whose reading throws
+   reads as nothing running and not theirs to land."
   [project ws-ids]
   (into {}
         (for [id ws-ids
-              :let [a (try
+              :let [[a lands?]
+                    (try
                         (let [w       (cws/read-ws project id)
                               cw      (core-of project id)
                               closed? (board/row-settled? (entry/ledger-of project id w)
@@ -4588,9 +4590,11 @@
                               st      (when-not closed? (pipeline/status project id))
                               placed  (board/place-claim #(claim-landing project id %) (:position st))
                               facts   (when st (assoc st :position placed :owed-by (pipeline/owed-by placed)))]
-                          (act/of (observation project id cw closed? :drained facts)))
+                          [(act/of (observation project id cw closed? :drained facts))
+                           (card/person-lands? placed)])
                         (catch Throwable _ nil))]]
           [id (cond-> {:engagement (or (:engagement a) :settled)}
+                lands?     (assoc :lands? true)
                 (:doing a) (assoc :doing (:doing a))
                 (:live a)  (assoc :live true)
                 (:stuck a) (assoc :stuck true))])))

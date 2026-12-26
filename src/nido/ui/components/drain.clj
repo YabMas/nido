@@ -476,12 +476,14 @@
 
 (defn- land-control
   "What the board offers on slice `s` for its landing: nothing once it is landed, closed or
-   landing; the reason slice-unlandable refuses it; else Land — primary when cleared, the override
+   landing; the reason slice-unlandable refuses it; nothing while the pipeline places it elsewhere
+   than the person's to land (:lands?); else Land — primary when cleared, the override
    menu otherwise — with the checks land! makes beside it."
-  [d tab {:keys [ws-id column unlandable cleared? checks]}]
+  [d tab {:keys [ws-id column unlandable lands? cleared? checks]}]
   (cond
     (#{:landed :closed :landing} column) nil
     unlandable                           [:span.meta (:message unlandable)]
+    (not lands?)                         nil
     :else
     (list (checks-block checks)
           (if cleared?

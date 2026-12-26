@@ -4,13 +4,16 @@
   (:require
    [nido.test.drain-claim]
    [nido.test.fake-core :as fake-core]
+   [nido.test.reviews :as reviews]
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [nido.coordinator.lane.drain :as drain-lane]
+   [nido.coordinator.lane.findings :as findings]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.establish :as establish]
+   [nido.coordinator.record.qa-test :as qt]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.drain :as source-drain]
@@ -68,6 +71,41 @@
         (is (not (source-drain/landed? :brian s)))
         (is (= :refused (:decision (work/set-stage! :brian d :done)))
             "a drain whose exit is not observed is not closed done")))))
+
+(deftest a-drains-page-offers-land-only-where-the-pipeline-places-the-slice-to-land
+  ;; [needs-you-carries-each-decision]
+  (with-tmp
+    (fn []
+      (fake-core/with-fake-core
+        (fn [_]
+          (with-redefs [project/qa (constantly :browser)
+                        source-drain/last-poll (constantly nil)]
+            (let [d    (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
+                  v    (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
+                  c    (drain/record-census! :brian d {:recipe v :remaining 3 :due due-all})
+                  plan (drain/plan-slice! :brian d {:instances ["g@a"] :rests-on [] :census c})
+                  s    (drain/start-slice! :brian d plan :nido)
+                  add! (fn [kind record]
+                         (ws/append-entry! :brian s {:kind kind} (pr-str (assoc record :format kind)))
+                         (count (:entries (ws/read-ws :brian s))))
+                  land (fn [at]
+                         (is (= at (:at (pipeline/of :brian s))))
+                         (let [r (work/drain :brian d)]
+                           [(boolean (some #(= :land (:kind %)) (:needs r)))
+                            (boolean (some :lands? (:slices r)))
+                            (get-in r [:next :owner])]))]
+              (reviews/review! :brian s :converged)
+              (drain/clear-slice! :brian d s)
+              (is (= [false false :slice] (land :qa-unplanned)))
+              (let [q (add! :qa-plan (-> (qt/product-plan 1) (dissoc :design) (assoc :batch {:plan plan})))]
+                (is (= [false false :slice] (land :qa-owed)))
+                (add! :qa-walk (qt/walk q [["open" :pass] ["check" :fail]]))
+                (is (= [false false :slice] (land :qa-failed)))
+                (add! :qa-walk (qt/walk q [["open" :pass] ["check" :pass]]))
+                (is (= [true true :person] (land :slice-cleared))))
+              (add! :closed {:outcome :done :note "landed"})
+              (findings/file! :brian s {:items [{:summary "off" :severity :tweak}]})
+              (is (= [false false :slice] (land :findings-open)) "reopened by a findings round"))))))))
 
 (deftest a-drains-page-says-what-runs-on-a-slice-as-its-board-row-does
   (with-tmp

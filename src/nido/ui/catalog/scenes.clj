@@ -616,7 +616,7 @@
                   :by {:plans [] :slices []} :why "the design does not ask the claim of it"}]
      :slices [{:ws-id ledger :column :awaiting-land :position :slice-cleared :version 3 :plan 6
                :instances ["pure@ledger"] :started-at "2026-12-06T11:00:00Z" :doing nil
-               :landing? false :misfits 0 :checks cleared :cleared? true :unlandable nil
+               :landing? false :misfits 0 :checks cleared :cleared? true :lands? true :unlandable nil
                :review passed :rests-on [] :landed-at nil :pr nil :moved-off []}
               {:ws-id invoice :column :building :position :slice-started :version 3 :plan 8
                :instances ["pure@invoice"] :started-at "2026-12-07T11:00:00Z" :doing nil

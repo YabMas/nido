@@ -7,6 +7,8 @@
    [nido.test.drain-claim]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.coordinator.reading.card :as card]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.drain :as source-drain]
@@ -59,6 +61,13 @@
 (defn- slice! [d c names]
   (drain/start-slice! p d (drain/plan-slice! p d {:instances (mapv #(str "g@" %) names) :rests-on [] :census c}) :nido))
 
+(defn- read-drain
+  "Drain `d` as its page shows it, each slice handed in as the pipeline places it."
+  [d]
+  (view/drain p d (into {} (for [{:keys [ws-id]} (drain/slices (ws/read-ws p d))]
+                             [ws-id {:engagement :settled
+                                     :lands? (card/person-lands? (pipeline/of p ws-id))}]))))
+
 (defn- col [r s] (:column (first (filter #(= s (:ws-id %)) (:slices r)))))
 
 (deftest each-slice-sits-in-the-column-its-position-gives
@@ -68,26 +77,26 @@
             s1 (slice! d c ["a.x"])
             s2 (slice! d c ["a.y"])
             s3 (slice! d c ["b.z"])]
-        (is (= :building (col (view/drain p d) s1)))
+        (is (= :building (col (read-drain d) s1)))
         (implemented! s1)
-        (is (= :in-review (col (view/drain p d) s1)) "implemented is in review, never building or started")
+        (is (= :in-review (col (read-drain d) s1)) "implemented is in review, never building or started")
         (passed! s1)
-        (is (= :ready-to-clear (col (view/drain p d) s1)))
+        (is (= :ready-to-clear (col (read-drain d) s1)))
         (drain/clear-slice! p d s1)
-        (is (= :awaiting-land (col (view/drain p d) s1)))
+        (is (= :awaiting-land (col (read-drain d) s1)))
         (testing "a landing granted on its unit is :landing while under way"
           (units/open-unit! p s1 "land-me")
           (client/command! (client/ws-key p s1) (str "land-" s1) {:command :give-grant :grant :merge :by "person"})
-          (is (= :landing (col (view/drain p d) s1)))
-          (is (empty? (filter #(= :land (:kind %)) (:needs (view/drain p d))))
+          (is (= :landing (col (read-drain d) s1)))
+          (is (empty? (filter #(= :land (:kind %)) (:needs (read-drain d))))
               "a landing under way is no decision of the person's")
           (testing "and back to awaiting its Land once that landing failed"
             (ws/append-entry! p s1 {:kind :landing} (pr-str {:format :landing :step :refused :words "conflict"}))
-            (is (= :awaiting-land (col (view/drain p d) s1)))))
+            (is (= :awaiting-land (col (read-drain d) s1)))))
         (landed! s2)
-        (is (= :landed (col (view/drain p d) s2)))
+        (is (= :landed (col (read-drain d) s2)))
         (given-up! s3)
-        (let [r (view/drain p d)]
+        (let [r (read-drain d)]
           (is (= :closed (col r s3)) "a slice closed without landing is closed")
           (is (= :unbatched (:status (first (filter #(= "g@b.z" (:instance %)) (:instances r)))))
               "a closed slice holds no instance")
@@ -100,14 +109,14 @@
       (let [{:keys [d v c]} (drain-with ["a.x" "a.y" "a.z"])
             _  (slice! d c ["a.x"])
             _  (drain/plan-slice! p d {:instances ["g@a.x" "g@a.y"] :rests-on [] :census c})]
-        (let [pr (:progress (view/drain p d))]
+        (let [pr (:progress (read-drain d))]
           (is (= {:remaining 3 :start 3 :drained 0 :rise 0 :in-flight 1 :untouched 1
                   :exempt 0 :since-previous nil :since-start 0 :rose? false}
                  pr)
               "untouched counts a.x once, though a slice and a plan both hold it"))
         (drain/record-census! p d {:recipe v :remaining 4 :due ["g@a.x" "g@a.y" "g@a.z" "g@a.w"]
                                    :exempt [{:instance "g@q" :why "the design does not ask the claim of it"}]})
-        (let [r (view/drain p d)]
+        (let [r (read-drain d)]
           (is (= 0 (get-in r [:progress :drained])) "never negative")
           (is (= 1 (get-in r [:progress :rise])))
           (is (true? (get-in r [:progress :rose?])) "a new match rises the count")
@@ -123,7 +132,7 @@
             s  (slice! d c ["a.x"])
             pl (drain/plan-slice! p d {:instances ["g@a.y" "g@c.r"] :rests-on [] :census c})
             _  (drain/move-instance! p d {:instance "g@c.r" :from pl :to :out})
-            r  (view/drain p d)
+            r  (read-drain d)
             by (into {} (map (juxt :instance identity)) (:instances r))]
         (is (= 5 (count (:instances r))) "each instance once")
         (is (= :exempt (:status (by "g@gen.q"))))
@@ -146,14 +155,14 @@
     (fn []
       (let [{:keys [d c]} (drain-with ["a.x" "a.y" "b.w" "b.z"]
                                       [{:instance "g@gen.q" :why "the design does not ask the claim of it"}])
-            read #(select-keys (view/drain p d) [:instances :residue :tally])]
+            read #(select-keys (read-drain d) [:instances :residue :tally])]
         (slice! d c ["a.x"])
         (drain/plan-slice! p d {:instances ["g@a.y"] :rests-on [] :census c})
         (let [before (read)]
           (is (= {:exempt 1 :live 0 :in-slice 1 :planned 1 :unbatched 2 :total 5} (:tally before)))
           (is (= ["g@a.y" "g@b.w" "g@b.z"] (map :instance (:residue before))))
           (let [v2 (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe a-recipe}))]
-            (is (nil? (:census (view/drain p d))) "nothing is read under the new recipe yet")
+            (is (nil? (:census (read-drain d))) "nothing is read under the new recipe yet")
             (is (= before (read)) "a new recipe finishes no instance and forgets none")
             (drain/record-census! p d {:recipe v2 :remaining 1 :due ["g@b.w"]})
             (is (= {:exempt 0 :live 2 :in-slice 0 :planned 0 :unbatched 1 :total 3} (:tally (read)))
@@ -165,7 +174,7 @@
     (fn []
       (let [{:keys [d c]} (drain-with ["a.x"])]
         (drain/move-instance! p d {:instance "g@a.x" :to :out})
-        (let [n (:next (view/drain p d))]
+        (let [n (:next (read-drain d))]
           (is (= :coordinator (:owner n)))
           (is (re-find #"moved out of every batch and still due: g@a.x" (:why n))))))))
 
@@ -173,18 +182,18 @@
   (with-tmp
     (fn []
       (let [{:keys [d c]} (drain-with ["a.x" "a.y"])]
-        (is (= :coordinator (get-in (view/drain p d) [:next :owner])) "no plan: the coordinator plans")
+        (is (= :coordinator (get-in (read-drain d) [:next :owner])) "no plan: the coordinator plans")
         (drain/plan-slice! p d {:instances ["g@a.y"] :rests-on [] :census c})
-        (is (= :nido (get-in (view/drain p d) [:next :owner])) "a plan it would start: nido starts it")
+        (is (= :nido (get-in (read-drain d) [:next :owner])) "a plan it would start: nido starts it")
         (let [s    (slice! d c ["a.x"])
-              r    (view/drain p d)]
+              r    (read-drain d)]
           (is (= :slice (get-in r [:next :owner])))
           (is (= [s] (map :ws-id (get-in r [:next :slices]))))
           (testing "a cleared slice whose review has not passed gets no Land card"
             (drain/clear-slice! p d s)
-            (is (empty? (:needs (view/drain p d)))))
+            (is (empty? (:needs (read-drain d)))))
           (passed! s)
-          (let [r    (view/drain p d)
+          (let [r    (read-drain d)
                 land (first (:needs r))]
             (is (= :land (:kind land)))
             (is (= ["g@a.x"] (:instances land)))
@@ -193,7 +202,7 @@
             (is (true? (get-in land [:checks :review :passed?])))
             (is (= :person (get-in r [:next :owner]))))
           (let [prop (drain/propose-recipe! p d {:reason "amend" :recipe (assoc a-recipe :steps ["s" "t"])})
-                need (first (filter #(= :proposal (:kind %)) (:needs (view/drain p d))))]
+                need (first (filter #(= :proposal (:kind %)) (:needs (read-drain d))))]
             (is (= prop (:seq need)))
             (is (= {:add 1 :del 0} (get-in need [:counts :steps])))))))))
 
@@ -202,10 +211,10 @@
     (fn []
       (let [{:keys [d c]} (drain-with ["a.x"])]
         (with-redefs [source-drain/last-poll (constantly {:at "t" :outcome {:failed :counter-failed}})]
-          (is (= :coordinator (get-in (view/drain p d) [:next :owner]))))
+          (is (= :coordinator (get-in (read-drain d) [:next :owner]))))
         (let [s (slice! d c ["a.x"])]
           (given-up! s)
-          (let [r (view/drain p d)]
+          (let [r (read-drain d)]
             (is (= :coordinator (get-in r [:next :owner])) "nothing would start, no slice in flight")
             (is (nil? (:next-start r)))))
         (is (= :coordinator (get-in (view/drain p d {d {:engagement :active}}) [:next :owner]))
@@ -216,12 +225,12 @@
     (fn []
       (let [{:keys [d v]} (drain-with ["a.x"])]
         (drain/record-census! p d {:recipe v :remaining 0 :due []})
-        (let [r (view/drain p d)]
+        (let [r (read-drain d)]
           (is (= :exhausted (get-in r [:steps :current])))
           (is (= [:close] (map :kind (:needs r)))))
         (testing "a pending proposal places the drain at :recipe-proposed: no close is owed"
           (drain/propose-recipe! p d {:reason "amend" :recipe (assoc a-recipe :steps ["s" "t"])})
-          (is (= [:proposal] (map :kind (:needs (view/drain p d))))))))))
+          (is (= [:proposal] (map :kind (:needs (read-drain d))))))))))
 
 (deftest an-escalation-carries-every-question-with-its-options
   (with-tmp
@@ -234,7 +243,7 @@
                                                           {:label "Keep" :summary "leave it"
                                                            :consequence "the census stays high"}]}
                                                {:id "q2" :question "Re-run the census now?"}]}))
-        (let [e (first (filter #(= :escalation (:kind %)) (:needs (view/drain p d))))]
+        (let [e (first (filter #(= :escalation (:kind %)) (:needs (read-drain d))))]
           (is (= ["Narrow the counter?" "Re-run the census now?"] (map :question (:questions e))))
           (is (= [{:label "Narrow" :summary "count only a.*"}
                   {:label "Keep" :summary "leave it" :consequence "the census stays high"}]
@@ -247,7 +256,7 @@
       (let [{:keys [d]} (drain-with ["a.x"])
             prop (drain/propose-recipe! p d {:reason "nope" :recipe a-recipe})]
         (drain/reject-proposal! p d prop "not now")
-        (let [r (view/drain p d)]
+        (let [r (read-drain d)]
           (is (= ["first cut"] (map :reason (:recipes r))))
           (is (= [:approved :rejected] (map :standing (:proposals r))))
           (is (= "not now" (:rejection (second (:proposals r)))))
@@ -276,12 +285,12 @@
     (fn []
       (let [{:keys [d v]} (drain-with ["a.x"])]
         (drain/record-census! p d {:recipe v :remaining 0 :due []})
-        (is (= [:close] (map :kind (:needs (view/drain p d)))))
+        (is (= [:close] (map :kind (:needs (read-drain d)))))
         (let [n (drain/observe-exit! p d :person)]
           (ws/append-entry! p d {:kind :closed}
                             (pr-str {:format :closed :outcome :done :by :person
                                      :note (str "the drain's exit was observed at entry " n)})))
-        (let [r (view/drain p d)]
+        (let [r (read-drain d)]
           (is (= [] (:needs r)) "no Close, nor anything else, once closed")
           (is (not= :person (get-in r [:next :owner]))))))))
 
@@ -297,7 +306,7 @@
                                            (cond-> (real project ws-id) (= d ws-id) (assoc :closed? true)))}
           (fn []
             (is (= [d] (map :ws-id (view/drains p))))
-            (let [r (view/drain p d)]
+            (let [r (read-drain d)]
               (is (false? (:closed? r)))
               (is (= [:close] (map :kind (:needs r))))
               (is (= :person (get-in r [:next :owner]))))))))))
@@ -310,7 +319,7 @@
         (passed! s)
         (ws/append-entry! p s {:kind :merged} (pr-str {:format :merged :pr "o/r#1" :url "u" :title "t"}))
         (ws/append-entry! p s {:kind :blocker} a-blocker)
-        (let [r (view/drain p d)]
+        (let [r (read-drain d)]
           (is (= :landed (col r s)) "it stands landed, its workstream not closed")
           (is (= [s] (map :ws-id (filter #(= :escalation (:kind %)) (:needs r))))))))))
 
@@ -320,14 +329,14 @@
     (fn []
       (let [{:keys [d c]} (drain-with ["a.x" "a.y"])
             s     (slice! d c ["a.x"])
-            kinds #(set (map :kind (:needs (view/drain p d))))]
+            kinds #(set (map :kind (:needs (read-drain d))))]
         (passed! s)
         (drain/clear-slice! p d s)
         (is (contains? (kinds) :land) "supervised: the cleared slice's Land is the person's")
-        (is (= {:mode :supervised} (:mode (view/drain p d))))
+        (is (= {:mode :supervised} (:mode (read-drain d))))
         (drain/grant-autonomy! p d)
         (is (not (contains? (kinds) :land)) "autonomous: nido lands it")
-        (is (= :nido (get-in (view/drain p d) [:next :owner])))
+        (is (= :nido (get-in (read-drain d) [:next :owner])))
         (testing "the drain's close follows the mode too"
           (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
           (is (not (contains? (kinds) :close)))
@@ -339,7 +348,7 @@
           (is (not (contains? (kinds) :autonomy)))
           (nido.test.drain-claim/claimed! p d)
           (let [c2 (:seq (drain/claim-approval (ws/read-ws p d)))
-                n  (first (filter #(= :autonomy (:kind %)) (:needs (view/drain p d))))]
+                n  (first (filter #(= :autonomy (:kind %)) (:needs (read-drain d))))]
             (is (= {:kind :autonomy :claim c2} (select-keys n [:kind :claim])))
             (is (int? (:lapsed-from n)))
             (drain/revoke-autonomy! p d)
@@ -352,7 +361,7 @@
       (let [{:keys [d]} (drain-with ["a.x"])
             newest      drain/newest-census]
         (with-redefs [drain/newest-census #(some-> (newest %) (dissoc :exempt))]
-          (is (= :not-reported (get-in (view/drain p d) [:progress :exempt])) "never a count of zero"))))))
+          (is (= :not-reported (get-in (read-drain d) [:progress :exempt])) "never a count of zero"))))))
 
 (deftest an-instance-moved-out-and-drained-since-is-still-known
   ;; [coverage-sites-by-area]: the plan that named it still does, whatever its batch holds now
@@ -362,7 +371,7 @@
             pl (drain/plan-slice! p d {:instances ["g@a.x" "g@c.r"] :rests-on [] :census c})]
         (drain/move-instance! p d {:instance "g@c.r" :from pl :to :out})
         (drain/record-census! p d {:recipe v :remaining 1 :due ["g@a.x"]})
-        (let [r (view/drain p d)
+        (let [r (read-drain d)
               i (first (filter #(= "g@c.r" (:instance %)) (:instances r)))]
           (is (= :live (:status i)))
           (is (= :out (:moved i)))
@@ -440,14 +449,14 @@
       (let [{:keys [d c]} (drain-with ["a"])
             s  (slice! d c ["a"])
             n  (phases/two-phased! p s)
-            of #(first (:slices (view/drain p d)))]
+            of #(first (:slices (read-drain d)))]
         (passed! s)
         (drain/clear-slice! p d s)
         (phases/first-landed! p s n)
         (is (= {:column :building :position nil :landed-at nil} (select-keys (of) [:column :position :landed-at])))
         (is (= :between-phases (:reason (:unlandable (of)))))
-        (is (not-any? #(= :landing (:kind %)) (:needs (view/drain p d))))
-        (is (= :person (get-in (view/drain p d) [:next :owner])) "its gate is all that is left to move")
+        (is (not-any? #(= :landing (:kind %)) (:needs (read-drain d))))
+        (is (= :person (get-in (read-drain d) [:next :owner])) "its gate is all that is left to move")
         (phases/second-opened! p s n)
         (is (= :building (:column (of))) "its next phase is not cleared by the first's clearance")
         (passed! s)
