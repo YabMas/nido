@@ -220,11 +220,13 @@
    itself, as the core answers (`moves-on?`); :drain-pass for a position nido's drain pass moves
    (`drain-pass-positions`); :person-act for a row on an intake band; :open-slice for a drain while a
    slice of it is open (`open-slice?`, forced only on the band drains sit on) — that slice's own row
-   says whether it is stalled."
-  [band at moves-on? open-slice?]
+   says whether it is stalled; and :main-look for a claim nobody has looked for on main yet
+   (`unlooked?`), which the intake host does."
+  [band at moves-on? unlooked? open-slice?]
   (cond
     (or (= :slice-landing at) moves-on?) :landing-under-way
     (drain-pass-positions at)      :drain-pass
+    unlooked?                      :main-look
     (contains? intake-bands band) :person-act
     (= :drained band)              (when (force open-slice?) :open-slice)))
 
@@ -240,7 +242,8 @@
         ;; landing under way — a slice's, or a change the landing queue moves on, or the drain
         ;; pass that moves a slice — outranks it: that is the move the row is waiting on.
         own     (when-not closed?
-                  (waits-on band (get-in facts [:position :at]) (:moves-on? core) open-slice?))
+                  (waits-on band (get-in facts [:position :at]) (:moves-on? core)
+                            (= :not-looked (get-in facts [:position :claim-landing :standing])) open-slice?))
         watched (when-not (or closed? (#{:landing-under-way :drain-pass} own))
                   (first (sort-by (juxt :lapses-at :id) (vals (get-in core [:state :watches])))))]
     {:closed?    (boolean closed?)
@@ -351,11 +354,22 @@
   [ledger standing-of]
   (phase/progress (standing-design ledger standing-of) (:entries ledger)))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] :int] :map]}
+  claim-on-main
+  "How the claim the :design at seq `design` states stands on main, by what intake last noted of the
+   workstream's waiting claim (`noted`, the core's :claim-on-main): its :standing, :commits, :generics
+   and, unread, :why. :not-looked while nothing is noted of that design, which is no answer of main's."
+  [noted design]
+  (if (= design (:design noted))
+    (select-keys noted [:standing :commits :generics :main :why])
+    {:standing :not-looked}))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe ifn?] [:maybe :map]] [:maybe :map]]}
   place-claim
   "`position`, with what a claim waiting on the person takes from the project's main: the
    :claim-landing it has there — what `claim-landing` answers of the :design's seq — and, while main
-   does not state it yet (:missing) or could not be read (:unread), its landing as the next move,
+   does not state it yet (:missing), could not be read (:unread) or was not looked at for it yet
+   (:not-looked), its landing as the next move,
    since the person has nothing to approve until then. Any other position as it is, and so is a
    claim's where no `claim-landing` was handed in."
   [claim-landing position]
@@ -363,7 +377,7 @@
     (let [{:keys [standing] :as landing} (claim-landing (:placed-by position))]
       (cond-> (assoc position :claim-landing landing)
         (= :missing standing) (assoc :next {:stage :land-claim :mode :authoring})
-        (= :unread standing)  (assoc :next {:stage :land-claim :mode :mechanical})))
+        (#{:unread :not-looked} standing) (assoc :next {:stage :land-claim :mode :mechanical})))
     position))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :any] :map]}

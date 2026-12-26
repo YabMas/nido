@@ -5,6 +5,7 @@
    relation's function does."
   (:require
    [clojure.edn :as edn]
+   [clojure.set :as set]
    [clojure.string :as str]
    [nido.coordinator.reading.board :as board]
    [nido.coordinator.reading.card :as card]
@@ -286,6 +287,12 @@
        :status (delay (let [s (status w k)]
                         (if (= :unreadable s) (throw (ex-info "unreadable" {:reason :unreadable-ledger})) s)))
        :standing-of #(standing/of-design l %)
+       ;; the newest thing noted of that very design, else nobody looked
+       :claim-landing (fn [design]
+                        (let [{:keys [design-seq] :as n} (set/rename-keys (:claim-on-main st) {:design :design-seq})]
+                          (cond (nil? n) {:standing :not-looked}
+                                (not= design design-seq) {:standing :not-looked}
+                                :else (dissoc n :design-seq :looked-at))))
        :open-slice? (delay (boolean (and (standing/drain? l) (seq (open-slices w k)))))
        :claim (when claim
                 (let [p (progress w project (:loop claim))]

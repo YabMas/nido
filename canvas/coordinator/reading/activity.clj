@@ -162,7 +162,7 @@
    [:held?      {:optional true} :boolean]
    [:core       {:optional true} [:maybe :map]]
    [:movable?   {:optional true} :boolean]
-   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice :landing-under-way :drain-pass :watch]]]
+   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice :landing-under-way :drain-pass :main-look :watch]]]
    [:watching   {:optional true} [:maybe :string]]
    [:claim      {:optional true} [:maybe :map]]])
 

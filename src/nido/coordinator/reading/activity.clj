@@ -46,7 +46,8 @@
                  slice whose landing is under way, which its merge or its landing's failure moves, or
                  a change the landing queue moves on by itself)
                  or :drain-pass (a cleared slice or an exhausted drain nido's drain pass moves on an
-                 autonomous drain), or :watch (the core holds an open watch on it, which wakes its
+                 autonomous drain), :main-look (a claim the intake host has not looked for on main
+                 yet), or :watch (the core holds an open watch on it, which wakes its
                  conductor when it fires or lapses).
      :watching   with :waits-on :watch, the why of its soonest-lapsing watch, else nil.
 
@@ -65,7 +66,7 @@
    [:held?      {:optional true} :boolean]
    [:core       {:optional true} [:maybe :map]]
    [:movable?   {:optional true} :boolean]
-   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice :landing-under-way :drain-pass :watch]]]
+   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice :landing-under-way :drain-pass :main-look :watch]]]
    [:watching   {:optional true} [:maybe :string]]
    [:claim      {:optional true} [:maybe :map]]])
 

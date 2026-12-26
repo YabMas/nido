@@ -63,6 +63,7 @@
                                            (:status placed)))
                     ;; a design of an earlier generation has no row, and is weighed over the ledger
                     :standing-of  (fn [design] (or (get designs (:seq design)) (standing/of-design ledger design)))
+                    :claim-landing #(board/claim-on-main (:claim-on-main state) %)
                     :open-slice?  (boolean (seq open-slices))
                     :claim        (claim-of state (:progress (workstream/only progress)))
                     :queued       (some-> (:queued-landing state)

@@ -61,6 +61,17 @@
          (is (= [] (r/differences w rels)))))
      (is (empty? (r/undeclared w))))))
 
+(defn- looked
+  "The command noting how the claim of the :design at `design` stands on main, looked for at `at`."
+  [design at standing]
+  (merge {:command :note-claim-on-main :design design :looked-at at :standing standing}
+         (case standing
+           :held    {:generics [{:says "It holds." :held-by "rule"}]}
+           :landed  {:main "m" :commits ["c1a1m00"] :generics [{:says "It holds." :held-by "rule"}]}
+           :several {:main "m" :commits ["c1a1m00" "c1a1m01"]}
+           :missing {:main "m"}
+           :unread  {:main "m" :why "no fetch"})))
+
 (deftest a-drain-nobody-activated-needs-the-person-where-only-they-can-decide
   (r/call-in-world
    (fn [w]
@@ -78,6 +89,8 @@
               ["nothing left" :drain-exhausted {:format :census :recipe 6 :remaining 0 :due [] :by :nido}]]]
        (testing what
          (r/commit! w d (r/append c))
+         ;; intake found main to hold the claim
+         (when (= :design (:format c)) (r/commit! w d (looked 3 1 :landed)))
          (let [row (get-in (first (r/rows w :board-row {:ws d})) [:entry :row])]
            (is (= (some? at) (boolean (get-in row [:status :needs-you]))))
            (when at (is (= at (get-in row [:position :at]))))
@@ -85,6 +98,105 @@
            (is (= (if at [1] []) (map :n (r/rows w :gate-tally {:project "p"})))))
          (is (= [] (r/differences w)))))
      (is (empty? (r/undeclared w))))))
+
+(deftest a-waiting-claim-is-the-person-s-only-once-main-was-found-to-hold-it
+  (let [design {:format :design :envisioned true :intent {:seq 2} :summary "It holds." :scope ["app"]
+                :serves {} :argue [] :establishes {"rule" [1]} :design {:elements {"rule" {:doc "R."}}}}
+        born!  (fn [w]
+                 (r/commit! w d (r/born "p" {:qa nil :landing :push-main})
+                            (r/append {:format :drain :established-by {:commit "abcdef1"} :exit "x" :by :person})
+                            (r/append {:format :intent :goal "g" :done-when ["d"]})))
+        says   (fn [w]
+                 (let [row  (get-in (first (r/rows w :board-row {:ws d})) [:entry :row])
+                       gate (first (r/rows w :ws-gate {:ws d}))]
+                   {:standing (get-in row [:position :claim-landing :standing])
+                    :next     (get-in row [:position :next :mode])
+                    :stalled  (get-in row [:status :stalled])
+                    :kind     (get-in gate [:gate :needs])
+                    :approve? (boolean (some #(re-find #"(?i)approve" (pr-str %)) (get-in gate [:gate :actions])))
+                    :counted  (reduce + (map :n (r/rows w :gate-tally {:project "p"})))}))
+        none   {:stalled false :kind nil :approve? false :counted 0}
+        asks   {:stalled false :kind :ask :next :human :counted 1}]
+    (testing "on a drain nobody activated"
+      (r/call-in-world
+       (fn [w]
+         (born! w)
+         (r/commit! w d (r/append design))
+         (is (= (merge none {:standing :not-looked :next :mechanical}) (says w)))
+         (doseq [[at standing want] [[1 :missing (assoc none :next :authoring)]
+                                     [2 :unread  (assoc none :next :mechanical)]
+                                     [3 :several (assoc asks :approve? false)]
+                                     [4 :landed  (assoc asks :approve? true)]
+                                     [5 :held    (assoc asks :approve? true)]]]
+           (testing (name standing)
+             (r/commit! w d (looked 3 at standing))
+             (is (= (assoc want :standing standing) (says w)))
+             (is (= [] (r/differences w)))))
+         (testing "a claim written anew was not looked for, whatever was found of the one before it"
+           (r/commit! w d (r/append (assoc design :summary "It holds, better.")))
+           (is (= (merge none {:standing :not-looked :next :mechanical}) (says w)))
+           (is (= [] (r/differences w))))
+         (is (empty? (r/undeclared w))))))
+    (testing "on an activated one, where a move of nido's nobody makes is a stall: a look is intake's to make"
+      (r/call-in-world
+       (fn [w]
+         (born! w)
+         (r/commit! w d (r/append {:format :activated :by :person}) (r/append (assoc design :intent {:seq 2})))
+         (is (= [:not-looked false nil] ((juxt :standing :stalled :kind) (says w))))
+         (r/commit! w d (looked 4 1 :missing))
+         (is (= [:missing true :system-error] ((juxt :standing :stalled :kind) (says w))) "landing the claim is an agent's")
+         (is (= [] (r/differences w))))))))
+
+(deftest what-is-noted-of-a-claim-approved-meanwhile-changes-nothing-shown
+  ;; a look begun while the claim waited may end after the person approved it: the core takes the note
+  (let [design {:format :design :envisioned true :intent {:seq 2} :summary "It holds." :scope ["app"]
+                :serves {} :argue [] :establishes {"rule" [1]} :design {:elements {"rule" {:doc "R."}}}}
+        shown  [:board-row :ws-gate :project-gate :gate-tally :board]
+        all    (fn [w] (into {} (for [rel shown] [rel (set (r/rows w rel))])))]
+    (doseq [activated? [false true]]
+      (testing (if activated? "on an activated drain" "on a drain nobody activated")
+        (r/call-in-world
+         (fn [w]
+           (r/commit! w d (r/born "p" {:qa nil :landing :push-main})
+                      (r/append {:format :drain :established-by {:commit "abcdef1"} :exit "x" :by :person})
+                      (r/append {:format :intent :goal "g" :done-when ["d"]})
+                      (r/append design)
+                      (looked 3 1 :landed))
+           (is (= 1 (reduce + (map :n (r/rows w :gate-tally {:project "p"})))) "it waits on the person")
+           (when activated? (r/commit! w d (r/append {:format :activated :by :person})))
+           (r/commit! w d (r/append {:format :claim-approved :design 3 :commit "c1a1m00" :by :person}))
+           (let [before (all w)]
+             (is (seq (:board-row before)))
+             (doseq [[at standing] [[2 :missing] [3 :unread] [4 :several] [5 :held] [6 :landed]]]
+               (testing (name standing)
+                 (r/commit! w d (looked 3 at standing))
+                 (is (= standing (get-in (r/state w d) [:claim-on-main :standing])) "the core has it")
+                 (is (= {} (into {} (for [rel shown :let [t (r/told w rel)] :when t] [rel t]))) "no reader is told a thing")
+                 (is (= before (all w)))
+                 (is (= [] (r/differences w))))))))))))
+
+(deftest a-claim-stands-as-last-noted-of-it-whatever-is-written
+  (let [seen (atom #{})]
+    (doseq [seed [1 2 3]]
+      (r/call-in-world
+       (fn [w]
+         (r/commit! w d (r/born "p" {:qa nil :landing :push-main})
+                    (r/append {:format :drain :established-by {:commit "abcdef1"} :exit "x" :by :person})
+                    (r/append {:format :intent :goal "g" :done-when ["d"]}))
+         (r/a-walk w seed 80
+                   (fn [rng _]
+                     [d (case (int (r/pick rng (range 8)))
+                          0 (r/append {:format :design :envisioned true :intent {:seq 2} :summary (str (r/pick rng (range 99))) :scope ["app"]
+                                       :serves {} :argue [] :establishes {"rule" [1]} :design {:elements {"rule" {:doc "R."}}}})
+                          1 (r/append {:format :claim-approved :design (or (last (r/seqs w d :design)) 1) :commit "c1a1m00" :by :person})
+                          ;; of any design it holds or held, and as often late as in turn
+                          (looked (r/pick rng (or (seq (r/seqs w d :design)) [1])) (r/pick rng (range 40))
+                                  (r/pick rng [:held :landed :several :missing :unread])))])
+                   (fn [i]
+                     (swap! seen conj (get-in (first (r/rows w :board-row {:ws d})) [:entry :row :position :claim-landing :standing]))
+                     (is (= [] (r/differences w)) (str "seed " seed " at " i))))
+         (is (empty? (r/undeclared w))))))
+    (is (= #{nil :not-looked :held :landed :several :missing :unread} @seen) "every standing was met")))
 
 (defn- a-word [rng w]
   (let [slice (r/pick rng ["a" "b"])

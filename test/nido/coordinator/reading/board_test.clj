@@ -247,6 +247,19 @@
     (is (= :open-slice (waits (delay true))) "a delay is read as what it holds")
     (is (nil? (waits false)))))
 
+(deftest a-claim-stands-on-main-as-it-was-last-noted-and-otherwise-was-not-looked-for
+  (let [noted {:design 3 :standing :landed :commits ["c"] :generics [{:says "s" :held-by "h"}] :main "m" :looked-at 1}]
+    (is (= (dissoc noted :design :looked-at) (board/claim-on-main noted 3)))
+    (is (= {:standing :not-looked} (board/claim-on-main nil 3) (board/claim-on-main noted 5) (board/claim-on-main noted 1))
+        "what was noted of another design says nothing of this one")))
+
+(deftest a-claim-not-looked-for-yet-rests-on-that-look
+  (let [waits (fn [standing state] (:waits-on (board/observation {:core {:state state}} false :drained
+                                                                 {:position {:at :claim-proposed :claim-landing {:standing standing}}})))]
+    (is (= :main-look (waits :not-looked {})))
+    (is (= [nil nil] [(waits :missing {}) (waits :unread {})]) "one that was looked for rests on nothing")
+    (is (= :watch (waits :not-looked {:watches {"w" {:id "w" :why "y" :lapses-at 1}}})))))
+
 (deftest a-card-carries-the-record-and-the-pane-what-the-record-points-at
   ;; The rounds of a review are its loop's; the card shows none of them, so its report is the entry.
   (with-core
@@ -278,7 +291,7 @@
         placed   (fn [standing] (board/place-claim (fn [design] {:standing standing :design design}) position))]
     (testing "one main does not state yet, or that could not be read, is not the person's to approve"
       (is (= {:stage :land-claim :mode :authoring} (:next (placed :missing))))
-      (is (= {:stage :land-claim :mode :mechanical} (:next (placed :unread)))))
+      (is (= {:stage :land-claim :mode :mechanical} (:next (placed :unread)) (:next (placed :not-looked)))))
     (testing "one main states, once or more than once, or that nido holds, is"
       (doseq [standing [:landed :several :held]]
         (is (= (:next position) (:next (placed standing))) (name standing))
