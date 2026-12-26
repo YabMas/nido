@@ -2,6 +2,7 @@
 # the run's first line names the tree it runs on (dev/runtime/tree-id.sh; TREE_ROOT, else SRC, else this script's checkout, else $PWD)
 _tr=${TREE_ROOT:-${SRC:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}}; [ -f "$_tr/dev/runtime/tree-id.sh" ] || _tr=$PWD
 if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; tree_line "$_tr"; else echo "tree unknown (no dev/runtime/tree-id.sh under $_tr)"; fi
+. "$_tr/dev/runtime/images.sh"  # image_build, image_failed
 . "$_tr/dev/runtime/builder.sh"  # builder_agrees
 # nido's two Docker gates, verified live on one machine against every bypass review round 2 named,
 # in a throwaway clutch whose containers, volumes and networks are all named nido-<C>* (C, default
@@ -87,7 +88,7 @@ trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the st
 if [ -z "${REL:-}" ]; then
   step "images ($(uname -m))"
   REL=nido:$C; BUILT=1
-  bb nido:runtime:image:build :commit $C > /tmp/$P-img.out 2>&1 || { tail -20 /tmp/$P-img.out; exit 1; }
+  bb nido:runtime:image:build :commit $C > /tmp/$P-img.out 2>&1 || { image_failed "nido:runtime:image:build" /tmp/$P-img.out; exit 1; }
   ok "$REL built ($(grep '^built' /tmp/$P-img.out | tr '\n' ' '))"
 fi
 
@@ -243,9 +244,15 @@ r=$(gp docker volume create $P-x-secrets); case "$r" in *"name of its own"*) ok 
 
 step "the clutch's gate passes a container the runtime does not hold"
 r=$(gp docker container inspect $P-never-was); case "$r" in *"No such"*) ok "inspect of a gone container reads the runtime's own 404";; *) bad "gone inspect: $r";; esac
-for v in "stop -t 1" "rm -f" "exec"; do
+for v in "stop -t 1" "rm" "exec"; do
   r=$(gp docker $v $P-never-was $([ "$v" = exec ] && echo true)); case "$r" in *"No such container"*) ok "and so does docker $v";; *) bad "docker $v of a gone container: $r";; esac
 done
+# rm -f by its exit, which is what nido reads: 0 says the container is not there, whether or not the
+# client has a word for one that never was, so nothing the gate refused may exit 0
+gx() { docker run --rm --name $P-probe --network $P-api --label nido.clutch=$C -e DOCKER_HOST=tcp://$P-gate:2375 $REL "$@" 2>&1 && echo "exit 0" || echo "exit $?"; }
+r=$(gx docker rm -f $P-never-was); case "$r" in *"exit 0") ok "docker rm -f of a gone container exits 0";; *) bad "docker rm -f of a gone container: $r";; esac
+r=$(gx docker rm -f $P-ci-gate); case "$r" in *"exit 0") bad "docker rm -f of a container not the clutch's exits 0: $r";; *"not one the gate acts on"*"exit "*) ok "docker rm -f of a container not the clutch's is refused, and does not exit 0";; *) bad "docker rm -f of a container not the clutch's: $r";; esac
+[ "$(docker inspect -f '{{.State.Running}}' $P-ci-gate 2>&1)" = true ] && ok "and that container still runs" || bad "the refused container does not run"
 r=$(s2 docker inspect --type container ci-never-was); case "$r" in *"not one the gate acts on"*) ok "the CI gate says of one the runtime does not hold what it says of another's";; *) bad "CI, gone: $r";; esac
 r=$(gp docker container inspect $P-ci-gate); case "$r" in *"not one the gate acts on"*) ok "a container not the clutch's still refused";; *) bad "foreign inspect: $r";; esac
 
@@ -471,7 +478,7 @@ for g in ci clutch; do
   grep -q '^expect|HTTP/1.1 100' /tmp/$P-w.out && ok "$g gate: a client waiting to send its body is told to" || bad "$g expect: $(grep '^expect' /tmp/$P-w.out)"
   none_left "$g gate, spellings"
 done
-printf 'FROM %s\nLABEL nido.clutch=%s nido.role=core nido.enclosure=x\n' $REL $C | docker build -q --label nido.build=$C -t nido-session-$C:t - >/dev/null
+printf 'FROM %s\nLABEL nido.clutch=%s nido.role=core nido.enclosure=x\n' $REL $C | image_build --label nido.build=$C -t nido-session-$C:t - || { image_failed nido-session-$C:t; exit 1; }
 s1 docker create --name ci-lab nido-session-$C:t true >/dev/null
 r=$(docker inspect -f '[{{index .Config.Labels "nido.clutch"}}][{{index .Config.Labels "nido.role"}}][{{index .Config.Labels "nido.enclosure"}}]' ci-lab 2>&1)
 [ "$r" = "[][][]" ] && ok "CI gate: an image labelled the clutch's core makes a container that is neither" || bad "image labels in CI: $r"
@@ -482,7 +489,7 @@ docker rm -f ci-lab $P-job-l >/dev/null 2>&1 || true
 
 step "round 12 (decisions 1, 2, 3): labels a container has of its image, of a build and of a mount"
 printf 'FROM %s\nLABEL nido.session=demo/other nido.core.NIDO_CORE_WS=ws-x nido.token-sha=ab nido.opener=x nido.enclosure=nido-ctr-aaaaaaaaaaaaaaaa nido.new=y dev.orbstack.domains=forged.local\n' $REL \
-  | docker build -q --label nido.build=$C -t nido-session-$C:l - >/dev/null
+  | image_build --label nido.build=$C -t nido-session-$C:l - || { image_failed nido-session-$C:l; exit 1; }
 said() { docker inspect -f '[{{index .Config.Labels "nido.session"}}{{index .Config.Labels "nido.core.NIDO_CORE_WS"}}{{index .Config.Labels "nido.token-sha"}}{{index .Config.Labels "nido.opener"}}{{index .Config.Labels "nido.enclosure"}}{{index .Config.Labels "nido.new"}}{{index .Config.Labels "dev.orbstack.domains"}}]' $1 2>&1; }
 s1 docker create --name ci-lab nido-session-$C:l true >/dev/null
 r=$(said ci-lab); [ "$r" = "[]" ] && ok "CI gate: no nido.* or dev.orbstack.* label of an image reaches a container" || bad "an image's labels in CI: $r"

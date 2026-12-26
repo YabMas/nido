@@ -2,6 +2,7 @@
 # the run's first line names the tree it runs on (dev/runtime/tree-id.sh; TREE_ROOT, else SRC, else this script's checkout, else $PWD)
 _tr=${TREE_ROOT:-${SRC:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}}; [ -f "$_tr/dev/runtime/tree-id.sh" ] || _tr=$PWD
 if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; tree_line "$_tr"; else echo "tree unknown (no dev/runtime/tree-id.sh under $_tr)"; fi
+. "$_tr/dev/runtime/images.sh"  # image_build, image_failed
 # nido's own verbs, run for real in nido's runtime, as its workstreams run them: in a throwaway
 # mothership whose nido project is a jj repository of this tree with a scratch bare origin, served over
 # HTTP by a container of the run's own, and from a session of that project. dev/runtime/verbs.edn says
@@ -25,7 +26,9 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # the landing queue's, which open their own sessions under names of their own and need no other part,
 # so each is repeated by its name (REUSE=1 KEEP=1 sh dev/runtime/verify-verbs.sh needswork):
 #   queue      two changes Landed: prepared at once outside the merge lane, landed one after the other
-#   needswork  three, the second in conflict with the first: refused in words, the third lands behind it
+#   needswork  three, the second in conflict with the first: refused in words, the third lands behind it;
+#              then the second, cleared, is queued again by its unit's own turn, which the core starts in
+#              a container of its own: from that unit's working copy, and refused from any other
 #   restart    the core replaced while a landing's tests run: it lands once
 #   unanswered the start of a landing step's container withheld past its deadline (START_MS, 30000), and
 #              one whose client is killed between create and start: the unit's next Job waits until
@@ -57,6 +60,7 @@ UIDGID="$(id -u):$(id -g)"
 PORT=${PORT:-18931}
 R1=nido:${C}1
 R2=nido:${C}r2  # the part restart's: what the core then runs, under another name
+R4=nido:${C}r4  # the part needswork's: the same, its claude one that runs what a turn is told here
 R3=nido:${C}r3  # the part unanswered's: the same, its docker one that can fail to answer a start
 VOLS="machine=$P-machine,code=$P-code,claude=$P-claude,cache=$P-cache"
 ORIGIN=http://$P-git:8080/nido.git
@@ -97,7 +101,7 @@ cleanup() {
   # the anchors nido pinned them by
   clear_clutch
   for d in "$HIST" "$HIST.away"; do rmdir "$d" 2>/dev/null || true; done
-  for r in $R1 $R2 $R3 $(for c in ${LANDED:-}; do echo nido:$(echo $c | cut -c1-12); done); do
+  for r in $R1 $R2 $R3 $R4 $(for c in ${LANDED:-}; do echo nido:$(echo $c | cut -c1-12); done); do
     id=$(docker image inspect -f '{{.Id}}' $r 2>/dev/null) || continue
     docker image rm $r "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true
   done
@@ -109,9 +113,9 @@ trap 'exit 130' INT TERM
 if [ "${REUSE:-}" != 1 ]; then
 step "images ($(uname -m)): this checkout's release, its origin the scratch one"
 t0=$(date +%s)
-bb nido:runtime:image:build :commit ${C}1 > $T/img.out 2>&1 || { tail -20 $T/img.out; exit 1; }
+bb nido:runtime:image:build :commit ${C}1 > $T/img.out 2>&1 || { image_failed "nido:runtime:image:build" $T/img.out; exit 1; }
 printf 'FROM %s\nRUN echo %s > /opt/nido/src/resources/runtime/release.origin\n' $R1 $ORIGIN \
-  | docker buildx build -q --load --label nido.build=$P -t $R1 - >/dev/null
+  | image_build --label nido.build=$P -t $R1 - || { image_failed $R1; exit 1; }
 ok "$R1 built in $(( $(date +%s) - t0 ))s"
 
 step "a throwaway mothership"
@@ -448,7 +452,8 @@ fi
 # ── the landing queue ────────────────────────────────────────────────────────
 N=${N:-$(date +%H%M%S)}  # names this run's sessions and files, so a part can be repeated in one clutch
 BARE="git --git-dir=/nido/code/git/nido.git"
-main_of() { in_cli "$BARE rev-parse main" | tr -d '\r'; }
+# main's commit: asked again while there is no answer, as when an upgrade is replacing the cli
+main_of() { for _ in $(seq 40); do _m=$(in_cli "$BARE rev-parse main" 2>/dev/null | tr -d '\r'); [ "${#_m}" = 40 ] && { echo "$_m"; return 0; }; sleep 3; done; echo "main could not be read" >&2; return 1; }
 short() { echo "$1" | cut -c1-12; }
 # forms over the core's state of a workstream, for q
 QCLJ='(require (quote [nido.core.client :as c]) (quote [nido.core.landing :as l]) (quote [nido.coordinator.work :as w])
@@ -553,6 +558,59 @@ runs_for() { in_cli "ls \$NIDO_HOME/core/landing-upgrades 2>/dev/null | grep -c 
 # what the last upgrade the core started for <commit> said
 upgrade_said() { in_cli "f=\$(ls \$NIDO_HOME/core/landing-upgrades/*-$(short $1).edn | tail -1); id=\$(sed -n 's/.*:started \"\\([0-9a-f]*\\)\".*/\\1/p' \$f); cat \$NIDO_HOME/runtime/verbs/\$id/out" > $T/upgrade.out 2>&1; }
 
+# what a person is told of the upgrade that owed <commit>, read in the dashboard's container as it reads
+# it: 0 it is told as not completed, 1 it is read as completed by the run that pays it, 2 neither
+told() {
+  docker exec -i -w /opt/nido/src $P-dashboard bb --config /opt/nido/src/bb.edn -e "
+(require 'nido.boot.launcher '[nido.coordinator.control.release :as r] '[babashka.fs :as fs]) (nido.boot.launcher/bind!)
+(let [c \"$1\" fs (sort (map str (fs/glob (fs/path (:core (nido.core.release/paths)) \"landing-upgrades\") \"*.edn\")))
+      ran (filter (fn [w] (some #(or (.startsWith c %) (.startsWith % c)) (:pays w))) (keep #'r/upgrade-went fs))]
+  (println (str \"told:\" (:words (r/landing-upgrade c)) \"|\" (count ran) \" run(s) pay it, \" (count (remove :words ran)) \" of them completed\")))" 2>&1 | grep -v 'nido launcher' > $T/told.out
+  case "$(tail -1 $T/told.out)" in "told:|"*" run(s) pay it, 0 of them"*) return 2;; "told:|"*"of them completed") return 1;; "told:"?*) return 0;; *) return 2;; esac; }
+
+# a release whose claude, in the turn of a unit whose workstream has a script in $TURN, runs that script
+# in the agent's stead and ends its turn: no word is sent to a model. Everywhere else it is claude. The
+# core's turns run in their session's image, so the sessions opened after this hold it
+TURN=/nido/code/verify-verbs.turn
+turn_release() {
+  [ -n "$(docker exec $P-core sh -c 'ls /opt/nido/bin/claude.real' 2>/dev/null)" ] && return 0
+  mkdir -p $T/turn; cat > $T/turn/claude <<SH
+#!/bin/sh
+f=$TURN/\${NIDO_CORE_WS##*/}
+if [ -z "\${NIDO_CORE_UNIT:-}" ] || [ ! -f "\$f" ]; then exec /opt/nido/bin/claude.real "\$@"; fi
+set=; prev=; for a in "\$@"; do [ "\$prev" = --settings ] && set=\$a; prev=\$a; done
+sh "\$f" "\$set" > "\$f.part" 2>&1 < /dev/null
+mv "\$f.part" "\$f.done"
+echo '{"type":"system","subtype":"init"}'
+echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"the stand-in turn is over"}'
+SH
+  # the gate every turn carries, asked as the agent's host asks it before it runs a command
+  cat > $T/turn/ask-gate <<'PY'
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+settings, command = sys.argv[1:3]
+hooks = [h["command"] for m in json.load(open(settings))["hooks"].get("PreToolUse", []) if m.get("matcher") == "Bash" for h in m["hooks"]]
+event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}, "cwd": os.getcwd()})
+runs = [subprocess.run(["sh", "-c", h], input=event, capture_output=True, text=True) for h in hooks]
+print("gate:", "none" if not runs else "refuses" if any(r.returncode == 2 for r in runs) else "admits" if all(r.returncode == 0 for r in runs) else "broke", command)
+for r in runs: print("  gate said:", (r.stderr.strip() or "nothing")[-400:].replace("\n", " "))
+PY
+  _cur=$(docker inspect -f '{{.Image}}' $P-core)
+  printf 'FROM nido-pin:%s\nUSER 0\nRUN mv /opt/nido/bin/claude /opt/nido/bin/claude.real\nCOPY --chmod=0755 claude ask-gate /opt/nido/bin/\nENV NIDO_RELEASE=%sr4\n' "${_cur#sha256:}" $C > $T/turn/Dockerfile
+  image_build --label nido.build=$P -t $R4 $T/turn || { image_failed "$R4, the stand-in agent's"; return 1; }
+  nido core:upgrade :image "$(idof $R4)" > $T/swap.out 2>&1; grep -v 'nido launcher' $T/swap.out | tail -3 | cut -c1-260 | sed 's/^/  | /'
+  await_release ${C}r4 600; }
+# a turn of unit <s>, started by the core on <s>'s workstream as job <job>, doing what stdin's script says;
+# what it printed is in $T/turn.<job>, whose last line of the script's own is "over"
+turn() { # <s> <job>
+  in_cli "mkdir -p $TURN; rm -f $TURN/$(wsid $1).*; cat > $TURN/$(wsid $1)"; : > "$T/turn.$2"
+  # the core may be at work in the unit itself, moving it onto main: asked again until that is over
+  i=0; until q "(let [o (wc/act! :nido \"$(wsid $1)\" {:command :start-job :job \"$2\" :unit \"$1\" :spec {:instructions \"Land your change.\"}})] (println (str \"turn:\" (if (seq (:events o)) \"started\" (pr-str o)))))" > $T/start.out 2>&1; grep -q '^turn:started' $T/start.out; do
+    i=$((i+1)); [ $i -gt 60 ] && { bad "the core started no turn of $1: $(grep '^turn:' $T/start.out | cut -c1-300)"; return 1; }; sleep 5; done
+  i=0; until in_cli "test -e $TURN/$(wsid $1).done" 2>/dev/null; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 5; done
+  in_cli "cat $TURN/$(wsid $1).done $TURN/$(wsid $1).part 2>/dev/null; rm -f $TURN/$(wsid $1)*" > "$T/turn.$2"; sed 's/^/  | /' "$T/turn.$2" | cut -c1-320
+  grep -qx over "$T/turn.$2" || { bad "the turn $2 of $1 did not run to its end"; return 1; }; }
+
 if part queue; then
 step "nido:land:step, as the queue runs it: two changes Landed one right after the other"
 small_suite; A=q1-$N; B=q2-$N
@@ -584,7 +642,7 @@ fi
 
 if part needswork; then
 step "nido:land:step: the second of three changes conflicts with the first, and the third lands behind it"
-small_suite; A=n1-$N; B=n2-$N; D=n3-$N
+small_suite; A=n1-$N; B=n2-$N; D=n3-$N; X=n4-$N
 for s in $A $B $D; do open_ws $s; done
 change $A dev/runtime/verify-verbs.both-$N one; change $B dev/runtime/verify-verbs.both-$N two; change $D dev/runtime/verify-verbs.$D three
 echo "  | all three go over stand-in outcomes: what is looked at is the queue"
@@ -604,6 +662,50 @@ in_cli "$BARE show main:dev/runtime/verify-verbs.both-$N" | grep -qx one && ok "
 [ -z "$(sess $B "jj --ignore-working-copy log --no-graph -r '@ & conflicts()' -T commit_id")" ] && ok "the conflict was not left in $B's worktree" || bad "$B's worktree holds the conflict"
 else not_reached "$B's conflict with $A, which is not on main"; fi
 any_landed $A $D && paid_up
+
+step "nido:workstream:pr:land, asked in a turn of the unit's own: refused from any other working copy, admitted from its own"
+# a turn runs the image of the core that starts it, and the upgrade paid above put main's own release there
+if [ ! -s $T/landed.$A ]; then not_reached "a landing asked from inside a unit's turn: $B has nothing to clear"
+elif ! turn_release; then [ -n "${IMAGE_FAILED:-}" ] || bad "the core does not run the release with the stand-in agent: $(running)"; not_reached "a landing asked from inside a unit's turn"
+else ok "the core runs a release whose turns can be given a script"
+# a second unit of $B's workstream, whose session is a working copy of the same workstream and not $B's
+q "(println (str \"unit:\" (if (seq (:events (wc/act! :nido \"$(wsid $B)\" {:command :open-unit :unit \"$X\" :project \"nido\" :goal \"Another working copy\"}))) \"opened\" \"refused\")))" | grep -q '^unit:opened' \
+  && until_q 300 "(= :ready (get-in (st \"$(wsid $B)\") [:units \"$X\" :session :status]))" && ok "$X, a second unit of $B's workstream, is up" || bad "no second unit of $B's workstream came up"
+if turn $B turn-other-$N <<SH
+echo "in: \$(hostname) \$(pwd) \$NIDO_CORE_WS \$NIDO_CORE_UNIT"
+ask-gate "\$1" "cd $WTS/$X && nido workstream:pr:land"
+for d in $WTS/$X /nido/code/nido; do cd \$d; nido workstream:pr:land 2>&1 | grep -v 'nido launcher' > /tmp/land.out; echo "from \$d: \$(tr '\n' ' ' < /tmp/land.out)"; done
+echo over
+SH
+then
+  o=$T/turn.turn-other-$N
+  grep '^in: ' $o | grep -q " $WTS/$B nido/$(wsid $B) $B\$" && ! grep -q "^in: $(docker exec $P-nido-$B hostname) " $o && ok "the core's turn of $B runs in a container of its own, in $B's working copy" || bad "where the turn ran: $(grep '^in: ' $o)"
+  grep -q "^gate: refuses cd $WTS/$X " $o && ok "the turn's gate refuses the landing from $X's working copy" || bad "the gate, of a landing from $X: $(grep -A1 '^gate:' $o | tr '\n' ' ')"
+  grep -q "^from $WTS/$X: pr:land · refused: This turn works on unit $B of $(wsid $B), and this directory is not its working copy, $WTS/$B — run it from there" $o \
+    && ok "and so does the verb, in main's words, naming $B's own" || bad "a landing from $X: $(grep "^from $WTS/$X" $o | cut -c1-400)"
+  grep -q "^from /nido/code/nido: pr:land · refused: This turn works on $(wsid $B), and this directory is no session of an open workstream — run it from the workstream's own working copy" $o \
+    && ok "from the project's checkout it is refused too" || bad "a landing from the project's checkout: $(grep '^from /nido/code/nido:' $o | cut -c1-400)"
+else not_reached "the refusals of a landing from another working copy"; fi
+q "(let [s (st \"$(wsid $B)\")] (println (str \"left:\" (step \"$(wsid $B)\") (contains? (:grants s) :merge))))" | grep -q '^left::needs-worktrue' && ok "nothing was queued, and the Land still stands" || bad "$B after the refusals"; say "$(wsid $B)" $B
+until_q 120 "(seq (:events (wc/act! :nido \"$(wsid $B)\" {:command :retract-unit-goal :unit \"$X\"})))" || bad "$X was not given up"
+# the conflict cleared, as the unit's agent would
+sess $B "rm -f dev/runtime/verify-verbs.both-$N" >/dev/null; change $B dev/runtime/verify-verbs.$B two; standin $B
+BASE=$(main_of)
+if turn $B turn-own-$N <<SH
+ask-gate "\$1" "cd $WTS/$B && nido workstream:pr:land"
+cd $WTS/$B && nido workstream:pr:land > /tmp/land.out 2>&1; echo "exit \$?: \$(grep -v 'nido launcher' /tmp/land.out | tr '\n' ' ')"
+echo over
+SH
+then
+  o=$T/turn.turn-own-$N
+  grep -q "^gate: admits cd $WTS/$B " $o && ok "the turn's gate admits the landing from $B's own working copy, under the person's Land" || bad "the gate, of $B's own landing: $(grep -A1 '^gate:' $o | tr '\n' ' ')"
+  if grep -q "^exit 0: .*pr:land · main — the change is in the landing queue" $o; then
+    ok "and the verb queues the change again"
+    if until_q 300 "(not= :needs-work (step \"$(wsid $B)\"))" && landed $B 5400; then main_is $BASE 1 $B; paid_up; else not_reached "$B on main, and the upgrade it leaves owed"; fi
+  else bad "a landing from $B's own working copy: $(grep '^exit' $o | cut -c1-400)"; not_reached "$B landed"; fi
+else not_reached "a landing asked in the unit's own turn"; fi
+fi
+in_cli "rm -rf $TURN"
 fi
 
 if part restart; then
@@ -618,7 +720,7 @@ if ! in_cli "test -e $HELD"; then bad "the landing's tests never ran"; say "$(ws
 else ok "the landing's tests are running, and held"
 # what the core runs now, under another name: a release of its own to every reader
 cur=$(docker inspect -f '{{.Image}}' $P-core); was=$(docker inspect -f '{{.Id}}' $P-core)
-printf 'FROM nido-pin:%s\nENV NIDO_RELEASE=%sr2\n' "${cur#sha256:}" $C | docker buildx build -q --load --label nido.build=$P -t $R2 - >/dev/null
+printf 'FROM nido-pin:%s\nENV NIDO_RELEASE=%sr2\n' "${cur#sha256:}" $C | image_build --label nido.build=$P -t $R2 - || { image_failed $R2; exit 1; }
 nido core:upgrade :image "$(idof $R2)" > $T/swap.out 2>&1; grep -v 'nido launcher' $T/swap.out | tail -3 | cut -c1-260 | sed 's/^/  | /'
 await_release ${C}r2 600; [ "$(docker inspect -f '{{.Id}}' $P-core)" != "$was" ] && serves ${C}r2 && ok "the core is another container, on ${C}r2" || bad "the core was not replaced: $(running)"
 [ "$(main_of)" = "$BASE" ] && ok "nothing was pushed yet" || bad "main moved while the tests were held"
@@ -663,7 +765,7 @@ exec "\$real" "\$@"
 SH
 cur=$(docker inspect -f '{{.Image}}' $P-core)
 printf 'FROM nido-pin:%s\nUSER 0\nRUN mv /usr/local/bin/docker /usr/local/bin/docker.real\nCOPY --chmod=0755 docker /usr/local/bin/docker\nENV NIDO_RELEASE=%sr3 NIDO_JOB_START_MS=%s\n' "${cur#sha256:}" $C $START_MS > $T/cut/Dockerfile
-docker buildx build -q --load --label nido.build=$P -t $R3 $T/cut >/dev/null
+image_build --label nido.build=$P -t $R3 $T/cut || { image_failed $R3; exit 1; }
 nido core:upgrade :image "$(idof $R3)" > $T/swap.out 2>&1; grep -v 'nido launcher' $T/swap.out | tail -3 | cut -c1-260 | sed 's/^/  | /'
 if ! await_release ${C}r3 600 || [ "$(docker exec $P-core printenv NIDO_JOB_START_MS)" != "$START_MS" ]; then
   bad "the core does not run the release whose starts can be cut: $(running)"; not_reached "both starts that are not answered"
@@ -728,6 +830,7 @@ press $A; if ! landed $A 5400; then not_reached "every check of the upgrade a la
 GOOD=$(cat $T/landed.$A); paid_up
 docker ps -a --filter label=nido.clutch=$C --filter label=nido.role=verb --format '{{.Names}} {{.Label "nido.verb"}}' > $T/verbs.out
 grep -q "land-upgrade $(short $GOOD)" $T/verbs.out && ok "in a verb container of the core's: $(grep "land-upgrade $(short $GOOD)" $T/verbs.out)" || bad "no land-upgrade container for $(short $GOOD): $(cat $T/verbs.out)"
+told $GOOD; r=$?; [ $r = 1 ] && ok "nothing is told of it: it is read as having put the services on $(short $GOOD), across the core being replaced" || bad "told of $(short $GOOD): $(tail -1 $T/told.out | cut -c1-400)"
 q "(doseq [r (rows $t0 #{:core-upgrade})] (println (str \"job:\" (:outcome r) \" in \" (pr-str (:enclosures r)))))" | grep '^job:' > $T/jobs.out; sed 's/^/  | /' $T/jobs.out
 [ "$(grep -c '^job::succeeded in \["' $T/jobs.out)" = 1 ] && [ "$(wc -l < $T/jobs.out | tr -d ' ')" = 1 ] && ok "as one :core-upgrade Job, in a container of its own" || bad "the :core-upgrade Jobs since the Land"
 sleep 60; [ "$(runs_for $GOOD)" = 1 ] && ok "and the core started none again" || bad "the core started $(runs_for $GOOD) upgrades onto $(short $GOOD)"
@@ -737,6 +840,8 @@ open_ws $B
 # a core's JVM reads user.clj from its classpath before anything else; no other JVM of nido's is touched
 sess $B 'cat > resources/user.clj' >/dev/null <<'CLJ'
 ;; Written by dev/runtime/verify-verbs.sh into its scratch origin alone: a core of this release dies at its start.
+;; It names its namespace: land:check refuses a changed file whose namespace nothing declares.
+(ns user)
 (when (.contains (str (System/getProperty "sun.java.command")) "nido.core.release run")
   (throw (ex-info "broken on purpose by verify-verbs.sh" {})))
 CLJ
@@ -747,6 +852,7 @@ until_q 2400 "(some #(and (= \"$BROKEN\" (:commit %)) (:failed? %)) (unpaid))" &
 await_release "$(short $GOOD)" 600 && ok "the core serves $(short $GOOD) again" || bad "the core runs $(running), not $(short $GOOD)"
 others_serve 300 && ok "and so do intake and the dashboard, on the same release" || bad "after the put-back:$why"
 upgrade_said $BROKEN; grep '^land' $T/upgrade.out | cut -c1-300 | sed 's/^/  | /'
+told $BROKEN && ok "what is told of $(short $BROKEN) is that upgrade's own words: $(tail -1 $T/told.out | cut -c1-200)" || bad "told of $(short $BROKEN): $(tail -1 $T/told.out | cut -c1-400)"
 grep -q "restored $(short $GOOD)" $T/upgrade.out && grep -q "core not upgraded" $T/upgrade.out && ok "it said the core was not upgraded, and what was restored" || { bad "what the upgrade said"; show upgrade 6; }
 echo "  | watching ${WATCH}s for a second try"; sleep $WATCH
 [ "$(runs_for $BROKEN)" = 1 ] && ok "it was not tried again" || bad "the core started $(runs_for $BROKEN) upgrades onto $(short $BROKEN)"
@@ -757,6 +863,7 @@ open_ws $D; sess $D 'rm -f resources/user.clj' >/dev/null; change $D dev/runtime
 press $D; if ! landed $D 5400; then not_reached "the upgrade onto a landing after one that failed"; else
 in_cli "$BARE cat-file -e main:resources/user.clj" 2>/dev/null && bad "main still holds what broke the release" || ok "main no longer holds what broke the release"
 paid_up
+told "$(cat $T/landed.$D)"; r=$?; [ $r = 1 ] && ok "and nothing is told of $D" || bad "told of $D: $(tail -1 $T/told.out | cut -c1-400)"
 fi; fi; fi
 fi
 

@@ -247,9 +247,11 @@ host.
   to that): a person's verbs that destroy, reset or stop come from the cli. On `core.sock` a
   container acts on its own session and its workstream's sessions; of another's it may only bring
   one up. The `core.sock` token is a separation inside a clutch, not a boundary.
-- **The dashboard** reads for anyone who reaches its port and acts only for a holder of the
-  clutch's key. Every request but a read (GET/HEAD) — an answer, a hold, an Update, a session verb —
-  carries the key as its `x-nido-key` header, and nothing stands in for it. `nido ui:open` prints
+- **The dashboard** reads for anyone who asks under a name of its own and acts only for a holder of
+  the clutch's key. Its names are `localhost`, `127.0.0.1`, `[::1]` and its container's; a request under
+  any other is refused with 403, a read included, so a web page cannot point a name of its own at it. That
+  holds pages, not programs: a program names whatever host it likes. Every request but a read
+  (GET/HEAD) — an answer, a hold, an Update, a session verb — carries the key as its `x-nido-key` header, and nothing stands in for it. `nido ui:open` prints
   `http://localhost:<port>/_enter?key=…`; opened once, that page keeps the key in the browser's storage
   for that origin — `http://localhost:<port>`, no other port or name of it, so use the address as
   printed — and every page of the dashboard sends it with what acts (`nido.ui.person-key`). It is in no
@@ -259,8 +261,8 @@ host.
   it can read no key; its own requests go to that code alone and need none. CI publishes on no port a
   clutch's dashboard holds, on `127.0.0.1` or `::1`. A network split could not do this on a Mac: a
   container on OrbStack reaches the Mac's `127.0.0.1`-published port through
-  `host.docker.internal`. The dashboard reloads no code in place: a Surface-only landing replaces its
-  container (`upgrade-dashboard!`).
+  `host.docker.internal`, a name the dashboard does not answer to. The dashboard reloads no code in
+  place: a Surface-only landing replaces its container (`upgrade-dashboard!`).
 - **Images by content.** Every container nido runs — the gate, the roles, the upgrader, verb
   containers, Jobs, the census — is created from its image's content id (`sha256:<id>`, the image kept named `nido-pin:<id>`),
   fixed by the bootstrap or an upgrade, so retagging `nido:<tag>` changes nothing that runs. The
@@ -283,8 +285,8 @@ step included, and the last column as what holds:
 |---|---|---|---|
 | the clutch's gate | 2375 | `nido-<c>-api` | a container labelled for the clutch whose address is on that network, by its role; anyone else gets `_ping` and `version` and is refused the rest, reads included |
 | the CI gate | 2375 | `nido-<c>-ci` | a container labelled for the clutch whose address is on that network, working under `/nido/code`, on its own `ci-*` objects; anyone else as above |
-| the dashboard | 8800, published on the host's `127.0.0.1` | `nido-<c>` | reads: anyone. Anything that acts: a holder of the clutch's key. A session's host name: that session's app, or its preview |
-| a session's preview | 20000–30000 | its own container's, on `nido-<c>` | reads: anyone. It holds no key, so it acts for nobody |
+| the dashboard | 8800, published on the host's `127.0.0.1` | `nido-<c>` | reads: anyone, under one of its own names. Anything that acts: a holder of the clutch's key. A session's host name: that session's app, or its preview |
+| a session's preview | 20000–30000 | its own container's, on `nido-<c>` | reads: anyone, under one of its own names. It holds no key, so it acts for nobody |
 | a chat's relay | 7341 | its own container's, on `nido-<c>` | a holder of the key the core made for that container alone, one connection at a time; anyone else gets nothing, and is closed within 5 s or 256 bytes |
 | a session's app | its `:port` | `nido-<c>`, `nido-<c>-ci` | anyone, as the app itself decides (brian's login) |
 | a session's nREPL | its `:port` (7888, 1667) | `nido-<c>`, `nido-<c>-ci` | **anyone, with no authentication: whoever reaches it runs code as that session** |

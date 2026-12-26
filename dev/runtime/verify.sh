@@ -2,6 +2,7 @@
 # the run's first line names the tree it runs on (dev/runtime/tree-id.sh; TREE_ROOT, else SRC, else this script's checkout, else $PWD)
 _tr=${TREE_ROOT:-${SRC:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}}; [ -f "$_tr/dev/runtime/tree-id.sh" ] || _tr=$PWD
 if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; tree_line "$_tr"; else echo "tree unknown (no dev/runtime/tree-id.sh under $_tr)"; fi
+. "$_tr/dev/runtime/images.sh"  # image_build, image_failed
 # Step A of nido in the runtime, verified on one machine, in a throwaway clutch whose containers,
 # volumes and network are all named nido-build-*:
 #   the runtime and release images build; nido's Docker gate fronts the socket; a core runs in a
@@ -54,7 +55,7 @@ trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the st
 step "images ($(uname -m)) — bootstrap: the toolchain image, then this checkout's release on it"
 t0=$(date +%s)
 # the bootstrap's own verb: the toolchain pulled by its pinned digests, the release FROM its content id
-bb nido:runtime:image:build :commit ${REL#nido:} > /tmp/$P-img.out 2>&1 || { tail -20 /tmp/$P-img.out; exit 1; }
+bb nido:runtime:image:build :commit ${REL#nido:} > /tmp/$P-img.out 2>&1 || { image_failed "nido:runtime:image:build" /tmp/$P-img.out; exit 1; }
 BASEID=$(sed -n 's/^built nido-runtime:[0-9a-f]* as \(sha256:[0-9a-f]*\)$/\1/p' /tmp/$P-img.out | tail -1)
 TC=$P-toolchain:latest
 docker tag "$BASEID" $TC   # the probes below run the toolchain by this name, the run's own

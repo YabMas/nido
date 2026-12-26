@@ -20,7 +20,7 @@
    "release" "review:design" "review:loop" "review:trend" "runs:clean" "runs:import-loops" "runs:list"
    "session:hook" "session:link:add" "session:link:list" "session:list" "spend:show"
    "throughput" "tickets:list" "trigger:disable" "trigger:enable" "trigger:held" "trigger:list" "verify"
-   "workstream:bindings" "workstream:close" "workstream:entry:add" "workstream:list" "workstream:ref:add"
+   "workstream:bindings" "workstream:close" "workstream:entry:add" "workstream:list" "workstream:pr:land" "workstream:ref:add"
    "workstream:screenshot:add" "workstream:show" "workstream:stage:advance" "workstream:start"
    "workstream:tell" "workstream:watch"]
   "verify-clutch.sh"
@@ -76,4 +76,4 @@
     "establish:reject" "land:figures" "land:record" "phase:advance" "rebase:figures" "recovery:dismiss" "recovery:restore" "run:record"
     "runs:show" "session:link:remove" "trigger:held:discard" "trigger:held:fire" "workstream:blocker:answer"
     "workstream:fork" "workstream:layer:complete" "workstream:merge"
-    "workstream:pr:land" "workstream:rebase" "workstream:send-back" "workstream:settle-closed"]]]}
+    "workstream:rebase" "workstream:send-back" "workstream:settle-closed"]]]}

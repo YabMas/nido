@@ -2,6 +2,7 @@
 # the run's first line names the tree it runs on (dev/runtime/tree-id.sh; TREE_ROOT, else SRC, else this script's checkout, else $PWD)
 _tr=${TREE_ROOT:-${SRC:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}}; [ -f "$_tr/dev/runtime/tree-id.sh" ] || _tr=$PWD
 if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; tree_line "$_tr"; else echo "tree unknown (no dev/runtime/tree-id.sh under $_tr)"; fi
+. "$_tr/dev/runtime/images.sh"  # image_build, image_failed
 # The clutch's signer, live on one machine in a throwaway clutch whose containers, volumes and
 # networks are all named nido-<C>* (C, default build-sg), under a throwaway key made in its own scratch
 # volume and gone with it at the end; the person's keys, agent and configuration are never read:
@@ -58,6 +59,8 @@ clear_all() {
   ids=$(docker ps -aq --filter name=^/$P-); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
   docker rm -f ci-$C >/dev/null 2>&1 || true
   for v in machine code claude cache ctl secrets signer signer-key demo-svc-data; do docker volume rm -f $P-$v >/dev/null 2>&1 || true; done
+  # the volume Docker made for what the service's image declares and nobody mounts: a down leaves it
+  for v in ${SVCVOL:-}; do docker volume rm $v >/dev/null 2>&1 || true; done
   docker network rm $P $P-api $P-ci >/dev/null 2>&1 || true
 }
 drop_image() { # an image and the anchor nido pinned it by
@@ -78,7 +81,7 @@ trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the st
 if [ -z "${REL:-}" ]; then
   step "images ($(uname -m))"
   REL=nido:$C; BUILT=1
-  bb nido:runtime:image:build :commit $C > $T/img.out 2>&1 || { tail -20 $T/img.out; exit 1; }
+  bb nido:runtime:image:build :commit $C > $T/img.out 2>&1 || { image_failed "nido:runtime:image:build" $T/img.out; exit 1; }
   ok "$REL built ($(grep '^built' $T/img.out | tr '\n' ' '))"
 fi
 
@@ -133,6 +136,7 @@ nido project:add demo /nido/code/demo 2>&1 | grep -v launcher | sed 's/^/  | /'
 nido session:up :project demo s1 :wait true > $T/s1.out 2>&1; e=$?
 [ "$e" = 0 ] && ok "session s1 is up" || { bad "session:up s1 exited $e: $(tail -15 $T/s1.out)"; }
 [ "$(docker inspect -f '{{.State.Running}}' $P-demo-svc 2>/dev/null)" = true ] && ok "the declared service runs" || bad "$P-demo-svc does not run"
+SVCVOL=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' $P-demo-svc 2>/dev/null | grep -xE '[0-9a-f]{64}' || true)
 in_s1 'jj root >/dev/null 2>&1' && ok "s1's worktree is a jj workspace" || bad "s1 has no jj workspace: $(in_s1 'pwd; ls -a; jj root 2>&1')"
 
 step "what is committed in a session, and by a Job, is signed and verifies good"
@@ -169,7 +173,7 @@ in_s1 'test ! -e /tmp/PLANT-RAN' && ok "the program the repository names did not
 in_s1 "jj --config signing.behavior='\"drop\"' new @- -m 'unsigned, mine' 2>&1; echo c > c; JJ_USER=other JJ_EMAIL=other@localhost jj --config signing.behavior='\"drop\"' new -m 'unsigned, another' 2>&1; echo d > d; jj --config signing.behavior='\"drop\"' new 2>&1" >/dev/null
 r=$(in_s1 "jj log --ignore-working-copy --no-graph -r 'main@origin..@-' -T '$SIG'")
 case "$r" in *"none unsigned, another"*"none unsigned, mine"*) ok "two unsigned commits stand in s1";; *) bad "the unsigned commits: $r";; esac
-r=$(nido_in_s1 "(require 'tasks.nido-land '[clojure.string :as str]) (let [d \"/nido/code/demo-worktrees/s1\" cs (#'tasks.nido-land/duplicate! d \"@-\") s (str/join \"|\" cs)] (println \"copies\" (count cs)) (println \"before\" (count (#'tasks.nido-land/unsigned-in d s))) (println \"refusal\" (pr-str (#'tasks.nido-land/sign-refusal d s))) (println \"after\" (pr-str (#'tasks.nido-land/unsigned-in d s))))")
+r=$(nido_in_s1 "(require 'tasks.nido-land '[clojure.string :as str]) (let [d \"/nido/code/demo-worktrees/s1\" cs (#'tasks.nido-land/duplicate! d (#'tasks.nido-land/jj-out d \"log\" \"--no-graph\" \"-r\" \"main@origin\" \"-T\" \"commit_id\") \"@-\") s (str/join \"|\" cs)] (println \"copies\" (count cs)) (println \"before\" (count (#'tasks.nido-land/unsigned-in d s))) (println \"refusal\" (pr-str (#'tasks.nido-land/sign-refusal d s))) (println \"after\" (pr-str (#'tasks.nido-land/unsigned-in d s))))")
 case "$r" in *"copies 3"*"refusal nil"*"after []"*) ok "a landing signs its copies, another author's among them ($(echo "$r" | tr '\n' ' '))";; *) bad "the landing's copies: $r";; esac
 
 step "the key is reachable from no container but the signer"
@@ -219,7 +223,7 @@ r=$(in_s1 'cd /tmp/g && b=$(git rev-parse HEAD); git commit --allow-empty -m y 2
 case "$r" in *"$P-signer does not answer"*"docker start $P-signer"*"rc 128"*unmoved*) ok "git: $(echo "$r" | grep -m1 'signer does not')";; *) bad "git: $r";; esac
 r=$(in_s1 'cd /tmp && rm -rf jj2 && mkdir jj2; cd /nido/code/demo-worktrees/s1; jj config unset --repo signing.behavior; jj config unset --repo signing.backend; jj config unset --repo signing.key; jj config unset --repo signing.backends.ssh.program; b=$(jj log --ignore-working-copy --no-graph -r @- -T commit_id); jj --ignore-working-copy describe -r @- -m z 2>&1; echo "rc $?"; [ "$b" = "$(jj log --ignore-working-copy --no-graph -r @- -T commit_id)" ] && echo unmoved')
 case "$r" in *"$P-signer does not answer"*"rc 0"*) bad "jj committed: $r";; *"$P-signer does not answer"*unmoved*) ok "jj: $(echo "$r" | grep -m1 'signer does not')";; *) bad "jj: $r";; esac
-r=$(nido_in_s1 "(require '[nido.platform.jj :as jj] 'tasks.nido-land) (let [x (jj/jj! \"/nido/code/demo-worktrees/s1\" \"--ignore-working-copy\" \"describe\" \"-r\" \"@-\" \"-m\" \"z\")] (println \"exit\" (:exit x) (:err x))) (println (pr-str (#'tasks.nido-land/signer-refusal)))")
+r=$(nido_in_s1 "(require '[nido.platform.jj :as jj] 'tasks.nido-land) (let [x (jj/jj! \"/nido/code/demo-worktrees/s1\" \"--ignore-working-copy\" \"describe\" \"-r\" \"@-\" \"-m\" \"z\")] (println \"exit\" (:exit x) (:err x))) (println (pr-str (#'tasks.nido-land/unsignable)))")
 case "$r" in *"exit 0"*) bad "nido rewrote it: $r";; *"$P-signer does not answer"*"nothing lands unsigned"*) ok "nido's own rewrite fails by name, and a landing refuses before it copies anything";; *) bad "nido: $r";; esac
 st=$(nido core:status 2>&1 | grep '^signer:'); case "$st" in *"NO — "*"$P-signer does not answer"*) ok "core:status: $st";; *) bad "core:status: $st";; esac
 up > $T/up2.out 2>&1; grep -q "$P-signer: restarted" $T/up2.out && ok "nido:runtime:up starts it again" || bad "up: $(cat $T/up2.out)"
@@ -227,7 +231,7 @@ grep -q '^ssh-ed25519' $T/up2.out && bad "it made another key" || ok "with the k
 r=$(in_s1 'cd /tmp/g && git commit -q --allow-empty -m y 2>&1; git log -1 --format="%G? %s"'); [ "$r" = "G y" ] && ok "and commits are made again" || bad "after the restart: $r"
 
 step "the signer is replaced from the host, with the gates"
-printf 'FROM %s\nLABEL %s=1\n' "$(docker image inspect -f '{{.Id}}' $REL)" "$P-next" | DOCKER_BUILDKIT=0 docker build -q -t $P-next:t - >/dev/null 2>&1
+printf 'FROM %s\nLABEL %s=1\n' "$(docker image inspect -f '{{.Id}}' $REL)" "$P-next" | DOCKER_BUILDKIT=0 image_build -t $P-next:t - || { image_failed $P-next:t; exit 1; }
 NEXT=$(docker image inspect -f '{{.Id}}' $P-next:t)
 r=$(boot nido:runtime:gates:replace :clutch $C :image $NEXT 2>&1 | grep '^{')
 case "$r" in *":signer :replaced"*) ok "gates:replace: $r";; *) bad "gates:replace: $r";; esac

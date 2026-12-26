@@ -2,6 +2,7 @@
 # the run's first line names the tree it runs on (dev/runtime/tree-id.sh; TREE_ROOT, else SRC, else this script's checkout, else $PWD)
 _tr=${TREE_ROOT:-${SRC:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}}; [ -f "$_tr/dev/runtime/tree-id.sh" ] || _tr=$PWD
 if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; tree_line "$_tr"; else echo "tree unknown (no dev/runtime/tree-id.sh under $_tr)"; fi
+. "$_tr/dev/runtime/images.sh"  # image_build, image_failed
 # Step B of nido in the runtime, verified on one machine, in a throwaway clutch whose containers,
 # volumes and networks are all named nido-build-b*:
 #   the clutch comes up from nothing as containers (gate, core, intake, dashboard, cli), again as a
@@ -55,6 +56,8 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # one at each start where it ends over and over, the five-minute one where it stays up; the command
 # CLAUDE.md names for a core that never reaches its own code, given by hand; and an upgrader past its
 # own limit (170s in a release built for it) ends by itself, and what it had set aside is put back.
+# The rebase onto 95960ad7b728 adds: the readings' engine runs in the core's container, at the log's
+# end and with no failure, in the first core and again in the one an upgrade puts there.
 # Run from the checkout: sh dev/runtime/verify-clutch.sh   (KEEP=1 leaves everything up)
 # FUKAN_SRC names the fukan pin to copy into the code volume (default ~/Code/fukan-pin, else ~/Code/fukan).
 set -eu
@@ -94,6 +97,21 @@ idof() { docker image inspect -f '{{.Id}}' "$1"; }
 boot() { _bimg=$(idof "$1"); shift; docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$_bimg" bb --config /opt/nido/src/bb.edn "$@"; }
 probe() { c=$1; shift; docker exec $c bb --config /opt/nido/src/bb.edn /opt/nido/src/dev/runtime/probe.clj "$@" 2>&1 | grep -v "nido launcher"; }
 status() { nido core:status 2>&1 | grep -v "nido launcher"; }
+# the readings' engine inside the core that runs now: running, at the log's end, with no failure in its
+# life, and in this core's words. The clutch's cores all number their processes alike, so whose words
+# they are is told from the engine's own file by when the core's container started, not by a pid
+engine() { # <which core, in words>
+  _from=$(docker inspect -f '{{.State.StartedAt}}' $P-core); _i=0
+  while :; do
+    _line=$(status | sed -n 's/^readings: *//p')
+    _said=$(docker exec -e FROM="$_from" $P-cli bb -e '(let [f (str (System/getenv "NIDO_HOME") "/core/derivation.edn") s (when (.exists (java.io.File. f)) (clojure.edn/read-string (slurp f))) from (.toEpochMilli (java.time.Instant/parse (System/getenv "FROM")))] (println (cond (nil? s) "nothing" (< from (:at s)) "since" :else "before") (str "from=" (:from s "none")) (str "store=" (:store-bytes s "none"))))' 2>/dev/null | tail -1)
+    case "$_said/$_line" in since*"/running at "*", 0 behind"*) break;; esac
+    _i=$((_i+1)); [ $_i -gt 40 ] && break; sleep 3
+  done
+  echo "  | readings: $_line · $_said"
+  case "$_said" in since*) ok "the readings' engine spoke after $1's container started: the words are its own";; *) bad "the engine's last words are not $1's: ${_said:-unread}";; esac
+  case "$_line" in "running at "*", 0 behind"*) ok "it runs in $1, 0 behind the log";; *) bad "the engine in $1: ${_line:-no readings line}";; esac
+  case "$_line" in *"last failure"*|*" halted "*) bad "it failed or ran out of memory in $1: $_line";; "") bad "whether it failed in $1 is not known: no readings line";; *) ok "with no failure and no halt for memory";; esac; }
 
 clear_clutch() {
   docker rm -f $P-desk >/dev/null 2>&1 || true
@@ -129,22 +147,22 @@ trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the st
 step "images ($(uname -m)): the toolchain, this checkout's release, a second tag of it, a broken one"
 t0=$(date +%s)
 # the bootstrap's own verb: the toolchain pulled by its pinned digests, the release FROM its content id
-bb nido:runtime:image:build :commit ${C}1 > $T/img.out 2>&1 || { tail -20 $T/img.out; exit 1; }
+bb nido:runtime:image:build :commit ${C}1 > $T/img.out 2>&1 || { image_failed "nido:runtime:image:build" $T/img.out; exit 1; }
 BASEID=$(sed -n 's/^built nido-runtime:[0-9a-f]* as \(sha256:[0-9a-f]*\)$/\1/p' $T/img.out | tail -1)
 BASETAG=$(sed -n 's/^built \(nido-runtime:[0-9a-f]*\) as sha256:.*$/\1/p' $T/img.out | tail -1)
-printf 'FROM %s\nENV NIDO_RELEASE=%s2\n' $R1 $C | docker buildx build -q --load --label nido.build=$P -t $R2 - >/dev/null
+printf 'FROM %s\nENV NIDO_RELEASE=%s2\n' $R1 $C | image_build --label nido.build=$P -t $R2 - || { image_failed $R2; exit 1; }
 # a release whose core cannot start: its entry namespace is gone
 printf 'FROM %s\nENV NIDO_RELEASE=%s-broken\nRUN rm /opt/nido/src/src/nido/core/release.clj\n' $R1 $C \
-  | docker buildx build -q --load --label nido.build=$P -t $RX - >/dev/null
+  | image_build --label nido.build=$P -t $RX - || { image_failed $RX; exit 1; }
 # a release whose dashboard cannot start (the rebase carry of main e408cf53: a move that does not serve is put back)
 printf 'FROM %s\nENV NIDO_RELEASE=%s-broken-dash\nRUN rm /opt/nido/src/src/nido/ui/server.clj\n' $R1 $C \
-  | docker buildx build -q --load --label nido.build=$P -t $RXD - >/dev/null
+  | image_build --label nido.build=$P -t $RXD - || { image_failed $RXD; exit 1; }
 ok "$R1, $R2, $RX and $RXD built in $(( $(date +%s) - t0 ))s"
 # nido's origin, as these releases carry it (resources/runtime/release.origin): a bare repository on
 # the control volume, which a later step fills — not GitHub, so a landing here builds what it holds
 for img in $R1 $R2 $RX $RXD; do
   printf 'FROM %s\nRUN printf "/nido/ctl/verify-origin.git\\n" > /opt/nido/src/resources/runtime/release.origin\n' $img \
-    | docker buildx build -q --load --label nido.build=$P -t $img - >/dev/null
+    | image_build --label nido.build=$P -t $img - || { image_failed "$img, its origin the scratch one"; exit 1; }
 done
 # what each runs as: its content, never its tag
 pin() { docker image inspect -f '{{.Id}}' $1; }
@@ -217,6 +235,7 @@ grep -q "$P: zone-kept — it runs in $ZONE, not in Europe/Paris" $T/up3.out && 
 step "nido core:status from the host, through the forwarding CLI"
 st=$(status)
 case "$st" in *"serving:  yes"*"service:  container $P-core"*) ok "answered from $P-cli";; *) bad "$st";; esac
+engine "the first core"
 
 step "the dashboard on its published port, acting only for a holder of the clutch's key"
 i=0; until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/ || true)" = 200 ]; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 3; done
@@ -287,7 +306,9 @@ docker exec -i $job sh -c 'cat > /tmp/acts.clj' <<'CLJ'
 CLJ
 for h in $hosts; do
   r=$(docker exec $job bb --config /opt/nido/src/bb.edn /tmp/acts.clj "$h" 2>&1 | grep -v launcher | tail -1)
-  case "$r" in "[200 403 403]") ok "from a Job, $h reads (200) but every act is refused (403, 403)";; *) bad "from a Job at $h: $r";; esac
+  # it answers to its container's own name and to the host's loopback, and to no other: a name a page could point at it is one
+  case "$h" in *host.docker.internal*) want="[403 403 403]"; says="is not answered at all";; *) want="[200 403 403]"; says="reads (200) but every act is refused (403, 403)";; esac
+  [ "$r" = "$want" ] && ok "from a Job, $h $says" || bad "from a Job at $h: $r"
 done
 r=$(jobbb "(require '[nido.core.client :as c]) (prn (c/runtime! :session {:verb \"destroy\" :session \"someone-else\" :opts {:project \"nido\"}}))")
 case "$r" in *":refused"*"control socket"*) ok "a session verb on another's session, asked on core.sock, is refused: $(echo "$r" | cut -c1-110)";; *) bad "cross-session destroy from a Job: $r";; esac
@@ -320,6 +341,7 @@ done
   && ok "no gate kept aside and no replacement" || bad "gate leftovers: $(docker ps -a --filter name=$P-gate --filter name=$P-ci-gate --format '{{.Names}}' | tr '\n' ' ')"
 [ "$(docker inspect -f '{{.State.Running}}' $job 2>/dev/null)" = true ] && ok "the long Job's container outlived the upgrade" || bad "the long Job's container did not outlive it"
 st=$(status); case "$st" in *"running:  ${C}2"*"serving:  yes"*) ok "the new core serves as ${C}2";; *) bad "status: $st";; esac
+engine "the new core"
 in_zone ", after the upgrade"
 echo "  waiting for the long Job (300s from its start) ..."
 i=0; until probe $P-cli check long 2>/dev/null | grep -q ":status :completed"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 5; done
@@ -434,7 +456,10 @@ A=/nido/ctl/upgrades/aside.edn   # on the control volume, which every role but t
 # an upgrade builds its runtime image and release with no cached layer (round 6, decision 2): minutes
 no_upgrader() { i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 2; done; }
 settled() { ! docker exec $P-core test -f $A 2>/dev/null; }
-aside() { docker exec $P-core sh -c "mkdir -p /nido/ctl/upgrades && printf '{:old \"$1\" :old-release \"${C}1\" :new \"$PIN2\" :roles [$2]}' > $A"; }
+# each its own upgrade's, by its id: of one upgrade the core starts a second recovery no sooner than five
+# minutes after the first
+AN=0
+aside() { AN=$((AN+1)); docker exec $P-core sh -c "mkdir -p /nido/ctl/upgrades && printf '{:id \"cut-off-$AN\" :old \"$1\" :old-release \"${C}1\" :new \"$PIN2\" :roles [$2]}' > $A"; }
 put_back() { r=$1; want=$2; i=0
   until [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-$r 2>/dev/null)" = "true $want" ] && settled; do
     i=$((i+1)); [ $i -gt 120 ] && return 1; sleep 2; done; }
@@ -476,7 +501,7 @@ put_back dashboard "$img" && [ "$(docker inspect -f '{{.Id}}' $P-dashboard)" = "
 # 4. the core itself set aside: no core runs, so intake puts it back
 no_upgrader
 docker stop -t 10 $P-core >/dev/null && docker rename $P-core $P-core-prev
-docker exec $P-cli sh -c "printf '{:old \"$img\" :old-release \"${C}1\" :new \"$PIN2\" :roles [:core]}' > $A"
+AN=$((AN+1)); docker exec $P-cli sh -c "printf '{:id \"cut-off-$AN\" :old \"$img\" :old-release \"${C}1\" :new \"$PIN2\" :roles [:core]}' > $A"
 docker restart -t 10 $P-intake >/dev/null
 i=0; until [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>/dev/null)" = "true $img" ]; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 2; done
 [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>/dev/null)" = "true $img" ] && ok "the core set aside with no core running: intake put it back" || bad "core cut off: $(docker ps -a --filter name=$P-core --format '{{.Names}} {{.Status}}')"
@@ -577,8 +602,8 @@ cat > $T/serves-nothing.clj <<'E'
 E
 stand_in() { # <kind> <tag>
   printf 'FROM %s\nENV NIDO_RELEASE=%s-%s\nWORKDIR /opt/nido/src\nRUN echo %s | base64 -d > /tmp/e.clj && bb /tmp/e.clj %s && rm /tmp/e.clj\n' \
-    $R1 $C $1 "$(base64 < $T/serves-nothing.clj | tr -d '\n')" $1 | docker buildx build -q --load --label nido.build=$P -t $2 - > $T/stand-in-$1.out 2>&1 \
-    && ok "$2 built" || bad "$2 was not built: $(tail -5 $T/stand-in-$1.out)"; }
+    $R1 $C $1 "$(base64 < $T/serves-nothing.clj | tr -d '\n')" $1 | image_build --label nido.build=$P -t $2 - \
+    && ok "$2 built" || { image_failed $2; exit 1; }; }
 stand_in mute $RXM; stand_in mute-reads $RXR; stand_in ends $RXE; stand_in short $RXS
 PINXM=$(pin $RXM); PINXR=$(pin $RXR); PINXE=$(pin $RXE); PINXS=$(pin $RXS)
 
@@ -1025,8 +1050,8 @@ cat > $T/new-op.clj <<'E'
 (edit! "resources/nido/core/fold-values.edn" ":review-claim [:lapsed" ":review-claim [:peeked :lapsed")
 E
 { printf 'FROM %s\nENV NIDO_RELEASE=%s-new-op\nWORKDIR /opt/nido/src\nRUN echo %s | base64 -d > /tmp/e.clj && bb /tmp/e.clj && rm /tmp/e.clj src/nido/ui/server.clj\n' \
-    $TIMG $C "$(base64 < $T/new-op.clj | tr -d '\n')"; } | docker buildx build -q --load --label nido.build=$P -t $RXN - > $T/new-op-img.out 2>&1 \
-  || bad "the release with a new value was not built: $(tail -5 $T/new-op-img.out)"
+    $TIMG $C "$(base64 < $T/new-op.clj | tr -d '\n')"; } | image_build --label nido.build=$P -t $RXN - \
+  || { image_failed "$RXN, the release with a new value"; exit 1; }
 PINXN=$(pin $RXN)
 gone_upgrader
 nido core:upgrade :image $PINXN > $T/newop.out 2>&1 || true

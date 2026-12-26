@@ -2,6 +2,7 @@
 # the run's first line names the tree it runs on (dev/runtime/tree-id.sh; TREE_ROOT, else SRC, else this script's checkout, else $PWD)
 _tr=${TREE_ROOT:-${SRC:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}}; [ -f "$_tr/dev/runtime/tree-id.sh" ] || _tr=$PWD
 if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; tree_line "$_tr"; else echo "tree unknown (no dev/runtime/tree-id.sh under $_tr)"; fi
+. "$_tr/dev/runtime/images.sh"  # image_build, image_failed
 # Phonehome over ssh from nido's runtime, verified on one machine, in throwaway resources all named
 # nido-<C>* (C, default build-p): the runtime image built from resources/runtime as
 # nido-<C>-runtime, volumes nido-<C>-{secrets,machine,cache}.
@@ -61,7 +62,7 @@ trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the st
 as() { u=$1; shift; docker run --rm -u "$u" --tmpfs "/nido/user:uid=${u%%:*},gid=${u##*:},mode=0755,exec" "$IMG" sh -c "$*"; }
 
 step "the runtime image, as $IMG"
-if docker buildx build --load -q --label nido.build=$P -t "$IMG" resources/runtime >/dev/null; then ok "built $(uname -m)"; else bad "image build"; exit 1; fi
+if image_build --label nido.build=$P -t "$IMG" resources/runtime; then ok "built $(uname -m)"; else image_failed "$IMG"; exit 1; fi
 
 step "ssh as a uid with no passwd entry, with one, and root"
 for u in 4242:4242 1000:1000 0:0; do

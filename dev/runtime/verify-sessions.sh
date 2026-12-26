@@ -2,6 +2,7 @@
 # the run's first line names the tree it runs on (dev/runtime/tree-id.sh; TREE_ROOT, else SRC, else this script's checkout, else $PWD)
 _tr=${TREE_ROOT:-${SRC:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}}; [ -f "$_tr/dev/runtime/tree-id.sh" ] || _tr=$PWD
 if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; tree_line "$_tr"; else echo "tree unknown (no dev/runtime/tree-id.sh under $_tr)"; fi
+. "$_tr/dev/runtime/images.sh"  # image_build, image_failed
 . "$_tr/dev/runtime/builder.sh"  # builder_agrees
 # nido's sessions in its runtime, verified on one machine, in a throwaway clutch whose containers,
 # volumes, networks and images are all named nido-<CLUTCH>* (CLUTCH, default build-l; or
@@ -136,9 +137,9 @@ trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the st
 
 step "images ($(uname -m)): the toolchain and this checkout's release"
 t0=$(date +%s)
-docker buildx build -q --load --label nido.build=$P -t $P-toolchain:latest resources/runtime >/dev/null
-docker buildx build -q --load --label nido.build=$P -f resources/runtime/release.Dockerfile --build-arg BASE=$P-toolchain:latest \
-  --build-arg COMMIT=${C}1 -t $R1 . >/dev/null
+image_build --label nido.build=$P -t $P-toolchain:latest resources/runtime || { image_failed "the toolchain"; exit 1; }
+image_build --label nido.build=$P -f resources/runtime/release.Dockerfile --build-arg BASE=$P-toolchain:latest \
+  --build-arg COMMIT=${C}1 -t $R1 . || { image_failed $R1; exit 1; }
 ok "$R1 built in $(( $(date +%s) - t0 ))s"
 
 step "a throwaway clutch"
@@ -169,7 +170,9 @@ step "a small git project with declared services"
 in_cli 'set -e; g="git -c user.name=nido -c user.email=nido@localhost"
   git init -q --bare -b main /nido/code/demo-origin.git
   mkdir -p /nido/code/demo && cd /nido/code/demo && git init -q -b main
-  echo "demo project" > README && $g add README && $g commit -qm init
+  # what its bring-up writes is no work of a session: a destroy refuses a git worktree with new files not ignored
+  printf "%s\n" local.edn .nrepl-port .setup-ran .refreshed > .gitignore
+  echo "demo project" > README && $g add README .gitignore && $g commit -qm init
   git remote add origin /nido/code/demo-origin.git && git push -q origin main && git fetch -q origin'
 in_cli 'mkdir -p $NIDO_HOME/projects/demo && cat > $NIDO_HOME/projects/demo/session.Dockerfile' <<'DOCKERFILE'
 ARG BASE
@@ -217,6 +220,8 @@ EDN
 nido project:add demo /nido/code/demo 2>&1 | grep -v launcher | sed 's/^/  | /' || true
 
 S1=$(sid s1); S2=$(sid s2)
+printf 'Verify Sessions <verify@nido.invalid>' | nido runtime:secret:put nido-committer 2>&1 | grep -q "Stored nido-committer" && ok "the clutch's committer is stored" || bad "nido-committer was not stored"
+
 step "session up s1 from the cli (through the core, in a verb container)"
 t0=$(date +%s)
 nido session:up :project demo s1 :wait true > $T/s1.out 2>&1 && e=0 || e=$?
@@ -275,6 +280,11 @@ rk="nido-ref:$(printf '%s' "$P-pgimg:18" | (shasum -a 256 2>/dev/null || sha256s
 rf=$(printf '%s' "$rk" | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-32)
 in_cli "test \"\$(cat /nido/ctl/images/$rf)\" = '$PGIMG_ID'" \
   && ok "and its content id recorded on the control volume, which no Job, session or CI mounts" || bad "no control-volume record for $rk"
+
+step "a commit made in a session carries the clutch's name, and its signature"
+r=$(docker exec -w /nido/code/demo-worktrees/s1 $P-demo-s1 sh -c 'git rev-parse HEAD > /tmp/verify-head; echo x > verify-name.txt; git add verify-name.txt; git commit -q --no-verify -m name >/dev/null 2>/tmp/verify-name.err || head -2 /tmp/verify-name.err; git log -1 --format="%an <%ae>|%cn <%ce>|%G?|%s"; git reset -q --hard $(cat /tmp/verify-head)' 2>&1 | tail -1)
+case "$r" in "Verify Sessions <verify@nido.invalid>|Verify Sessions <verify@nido.invalid>|"*"|name") ok "author and committer: $r";; *) bad "author and committer in s1: $r";; esac
+case "$r" in *"|G|name") ok "and its signature verifies good";; *) bad "the signature in s1 (G is good, N none): $r";; esac
 
 step "session up s2, and s1's migration is invisible to it"
 nido session:up :project demo s2 :wait true > $T/s2.out 2>&1 && ok "session:up s2 exited 0" || bad "session:up s2: $(tail -5 $T/s2.out)"
@@ -691,6 +701,11 @@ done
 docker run --rm --mount type=volume,src=$P-claude,dst=/c,readonly $R1 sh -c 'grep -rqF "$0" /c; echo "grep=$?"' "$NV" > $T/grepc.out 2>&1
 grep -q '^grep=1$' $T/grepc.out && ok "nothing on the claude volume holds it" || bad "the claude volume holds the Notion token, or was not read: $(cat $T/grepc.out | tail -2)"
 
+# s2 holds a file no commit has, .verify-kept
+nido session:destroy :project demo s2 > $T/x-s2w.out 2>&1 && bad "s2 was destroyed with uncommitted work in its worktree" || ok "a destroy of s2, whose worktree holds a new file, is refused"
+grep -q "^Message: *Refusing to destroy session s2: .* would take work with it — 1 uncommitted file: ?? .verify-kept. Commit or discard it" $T/x-s2w.out && ok "naming that file and nothing nido wrote there" || bad "the refusal: $(grep '^Message' $T/x-s2w.out | cut -c1-400)"
+[ "$(running $P-demo-s2)/$(psql_pg "select count(*) from pg_database where datname='$S2'")" = false/1 ] && in_cli 'test -f /nido/code/demo-worktrees/s2/.verify-kept' && ok "s2 is stopped, and its container, database and worktree are kept" || bad "after the refusal: container $(running $P-demo-s2)"
+in_cli 'rm -f /nido/code/demo-worktrees/s2/.verify-kept'
 for s in s1 s2; do
   nido session:destroy :project demo $s > $T/x-$s.out 2>&1 && ok "session:destroy $s exited 0" || bad "destroy $s: $(tail -5 $T/x-$s.out)"
   [ "$(running $P-demo-$s)" = missing ] && ok "$P-demo-$s removed" || bad "$P-demo-$s: $(running $P-demo-$s)"
@@ -1050,13 +1065,108 @@ un=$(in_cli 'bb --config /opt/nido/src/bb.edn -e "(require (quote nido.session.c
 case "$un" in *s8*) bad "s8 still owed after it came back: $un";; *) ok "and it is owed nothing once registered again";; esac
 nido session:destroy :project demo s8 > $T/x8.out 2>&1 && ok "s8 destroyed" || bad "destroy s8: $(grep -v launcher $T/x8.out | tail -5)"
 
+step "two sessions of one workstream: two containers on one runtime, whose down the last one stopped commits"
+# the runtime, and what the core holds of its Session: whether a down of it was committed and when,
+# how many chat Enclosures it records, and the sessions it carries
+rt_of() { in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote nido.session.state)) (println (or (some (fn [e] (when (= [\"demo\" \"$1\"] [(:project-name e) (:session-name e)]) (:instance-id e))) (vals (nido.session.state/read-registry))) :none))'" 2>&1 | grep -v launcher | tail -1; }
+rt_says() { in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote [nido.core.client :as c])) (let [r (c/state (c/session-key \"demo\" \"$1\")) s (:state r)] (println (if s (str \"down=\" (or (:down-at s) \"none\") \" chats=\" (count (:chat-enclosures s)) \" carries=\" (vec (sort (keys (:members s))))) (pr-str r))))'" 2>&1 | grep -v launcher | tail -1; }
+down_at() { rt_says "$1" | sed -n 's/^down=\([^ ]*\) .*/\1/p'; }
+# the sessions still held as lost
+lost() { in_cli 'bb --config /opt/nido/src/bb.edn -e "(require (quote nido.session.casualties)) (println (vec (sort (map (comp str :session) (:casualties (nido.session.casualties/unsettled))))))"' 2>&1 | grep -v launcher | tail -1; }
+# a person's `nido work` in session <s>, in a login shell as theirs is. What it starts is a stand-in for
+# claude, which answers nobody and runs until it is ended: no word is sent to a model
+work_in() { # <s>
+  docker exec -i $P-demo-$1 sh -c 'rm -f /tmp/standin.pid; cat > /tmp/standin && chmod +x /tmp/standin' <<'SH'
+#!/bin/sh
+echo $$ > /tmp/standin.pid
+exec sleep 7200
+SH
+  docker exec -d -w /nido/code/demo-worktrees/$1 $P-demo-$1 bash -lc 'nido work :claude-bin /tmp/standin > /tmp/work.out 2>&1'
+  _i=0; until works "$1"; do _i=$((_i+1)); [ $_i -gt 60 ] && break; sleep 2; done
+  works "$1" && ok "a person's nido work runs in $1" || bad "nido work in $1: $(docker exec $P-demo-$1 tail -5 /tmp/work.out 2>&1 | tr '\n' ' ' | cut -c1-400)"; }
+works() { docker exec $P-demo-$1 sh -c 'p=$(cat /tmp/standin.pid 2>/dev/null) && kill -0 "$p"' 2>/dev/null; }
+# the core ends a downed Session's chats on a pass of its own, so what survives is looked at for <n>s
+works_on() { # <s> <n>
+  _t=0; while [ $_t -lt $2 ]; do works "$1" || return 1; sleep 5; _t=$((_t+5)); done; }
+K2=rt-two
+for s in ta tb; do nido session:up :project demo $s :runtime-key $K2 :wait true > $T/$s.out 2>&1 && ok "up $s on the runtime $K2" || bad "up $s: $(grep -v launcher $T/$s.out | tail -5)"; done
+RT=$(rt_of ta)
+[ "$RT" != :none ] && [ "$RT" = "$(rt_of tb)" ] && [ "$(running $P-demo-ta)/$(running $P-demo-tb)" = true/true ] && ok "both are on $RT, a container each" || bad "ta is on $RT, tb on $(rt_of tb); $(running $P-demo-ta)/$(running $P-demo-tb)"
+[ "$(psql_pg "select count(*) from pg_database where datname in ('$(sid ta)','$(sid tb)')")" = 2 ] && ok "and each has a database of its own" || bad "their databases: $(psql_pg "select datname from pg_database" | tr '\n' ' ')"
+i=0; until case "$(rt_says $RT)" in *'carries=["ta" "tb"]'*) true;; *) false;; esac; do i=$((i+1)); [ $i -gt 40 ] && break; sleep 3; done
+r=$(rt_says $RT); case "$r" in "down=none "*'carries=["ta" "tb"]') ok "the core's one Session carries both, and no down of it was committed";; *) bad "the core's Session $RT: $r";; esac
+work_in tb
+r=$(rt_says $RT); case "$r" in *" chats=1 "*) ok "and it is recorded on that Session";; *) bad "the chat on the Session: $r";; esac
+
+# <what ended ta> <ta's container after it>: tb and its chat go on, and no down was committed
+beside() {
+  [ "$(running $P-demo-ta)" = "$2" ] && ok "$1: ta's container is $2" || bad "$1: ta's container is $(running $P-demo-ta), not $2"
+  works_on tb 90 && [ "$(running $P-demo-tb)" = true ] && ok "tb runs on, and so does the person's chat in it, 90s later" || bad "after $1 of ta, tb is $(running $P-demo-tb) and the chat in it is gone"
+  [ "$(down_at $RT)" = none ] && ok "and no down of the runtime was committed" || bad "a down of $RT was committed: $(rt_says $RT)"; }
+nido session:down :project demo ta > $T/ta-d.out 2>&1 && ok "down ta exited 0" || bad "down ta: $(grep -v launcher $T/ta-d.out | tail -4)"
+beside "the down" false
+nido session:up :project demo ta :runtime-key $K2 :wait true > $T/ta-u.out 2>&1 && [ "$(rt_of ta)" = "$RT" ] && ok "ta is up on $RT again" || bad "up ta again, on $(rt_of ta): $(grep -v launcher $T/ta-u.out | tail -4)"
+# a restart is asked for by the dashboard alone, so by the call it makes, which names the runtime; and
+# both without, as a caller that knows none
+for key in named unnamed; do
+[ $key = named ] && { ro=":runtime-key \"$K2\""; set -- :runtime-key $K2; } || { ro=; set --; }
+in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote nido.boot.launcher) (quote [nido.session.lifecycle :as l])) (nido.boot.launcher/bind!) (alter-var-root (requiring-resolve (quote nido.session.service-job/*port*)) (constantly (delay ((requiring-resolve (quote nido.boot.jobs/port)))))) (l/restart! \"ta\" {:project \"demo\" $ro}) (println :restarted)'" > $T/ta-s.out 2>&1
+grep -q '^:restarted' $T/ta-s.out && ok "restart ta answered, its runtime $key" || bad "restart ta, its runtime $key: $(grep -v launcher $T/ta-s.out | tail -4)"
+i=0; until [ "$(running $P-demo-ta)" = true ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
+beside "the restart ($key)" true
+[ "$(rt_of ta)" = "$RT" ] && ok "and ta is on $RT still" || bad "after its restart ($key) ta is on $(rt_of ta)"
+nido session:reset :project demo ta "$@" > $T/ta-r.out 2>&1 && ok "reset ta exited 0, its runtime $key" || bad "reset ta, its runtime $key: $(grep -v launcher $T/ta-r.out | tail -4)"
+i=0; until [ "$(running $P-demo-ta)" = true ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
+beside "the reset ($key)" true
+[ "$(rt_of ta)" = "$RT" ] && ok "and ta is on $RT still" || bad "after its reset ($key) ta is on $(rt_of ta)"
+done
+nido session:destroy :project demo ta > $T/ta-x.out 2>&1 && ok "destroy ta exited 0" || bad "destroy ta: $(grep -v launcher $T/ta-x.out | tail -4)"
+beside "the destroy" missing
+in_cli 'test ! -e /nido/code/demo-worktrees/ta' && ok "ta's worktree is gone" || bad "ta's worktree is left"
+nido session:down :project demo tb > $T/tb-d.out 2>&1 && ok "down tb, the last one, exited 0" || bad "down tb: $(grep -v launcher $T/tb-d.out | tail -4)"
+d=$(down_at $RT); case "$d" in ""|none) bad "the last one's down was not committed: $(rt_says $RT)";; *) ok "and the runtime's down is committed with it";; esac
+nido session:destroy :project demo tb > $T/tb-x.out 2>&1 && ok "tb destroyed" || bad "destroy tb: $(grep -v launcher $T/tb-x.out | tail -4)"
+
+step "a workstream's own session and a person's beside it: both lost and held apart, and the ended one's removed alone"
+# the unit's turn needs a Claude account, which this clutch holds none of: it fails and says nothing here
+nido workstream:start :project demo wu :brief "A rehearsal: read README and stop." > $T/wu.out 2>&1
+WS=$(grep -o 'ws-[0-9]*-[0-9a-f]*' $T/wu.out | head -1)
+i=0; until [ "$(running $P-demo-wu)" = true ] && [ "$(rt_of wu)" != :none ]; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 3; done
+RT=$(rt_of wu)
+if [ -z "$WS" ] || [ "$(running $P-demo-wu)" != true ]; then bad "workstream:start: $(grep -v launcher $T/wu.out | tail -4) — wu is $(running $P-demo-wu)"
+else ok "the core brought $WS's own session wu up, on $RT"
+nido session:up :project demo wp :runtime-key $WS :wait true > $T/wp.out 2>&1 && [ "$(rt_of wp)" = "$RT" ] && ok "a person's session wp is up beside it, on $RT" || bad "up wp, on $(rt_of wp): $(grep -v launcher $T/wp.out | tail -4)"
+docker stop -t 5 $P-demo-wu $P-demo-wp >/dev/null   # both at once, nido told nothing, as a daemon's restart does
+i=0; until case "$(lost)" in *wp*wu*) true;; *) false;; esac; do i=$((i+1)); [ $i -gt 80 ] && break; sleep 3; done
+case "$(lost)" in *wp*wu*) ok "each is held as lost by itself: $(lost)";; *) bad "held as lost: $(lost), not both";; esac
+nido session:revive :dry-run true > $T/rv.out 2>&1; grep -v launcher $T/rv.out | tail -4 | cut -c1-200 | sed 's/^/  | /'
+[ "$(grep -v launcher $T/rv.out | grep -cw 'wu\|wp')" = 1 ] && grep -v launcher $T/rv.out | grep -qw wu && ok "revive offers the workstream once, by its own session" || bad "revive's plan does not name wu alone"
+nido session:up :project demo wp :runtime-key $WS :wait true > $T/wp2.out 2>&1 || bad "up wp after its loss: $(grep -v launcher $T/wp2.out | tail -4)"
+case "$(lost)" in *wp*) bad "wp is up, and still held as lost: $(lost)";; *wu*) ok "wp back up settles wp alone: wu is still held as lost";; *) bad "wp back up settled wu too: $(lost)";; esac
+nido session:revive :dry-run true > $T/rv2.out 2>&1; grep -v launcher $T/rv2.out | grep -qw wu && ok "and revive still offers it" || bad "revive no longer offers wu: $(grep -v launcher $T/rv2.out | tail -3)"
+nido session:up :project demo wu :wait true > $T/wu2.out 2>&1 && [ "$(rt_of wu)" = "$RT" ] && ok "wu is up again, on $RT" || bad "up wu, on $(rt_of wu): $(grep -v launcher $T/wu2.out | tail -4)"
+case "$(lost)" in *wu*|*wp*) bad "still held as lost: $(lost)";; *) ok "and neither is held as lost any more";; esac
+work_in wp
+i=0; until case "$(rt_says $RT)" in *'"wp"'*) true;; *) false;; esac; do i=$((i+1)); [ $i -gt 40 ] && break; sleep 3; done
+d0=$(down_at $RT)
+nido workstream:close :project demo :ws-id $WS :outcome dropped > $T/wclose.out 2>&1 && ok "the workstream is closed" || bad "close $WS: $(grep -v launcher $T/wclose.out | tail -4)"
+i=0; until [ "$(running $P-demo-wu)" = missing ] && in_cli 'test ! -e /nido/code/demo-worktrees/wu'; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 5; done
+[ $i -le 120 ] && ok "its own session is removed, container and worktree, while the person's is up" || bad "wu was not removed in 10 minutes: $(running $P-demo-wu); $(rt_says $RT)"
+works_on wp 90 && [ "$(running $P-demo-wp)" = true ] && ok "the person's session runs on, and their chat in it, 90s later" || bad "wp is $(running $P-demo-wp), and the chat in it is gone"
+[ "$(down_at $RT)" = "$d0" ] && ok "and no down of the runtime was committed by the removal" || bad "a down of $RT was committed: $(rt_says $RT), before it $d0"
+nido session:down :project demo wp > $T/wp-d.out 2>&1; d1=$(down_at $RT)
+case "$d1" in ""|none|"$d0") bad "the person's down, the last, was not committed: $(rt_says $RT), before it $d0; $(grep -v launcher $T/wp-d.out | tail -3)";; *) ok "the person's down, the last, commits the runtime's";; esac
+nido session:destroy :project demo wp > $T/wp-x.out 2>&1 && ok "wp destroyed" || bad "destroy wp: $(grep -v launcher $T/wp-x.out | tail -4)"
+fi
+
 step "a core upgrade during a bring-up: the bring-up runs on in its verb container"
 nido session:up :project demo s5 :wait false > $T/s5.out 2>&1 && ok "up s5 in the background answered at once" || bad "up s5 :wait false: $(tail -5 $T/s5.out)"
 i=0; until vc=$(docker ps --filter label=nido.clutch=$C --filter label=nido.role=verb --format '{{.Names}}' | head -1); [ -n "$vc" ]; do i=$((i+1)); [ $i -gt 20 ] && break; sleep 1; done
 [ -n "$vc" ] && ok "its verb container $vc runs" || bad "no verb container for s5"
 # a second release of this checkout (its layers cached), upgraded onto by its content id (decision 5)
-docker buildx build -q --load --label nido.build=$P -f resources/runtime/release.Dockerfile --build-arg BASE=$P-toolchain:latest \
-  --build-arg COMMIT=${C}2 -t nido:${C}2 . >/dev/null
+if ! image_build --label nido.build=$P -f resources/runtime/release.Dockerfile --build-arg BASE=$P-toolchain:latest \
+  --build-arg COMMIT=${C}2 -t nido:${C}2 .; then image_failed "nido:${C}2, the release to upgrade onto"; echo "  NOT REACHED  a core upgrade during a bring-up"
+else
 ID2=$(docker image inspect -f '{{.Id}}' nido:${C}2)
 nido core:upgrade :image "$ID2" > $T/up-s5.out 2>&1
 grep -q "core upgraded: release ${C}2 is live" $T/up-s5.out && ok "the core upgraded to nido:${C}2 meanwhile" || bad "core upgrade during the bring-up: $(grep -v launcher $T/up-s5.out | tail -5)"
@@ -1066,6 +1176,7 @@ i=0; until [ "$(docker inspect -f '{{.State.Running}} {{.Image}}' nido-$C-cli 2>
 # bring-up held is what s5's app answering, below, shows
 if ! docker inspect $vc >/dev/null 2>&1; then ok "the verb container finished and was swept (s5's app, below, says whether its bring-up held)"
 else [ "$(running $vc)" = true ] || [ "$(docker inspect -f '{{.State.ExitCode}}' $vc 2>/dev/null)" = 0 ] && ok "the verb container outlived the upgrade (or finished 0)" || bad "the verb container died: $(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $vc 2>&1)"; fi
+fi
 i=0; while [ $i -lt 120 ] && [ "$(curl -s -H "Host: s5.demo.localhost:$PORT" http://127.0.0.1:$PORT/ | head -c 13)" != "demo app s5 d" ]; do sleep 5; i=$((i+1)); done
 [ $i -lt 120 ] && ok "s5 came up anyway, its app answering" || bad "s5 never came up after the core restart"
 nido session:destroy :project demo s5 > $T/x-s5.out 2>&1 && ok "s5 destroyed" || bad "destroy s5: $(grep -v Downloading $T/x-s5.out | tail -8)"
