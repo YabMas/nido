@@ -61,6 +61,31 @@
          (is (= [] (r/differences w rels)))))
      (is (empty? (r/undeclared w))))))
 
+(deftest a-drain-nobody-activated-needs-the-person-where-only-they-can-decide
+  (r/call-in-world
+   (fn [w]
+     (r/commit! w d (r/born "p" {:qa nil :landing :push-main})
+                (r/append {:format :drain :established-by {:commit "abcdef1"} :exit "x" :by :person})
+                (r/append {:format :intent :goal "g" :done-when ["d"]}))
+     (doseq [[what at c]
+             [["its claim envisioned" :claim-proposed
+               {:format :design :envisioned true :intent {:seq 2} :summary "It holds." :scope ["app"]
+                :serves {} :argue [] :establishes {"rule" [1]} :design {:elements {"rule" {:doc "R."}}}}]
+              ["approved, a recipe is the coordinator's" nil {:format :claim-approved :design 3 :commit "c1a1m00" :by :person}]
+              ["a recipe proposed" :recipe-proposed {:format :recipe-proposed :reason "r" :recipe recipe :claim 4 :by :coordinator}]
+              ["approved, the census is nido's" nil {:format :recipe :proposal 5 :recipe recipe :by :person}]
+              ["something left to drain" nil {:format :census :recipe 6 :remaining 1 :due ["x"] :by :nido}]
+              ["nothing left" :drain-exhausted {:format :census :recipe 6 :remaining 0 :due [] :by :nido}]]]
+       (testing what
+         (r/commit! w d (r/append c))
+         (let [row (get-in (first (r/rows w :board-row {:ws d})) [:entry :row])]
+           (is (= (some? at) (boolean (get-in row [:status :needs-you]))))
+           (when at (is (= at (get-in row [:position :at]))))
+           (is (= (if at [["d" :ask]] []) (map (juxt :about :kind) (r/rows w :project-gate {:project "p"}))))
+           (is (= (if at [1] []) (map :n (r/rows w :gate-tally {:project "p"})))))
+         (is (= [] (r/differences w)))))
+     (is (empty? (r/undeclared w))))))
+
 (defn- a-word [rng w]
   (let [slice (r/pick rng ["a" "b"])
         k     (str "p/" slice)
