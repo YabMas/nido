@@ -199,6 +199,48 @@
             "and the log is folded from its start")
         (is (= [] (disagreeing store @derivation)))))))
 
+(deftest a-failure-is-told-before-the-store-is-looked-through
+  (with-core {}
+    (fn [{:keys [home submit! start!]}]
+      (commits! submit! "a" 1)
+      (let [looking (promise) go-on (promise)]
+        (with-redefs-fn {#'engine/step! (fn [& _] {:failed {:pos 1 :rel :ws-state :rule :threw :why "on purpose"} :applied []})
+                         #'derivation/read-through! (fn [_] (deliver looking true) @go-on nil)}
+          (fn []
+            (binding [*err* (java.io.StringWriter.)]
+              (start!)
+              (is (deref looking 20000 false))
+              (is (= :failed (:state (derivation/status home))))
+              (is (re-find #"on purpose" (str (get-in (derivation/status home) [:failure :why]))))
+              (deliver go-on true))))))))
+
+(deftest a-store-is-looked-through-once-until-it-is-written-to
+  (with-core {:flush-ms 50}
+    (fn [{:keys [home store submit! start!] :as c}]
+      (let [step! engine/step! read! @#'derivation/read-through! failing (atom false) looks (atom 0)
+            flushed? #(and (caught-up? c) (= (store/position store) (:flushed (derivation/status home))))
+            fails!   (fn []
+                       (reset! failing true)
+                       (commits! submit! (str (gensym "f")) 1)
+                       (let [from (System/currentTimeMillis)]
+                         (is (eventually #(let [{:keys [at in-a-row]} (:failure (derivation/status home))]
+                                            (and at (< from at) (< 3 in-a-row)))))))]
+        (with-redefs-fn {#'engine/step! (fn [& args]
+                                          (if @failing {:failed {:pos 3 :rel :ws-state :rule :threw :why "on purpose"} :applied []}
+                                              (apply step! args)))
+                         #'derivation/read-through! (fn [d] (swap! looks inc) (read! d))}
+          (fn []
+            (binding [*err* (java.io.StringWriter.)]
+              (commits! submit! "a" 2)
+              (start!)
+              (is (eventually flushed?))
+              (fails!)
+              (is (= 1 @looks) "however often it fails over it")
+              (reset! failing false)
+              (is (eventually flushed?))
+              (fails!)
+              (is (= 2 @looks) "and once more after it was written to"))))))))
+
 (deftest a-kill-costs-what-was-stepped-since-the-last-flush
   (with-core {:batch 5 :flush-positions 10 :flush-ms 3600000}
     (fn [{:keys [home store submit! start! stop! derivation] :as c}]

@@ -81,16 +81,29 @@
 
 ;; what a group holds is read only once its stream is needed, so a store that opens and restores may
 ;; still fail a step, however late and under whatever name the engine gives it. The store is asked.
-(defn- holds-unreadable?
-  "Whether the store under `home` holds a group that does not read back, every one of them looked at,
-   one at a time, until told to stop."
+(defn- read-through!
+  "Read every group of the store under `home` back, one at a time, until told to stop."
   [{:keys [home stopping]}]
+  (let [g (groups/open-store (str (store-file home)))]
+    (try
+      (groups/reduce-entries g (fn [_ {:keys [state-text]}] (when-not @stopping (edn/read-string state-text)) nil) nil)
+      (finally (groups/close-store! g)))))
+
+(defn- written
+  "The length of the store's file under `home` and when it was last written: another once anything is
+   written to it."
+  [home]
+  (let [^java.io.File f (store-file home)] [(.length f) (.lastModified f)]))
+
+(defn- holds-unreadable?
+  "Whether the store under `home` holds a group that does not read back. One found to hold none is
+   not looked through again until it is written to: a life that fails for a reason of its own ends
+   over the same store every time."
+  [{:keys [home stopping read-back] :as d}]
   (try
-    (when (.isFile ^java.io.File (store-file home))
-      (let [g (groups/open-store (str (store-file home)))]
-        (try
-          (groups/reduce-entries g (fn [_ {:keys [state-text]}] (when-not @stopping (edn/read-string state-text)) nil) nil)
-          (finally (groups/close-store! g)))))
+    (when (and (.isFile ^java.io.File (store-file home)) (not= @read-back (written home)))
+      (read-through! d)
+      (when-not @stopping (reset! read-back (written home))))
     false
     (catch Throwable t (unreadable? t true))))
 
@@ -296,15 +309,16 @@
   (loop []
     (when-not @stopping
       (when-let [t (try (live! d) nil (catch Throwable t t))]
-        (when (store-lost? d t)
-          (log! "its store cannot be read, and is made again from the log")
-          (drop-stores! home any?))
         (let [n (:n (swap! failures (fn [f] {:n (inc (:n f 0)) :pos (max (:pos f -1) (:position @(:status d) -1))})))
               wait (policy/backoff-ms (policy/of [:derivation :retry]) n)
               until (+ (now-ms) wait)]
           (log! "stopped, and starts again in" (quot wait 1000) "s:" (or (ex-message t) (str (class t))))
           (tell! d {:state :failed :failure {:at (now-ms) :why (or (ex-message t) (str (class t))) :in-a-row n}})
           (write-status! d)
+          ;; looked through only once the failure is told: a large store takes a while
+          (when (store-lost? d t)
+            (log! "its store cannot be read, and is made again from the log")
+            (drop-stores! home any?))
           (loop []
             ;; it steps nothing while it waits, and still tells how far behind that leaves it
             (let [left (- until (now-ms))]
@@ -324,7 +338,7 @@
   (let [d {:home home :code code :commits commits
            :committed (AtomicLong. 0) :stopping (atom false) :engine (atom nil)
            :status (atom {:state :starting}) :told (atom nil) :written-at (atom 0)
-           :thread (atom nil) :failures (atom nil) :steps (latency/window) :started-at (now-ms) :turned-at (atom (now-ms))}
+           :thread (atom nil) :failures (atom nil) :read-back (atom nil) :steps (latency/window) :started-at (now-ms) :turned-at (atom (now-ms))}
         t (doto (Thread. ^Runnable #(run-loop d) "nido-core-derivation") (.setDaemon true))]
     (.mkdirs ^java.io.File (store-dir home))
     (reset! (:thread d) t)
