@@ -7,6 +7,7 @@
             [canvas.coordinator.reading.drain :as reading-drain]
             [canvas.coordinator.reading.goals :as goals]
             [canvas.coordinator.reading.ledger :as reading-ledger]
+            [canvas.coordinator.reading.phase :as reading-phase]
             [canvas.coordinator.reading.standing :as standing-reading]
             [canvas.coordinator.record.clock :as clock]
             [canvas.coordinator.record.generation :as generation]
@@ -346,17 +347,30 @@
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat :map] :any]]] :any]
      :delegates [append-lock-path read-ws]})
   (Operation stands-landed?
-    "Whether a workstream stands landed: its ledger holds a :merged, or it is closed done. The one landed reading of a slice."
+    "Whether a workstream stands landed, its last phase included. The one landed reading of a slice."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :any]] :any]
-     :delegates [read-ws]})
+     :delegates [read-ws reading-drain/landed?]})
+  (Operation phase-opened-at
+    "When the phase a workstream is in was opened, or nil in its first or with none."
+    {:signature [:=> [:catn [:w :any]] [:maybe :string]]
+     :delegates [reading-phase/opened-at]})
+  (Operation between-phases?
+    "Whether a workstream is closed between phases: one landed, the next waiting on its gate."
+    {:signature [:=> [:catn [:w :any]] :boolean]
+     :delegates [reading-drain/between-phases?]})
+  (Operation reopened?
+    "Whether a workstream is open because it was reopened, and has not landed since."
+    {:signature [:=> [:catn [:w :any]] :boolean]
+     :delegates [reading-drain/reopened?]})
   (Operation said-by-drain
     "What a slice's drain says of it, each worked out when asked, or nil when it is no slice or its
      drain cannot be read."
     {:signature [:=> [:catn [:project :project/id] [:w :any]] [:maybe :map]]
-     :delegates [read-ws stands-landed? reading-drain/slice-birth reading-drain/said-of]})
+     :delegates [read-ws stands-landed? phase-opened-at reading-drain/slice-birth reading-drain/said-of]})
   (Operation slice-review-passed?
-    "Whether a slice's newest review of its batch passed, against the batch as it holds it now. A
-     newer unresolved review withdraws an older pass. The one reading of a slice's readiness."
+    "Whether a slice's newest review of its batch, in the phase it is in, passed, against the batch as
+     it holds it now. A newer unresolved review withdraws an older pass. The one reading of a slice's
+     readiness."
     {:signature [:=> [:catn [:w :any]] :any]
      :delegates [said-by-drain reading-drain/slice-review-passed?]})
   (Operation slice-unlandable

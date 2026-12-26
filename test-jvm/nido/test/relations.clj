@@ -12,6 +12,7 @@
    [nido.coordinator.reading.drain :as drain]
    [nido.coordinator.reading.entry :as entry]
    [nido.coordinator.reading.ledger :as ledger]
+   [nido.coordinator.reading.phase :as phase]
    [nido.coordinator.reading.pipeline :as pipeline]
    [nido.coordinator.reading.recovery :as recovery]
    [nido.coordinator.reading.schedule :as schedule]
@@ -78,14 +79,15 @@
 ;; ── writing ──────────────────────────────────────────────────────────────────
 
 (defn append
-  "The command appending `entry` to a ledger, its kind its :format, or :review for a review's."
-  [entry]
-  {:command :append-entry :entry entry :kind (if (= :fabric-review (:format entry)) :review (:format entry))})
+  "The command appending `entry` to a ledger, its kind its :format, or :review for a review's; written
+   at `at` where it is given."
+  [entry & [at]]
+  {:at at :command :append-entry :entry entry :kind (if (= :fabric-review (:format entry)) :review (:format entry))})
 
-(defn- as-sent [before {:keys [command entry] :as c}]
+(defn- as-sent [before {:keys [command entry at] :as c}]
   (if (and (= :append-entry command) entry)
     {:command :append-entry :after (d/latest-seq before) :content (if (string? entry) entry (pr-str entry))
-     :row (cond-> {:kind (:kind c) :at "2026-01-01T00:00:00Z" :ext (if (string? entry) "md" "edn")}
+     :row (cond-> {:kind (:kind c) :at (or at "2026-01-01T00:00:00Z") :ext (if (string? entry) "md" "edn")}
             (= :retraction (:format entry)) (assoc :retracts (get-in entry [:retracts :seq]))
             (= :generation (:format entry)) (assoc :recut (:recut entry)))}
     c))
@@ -160,7 +162,7 @@
 
 (defn- landed? [w k]
   (when-let [l (ledger-of w k)]
-    (boolean (or (some #(= :merged (:kind %)) (:entries l)) (= :done (:outcome (standing/closure l)))))))
+    (drain/landed? l)))
 
 (defn slice-position
   "Where slice `k` stands, or nil when it is none."
@@ -171,7 +173,7 @@
             there #(str (name project) "/" %)]
         (drain/slice-position l {:units (answers/units (state w k))
                                  :drain (when-let [dl (ledger-of w (there of-drain))]
-                                          (drain/said-of dl id plan #(landed? w (there %))))})))))
+                                          (drain/said-of dl id (phase/opened-at (:entries l)) plan #(landed? w (there %))))})))))
 
 (defn drain-placement
   "What places drain `k`, or nil when it is none."

@@ -128,7 +128,7 @@
      :slice-starts          (of-kind :start?)
      :slice-plans           (of-kind :plan?)
      :batch-moves           (of-kind :move?)
-     :merged-entries        (of-kind :merge?)
+     :landing-entries       {:select {:from :ledger-index :where (f :landing-entry?)}}
 
      :slice-of              {:group [:ws] :key [:ws] :fn (f :slice-of)
                              :reads {:live (live) :births (entries :slice-births)}}
@@ -141,7 +141,7 @@
      :drain-mode            (said [:ws] :mode-entries :mode)
 
      :landed                {:group [:ws] :key [:ws] :fn (f :landed)
-                             :reads {:live (live) :closure {:rel :ws-closure :bounded 1} :merged (entries :merged-entries)}}
+                             :reads {:live (live) :entries (entries :landing-entries)}}
      :roster-landed         (of-roster :join :landed)
      :slice-shut            {:group [:ws] :key [:ws] :fn (f :shut)
                              :reads {:closure {:rel :ws-closure :bounded 1} :closed {:rel :core-closed :bounded 1}}}
@@ -306,5 +306,5 @@
   "The relations whose functions read what an entry or a record says, which a parse is kept for. A read
    by any other is counted as undeclared."
   [:ws-closure :loop-progress :standing-marks :design-premises :standing :slice-of :cleared :landing-request
-   :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position :pipeline :board-row
+   :landed :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position :pipeline :board-row
    :recovery-said :start-failure :recovery-dismissal :kept-settled :kept-held])

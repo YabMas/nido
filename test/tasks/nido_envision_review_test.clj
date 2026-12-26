@@ -1,17 +1,22 @@
 (ns tasks.nido-envision-review-test
   "The implementation review's verb: the :review it records is the ledger's, and renders."
-  (:require [clojure.string :as str]
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [malli.core :as m]
             [nido.coordinator.record.activity :as activity]
+            [nido.coordinator.record.drain :as drain]
             [nido.coordinator.record.records :as records]
             [nido.coordinator.record.standing :as standing]
             [nido.coordinator.record.workstream :as ws]
             [nido.coordinator.report :as report]
             [nido.coordinator.agent :as agent]
+            [nido.platform.core :as core]
             [nido.platform.project :as nido-project]
             [nido.review.implementation :as impl]
             [nido.session.lifecycle :as lifecycle]
+            [nido.test.drain-claim :as drain-claim]
+            [nido.test.phases :as phases]
             [tasks.nido-design :as nido-design]
             [tasks.nido-envision :as envision]))
 
@@ -30,11 +35,12 @@
     (is (m/validate report/ReviewReportAny e) "and read as a :review")
     (is (= {:seq 7} (:design e)) "it cites the design it was judged under")
     (is (= ["design:board-sorts"] (:fixer e)))
-    (testing "a drain slice's cites the batch it held the slice to instead"
+    (testing "a drain slice's cites the batch it held the slice to beside its design, where it holds one"
       (let [e (#'envision/review-entry finished "fabric-review-1" {:seq 7} {:plan 3 :instances ["g@a"] :rulings {"g@a" "home.edn says so"}})]
         (is (m/validate report/FabricReview e) (pr-str (m/explain report/FabricReview e)))
         (is (= {:plan 3 :instances ["g@a"]} (:batch e)))
-        (is (nil? (:design e)))
+        (is (= {:seq 7} (:design e)) "the ledger refuses a review naming no design where there is one")
+        (is (nil? (:design (#'envision/review-entry finished "fabric-review-1" nil {:plan 3 :instances []}))))
         (is (nil? (:recipe e)))))
     (testing "it renders"
       (let [md (report/report->markdown e)]
@@ -82,6 +88,32 @@
         ctx   (:ctx (run-review {:status :clean :append (constantly {}) :batch batch}))]
     (is (= {:must-hold ["g@a" "g@b"] :rulings {"g@a" "home.edn says so"}} (select-keys ctx [:must-hold :rulings]))
         "the ruled instance is still held to: a ruling excuses nothing")))
+
+(deftest a-slice-with-a-design-of-its-own-has-its-review-recorded-by-the-verb
+  ;; the verb's own claim, stream and append, over real records: only the judging is stood in for
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (let [d (drain-claim/claimed! :nido (drain/start-drain! :nido {:established-by {:commit "abcdef1"} :exit "x"}))
+              _ (drain/approve-recipe! :nido d (drain/propose-recipe! :nido d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"] :standing-orders []
+                                                                                                    :counter {:command "c"}}}))
+              c (drain/record-census! :nido d {:recipe (:seq (drain/recipe (ws/read-ws :nido d))) :remaining 1 :due ["g@a"]})
+              s (drain/start-slice! :nido d (drain/plan-slice! :nido d {:instances ["g@a"] :rests-on [] :census c}) :nido)
+              n (phases/two-phased! :nido s)]
+          (with-redefs [lifecycle/worktree-from-cwd (constantly "/wt")
+                        nido-design/coords          (constantly [:nido "/wt"])
+                        envision/ws-of              (constantly s)
+                        impl/change                 (constantly {:base "b" :files []})
+                        impl/review!                (fn [_] {:status :clean :rounds 1 :change {:base "b" :files []}})]
+            (let [code (atom nil)
+                  out  (with-out-str (reset! code (#'envision/review-cmd* {:cwd "/wt" :reviewer "claude"})))]
+              (is (= 0 @code) out)))
+          (let [w (ws/read-ws :nido s)
+                r (last (ws/entries-of :nido s :review))]
+            (is (= {:seq n} (:design r)))
+            (is (= ["g@a"] (get-in r [:batch :instances])))
+            (is (true? (boolean (ws/slice-review-passed? w))) "and the slice stands reviewed by it"))))
+      (finally (fs/delete-tree tmp)))))
 
 (deftest a-passing-review-the-workstream-did-not-record-does-not-exit-clean
   (is (= 0 (:code (run-review {:status :clean :append (constantly {})}))) "recorded, it passes")

@@ -218,19 +218,25 @@
                       (if-let [instance (instance-of misfit)] (assoc m instance answer) m))
                     {} (entries-in w :misfit-answered))))))
 
+(defn- opened-at
+  "When the phase slice `slice-ws-id` of drain `w` is in was opened, or nil in its first: what the
+   drain says of a slice is read for the phase it is in."
+  [w slice-ws-id]
+  (some-> (ws/read-ws (:project w) slice-ws-id) ws/phase-opened-at))
+
 (defn ^{:malli/schema [:=> [:cat :any :any] :any]}
   standing-returns
   "The coordinator's returns of slice `slice-ws-id` that still stand, oldest first
    (`reading.drain/standing-returns`)."
   [w slice-ws-id]
-  (reading-drain/standing-returns (ledger-of w) slice-ws-id))
+  (reading-drain/standing-returns (ledger-of w) slice-ws-id (opened-at w slice-ws-id)))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :any]}
   cleared?
-  "Whether the slice `slice-ws-id` stands cleared: the coordinator cleared it, and has not returned
-   it since (`reading.drain/cleared?`)."
+  "Whether the slice `slice-ws-id` stands cleared: the coordinator cleared it, in the phase it is
+   in, and has not returned it since (`reading.drain/cleared?`)."
   [w slice-ws-id]
-  (reading-drain/cleared? (ledger-of w) slice-ws-id))
+  (reading-drain/cleared? (ledger-of w) slice-ws-id (opened-at w slice-ws-id)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   moves
@@ -340,9 +346,10 @@
   (reading-drain/autonomous? (ledger-of w)))
 
 (defn- landing-requests
-  "nido's :landing-granted entries on drain `w` for slice `slice-ws-id`, oldest first."
+  "nido's :landing-granted entries on drain `w` for slice `slice-ws-id`'s landing of the phase it is
+   in, oldest first."
   [w slice-ws-id]
-  (reading-drain/landing-requests (ledger-of w) slice-ws-id))
+  (reading-drain/landing-requests (ledger-of w) slice-ws-id (opened-at w slice-ws-id)))
 
 (def landing-request-cap
   "How many times nido requests one slice's landing (`reading.drain/landing-request-cap`)."
@@ -952,7 +959,7 @@
   unreturnable
   "Why slice `slice-ws-id` of drain `w` may not be returned to its conductor now, or nil when it
    may: the drain is closed, it is no slice of the drain, it has landed — its ledger says so, or the
-   core holds a unit of it merged — it is closed, or its landing is under way (`landing-grants`),
+   core holds a unit of it merged and none open — it is closed, or its landing is under way (`landing-grants`),
    which words asking for more work could make push while its PR is in the merge queue. Closed is
    `ws/shut?`: a Done or a Drop closes a workstream in the core before its ledger says so."
   [project w slice-ws-id]
@@ -961,7 +968,8 @@
     (str (:id w) " is closed")
     (not (some #(= slice-ws-id (:ws-id %)) (slices w)))
     (str slice-ws-id " is no slice of " (:id w))
-    (or (ws/stands-landed? project slice-ws-id) (some :merged? (ws/units project slice-ws-id)))
+    (or (ws/stands-landed? project slice-ws-id)
+        (let [us (ws/units project slice-ws-id)] (and (some :merged? us) (not-any? :open? us))))
     (str slice-ws-id " has landed")
     (ws/shut? project slice-ws-id)
     (str slice-ws-id " is closed")
@@ -988,13 +996,22 @@
   unbatched
   "The due instances of drain `w`'s newest census no started batch holds — its residue, derived:
    a new match among them — less those a slice closed without landing held, which a batch given up
-   on holds no more."
+   on holds no more — closed by the core or on its ledger (`ws/shut?`), since a Drop closes it in
+   the core before its ledger says so. One closed between phases is not given up on: its batch holds
+   what it held, from the merge of its phase on, which the ledger records before that close."
   [project w]
-  (let [held (into #{} (mapcat #(batch-held w %))
-                   (filter #(and (= :started (:state %))
-                                 (let [sw (ws/read-ws project (:slice %))]
-                                   (not (and sw (ws/closure sw) (not (ws/stands-landed? project (:slice %)))))))
-                           (plans w)))]
+  (let [merged?   (fn [sw] (= :merged (:kind (last (filter #(#{:merged :reopened :phase-gate} (:kind %))
+                                                           (:entries sw))))))
+        given-up? (fn [slice]
+                    (when-let [sw (ws/read-ws project slice)]
+                      (and (ws/shut? project slice)
+                           (not (ws/between-phases? sw))
+                           (not (ws/stands-landed? project slice))
+                           ;; the core closed it as its phase's landing: the ledger's close is to come
+                           (not (and (nil? (ws/closure sw)) (merged? sw))))))
+        held      (into #{} (mapcat #(batch-held w %))
+                        (filter #(and (= :started (:state %)) (not (given-up? (:slice %))))
+                                (plans w)))]
     (filterv (complement held) (:due (newest-census w)))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
@@ -1089,13 +1106,14 @@
   landing-outcome
   "How slice landing Run `run` ended, read from its slice's own records — never from the merge
    lane's ticket ledger, which a slice has none of: :done once the slice stands landed
-   (`ws/stands-landed?`), whatever else the turn reported, or once /drive-home reported its phase
+   (`ws/stands-landed?`) or between phases, whatever else the turn reported, or once /drive-home reported its phase
    :complete; :awaiting-review — a failed landing — otherwise, and for a turn that could not start
    or ran past its budget (`result`'s :spawn-error, :timed-out?). The one reading of a landing
    Run's outcome: its settling, a restart's reconciling of it, and the failed-landing wake read it."
   [run result]
   (cond
-    (ws/stands-landed? (:project run) (:workstream-id run))     :done
+    (or (ws/stands-landed? (:project run) (:workstream-id run))
+        (some-> (ws/read-ws (:project run) (:workstream-id run)) ws/between-phases?)) :done
     (or (:spawn-error result) (:timed-out? result))             :awaiting-review
     (= :complete (:phase (status-file/read-status (:id run))))  :done
     :else                                                       :awaiting-review))

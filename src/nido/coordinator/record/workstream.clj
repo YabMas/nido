@@ -20,6 +20,7 @@
    [nido.coordinator.reading.drain :as reading-drain]
    [nido.coordinator.reading.goals :as goals]
    [nido.coordinator.reading.ledger :as ledger]
+   [nido.coordinator.reading.phase :as reading-phase]
    [nido.coordinator.reading.pipeline :as pipeline-reading]
    [nido.coordinator.reading.standing :as standing-reading]
    [nido.coordinator.record.clock :as clock]
@@ -1698,15 +1699,33 @@
         (throw (ex-info (str (:id w) " is a drain: it is closed done only by its close, on its observed exit")
                         {:reason :exit-not-observed :ws-id (:id w)}))))))
 
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]}
+  phase-opened-at
+  "When the phase `w` is in was opened, or nil in its first, or with no phases
+   (`reading.phase/opened-at`)."
+  [w]
+  (reading-phase/opened-at (:entries w)))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  between-phases?
+  "Whether `w` is closed between phases (`reading.drain/between-phases?`)."
+  [w]
+  (reading-drain/between-phases? (ledger-of w)))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   stands-landed?
-  "Whether workstream `ws-id` of `project` stands landed: its ledger holds a :merged, or it is
-   closed done. The one landed reading of a slice — the append's check, source-drain's `landed?`
-   and how a slice's landing Run settles all read it."
+  "Whether workstream `ws-id` of `project` stands landed, its last phase included
+   (`reading.drain/landed?`). The one landed reading of a slice — the append's check and
+   source-drain's `landed?` read it."
   [project ws-id]
-  (when-let [w (read-ws project ws-id)]
-    (boolean (or (some #(= :merged (:kind %)) (:entries w))
-                 (= :done (:outcome (closure w)))))))
+  (some-> (read-ws project ws-id) ledger-of reading-drain/landed?))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  reopened?
+  "Whether `w` is open because it was reopened, and has not landed since
+   (`reading.drain/reopened?`)."
+  [w]
+  (reading-drain/reopened? (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
   shut?
@@ -1725,7 +1744,7 @@
   [project w]
   (let [{:keys [drain plan]} (reading-drain/slice-birth (entry/ledger-of (:project w) (:id w) w))]
     (when-let [d (some->> drain (read-ws project))]
-      (reading-drain/said-of (entry/ledger-of project (:id d) d) (:id w) plan #(stands-landed? project %)))))
+      (reading-drain/said-of (entry/ledger-of project (:id d) d) (:id w) (phase-opened-at w) plan #(stands-landed? project %)))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   slice-review-passed?

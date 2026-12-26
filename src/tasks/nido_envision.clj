@@ -292,8 +292,9 @@
         (when plan {:plan n :instances (drain/batch-held d plan) :rulings (drain/rulings d ws-id)})))))
 
 (defn- review-entry
-  "The :review entry a finished review `r` writes, citing the design it was judged under — or, for
-   a drain slice, the batch it held the slice to: its plan and the instances it held then."
+  "The :review entry a finished review `r` writes, citing the design it was judged under where the
+   workstream holds one and, for a drain slice, the batch it held the slice to: its plan and the
+   instances it held then."
   [r run-id design batch]
   (cond-> {:format      :fabric-review
            :status      (:status r)
@@ -313,7 +314,7 @@
     (:error r)                 (assoc :error (str (:error r)))
     (:fukan r)                 (assoc :fukan (:fukan r))
     batch                      (assoc :batch (select-keys batch [:plan :instances]))
-    (and (not batch) design)   (assoc :design {:seq (:seq design)})))
+    design                     (assoc :design {:seq (:seq design)})))
 
 (def ^:private owed-line
   {:disputed    "the fixer disputes it: amend the design, or say why the code is wrong"

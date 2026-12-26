@@ -30,6 +30,16 @@
      entries, or nil when the design has none. Reads no ledger and resolves no design: the caller
      supplies both, which is what lets the ledger's own gate check ask it without a cycle."
     {:signature [:=> [:catn [:design [:maybe :map]] [:entries [:sequential :map]]] [:maybe PhaseProgress]]})
+  (Operation since-opened?
+    "Whether an entry of the ledger was recorded in the phase it is in: after its newest gate."
+    {:signature [:=> [:catn [:entries [:sequential :map]] [:row :any]] :boolean]})
+  (Operation opened-at
+    "When the phase the ledger is in was opened, or nil in its first or with none."
+    {:signature [:=> [:catn [:entries [:sequential :map]]] [:maybe :string]]})
+  (Operation made-since?
+    "Whether a record on another ledger was made since the phase opened at that time. One with no
+     time that reads counts as made since."
+    {:signature [:=> [:catn [:opened [:maybe :string]] [:entry :map]] :boolean]})
   (Operation opened-by
     "Which :phase-gate entry opened each phase of a design's plan, by the phase's 0-based index —
      the join `progress` reads. A gate is joined by the phase number it records, its identity;

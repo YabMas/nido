@@ -14,6 +14,7 @@
    [nido.coordinator.source.drain :as sd]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.source.state :as sst]
+   [nido.test.phases :as phases]
    [nido.test.reviews :as reviews]))
 
 (defn- with-tmp [f]
@@ -621,3 +622,142 @@
         (is (contains? (sd/take-census! p d computed) :census) "the same reading, after the approval: recorded")
         (is (= ["g"] (drain/graduation-owed (ws/read-ws p d))) "and the debt is read off it")
         (is (contains? (sd/take-census! p d computed) :unchanged) "then repeated readings are not")))))
+
+(deftest what-rests-on-a-phased-slice-waits-for-its-last-phase
+  ;; [slices-rest-on-slices] [rests-hold-names-unmet-rests]
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 4))
+            a     (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            after (drain/plan-slice! p d {:instances ["g@b"] :rests-on [a] :start :after-landing :census c})
+            on    (drain/plan-slice! p d {:instances ["g@e0"] :rests-on [a] :start :on-top :census c})
+            s     (drain/start-slice! p d a :nido)
+            holds #(sd/plan-holds p (ws/read-ws p d) 5)
+            held  {:hold :rests :plans [a]}
+            n     (phases/two-phased! p s)]
+        (is (= {after held on nil} (holds)))
+        (reviews/review! p s :converged)
+        (phases/first-landed! p s n)
+        (is (= {after held on held} (holds)) "between phases: neither landed nor unlanded work to start on")
+        (is (nil? (sd/next-start p (ws/read-ws p d) 5)))
+        (is (= {after held on held} (sd/plan-holds p (ws/read-ws p d) 1)) "and it takes no slot")
+        (phases/second-opened! p s n)
+        (is (= {after held on nil} (holds)) "its next phase is work to start on")
+        (is (= {:hold :cap :cap 1 :slices [s]} (get (sd/plan-holds p (ws/read-ws p d) 1) on))
+            "which takes a slot again")
+        (reviews/review! p s :converged)
+        (phases/merged! p s n)
+        (is (= {after nil on nil} (holds)) "the last phase landed")))))
+
+(deftest nothing-starts-on-a-reopened-slice
+  ;; [slices-rest-on-slices]: whether or not it had landed, by a merge or a close
+  (with-tmp
+    (fn [_]
+      (doseq [land! [(fn [s] (reviews/review! p s :converged)
+                             (ws/append-entry! p s {:kind :merged} (pr-str {:format :merged :pr "o/r#1" :url "u" :title "t"}))
+                             (ws/close! p s :done))
+                     landed!
+                     (fn [s] (ws/close! p s :dropped))]]
+        (let [d (with-recipe)
+              {c :census} (sd/take-census! p d (counting 4))
+              a     (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+              after (drain/plan-slice! p d {:instances ["g@b"] :rests-on [a] :start :after-landing :census c})
+              on    (drain/plan-slice! p d {:instances ["g@e0"] :rests-on [a] :start :on-top :census c})
+              s     (drain/start-slice! p d a :nido)
+              holds #(sd/plan-holds p (ws/read-ws p d) 5)
+              held  {:hold :rests :plans [a]}]
+          (land! s)
+          (ws/reopen! p s :implementation)
+          (is (= {after held on held} (holds)))
+          (ws/close! p s :dropped)
+          (is (= {after held on held} (holds)) "given up on since")
+          (ws/reopen! p s :implementation)
+          (landed! s)
+          (is (= {after nil on nil} (holds)) "landed again"))))))
+
+(deftest each-phase-that-lands-owes-a-reading
+  ;; [a-drain-is-read-only-when-a-reading-is-owed]: main moved, whichever phase moved it
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 4))
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)
+            n (phases/two-phased! p s)
+            reading #(do (Thread/sleep 5) (sd/take-census! p d (counting 4)))]
+        (is (contains? (reading) :unchanged))
+        (reviews/review! p s :converged)
+        (phases/first-landed! p s n)
+        (is (contains? (reading) :census) "the first phase")
+        (is (contains? (reading) :unchanged))
+        (phases/second-opened! p s n)
+        (is (contains? (reading) :unchanged) "opening one moves nothing on main")
+        (reviews/review! p s :converged)
+        (phases/merged! p s n)
+        (is (contains? (reading) :census) "the last")))))
+
+(deftest a-landing-whose-merge-was-not-recorded-is-read-off-its-close
+  ;; [a-drain-is-read-only-when-a-reading-is-owed]: both landings record the merge as best they can
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 4))
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)
+            n (phases/two-phased! p s)
+            reading #(do (Thread/sleep 5) (sd/take-census! p d (counting 4)))
+            at      #(sd/landed-at (ws/read-ws p s))
+            of-last (fn [k] (:at (last (filter #(= k (:kind %)) (:entries (ws/read-ws p s))))))]
+        (is (nil? (at)))
+        (reviews/review! p s :converged)
+        (phases/first-landed! p s n)
+        (is (= (of-last :merged) (at)))
+        (phases/second-opened! p s n)
+        (is (= (of-last :merged) (at)) "the first phase's, till the second lands")
+        (reading)
+        (is (contains? (reading) :unchanged))
+        (landed! s)
+        (is (= (of-last :closed) (at)) "closed done with no :merged of its own")
+        (is (contains? (reading) :census))
+        (let [closed (at)]
+          (ws/reopen! p s :implementation)
+          (is (= closed (at)) "reopened, it landed when it did"))
+        (reviews/review! p s :converged)
+        (phases/merged! p s n)
+        (is (= (of-last :merged) (at)))))))
+
+(deftest a-phase-whose-merge-was-not-recorded-is-read-off-its-close-between-phases
+  ;; [a-drain-is-read-only-when-a-reading-is-owed]
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 4))
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)
+            n (phases/two-phased! p s)
+            cfg    {:type :drain :project p}
+            reads  (atom 0)
+            poll!  #(do (Thread/sleep 5)
+                        (reset! reads 0)
+                        (sst/write-state! (#'sd/instance-key cfg)
+                                          (sd/poll-once! cfg (constantly :spawned)
+                                                         (fn [_ _] (swap! reads inc) (census 4))))
+                        @reads)
+            append! (fn [e] (ws/append-entry! p s {:kind (:format e)} (pr-str e)))
+            at     #(sd/landed-at (ws/read-ws p s))]
+        (poll!)
+        (is (= 0 (poll!)) "nothing landed since")
+        (Thread/sleep 5)
+        (ws/close! p s :between-phases n)
+        (let [closed (at)]
+          (is (some? closed))
+          (is (= 1 (poll!)) "a phase landed, its :merged unrecorded")
+          (is (= 0 (poll!)) "and is read for once")
+          (testing "a findings round returned to the gate lands nothing"
+            (append! {:format :findings :round 1 :between-phases n
+                      :items [{:id "F1" :summary "off" :severity :tweak}]})
+            (ws/reopen! p s :in-progress :person)
+            (append! {:format :findings-resolved :round 1 :by "abc" :items ["F1"]})
+            (ws/close! p s :between-phases n)
+            (is (= closed (at)))
+            (is (= 0 (poll!))))
+          (phases/second-opened! p s n)
+          (is (= closed (at)) "the first phase's, once its gate opened the next"))))))

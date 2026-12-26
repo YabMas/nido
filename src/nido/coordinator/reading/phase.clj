@@ -21,6 +21,33 @@
   [entries]
   (->> entries (filter #(= :phase-gate (:kind %))) (sort-by :seq)))
 
+(defn ^{:malli/schema [:=> [:cat [:sequential :map] :any] :boolean]}
+  since-opened?
+  "Whether `row`, an entry of the ledger whose index rows are `entries` or its row, was recorded in
+   the phase that ledger is in: after its newest gate, or at all where it holds none."
+  [entries row]
+  (> (:seq row) (:seq (last (gate-rows entries)) 0)))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:maybe :string]]}
+  opened-at
+  "When the phase the ledger is in was opened, or nil in its first, or with no phases: what tells a
+   record on another ledger, made for an earlier phase, from one made for this one
+   (`made-since?`)."
+  [entries]
+  (:at (last (gate-rows entries))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] :map] :boolean]}
+  made-since?
+  "Whether `entry`, a record on another ledger, was made since the phase opened at `opened`
+   (`opened-at`): by when each was written, since the seqs of two ledgers do not compare. One whose
+   time, or the phase's, is absent or does not read counts as made since: relations ask this in the
+   core's own step, where a throw would stop every reading."
+  [opened entry]
+  (let [instant #(try (some-> % java.time.Instant/parse) (catch Exception _ nil))
+        from    (instant opened)
+        made    (instant (:at entry))]
+    (or (nil? from) (nil? made) (not (.isBefore ^java.time.Instant made from)))))
+
 (defn- gate-opens
   "The 0-based index of the phase of `phases` that `gate` opened, given the furthest one
    already reached is `i`, or nil when it opened none of this plan's.

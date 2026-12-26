@@ -47,7 +47,7 @@
   {:evidence "test" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim granted-slice-is-the-seats
-  "slice-position places a slice neither landed nor closed by one order, the first case that holds deciding: while its landing is under way — the person's grant or nido's, its landing not failed — at :slice-landing, the seat's move on its conductor's direction, owed by the agent and no landing; else, a cleared slice on an autonomous drain with fewer than three of nido's landing requests that slice-unlandable admits, at :slice-autonomous, nido's drain pass's move; else at the slice's other positions."
+  "slice-position places a slice neither landed nor closed by one order, the first case that holds deciding: while its landing is under way — the person's grant or nido's, its landing not failed — at :slice-landing, the seat's move on its conductor's direction, owed by the agent and no landing; else, a cleared slice on an autonomous drain with fewer than three of nido's landing requests that slice-unlandable admits, at :slice-autonomous, nido's drain pass's move; else at the slice's other positions. A clearance, a landing request, a review and a record of the implementation place it only in the phase they were made in."
   {:evidence "test" :owner reading-drain/slice-position :reads [reading-drain/slice-position] :kind "guarantee" :source "judged"})
 
 (Claim granted-slice-is-the-seats-placed-by-work

@@ -23,7 +23,7 @@
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "test" :source "judged"})
 
 (Claim rests-hold-names-unmet-rests
-  "A :rests hold names each rested-on plan whose slice does not stand as the plan's :start asks: started and not closed without landing for :on-top, landed for :after-landing."
+  "A :rests hold names each rested-on plan whose slice does not stand as the plan's :start asks: started and not closed short of landing for :on-top, landed for :after-landing, and in either case not reopened since it last landed."
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})
 
 (Claim cap-hold-applies-at-the-cap
@@ -31,7 +31,7 @@
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})
 
 (Claim a-slice-awaiting-its-merge-takes-no-slot
-  "A slice takes one of its drain's slots from its start until it lands or closes, except while it awaits its merge: cleared by the drain, or its landing under way, with no granted landing of it failed since the grant."
+  "A slice takes one of its drain's slots from its start until it lands or closes — none between phases, and one again once its next phase is open — except while it awaits its merge: cleared by the drain, or its landing under way, with no granted landing of it failed since the grant."
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})
 
 (Claim a-started-slice-never-waits-for-a-slot

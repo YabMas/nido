@@ -1,6 +1,7 @@
 (ns nido.coordinator.record.phase-test
   (:require
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.reading.phase :as reading-phase]
    [nido.coordinator.record.phase :as phase]))
 
 (def ^:private plan
@@ -100,3 +101,12 @@
         "the board shows the gate against the phase it opened")
     (is (= 1 (:current (phase/progress plan (rows :design :merged (assoc g :phase 7)))))
         "a phase this plan does not have was a superseded plan's, and is not counted")))
+
+(deftest a-record-with-no-time-that-reads-was-made-since
+  (let [opened "2026-01-02T00:00:00Z"]
+    (is (true? (reading-phase/made-since? opened {:at opened})))
+    (is (false? (reading-phase/made-since? opened {:at "2026-01-01T00:00:00Z"})))
+    (is (true? (reading-phase/made-since? nil {:at "2026-01-01T00:00:00Z"})) "in the first phase, all is")
+    (doseq [at [nil "" "soon"]]
+      (is (true? (reading-phase/made-since? opened {:at at})))
+      (is (true? (reading-phase/made-since? at {:at "2026-01-01T00:00:00Z"}))))))

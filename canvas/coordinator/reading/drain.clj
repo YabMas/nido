@@ -2,6 +2,7 @@
   "Self-spec: `nido.coordinator.reading.drain` — where a drain and its slices stand, as a pure reading."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.ledger :as ledger :refer [Ledger]]
+            [canvas.coordinator.reading.phase :as phase]
             [canvas.coordinator.reading.standing :as standing]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
@@ -47,17 +48,17 @@
     {:signature [:=> [:catn [:ledger Ledger]] :any]
      :delegates [ledger/newest-where claim-approval]})
   (Operation standing-returns
-    "The returns of a slice newer than its newest clearance, oldest first."
-    {:signature [:=> [:catn [:ledger Ledger] [:slice-id :any]] :any]
-     :delegates [ledger/of-kind ledger/newest-where]})
+    "The returns of a slice newer than its newest clearance, in the phase it is in, oldest first."
+    {:signature [:=> [:catn [:ledger Ledger] [:slice-id :any] [:opened [:maybe :string]]] :any]
+     :delegates [ledger/of-kind phase/made-since?]})
   (Operation cleared?
-    "Whether a slice stands cleared: cleared, and not returned since."
-    {:signature [:=> [:catn [:ledger Ledger] [:slice-id :any]] :any]
-     :delegates [ledger/newest-where standing-returns]})
+    "Whether a slice stands cleared: cleared in the phase it is in, and not returned since."
+    {:signature [:=> [:catn [:ledger Ledger] [:slice-id :any] [:opened [:maybe :string]]] :any]
+     :delegates [ledger/of-kind phase/made-since? standing-returns]})
   (Operation landing-requests
-    "nido's landing requests on the drain for a slice, oldest first."
-    {:signature [:=> [:catn [:ledger Ledger] [:slice-id :any]] :any]
-     :delegates [ledger/of-kind]})
+    "nido's landing requests on the drain for a slice's landing of the phase it is in, oldest first."
+    {:signature [:=> [:catn [:ledger Ledger] [:slice-id :any] [:opened [:maybe :string]]] :any]
+     :delegates [ledger/of-kind phase/made-since?]})
   (Operation batch-held
     "The instances a plan's batch holds after the drain's moves, oldest first."
     {:signature [:=> [:catn [:plan :any] [:moves :any]] [:vector :string]]})
@@ -93,6 +94,22 @@
      a move over."
     {:signature [:=> [:catn [:ledger Ledger]] :map]
      :delegates [drain-position pending-proposals pending-claim newest-census]})
+  (Operation between-phases?
+    "Whether the workstream is closed between phases: one landed, the next waiting on its gate."
+    {:signature [:=> [:catn [:ledger Ledger]] :boolean]
+     :delegates [standing/closure]})
+  (Operation landed?
+    "Whether the workstream stands landed, its last phase included."
+    {:signature [:=> [:catn [:ledger Ledger]] :boolean]
+     :delegates [standing/closure standing/governing-design between-phases? phase/since-opened? phase/landing-outcome]}
+    (Claim landed-means-its-last-phase
+      "landed? answers true for a workstream in exactly these cases: it is closed done; or it is not closed between phases, its ledger holds a :merged written after its newest :phase-gate — any :merged where it holds no gate — and its governing design plans no phase after the one it is in, a workstream with no phased design having the one. So a merge of any phase but the plan's last leaves it unlanded, between phases and while the next is open, and one reopened after it landed stands landed still."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation reopened?
+    "Whether the workstream is open because it was reopened: it is closed no more, and no :merged came
+     after its newest :reopened."
+    {:signature [:=> [:catn [:ledger Ledger]] :boolean]
+     :delegates [standing/closure]})
   (Operation rests-unlanded
     "The plans a plan rests on that were not started as a slice that stands landed."
     {:signature [:=> [:catn [:plan :any] [:landed-plan? :any]] [:vector :any]]})
@@ -100,12 +117,13 @@
     "What a drain's ledger says of one of its slices, each worked out when asked: whether it is
      cleared, whether the drain is autonomous, how often its landing was requested, the batch its plan
      holds now, and the plans that one rests on that have not landed."
-    {:signature [:=> [:catn [:ledger Ledger] [:slice-id :any] [:plan-seq :any] [:landed? :any]] :map]
+    {:signature [:=> [:catn [:ledger Ledger] [:slice-id :any] [:opened [:maybe :string]] [:plan-seq :any] [:landed? :any]] :map]
      :delegates [cleared? autonomous? landing-requests batch-held rests-unlanded ledger/cited ledger/of-kind]})
   (Operation slice-review-passed?
-    "Whether the slice's newest review of its batch passed, held to every instance the batch holds now."
+    "Whether the slice's newest review of its batch, in the phase it is in, passed, held to every
+     instance the batch holds now."
     {:signature [:=> [:catn [:ledger Ledger] [:batch :any]] :boolean]
-     :delegates [slice-birth ledger/newest-where]})
+     :delegates [slice-birth ledger/newest-where phase/since-opened?]})
   (Operation slice-unlandable
     "Why the slice may not land yet, or nil when it may: a plan its plan rests on has not landed, else
      its review has not passed."
@@ -123,7 +141,7 @@
     "Where the slice stands on the slice recipe: closed, landing, cleared, reviewed, implemented, being
      implemented or started."
     {:signature [:=> [:catn [:ledger Ledger] [:held :map]] :keyword]
-     :delegates [slice-closed? landing-under-way? slice-unlandable slice-review-passed? ledger/current-span]}
+     :delegates [slice-closed? landing-under-way? slice-unlandable slice-review-passed? ledger/current-span phase/since-opened?]}
     (Claim a-closed-slice-no-longer-follows-its-drain
       "slice-position answers :slice-closed for a slice whose own ledger closed it for good, and asks nothing of its drain or its units, so no later entry on the drain moves it. A slice whose ledger reopened it after that close, one closed :between-phases and one the core closed while its ledger did not are placed as a slice never closed is."
       {:evidence "test" :kind "guarantee" :source "judged"})))

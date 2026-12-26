@@ -118,12 +118,6 @@
 
 ;; ── slices ─────────────────────────────────────────────────────────────────
 
-(defn- landed-at
-  "When slice ledger `sw` recorded its landing — its first :merged, else its close done — or nil."
-  [sw]
-  (or (:at (first (filter #(= :merged (:kind %)) (:entries sw))))
-      (let [c (ws/closure sw)] (when (= :done (:outcome c)) (:at c)))))
-
 (defn- pr-of
   "The PR slice ledger `sw` records: its newest :pr-opened's url, else a :github ref's, or nil."
   [project sw]
@@ -149,7 +143,8 @@
   "A slice's board column from its slice-position, whether its landing is under way
    (record-drain's `landing-grants`), and whether it stands landed or closed: the first that holds
    of :landed, :closed (closed without landing), :landing, :awaiting-land (cleared — the person's
-   or nido's to land), :ready-to-clear (reviewed), :in-review (implemented), :building."
+   or nido's to land), :ready-to-clear (reviewed), :in-review (implemented), :building — where one
+   closed between phases stands too, its work going on."
   [{:keys [landed? closed? landing? position]}]
   (cond
     landed?  :landed
@@ -168,14 +163,22 @@
   [s]
   (not (#{:landed :closed} (:column s))))
 
+(defn- between-phases?
+  "Whether slice `s` landed a phase and waits for its next to open: still in flight, and nobody but
+   the person who asserts its gate can move it."
+  [s]
+  (= :between-phases (:reason (:unlandable s))))
+
 (defn- slice-of
   "Slice `s` of drain `w` as the page shows it."
   [project w plans-by-seq observed {:keys [ws-id plan] :as s}]
   (let [sw       (ws/read-ws project ws-id)
         landed?  (source-drain/landed? project ws-id)
-        closed?  (boolean (and sw (not landed?) (ws/closure sw)))
+        between? (boolean (and sw (ws/between-phases? sw)))
+        closed?  (boolean (and sw (not landed?) (not between?) (ws/closure sw)))
         landing? (:under-way? (drain/landing-grants project w ws-id))
-        position (when sw (drain/slice-position project sw))
+        ;; between phases what it was cleared and reviewed for has landed, so it stands at none
+        position (when (and sw (not between?)) (drain/slice-position project sw))
         version  (when sw (drain/slice-version sw))
         p        (plans-by-seq plan)
         held     (if p (drain/batch-held w p) [])]
@@ -185,11 +188,14 @@
             :position   position
             :column     (column {:landed? landed? :closed? closed? :landing? landing? :position position})
             :landing?   landing?
-            :landed-at  (when sw (landed-at sw))
+            :landed-at  (when landed? (source-drain/landed-at sw))
             :pr         (when sw (pr-of project sw))
             :version    version
             :review     (when sw (review-of project sw))
-            :unlandable (when (and sw (not landed?) (not closed?)) (ws/slice-unlandable project sw))
+            :unlandable (cond
+                          between?                              {:reason  :between-phases
+                                                                 :message (str ws-id " landed a phase and waits for its next to open")}
+                          (and sw (not landed?) (not closed?)) (ws/slice-unlandable project sw))
             :cleared?   (drain/cleared? w ws-id)
             :moved-off  (vec (remove (set held) (:instances p)))
             :misfits    (count (filter #(and (= ws-id (:slice %)) (not (:answer %))) (drain/misfits w)))
@@ -368,12 +374,16 @@
    progress: the coordinator while its conductor works, it owes a claim or a recipe, a misfit is
    open, the newest reading holds an unbound instance, a slice is ready to clear, its waiting claim
    is not on main or the last poll of its census failed, and nido while main could not be read for
-   that claim, while it closes the drain or lands a slice in flight; (3) the slices in flight; (4) nido awaiting the first census
-   under the recipe; (5) nido awaiting the start of the plan the source would start; (6) else the
-   coordinator, naming the instances moved out of every batch and still due when there are any."
-  [{:keys [ws-id needs claim position slices misfits poll next-start readings version observed moved-out census]}]
+   that claim, while it closes the drain or lands a slice in flight; (3) the slices in flight, but
+   those between phases; (4) nido awaiting the first census
+   under the recipe; (5) nido awaiting the start of the plan the source would start; (6) the
+   coordinator, naming the instances moved out of every batch and still due when there are any;
+   (7) the person, while a slice is between phases and no due instance is left to plan, for the gate
+   that opens its next; (8) else the coordinator."
+  [{:keys [ws-id needs claim position slices misfits poll next-start readings version observed moved-out census residue]}]
   (let [conductor (get observed ws-id)
-        flying    (filter in-flight? slices)
+        flying    (filter #(and (in-flight? %) (not (between-phases? %))) slices)
+        paused    (filter between-phases? slices)
         ready     (filter #(= :ready-to-clear (:column %)) slices)
         nidos     (filter #(= :slice-autonomous (:position %)) flying)]
     (cond
@@ -422,6 +432,9 @@
       {:owner :coordinator
        :why (str "moved out of every batch and still due: " (str/join ", " moved-out)
                  " — the drain cannot exit while they are; the coordinator plans them, or the claim stops asking it of them")}
+
+      (and (seq paused) (empty? residue))
+      {:owner :person :why (str "the next phase of " (str/join ", " (map :ws-id paused)) " waits for you to assert its gate")}
 
       :else
       {:owner :coordinator :why "no plan would start: the coordinator plans the next slice"})))

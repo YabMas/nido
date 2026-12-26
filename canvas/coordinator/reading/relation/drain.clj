@@ -1,6 +1,7 @@
 (ns canvas.coordinator.reading.relation.drain
   "Self-spec: `nido.coordinator.reading.relation.drain` — where drains and slices stand, kept by relations."
   (:require [canvas.coordinator.reading.drain :as drain]
+            [canvas.coordinator.reading.phase :as phase]
             [canvas.coordinator.reading.relation.workstream :as workstream]
             [canvas.coordinator.reading.standing :as standing]
             [canvas.vocab.claim :refer [Claim]]
@@ -40,8 +41,8 @@
   (Operation move?
     "`:batch-moves`."
     {:signature [:=> [:catn [:row :map]] :boolean]})
-  (Operation merge?
-    "`:merged-entries`."
+  (Operation landing-entry?
+    "`:landing-entries`: whether an entry says something of whether a workstream landed."
     {:signature [:=> [:catn [:row :map]] :boolean]})
   (Operation slice-of
     "`:slice-of`: a slice's drain and the plan it was started from, from its own birth."
@@ -74,9 +75,9 @@
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
      :delegates [drain/autonomy workstream/ledger-of]})
   (Operation landed
-    "`:landed`: that the workstream stands landed: its ledger holds a :merged, or closed it done."
+    "`:landed`: that the workstream stands landed, its last phase included (`drain/landed?`)."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
-     :delegates [workstream/only]})
+     :delegates [drain/landed? workstream/ledger-of]})
   (Operation shut
     "`:slice-shut`: that the workstream is closed to the drain that started it: by its ledger for good, or
      by the core, whatever its ledger says and whether or not it still reads as a workstream."
@@ -91,7 +92,7 @@
      drain's word says nothing of it. The relations joined from the drain hold no row for a slice its own
      ledger closed, whose position asks none of them."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
-     :delegates [workstream/only drain/slice-position workstream/ledger-of drain/batch-held drain/rests-unlanded]})
+     :delegates [workstream/only drain/slice-position workstream/ledger-of drain/batch-held drain/rests-unlanded phase/opened-at phase/made-since?]})
   (Operation drain-position
     "`:drain-position`: what places a drain on its recipe (`drain/drain-placement`), its ledger's alone."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]

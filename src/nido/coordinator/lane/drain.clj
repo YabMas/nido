@@ -1073,15 +1073,30 @@
         :when (:ended-under-merge? t)]
     {:slice ws-id :turn (:id t) :status (:status t)}))
 
+(defn- removed-before-its-add?
+  "Whether ejection `r` ({:seq :at}, a row of the core's :landing-refusals) of slice `ws-id` failed no
+   landing: when it was recorded, the ledger already held GitHub's later add of the same PR to the
+   merge queue, so the PR was in the queue and its landing stood. Read off the ledger as it was at
+   the ejection, so an add recorded after it, which answers a real failure, changes nothing."
+  [project ws-id {n :seq at :at}]
+  (when at
+    (let [steps (ws/entries-of project ws-id :landing)
+          pr    (:pr (first (filter #(= n (:seq %)) steps)))]
+      (boolean (some #(and (= :queued (:step %)) (= pr (:pr %)) (< (:seq %) n)
+                           (pos? (compare (:event-at %) at)))
+                     steps)))))
+
 (defn- refused-landing-steps
-  "Each :landing step of each of drain `w`'s slices that the core marks as refused or ejected under
+  "Each :landing step of each of drain `w`'s slices that the core holds as refused or ejected under
    the slice's :merge grant — the other half of a failed landing — as {:slice :seq :step}, once per
-   step whichever of the slice's units carries it."
+   step whichever of the slice's units carries it. An ejection the core keeps though it failed
+   nothing (`removed-before-its-add?`) is none."
   [core project w]
   (for [{:keys [ws-id]} (drain/slices w)
         :let [st ((:state core) project ws-id)]
-        {:keys [seq step]} (->> (vals (:units st)) (mapcat :landing-refusals)
-                                (sort-by :seq) (partition-by :seq) (map first))]
+        {:keys [seq step] :as r} (->> (vals (:units st)) (mapcat :landing-refusals)
+                                      (sort-by :seq) (partition-by :seq) (map first))
+        :when (not (and (= :ejected step) (removed-before-its-add? project ws-id r)))]
     {:slice ws-id :seq seq :step step}))
 
 (defn- return-key
@@ -1119,7 +1134,7 @@
 (defn- wake-events
   "The events drain `w` wakes its coordinator for, each {:key :text} keyed by its event: its charter
    while it has no recipe version and no pending proposal, every rejected proposal with the
-   person's reason, every census reading, each landed slice, each open misfit, each slice handed
+   person's reason, every census reading, each slice whose last phase landed, each open misfit, each slice handed
    back (`handed-back`), an exit that holds while it owes a
    graduation (D9) — keyed by the generics owed —
    and each failed slice landing, a turn or a refused or ejected :landing step — every one, never a newest per kind, so one appended before the
@@ -1139,10 +1154,16 @@
      {:key (str "wake:census:" (:seq c))
       :text (str "Census #" (:seq c) " under recipe version " (:recipe c) ": " (:remaining c) " remaining.")})
    (for [{:keys [ws-id]} (drain/slices w) :when (source-drain/landed? project ws-id)]
-     {:key (str "wake:landed:" ws-id) :text (str "Slice " ws-id " landed.")})
+     ;; A slice that landed in phases is told of once its last has: its key names that phase, so one
+     ;; told of an earlier phase's landing is told again.
+     {:key  (str "wake:landed:" ws-id
+                 (when-let [at (some-> (ws/read-ws project ws-id) ws/phase-opened-at)] (str ":" at)))
+      :text (str "Slice " ws-id " landed.")})
    (for [{:keys [ws-id]} (drain/slices w)
-         :when (and (not (source-drain/landed? project ws-id))
-                    (some-> (ws/read-ws project ws-id) ws/closure))]
+         :let [sw (ws/read-ws project ws-id)]
+         ;; One closed between phases goes on: nothing it holds is due again.
+         :when (and sw (ws/closure sw) (not (ws/between-phases? sw))
+                    (not (source-drain/landed? project ws-id)))]
      {:key (str "wake:dropped:" ws-id)
       :text (str "Slice " ws-id " was closed without landing: the instances it held are due again. "
                  "Plan them again.")})
@@ -1418,9 +1439,18 @@
   [project slice-id]
   (some :name (ws/sessions project slice-id)))
 
+(defn- working-session
+  "The name of the session slice `slice-id`'s unlanded work is in: its open unit's, else that of a
+   unit that has not merged; nil while it has neither. A slice in a later phase holds the merged unit
+   of each earlier one, whose work is on main."
+  [project slice-id]
+  (let [merged (into #{} (comp (filter :merged?) (map :id)) (ws/units project slice-id))
+        ss     (remove (comp merged :unit) (ws/sessions project slice-id))]
+    (:name (or (first (filter :open? ss)) (first ss)))))
+
 (defn- rested-on-sessions
   "For an :on-top plan of drain `dw`, the session of each slice it rests on that has not landed —
-   the work a slice started from the plan starts on top of. Refused (:rests-unseated) when one has
+   the work a slice started from the plan starts on top of (`working-session`). Refused (:rests-unseated) when one has
    no session to start on. Nil for an :after-landing plan: what it rests on is on main."
   [project dw plan]
   (when (= :on-top (:start plan))
@@ -1428,7 +1458,7 @@
       (vec (for [r (:rests-on plan)
                  :let [slice (:slice (by-seq r))]
                  :when (not (source-drain/landed? project slice))]
-             (or (slice-session project slice)
+             (or (working-session project slice)
                  (refuse! (str "Plan " (:seq plan) " rests on " slice ", which has no session to start on")
                           :rests-unseated {:ws-id slice})))))))
 

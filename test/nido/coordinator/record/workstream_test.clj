@@ -1,5 +1,6 @@
 (ns nido.coordinator.record.workstream-test
   (:require
+   [nido.test.phases :as phases]
    [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
@@ -1913,3 +1914,37 @@
                                    :argue [{:element "e" :part 1 :premises ["one-reader"] :because "b"}]
                                    :design {:claims {"no-loss" {:doc "d" :owner "e" :reads ["e"]}}}}))
         (is (= #{"one-reader" "no-loss"} (ws/design-claim-ids (ws/read-ws :brian id) 2)))))))
+
+(deftest landed-is-landed-to-the-last-phase
+  ;; [landed-means-its-last-phase]
+  (with-tmp
+    (fn [_]
+      (let [w       (:id (ws/create! :brian {:external-refs []}))
+            landed? #(ws/stands-landed? :brian w)
+            d       (phases/two-phased! :brian w)]
+        (is (not (landed?)))
+        (phases/merged! :brian w d)
+        (is (not (landed?)) "the first phase merged, before its close is written")
+        (ws/close! :brian w :between-phases d)
+        (is (ws/between-phases? (ws/read-ws :brian w)))
+        (is (not (landed?)) "between phases")
+        (phases/second-opened! :brian w d)
+        (is (not (landed?)) "the last phase open, an earlier one's merge on the ledger")
+        (is (not (ws/reopened? (ws/read-ws :brian w))) "opened by its gate, not reopened")
+        (phases/merged! :brian w d)
+        (is (landed?) "the last phase merged")
+        (ws/close! :brian w :done)
+        (is (landed?))
+        (ws/reopen! :brian w :implementation)
+        (is (landed?) "reopened, its work is on main still")
+        (is (ws/reopened? (ws/read-ws :brian w)))
+        (phases/merged! :brian w d)
+        (is (not (ws/reopened? (ws/read-ws :brian w))) "landed again"))
+      (testing "with no phases, any merge lands it, and so does a close done"
+        (let [m (:id (ws/create! :brian {:external-refs []}))
+              c (:id (ws/create! :brian {:external-refs []}))
+              x (:id (ws/create! :brian {:external-refs []}))]
+          (ws/append-entry! :brian m {:kind :merged} (pr-str {:format :merged :pr "o/r#1" :url "u" :title "t"}))
+          (ws/close! :brian c :done)
+          (ws/close! :brian x :dropped)
+          (is (= [true true false] (map #(ws/stands-landed? :brian %) [m c x]))))))))

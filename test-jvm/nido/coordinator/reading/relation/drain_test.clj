@@ -62,6 +62,87 @@
          (is (= [] (r/differences w rels)))))
      (is (empty? (r/undeclared w))))))
 
+;; ── a slice that lands in phases ─────────────────────────────────────────────
+
+(defn- at-minute [n] (format "2026-01-01T%02d:%02d:00Z" (quot n 60) (rem n 60)))
+
+(defn- phased
+  "A design of two phases over the intent at `goal`."
+  [goal]
+  {:format :design :envisioned true :intent {:seq goal} :summary "It moves." :scope ["app"] :serves {"rule" [1]}
+   :argue [{:element "rule" :part 1 :premises ["kept"] :because "one reader agrees"}] :holds {"kept" :on-completion}
+   :phases [{:claim "both writers hold it" :habitable "nothing reads it" :exit {:kind :observation :criterion "flat"}
+             :undo {:how :revert :by "stop"}}
+            {:claim "the old one is gone" :habitable "one writer" :exit {:kind :completion :criterion "nothing"}
+             :undo {:how :none :why "gone"}}]})
+
+(defn- gate [design] {:format :phase-gate :design {:seq design} :phase 2 :opens "the old one is gone" :evidence "flat"})
+
+(deftest a-slice-in-phases-has-landed-once-its-last-has
+  ;; [landed-means-its-last-phase]: what `a` rests on is `b`, in two phases
+  (r/call-in-world
+   (fn [w]
+     (drained! w)
+     (r/commit! w a (passed 9 ["y" "z"]))
+     (r/commit! w d (r/append {:format :slice-cleared :slice "a" :by :coordinator}) autonomy)
+     (r/commit! w b (r/append {:format :intent :goal "g" :done-when ["d"]}) (r/append (phased 2)))
+     (let [merged {:format :merged :commit "abcdef1" :url "u" :title "t"}]
+       (doseq [[what c landed? of-a]
+               [["its first phase merged" (r/append merged) false :slice-cleared]
+                ["closed between phases" (r/append {:format :closed :outcome :between-phases :design {:seq 3} :by :nido}) false :slice-cleared]
+                ["its second opened" (r/append (gate 3)) false :slice-cleared]
+                ["its second merged" (r/append merged) true :slice-autonomous]
+                ["reopened, it stands landed" (r/append {:format :reopened :stage :in-progress :by :nido}) true :slice-autonomous]]]
+         (testing what
+           (r/commit! w b c)
+           (is (= landed? (boolean (seq (r/rows w :landed {:ws b})))))
+           (is (= of-a (position w a)))
+           (is (= [] (r/differences w rels))))))
+     (is (empty? (r/undeclared w))))))
+
+(deftest what-was-said-of-an-earlier-phase-places-no-slice
+  (r/call-in-world
+   (fn [w]
+     (drained! w)
+     (let [minute  (atom 0)
+           said    #(r/append % (at-minute (swap! minute inc)))
+           cleared {:format :slice-cleared :slice "b" :by :coordinator}
+           review  (r/review :converged {:batch {:plan 8 :instances ["x"]} :design {:seq 3}})]
+       (r/commit! w b (said {:format :intent :goal "g" :done-when ["d"]}) (said (phased 2)))
+       (doseq [[what k e at]
+               [["built" b {:format :implementation-completed :summary "s" :artifacts [] :design {:seq 3}} :slice-implemented]
+                ["reviewed" b review :slice-reviewed]
+                ["cleared" d cleared :slice-cleared]
+                ["its first phase merged" b {:format :merged :commit "abcdef1" :url "u" :title "t"} nil]
+                ["closed between phases" b {:format :closed :outcome :between-phases :design {:seq 3} :by :nido} nil]
+                ["its second opened" b (gate 3) :slice-started]
+                ["reviewed again" b review :slice-reviewed]
+                ["cleared again" d cleared :slice-cleared]]]
+         (testing what
+           (r/commit! w k (said e))
+           (when at (is (= at (position w b))))
+           (is (= [] (r/differences w rels))))))
+     (is (empty? (r/undeclared w))))))
+
+(deftest a-record-whose-time-does-not-read-counts-for-the-phase-the-slice-is-in
+  ;; the core admits any string as an entry's time and refuses one with none; a throw in a relation
+  ;; would stop its readings
+  (doseq [[what cleared opened] [["the clearance's" "soon" (at-minute 5)] ["the gate's" (at-minute 1) "soon"]
+                                 ["both" "" "soon"]]]
+    (testing what
+      (r/call-in-world
+       (fn [w]
+         (drained! w)
+         (r/commit! w b (r/append {:format :intent :goal "g" :done-when ["d"]}) (r/append (phased 2))
+                    (r/append {:format :merged :commit "abcdef1" :url "u" :title "t"}))
+         (r/commit! w d (r/append {:format :slice-cleared :slice "b" :by :coordinator} cleared)
+                    (r/append {:format :landing-granted :slice "b" :by :nido} cleared))
+         (r/commit! w b (r/append {:format :closed :outcome :between-phases :design {:seq 3} :by :nido})
+                    (r/append (gate 3) opened)
+                    (r/append (r/review :converged {:batch {:plan 8 :instances ["x"]} :design {:seq 3}})))
+         (is (= :slice-cleared (position w b)))
+         (is (= [] (r/differences w rels))))))))
+
 (deftest nothing-written-on-a-drain-reaches-a-slice-its-ledger-closed
   (r/call-in-world
    (fn [w]
@@ -231,8 +312,14 @@
 (defn- a-word [rng w]
   (let [slice (r/pick rng ["a" "b"])
         k     (str "p/" slice)
-        plan  (r/pick rng [8 9])]
-    (case (int (r/pick rng (range 14)))
+        plan  (r/pick rng [8 9])
+        ;; the design its ledger holds, or one it does not
+        about (or (r/pick rng (r/seqs w k :design)) 3)]
+    (case (int (r/pick rng (range 18)))
+      14    [k (r/append {:format :intent :goal "g" :done-when ["d"]})]
+      15    [k (r/append (phased (or (last (r/seqs w k :intent)) 2)))]
+      16    [k (r/append (gate about))]
+      17    [k (r/append {:format :merged :commit "abcdef1" :url "u" :title "t"})]
       (0 1) [d (r/append {:format :slice-cleared :slice slice :by :coordinator})]
       2     [d (r/append {:format :slice-returned :slice slice :note "n" :by :coordinator})]
       3     [d (r/append {:format :landing-granted :slice slice :by :nido})]
@@ -249,13 +336,19 @@
                             (when (zero? (r/pick rng (range 10))) {:command :close-workstream :by "person"})
                             (r/append {:format :implementation-completed :summary "s" :artifacts []})])])))
 
+(defn- timed
+  "`a-word`, written a minute after everything before it."
+  [rng w]
+  (let [[k c] (a-word rng w)]
+    [k (cond-> c (:entry c) (assoc :at (at-minute (reduce + (map #(count (r/seqs w % :slice-cleared :merged :phase-gate :review :slice-returned :landing-granted :moved :closed :reopened)) [d a b])))))]))
+
 (deftest a-drain-and-its-slices-stand-as-the-readings-say-whatever-is-written
   (doseq [seed [1 2 3 4]]
     (r/call-in-world
      (fn [w]
        (drained! w)
        (let [seen (atom #{})]
-         (r/a-walk w seed 150 a-word
+         (r/a-walk w seed 200 timed
                    (fn [i]
                      (swap! seen conj (position w a))
                      (is (= [] (r/differences w rels)) (str "seed " seed " at " i))))

@@ -9,6 +9,7 @@
    declares them. The readings are `reading.drain`'s."
   (:require
    [nido.coordinator.reading.drain :as drain]
+   [nido.coordinator.reading.phase :as phase]
    [nido.coordinator.reading.relation.workstream :as workstream]
    [nido.coordinator.reading.standing :as standing]))
 
@@ -19,7 +20,7 @@
   #{:autonomy-granted :autonomy-revoked :claim-approved :recipe})
 
 (def ^:private kinds
-  (into mode-kinds [:slice :slice-cleared :slice-returned :landing-granted :slice-started :slice-planned :moved :merged]))
+  (into mode-kinds [:slice :slice-cleared :slice-returned :landing-granted :slice-started :slice-planned :moved]))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} drain-entry?
   "`:drain-entries`: whether an entry says something of a drain or a slice that the others here read."
@@ -34,7 +35,13 @@
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} start? "`:slice-starts`." [row] (= :slice-started (:kind row)))
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} plan? "`:slice-plans`." [row] (= :slice-planned (:kind row)))
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} move? "`:batch-moves`." [row] (= :moved (:kind row)))
-(defn ^{:malli/schema [:=> [:cat :map] :boolean]} merge? "`:merged-entries`." [row] (= :merged (:kind row)))
+
+(def ^:private landing-kinds
+  "What says whether a workstream landed (`drain/landed?`): its merges, what closed or opened it, and
+   the design whose plan they are read against."
+  (into #{:merged :phase-gate :design :generation} standing/closure-kinds))
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} landing-entry? "`:landing-entries`." [row] (contains? landing-kinds (:kind row)))
 
 ;; ── what a drain says, by the slice or the plan it is about ──────────────────
 
@@ -54,14 +61,14 @@
     (let [returned (into {} (map (juxt :slice :seq)) (workstream/entries-of returns))]
       (for [c (workstream/entries-of e)
             :when (and (:slice c) (> (:seq c) (get returned (:slice c) 0)))]
-        {:ws k :seq (:seq c) :slice (workstream/sibling k (:slice c))}))))
+        {:ws k :seq (:seq c) :at (:at c) :slice (workstream/sibling k (:slice c))}))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} requests
   "`:landing-request`: each landing nido requested of a slice on its drain."
   [{k :ws} {:keys [live e]}]
   (when (seq live)
     (for [c (workstream/entries-of e) :when (:slice c)]
-      {:ws k :seq (:seq c) :slice (workstream/sibling k (:slice c))})))
+      {:ws k :seq (:seq c) :at (:at c) :slice (workstream/sibling k (:slice c))})))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} roster
   "`:roster`: each slice a drain started, with the plan it started it from."
@@ -94,9 +101,9 @@
 ;; ── how a slice ended ────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} landed
-  "`:landed`: that the workstream stands landed: its ledger holds a :merged, or closed it done."
-  [{k :ws} {:keys [live closure merged]}]
-  (when (and (seq live) (or (seq merged) (= :done (get-in (workstream/only closure) [:closure :outcome]))))
+  "`:landed`: that the workstream stands landed, its last phase included (`drain/landed?`)."
+  [{k :ws} {:keys [live entries]}]
+  (when (and (seq live) (drain/landed? (workstream/ledger-of k entries)))
     [{:ws k}]))
 
 (defn- for-good?
@@ -126,19 +133,22 @@
   "`:slice-position`: where a slice stands on its recipe (`drain/slice-position`), over its own ledger,
    its units and what the relations hold of what its own drain says of it (`drain/said-of`): another
    drain's word says nothing of it. The relations joined from the drain hold no row for a slice its own
-   ledger closed, whose position asks none of them."
+   ledger closed, whose position asks none of them. A clearance or a request counts for the phase it was
+   made in."
   [{k :ws} {:keys [live ix units of mode cleared requests rests moves siblings]}]
   (when (and (seq live) (seq of))
     (let [m    (workstream/only mode)
+          here (let [opened (phase/opened-at (vals ix))]
+                 (fn [rows] (filter #(phase/made-since? opened %) (vals rows))))
           plan (some-> (workstream/only rests) (as-> r (assoc r :seq (:plan r))))]
       [{:ws k
         :position (drain/slice-position
                    (workstream/ledger-of k ix)
                    {:units (:units (workstream/only units))
                     :drain (when m
-                             {:cleared?    (boolean (seq cleared))
+                             {:cleared?    (boolean (seq (here cleared)))
                               :autonomous? (= :autonomous (:mode m))
-                              :requests    (count requests)
+                              :requests    (count (here requests))
                               :batch       (some-> plan (drain/batch-held (sort-by :seq (vals moves))))
                               :unlanded    (drain/rests-unlanded plan (into #{} (map :roster-plan) (vals siblings)))})})}])))
 

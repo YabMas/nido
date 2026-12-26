@@ -18,6 +18,7 @@
    [nido.coordinator.work :as work]
    [nido.core.client :as client]
    [nido.platform.core :as core]
+   [nido.test.phases :as phases]
    [nido.test.reviews :as reviews]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]
@@ -836,6 +837,55 @@
           (is (= [(str "wake:landing-refused:" sa ":7") (str "wake:landing-refused:" sa ":9")]
                  (mapv :id ws))
               "each marked step once, whichever units carry it"))))))
+
+(deftest an-ejection-recorded-after-its-prs-later-add-wakes-nobody
+  ;; [drain-wakes-are-census-and-landings]: the core keeps such a step and fails no landing by it
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            sa     (:slice (start-slice! d a))
+            step!  (fn [step id at]
+                     (ws/append-entry! p sa {:kind :landing}
+                                       (pr-str {:format :landing :step step :pr "o/r#1" :event-id id :event-at at}))
+                     (:seq (last (:entries (ws/read-ws p sa)))))
+            _      (step! :queued "e2" "2026-12-26T10:02:00Z")
+            late   (step! :ejected "e1" "2026-12-26T10:01:00Z")
+            real   (step! :ejected "e3" "2026-12-26T10:03:00Z")
+            _      (step! :queued "e4" "2026-12-26T10:04:00Z")]
+        (swap! (:states *core*) assoc sa
+               {:chat [] :inbox {}
+                :units {"u" {:id "u" :status :open
+                             :landing-refusals [{:seq late :step :ejected :at "2026-12-26T10:01:00Z"}
+                                                {:seq real :step :ejected :at "2026-12-26T10:03:00Z"}]}}})
+        (lane/wakes! p *core*)
+        (is (= [(str "wake:landing-refused:" sa ":" real)]
+               (filterv #(str/starts-with? % "wake:landing-refused:") (map :id (wakes d))))
+            "only the removal that ended its landing, though the PR was added again since")))))
+
+(deftest a-start-on-a-phased-slice-takes-the-open-phases-work
+  ;; [slices-rest-on-slices]: the first phase's unit merged; its work is on main
+  (with-tmp
+    (fn []
+      (let [[d c]  (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            b      (in-turn c #(lane/plan! p d {:instances ["g@b"] :rests-on [a] :start :on-top :census census}))
+            _      (deliver-wakes! d)
+            sa     (:slice (start-slice! d a))
+            calls  (atom [])
+            merged {:unit "a-first" :name "a-first" :open? false}
+            units  (atom [merged])]
+        (with-redefs [lane/jj-repo? (constantly true)
+                      lane/sh       (repo-stub calls)
+                      ws/sessions   (fn [_ id] (if (= id sa) @units []))
+                      ws/units      (fn [_ id] (if (= id sa) [{:id "a-first" :merged? true} {:id "b-second" :open? true}] []))]
+          (is (= :rests-unseated (refused #(start-slice! d b))) "its next phase has no unit yet: owed")
+          (swap! units conj {:unit "b-second" :name "b-second" :open? true})
+          (let [{nb :session} (start-slice! d b)]
+            (is (some #(= ["jj" "--ignore-working-copy" "bookmark" "create" nb "-r" "commit-of-b-second@"] %) @calls))))))))
 
 (deftest closing-a-drain-closes-it-in-the-core-and-a-pass-retires-one-closed-elsewhere
   (with-tmp
@@ -2130,3 +2180,31 @@
           (jobs! :completed :completed :completed)
           ((:grant! *core*) p s "person" nil)
           (is (= 4 (handed))))))))
+
+(deftest a-phased-slice-wakes-its-drain-as-landed-once-its-last-phase-has
+  ;; [drain-wakes-are-census-and-landings]
+  (with-tmp
+    (fn []
+      (let [[d c]  (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            after  (in-turn c #(lane/plan! p d {:instances ["g@b"] :rests-on [a] :start :after-landing :census census}))
+            _      (deliver-wakes! d)
+            s      (:slice (start-slice! d a))
+            n      (phases/two-phased! p s)
+            heard  (fn [] (lane/wakes! p *core*)
+                     (filterv #(re-find #"^wake:(landed|dropped):" (:id %)) (wakes d)))]
+        ;; as nido told of the first merge before it knew of phases
+        ((:notice! *core*) p d (str "wake:landed:" s) "told")
+        (passed-review! s)
+        (phases/first-landed! p s n)
+        (is (= 1 (count (heard))) "between phases it is neither landed nor given up")
+        (is (= :rests-unmet (refused #(start-slice! d after))))
+        (phases/second-opened! p s n)
+        (is (= 1 (count (heard))))
+        (passed-review! s)
+        (phases/merged! p s n)
+        (is (= 2 (count (heard))) "told, though an earlier phase's landing was")
+        (is (= 2 (count (heard))) "once")
+        (deliver-wakes! d)
+        (is (string? (:slice (start-slice! d after))))))))

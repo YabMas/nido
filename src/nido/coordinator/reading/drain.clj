@@ -12,6 +12,7 @@
   (:require
    [clojure.string :as str]
    [nido.coordinator.reading.ledger :as ledger]
+   [nido.coordinator.reading.phase :as phase]
    [nido.coordinator.reading.standing :as standing]))
 
 (defn- newest-read
@@ -89,31 +90,38 @@
     (when (some #(and (= :design (:kind %)) (> (:seq %) after)) (:entries ledger))
       (ledger/newest-where ledger :design #(and (> (:seq %) after) (seq (:establishes %)))))))
 
-(defn ^{:malli/schema [:=> [:cat :Ledger :any] :any]}
+(defn- of-slice
+  "What `ledger`, a drain's, holds of `kind` about slice `slice-id` for the phase that slice is in,
+   opened at `opened` (`phase/opened-at`, nil in its first), oldest first: a clearance, a return or a
+   landing request is of the landing it was made for, and says nothing of the next phase's."
+  [ledger kind slice-id opened]
+  (filterv #(and (= slice-id (:slice %)) (phase/made-since? opened %)) (ledger/of-kind ledger kind)))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger :any [:maybe :string]] :any]}
   standing-returns
-  "The coordinator's returns of slice `slice-id` that still stand — each :slice-returned of it newer
-   than its newest clearance — oldest first."
-  [ledger slice-id]
-  (let [mine?   #(= slice-id (:slice %))
-        cleared (or (:seq (ledger/newest-where ledger :slice-cleared mine?)) 0)]
-    (filterv #(and (mine? %) (> (:seq %) cleared)) (ledger/of-kind ledger :slice-returned))))
+  "The coordinator's returns of slice `slice-id`, in the phase opened at `opened`, that still stand —
+   each :slice-returned of it newer than its newest clearance — oldest first."
+  [ledger slice-id opened]
+  (let [cleared (or (:seq (last (of-slice ledger :slice-cleared slice-id opened))) 0)]
+    (filterv #(> (:seq %) cleared) (of-slice ledger :slice-returned slice-id opened))))
 
-(defn ^{:malli/schema [:=> [:cat :Ledger :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :Ledger :any [:maybe :string]] :any]}
   cleared?
-  "Whether the slice `slice-id` stands cleared: the coordinator cleared it, and has not returned it
-   since."
-  [ledger slice-id]
-  (boolean (and (ledger/newest-where ledger :slice-cleared #(= slice-id (:slice %)))
-                (empty? (standing-returns ledger slice-id)))))
+  "Whether the slice `slice-id` stands cleared: the coordinator cleared it, in the phase it is in,
+   opened at `opened`, and has not returned it since."
+  [ledger slice-id opened]
+  (boolean (and (seq (of-slice ledger :slice-cleared slice-id opened))
+                (empty? (standing-returns ledger slice-id opened)))))
 
-(defn ^{:malli/schema [:=> [:cat :Ledger :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :Ledger :any [:maybe :string]] :any]}
   landing-requests
-  "nido's :landing-granted entries on the drain for slice `slice-id`, oldest first."
-  [ledger slice-id]
-  (filterv #(= slice-id (:slice %)) (ledger/of-kind ledger :landing-granted)))
+  "nido's :landing-granted entries on the drain for slice `slice-id`'s landing of the phase it is in,
+   opened at `opened`, oldest first."
+  [ledger slice-id opened]
+  (of-slice ledger :landing-granted slice-id opened))
 
 (def landing-request-cap
-  "How many times nido requests one slice's landing: past it, landing the slice is the person's."
+  "How many times nido requests one slice's landing, in each phase it lands in: past it, landing the slice is the person's."
   3)
 
 (defn ^{:malli/schema [:=> [:cat :any :any] [:vector :string]]}
@@ -241,6 +249,36 @@
    :claim    (:seq (pending-claim ledger))
    :census   (:seq (newest-census ledger))})
 
+;; ── whether a slice has landed ───────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] :boolean]}
+  between-phases?
+  "Whether the workstream is closed between phases: one landed and the next waits on its gate."
+  [ledger]
+  (= :between-phases (:outcome (standing/closure ledger))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] :boolean]}
+  landed?
+  "Whether the workstream stands landed, all of it: it is closed done, or its ledger holds a :merged
+   of the phase it is in and its governing design plans none after that. The merge of a phase that is
+   not the plan's last leaves it unlanded, between phases and through the next. One reopened after it
+   landed stands landed still (`reopened?` tells it)."
+  [ledger]
+  (let [entries (:entries ledger)]
+    (boolean (or (= :done (:outcome (standing/closure ledger)))
+                 (and (some #(and (= :merged (:kind %)) (phase/since-opened? entries %)) entries)
+                      (not (between-phases? ledger))
+                      (= :done (phase/landing-outcome (standing/governing-design ledger) entries)))))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] :boolean]}
+  reopened?
+  "Whether the workstream is open because it was reopened: it is closed no more, and no :merged came
+   after its newest :reopened. A phase opened by its gate is the plan going on, not a reopening."
+  [ledger]
+  (let [newest (fn [k] (:seq (last (filter #(= k (:kind %)) (:entries ledger))) 0))]
+    (and (nil? (standing/closure ledger))
+         (> (newest :reopened) (newest :merged)))))
+
 ;; ── a slice, beside what its drain says of it ────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :any :any] [:vector :any]]}
@@ -250,19 +288,20 @@
   [plan landed-plan?]
   (vec (remove landed-plan? (:rests-on plan))))
 
-(defn ^{:malli/schema [:=> [:cat :Ledger :any :any :any] :map]}
+(defn ^{:malli/schema [:=> [:cat :Ledger :any [:maybe :string] :any :any] :map]}
   said-of
-  "What a drain's `ledger` says of its slice `slice-id`, started from plan `plan-seq`, each a delay:
+  "What a drain's `ledger` says of its slice `slice-id`, in the phase opened at `opened` and started
+   from plan `plan-seq`, each a delay:
    :cleared? it stands cleared, :autonomous? the drain is, :requests how many times nido requested
    its landing, :batch the instances its plan's batch holds now, nil when that plan cannot be read,
    and :unlanded the plans its plan rests on that no slice standing landed was started from.
    `landed?` answers whether the workstream of an id stands landed."
-  [ledger slice-id plan-seq landed?]
+  [ledger slice-id opened plan-seq landed?]
   (let [plan    (delay (when plan-seq (ledger/cited ledger plan-seq)))
         started (delay (into {} (map (juxt :plan :ws-id)) (ledger/of-kind ledger :slice-started)))]
-    {:cleared?    (delay (cleared? ledger slice-id))
+    {:cleared?    (delay (cleared? ledger slice-id opened))
      :autonomous? (delay (autonomous? ledger))
-     :requests    (delay (count (landing-requests ledger slice-id)))
+     :requests    (delay (count (landing-requests ledger slice-id opened)))
      :batch       (delay (some-> @plan (batch-held (ledger/of-kind ledger :moved))))
      :unlanded    (delay (rests-unlanded @plan #(some-> (@started %) landed?)))}))
 
@@ -272,11 +311,11 @@
    its status :clean or :converged, and the instances it held the slice to cover every instance of
    `batch`, what the batch holds now, nil when its drain or plan cannot be read. A move off the batch
    leaves a pass standing; a move onto it adds an instance no review held the slice to, so it is
-   reviewed again; a newer recipe version is method under the same claim, and moves nothing. A newer
-   review that ended unresolved withdraws an older pass; one that cites no batch judged the slice
+   reviewed again; a newer recipe version is method under the same claim, and moves nothing. A review
+   of an earlier phase says nothing of the one the slice is in. A newer review that ended unresolved withdraws an older pass; one that cites no batch judged the slice
    against nothing. False for a workstream that is no slice."
   [ledger batch]
-  (let [r (when (slice-birth ledger) (ledger/newest-where ledger :review :batch))]
+  (let [r (when (slice-birth ledger) (ledger/newest-where ledger :review #(and (:batch %) (phase/since-opened? (:entries ledger) %))))]
     (boolean (and r batch
                   (#{:clean :converged} (:status r))
                   (every? (set (get-in r [:batch :instances])) batch)))))
@@ -331,7 +370,8 @@
    otherwise — the person's, as on a supervised drain; else :slice-reviewed once its newest review of
    its batch passed (`slice-review-passed?`), else :slice-implemented once its current generation
    records its implementation completed, else :implementing once it records a layer, else
-   :slice-started. A slice owes no intent, baseline or design: its plan on the drain and its recipe
+   :slice-started — each in the phase the slice is in, an earlier one's records placing nothing. A
+   slice owes no intent, baseline or design: its plan on the drain and its recipe
    version are its yardstick."
   [ledger {:keys [units drain]}]
   (if (slice-closed? ledger)
@@ -346,7 +386,9 @@
           :slice-autonomous
           :slice-cleared)
         (slice-review-passed? ledger (force batch)) :slice-reviewed
-        (some #(= :implementation-completed (:kind %)) (ledger/current-span (:entries ledger)))
+        (some #(and (= :implementation-completed (:kind %)) (phase/since-opened? (:entries ledger) %))
+              (ledger/current-span (:entries ledger)))
         :slice-implemented
-        (some #(= :layer-completed (:kind %)) (:entries ledger)) :implementing
+        (some #(and (= :layer-completed (:kind %)) (phase/since-opened? (:entries ledger) %)) (:entries ledger))
+        :implementing
         :else :slice-started))))

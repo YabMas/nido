@@ -47,21 +47,55 @@
    count may fall while its planned slices run."
   (* 60 60 1000))
 
-(defn- landed-at
-  "When slice workstream `slice-ws-id` landed — its first :merged, else its close done — or nil."
-  [project slice-ws-id]
-  (let [w (ws/read-ws project slice-ws-id)
-        c (ws/closure w)]
-    (some-> (or (:at (first (filter #(= :merged (:kind %)) (:entries w))))
-                (when (= :done (:outcome c)) (:at c)))
-            java.time.Instant/parse)))
+(defn- landing-close?
+  "Whether `row`, a :closed row of slice ledger `sw` that `before` precede in its span, is the close
+   of a landing: done, or between phases. The close that returns a findings round to its phase's
+   gate is between phases too and lands nothing: lane-findings writes it straight after the round's
+   last resolution, and only while no PR was opened for a fix."
+  [sw before row]
+  (let [closure (ws/closure sw)
+        close   (if (= (:seq row) (:seq closure))
+                  closure
+                  (ws/entry-at-seq (:project sw) (:id sw) (:seq row)))]
+    (case (:outcome close)
+      :done           true
+      :between-phases (not (and (= :findings-resolved (:kind (last before)))
+                                (not-any? #(= :pr-opened (:kind %)) before)))
+      false)))
+
+(defn- span-landing
+  "The row of slice ledger `sw` that says when `span` — its rows from one opening of the work to the
+   next — last landed, or nil: its newest :merged, else its newest close of a landing."
+  [sw span]
+  (or (last (filter #(= :merged (:kind %)) span))
+      (some (fn [i]
+              (let [row (nth span i)]
+                (when (and (= :closed (:kind row)) (landing-close? sw (take i span) row))
+                  row)))
+            (range (dec (count span)) -1 -1))))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]}
+  landed-at
+  "When slice ledger `sw` last put work on main, or nil. A :phase-gate or a :reopened opens a new
+   span of work; the newest span that landed answers, by its newest :merged, else by the close its
+   landing wrote, done or between phases. A landing whose :merged was never recorded is so read off
+   its own close, never off an earlier landing's merge, and still is once the work is opened again."
+  [sw]
+  (let [spans (reduce (fn [acc row]
+                        (if (#{:phase-gate :reopened} (:kind row))
+                          (conj acc [row])
+                          (conj (pop acc) (conj (peek acc) row))))
+                      [[]]
+                      (:entries sw))]
+    (:at (some #(span-landing sw %) (rseq spans)))))
 
 (defn- landed-since?
-  "Whether a slice of drain `w` landed at or after `census` was taken: the reading after it is a
-   new observation, even one that reads the same."
+  "Whether a slice of drain `w` landed, or one of its phases did, at or after `census` was taken:
+   main moved, so the reading after it is a new observation, even one that reads the same."
   [project w census]
   (let [taken (java.time.Instant/parse (:at census))]
-    (boolean (some #(when-let [at (landed-at project (:ws-id %))] (not (.isBefore at taken)))
+    (boolean (some #(when-let [at (some-> (ws/read-ws project (:ws-id %)) landed-at java.time.Instant/parse)]
+                      (not (.isBefore ^java.time.Instant at taken)))
                    (drain/slices w)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id fn?] :any]}
@@ -110,9 +144,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   landed?
-  "Whether slice workstream `slice-ws-id` has landed: its ledger records a :merged, or it was
-   closed done (`ws/stands-landed?`). What the source's scheduling, lane-drain's closing and the
-   drains page read as landed."
+  "Whether slice workstream `slice-ws-id` has landed, its last phase included
+   (`ws/stands-landed?`). What the source's scheduling, lane-drain's passes and the drains page read
+   as landed."
   [project slice-ws-id]
   (boolean (ws/stands-landed? project slice-ws-id)))
 
@@ -137,19 +171,33 @@
                    (not (awaiting-merge? project w sw))))
            (drain/slices w)))
 
+(defn- reopened-unlanded?
+  "Whether slice `sw` was reopened and has neither landed again nor been closed done since: open
+   again (`ws/reopened?`), or closed some other way with no :merged after its newest :reopened."
+  [sw]
+  (let [newest  (fn [k] (or (:seq (last (filter #(= k (:kind %)) (:entries sw)))) 0))
+        closure (ws/closure sw)]
+    (or (ws/reopened? sw)
+        (and (some? closure)
+             (not= :done (:outcome closure))
+             (> (newest :reopened) (newest :merged))))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :any :any] :any]}
   unmet-rests
   "The seqs of the plans of drain `w` that `plan` rests on whose slice does not stand as its :start
-   asks: started and not closed without landing, for :on-top; started and landed, for
-   :after-landing. A rested-on plan never started — withdrawn, replaced or still open — is unmet.
-   What the source holds a plan on, and lane-drain asks again as it carries the start out."
+   asks: started and not closed short of landing, for :on-top — one closed between phases waits for
+   its next to open; started and landed, its last phase included, for :after-landing. A slice
+   reopened since stands as neither until it lands again or is closed done, given up on meanwhile
+   or not (`reopened-unlanded?`). A
+   rested-on plan never started — withdrawn, replaced or still open — is unmet. What the source holds a plan on, and lane-drain asks again as it carries the start out."
   [project w plan]
   (let [by-seq (into {} (map (juxt :seq identity)) (drain/plans w))]
     (filterv (fn [r]
                (not (when-let [slice (:slice (by-seq r))]
-                      (or (landed? project slice)
-                          (and (= :on-top (:start plan))
-                               (not (ws/shut? project slice)))))))
+                      (and (not (some-> (ws/read-ws project slice) reopened-unlanded?))
+                           (or (landed? project slice)
+                               (and (= :on-top (:start plan))
+                                    (not (ws/shut? project slice))))))))
              (:rests-on plan))))
 
 (defn- drain-states

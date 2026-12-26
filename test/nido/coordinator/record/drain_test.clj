@@ -14,6 +14,8 @@
    [nido.coordinator.report :as report]
    [nido.core.client :as client]
    [nido.test.drain-claim :refer [claimed!]]
+   [nido.test.phases :as phases]
+   [nido.test.reviews :as reviews]
    [nido.test.units :as units]))
 
 (def ^:private due-all
@@ -430,6 +432,23 @@
         (is (not (some #{"g@a"} (drain/unbatched p (ws/read-ws p d)))) "a started batch holds it")
         (ws/append-entry! p s {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "given up"}))
         (is (some #{"g@a"} (drain/unbatched p (ws/read-ws p d))) "closed without landing: residue again")))))
+
+(deftest a-slice-the-core-alone-holds-dropped-holds-no-instance
+  ;; [residue-is-derived]: a Drop closes a slice in the core before its ledger says so
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census census}) :nido)
+            residue? #(boolean (some #{"g@a"} (drain/unbatched p (ws/read-ws p d))))]
+        (is (not (residue?)))
+        (with-redefs [ws/shut? (fn [_ id] (= id s))]
+          (is (residue?))
+          (testing "but one the core closed as a phase's landing holds its own until its ledger is closed"
+            (let [n (phases/two-phased! p s)]
+              (reviews/review! p s :converged)
+              (phases/merged! p s n)
+              (is (not (residue?))))))))))
 
 ;; ── positions, proposals, rejection, the exempt list ───────────────────────
 
@@ -972,3 +991,40 @@
                  (select-keys (assoc (first (filter #(= n (:seq %)) (drain/plans (ws/read-ws p d))))
                                      :instances (:instances (ws/entry-at-seq p d n)))
                               [:graduation :instances]))))))))
+
+(deftest a-slices-next-phase-is-reviewed-cleared-and-requested-anew
+  ;; [a-return-withdraws-the-clearance]
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            s   (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census census}) :nido)
+            n   (phases/two-phased! p s)
+            w   #(ws/read-ws p d)
+            pos #(drain/slice-position p (ws/read-ws p s))
+            done! #(ws/append-entry! p s {:kind :implementation-completed}
+                                     (pr-str {:format :implementation-completed :summary "done" :artifacts []
+                                              :design {:seq n}}))]
+        (drain/grant-autonomy! p d)
+        (done!)
+        (reviews/review! p s :converged)
+        (drain/clear-slice! p d s)
+        (dotimes [_ 3] (drain/grant-landing! p d {:slice s}))
+        (phases/first-landed! p s n)
+        (is (not (some #{"g@a"} (drain/unbatched p (w)))) "between phases its batch holds what it held")
+        (is (str/includes? (drain/unreturnable p (w) s) "is closed"))
+        (phases/second-opened! p s n)
+        (is (= :slice-started (pos)) "the first phase's records place nothing in the next")
+        (is (not (drain/cleared? (w) s)))
+        (is (not (ws/slice-review-passed? (ws/read-ws p s))))
+        (is (empty? (:requests (drain/landing-grants p (w) s))) "its landing requests are counted anew")
+        (testing "an open unit beside the merged one of the first phase leaves it returnable"
+          (with-redefs [ws/units (constantly [{:id "u1" :merged? true} {:id "u2" :open? true}])]
+            (is (nil? (drain/unreturnable p (w) s)))))
+        (done!)
+        (is (= :slice-implemented (pos)))
+        (reviews/review! p s :converged)
+        (is (= :slice-reviewed (pos)))
+        (drain/clear-slice! p d s)
+        (is (= :slice-autonomous (pos)))
+        (is (int? (drain/grant-landing! p d {:slice s})))))))

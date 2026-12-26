@@ -56,7 +56,7 @@
   {:evidence "round" :owner canvas.coordinator.source.drain/take-census! :reads [canvas.coordinator.source.drain/take-census!] :kind "guarantee" :source "judged"})
 
 (Claim a-drain-is-read-only-when-a-reading-is-owed
-  "poll-once! reads a drain on main only while the drain has no census of its current recipe since its newest claim approval, when its last reading failed, when a slice of it has landed since that reading and fewer open plans than its in-flight cap are ready to start, or when that reading is an hour old; every other poll reads nothing and may still start a planned slice, from the census the drain has."
+  "poll-once! reads a drain on main only while the drain has no census of its current recipe since its newest claim approval, when its last reading failed, when a slice of it has landed, or landed one of its phases, since that reading and fewer open plans than its in-flight cap are ready to start, or when that reading is an hour old; every other poll reads nothing and may still start a planned slice, from the census the drain has."
   {:evidence "test" :owner canvas.coordinator.source.drain/poll-once! :reads [canvas.coordinator.source.drain/poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim a-census-reading-a-new-computed-generic-is-recorded
@@ -108,11 +108,11 @@
   {:evidence "round" :owner coordinator-work :reads [canvas.coordinator.work/gates coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim slices-rest-on-slices
-  "A slice whose plan names slices it rests on is started on top of their unlanded work, or after they land, as its plan says — asked again as the start is carried out, before the slice is made, so a start whose rested-on slice was given up on or reopened since it was fired is refused, and owed while its plan stands open — and is never landed before every slice it rests on has landed."
+  "A slice whose plan names slices it rests on is started on top of their unlanded work, or after they land, as its plan says — asked again as the start is carried out, before the slice is made, so a start whose rested-on slice was given up on or reopened since it was fired is refused, and owed while its plan stands open — and is never landed before every slice it rests on has landed. A slice that lands in phases has landed once its last phase has [landed-means-its-last-phase]; between two it is neither landed nor unlanded work to start on. A slice reopened, landed before or not, holds the starts that rest on it until it lands again or is closed done. A slice already started on it goes on: one reopened after it landed still counts as landed for the landing of every slice that rests on it."
   {:evidence "round" :owner lane-drain :reads [lane-drain] :kind "guarantee" :source "judged"})
 
 (Claim residue-is-derived
-  "A drain's residue is derived, never recorded: unbatched answers the due instances of its newest census no started batch holds, a batch whose slice closed without landing holding none."
+  "A drain's residue is derived, never recorded: unbatched answers the due instances of its newest census no started batch holds, a batch whose slice closed without landing holding none, and one closed between phases still holding its own."
   {:evidence "round" :owner canvas.coordinator.record.drain/unbatched :reads [canvas.coordinator.record.drain/unbatched] :kind "guarantee" :source "judged"})
 
 (Claim a-move-never-unbinds

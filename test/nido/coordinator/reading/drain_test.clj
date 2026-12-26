@@ -9,6 +9,7 @@
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.reading.drain :as reading]
    [nido.coordinator.reading.ledger :as ledger]
+   [nido.coordinator.reading.phase :as phase]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.workstream :as ws]
@@ -16,6 +17,7 @@
    [nido.core.client :as client]
    [nido.platform.core :as core]
    [nido.test.drain-claim :refer [claimed!]]
+   [nido.test.phases :as phases]
    [nido.test.reviews :as reviews]
    [nido.test.units :as units]))
 
@@ -52,7 +54,7 @@
       (is (= (drain/proposals w) (reading/proposals l)))
       (doseq [s slices
               :let [sw (ws/read-ws p s)
-                    said (reading/said-of l s (:plan (drain/slice-birth sw)) #(ws/stands-landed? p %))
+                    said (reading/said-of l s (phase/opened-at (:entries sw)) (:plan (drain/slice-birth sw)) #(ws/stands-landed? p %))
                     ;; the same facts as values, as a relation holds them
                     held (update-vals said deref)]
               sl (handings s)
@@ -107,6 +109,24 @@
           (testing what
             (act)
             (is (= owed (position a)))
+            (same-as-the-work-plane d [a b])))))))
+
+(deftest a-phased-slice-reads-from-its-ledger-as-the-work-plane-reads-it
+  (with-tmp
+    (fn []
+      (let [{:keys [d a b]} (drained)
+            n (phases/two-phased! p b)]
+        (doseq [[what act owed]
+                [["reviewed" #(reviews/review! p b :converged) :slice-reviewed]
+                 ["cleared" #(drain/clear-slice! p d b) :slice-cleared]
+                 ["its first phase landed" #(phases/first-landed! p b n) nil]
+                 ["its second opened" #(phases/second-opened! p b n) :slice-started]
+                 ["reviewed again" #(reviews/review! p b :converged) :slice-reviewed]
+                 ["landed" #(phases/merged! p b n) nil]
+                 ["reopened" #(ws/reopen! p b :implementation) nil]]]
+          (testing what
+            (act)
+            (when owed (is (= owed (position b))))
             (same-as-the-work-plane d [a b])))))))
 
 (deftest a-closed-slice-is-moved-by-nothing-its-drain-does

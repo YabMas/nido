@@ -14,6 +14,7 @@
    [nido.core.client :as client]
    [nido.test.units :as units]
    [nido.platform.core :as core]
+   [nido.test.phases :as phases]
    [nido.test.reviews :as reviews]))
 
 (def ^:private due-all
@@ -361,6 +362,21 @@
     (is (= :coordinator (owner :closed)))
     (is (= :coordinator (owner :landed)))))
 
+(deftest a-slice-between-phases-is-named-only-when-nothing-else-can-move
+  ;; [next-move-derived-from-the-value]: closed on its ledger, it cannot act; its gate is the person's
+  (let [paused {:ws-id "ws-s" :column :building :position nil :unlandable {:reason :between-phases}}
+        move   (fn [& [over]] (#'view/next-move (merge {:ws-id "ws-d" :version 1 :readings [{:recipe 1}] :slices [paused]} over)))]
+    (is (= :person (:owner (move))))
+    (is (clojure.string/includes? (:why (move)) "ws-s"))
+    (is (= :nido (:owner (move {:next-start {:seq 9}}))) "a plan would start")
+    (is (= :nido (:owner (move {:readings []}))))
+    (is (= :coordinator (:owner (move {:residue [{:instance "g@a"}]}))) "an instance is left to plan")
+    (is (= :coordinator (:owner (move {:misfits [{:seq 3}]}))))
+    (is (= [:slice ["ws-t"]] ((juxt :owner #(map :ws-id (:slices %)))
+                              (move {:slices [paused {:ws-id "ws-t" :column :building :position :slice-started}]})))
+        "a slice at work is the one named")
+    (is (= :coordinator (:owner (move {:slices []}))))))
+
 (defn- claim-waits!
   "A drain whose claim, stating `rule`, waits on the person; answers [drain :design-seq]."
   []
@@ -398,3 +414,25 @@
         (testing "a closed drain owes and shows none"
           (ws/append-entry! p d {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "dropped"}))
           (is (= [nil []] ((juxt :claim :needs) (read {:standing :held})))))))))
+
+(deftest a-slice-between-phases-is-in-flight-and-offered-no-land
+  (with-tmp
+    (fn []
+      (let [{:keys [d c]} (drain-with ["a"])
+            s  (slice! d c ["a"])
+            n  (phases/two-phased! p s)
+            of #(first (:slices (view/drain p d)))]
+        (passed! s)
+        (drain/clear-slice! p d s)
+        (phases/first-landed! p s n)
+        (is (= {:column :building :position nil :landed-at nil} (select-keys (of) [:column :position :landed-at])))
+        (is (= :between-phases (:reason (:unlandable (of)))))
+        (is (not-any? #(= :landing (:kind %)) (:needs (view/drain p d))))
+        (is (= :person (get-in (view/drain p d) [:next :owner])) "its gate is all that is left to move")
+        (phases/second-opened! p s n)
+        (is (= :building (:column (of))) "its next phase is not cleared by the first's clearance")
+        (passed! s)
+        (is (= :ready-to-clear (:column (of))))
+        (phases/merged! p s n)
+        (is (= :landed (:column (of))))
+        (is (some? (:landed-at (of))))))))

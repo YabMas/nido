@@ -68,7 +68,7 @@
     {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] :any]
      :delegates [reading/cleared?]}
     (Claim a-return-withdraws-the-clearance
-      "cleared? answers a slice cleared exactly when its drain's ledger holds a :slice-cleared of it and no :slice-returned of it newer than the newest of those: a return withdraws every clearance given before it, and a clearance given after it stands."
+      "cleared? answers a slice cleared exactly when its drain's ledger holds a :slice-cleared of it, written since the phase the slice is in was opened, and no :slice-returned of it newer than the newest of those: a return withdraws every clearance given before it, a clearance given after it stands, and one given for an earlier phase clears nothing of the next."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation standing-returns
     "The :slice-returned entries of a slice newer than its newest clearance, oldest first."
@@ -78,7 +78,7 @@
     "Why a slice of drain `w` may not be returned to its conductor now, or nil when it may."
     {:signature [:=> [:catn [:project :project/id] [:w :any] [:slice-ws-id :any]] [:maybe :string]]}
     (Claim only-an-open-slice-not-landing-is-returnable
-      "unreturnable answers a reason for each of these, and nil otherwise: the drain is closed; the workstream is no slice of the drain; the slice stands landed or a unit of it is merged; the slice is closed; its landing is under way as landing-grants reads it — a held :merge grant, the person's or nido's, whose landing has not failed."
+      "unreturnable answers a reason for each of these, and nil otherwise: the drain is closed; the workstream is no slice of the drain; the slice stands landed, or a unit of it is merged and none is open; the slice is closed; its landing is under way as landing-grants reads it — a held :merge grant, the person's or nido's, whose landing has not failed."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation return-slice!
     "The coordinator returning a slice of this drain to its own conductor with a note on what it still owes. Answers the :slice-returned seq."
@@ -219,7 +219,7 @@
     {:signature [:=> [:catn [:w :any]] :any]
      :delegates [reading/version]})
   (Operation landing-outcome
-    "How a slice landing Run ended, read from its slice's own records — never the merge lane's ticket ledger: :done once the slice stands landed, or once /drive-home reported its phase :complete; :awaiting-review, a failed landing, otherwise and for a turn that could not start or ran past its budget. The one reading of a landing Run's outcome."
+    "How a slice landing Run ended, read from its slice's own records — never the merge lane's ticket ledger: :done once the slice stands landed or between phases, or once /drive-home reported its phase :complete; :awaiting-review, a failed landing, otherwise and for a turn that could not start or ran past its budget. The one reading of a landing Run's outcome."
     {:signature [:=> [:catn [:run :any] [:result :any]] :keyword]})
   (Operation withdraw-plan!
     "The coordinator withdrawing an open plan. Answers the entry's seq."
