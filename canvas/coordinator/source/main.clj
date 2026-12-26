@@ -23,6 +23,9 @@
      record it and deliver nothing; with a cursor that differs, deliver one main-moved event and
      advance the cursor only once the delivery is accepted. Answers {:result :state} for the poller."
     {:signature [:=> [:catn [:source-config :map] [:prior :map] [:deliver :any]] :map]})
+  (Operation tip
+    "The commit origin's main of a project was last seen at, or nil while no pass has read it."
+    {:signature [:=> [:catn [:project :project/id]] [:maybe :string]]})
   (Operation start-instance!
     "Start one configured instance on its deliver function: a poller of its own runs `pass`."
     {:signature [:=> [:catn [:source-config :map] [:deliver :any]] :map]

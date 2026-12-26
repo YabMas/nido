@@ -13,14 +13,19 @@
    runs those as well as reads."
   600000)
 
+(defn- run-jj
+  "The jj command `args` in `dir`, ended after `timeout-ms`: {:exit :out :err}."
+  [dir timeout-ms args]
+  (let [result (apply launch/sh! {:dir dir :timeout-ms timeout-ms} "jj" args)]
+    {:exit (:exit result)
+     :out (str/trim (:out result))
+     :err (str/trim (:err result))}))
+
 (defn ^{:malli/schema [:=> [:cat :Path [:* :any]] :ShellResult]}
   jj!
   "Run a jj command in the given directory. Returns {:exit :out :err}."
   [dir & args]
-  (let [result (apply launch/sh! {:dir dir :timeout-ms jj-ms} "jj" args)]
-    {:exit (:exit result)
-     :out (str/trim (:out result))
-     :err (str/trim (:err result))}))
+  (run-jj dir jj-ms args))
 
 (defn ^{:malli/schema [:=> [:cat :Path] :boolean]}
   repo?
@@ -51,7 +56,8 @@
       (fs/move tmp f {:replace-existing true :atomic-move true}))))
 
 (defn ^{:malli/schema [:=> [:cat :Path [:? [:map [:ignore-working-copy? {:optional true} :boolean]
-                                                    [:async? {:optional true} :boolean]]]]
+                                                    [:async? {:optional true} :boolean]
+                                                    [:timeout-ms {:optional true} :int]]]]
                         [:maybe :ShellResult]]}
   fetch-origin!
   "Fetch origin in checkout `dir`, as `jj git fetch --remote origin` does, recording at the
@@ -59,13 +65,15 @@
    changed anything, which jj's operation log records only when it did. The one way nido fetches
    origin, so `origin-fetch` is the record of every fetch it made in that repository, from any of
    its workspaces. With :ignore-working-copy? it reads the checkout without snapshotting what is
-   being edited there. Returns {:exit :out :err}; with :async? it records the start, runs the
+   being edited there. A fetch still running after :timeout-ms, by default as long as any jj command
+   may take, is ended and has failed. Returns {:exit :out :err}; with :async? it records the start, runs the
    fetch in the background and returns nil at once."
-  [dir & [{:keys [ignore-working-copy? async?]}]]
+  [dir & [{:keys [ignore-working-copy? async? timeout-ms]}]]
   (try (note-origin-fetch! dir :started (System/currentTimeMillis)) (catch Exception _ nil))
   (let [fetch (fn []
-                (let [r (apply jj! dir (concat (when ignore-working-copy? ["--ignore-working-copy"])
-                                               ["git" "fetch" "--remote" "origin"]))]
+                (let [args (concat (when ignore-working-copy? ["--ignore-working-copy"])
+                                   ["git" "fetch" "--remote" "origin"])
+                      r    (if timeout-ms (run-jj dir timeout-ms args) (apply jj! dir args))]
                   (when (zero? (:exit r))
                     (try (note-origin-fetch! dir :succeeded (System/currentTimeMillis)) (catch Exception _ nil)))
                   r))]

@@ -49,6 +49,15 @@
       (poll!)
       (is (= ["c2" "c1"] (map (comp :commit :payload) @delivered))))))
 
+(deftest the-tip-is-the-commit-last-seen
+  (with-instance [poll! tip delivered answer]
+    (is (nil? (src/tip :p)) "none before a pass has read it")
+    (poll!)
+    (is (= "c1" (src/tip :p)))
+    (reset! tip "c2")
+    (poll!)
+    (is (= "c2" (src/tip :p)))))
+
 (deftest a-delivery-that-failed-advances-nothing-and-is-made-again
   (with-instance [poll! tip delivered answer]
     (poll!)

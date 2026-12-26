@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.jj :as jj]
             [fukan.common.typing.malli]))
 
 (Kind ClaimLanding
@@ -60,6 +61,17 @@
   (Operation claim-landing
     "Whether the drain's claim waiting on the person at a :design seq can be approved as things stand, and in what words it is stated: what a surface shows beside Approve. In a canvas project it is looked for on main once per main."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:design :int]] ClaimLanding]})
+  (Operation look-for-claims!
+    "Look on a project's main for the claim each of its open drains waits with, and note in the core
+     how each stands. `tip` is the commit origin's main was last seen at."
+    {:signature [:=> [:catn [:project :project/id] [:core :map] [:tip [:maybe :string]] [:now-ms :int]] :any]
+     :delegates [jj/fetch-origin!]}
+    (Claim a-waiting-claim-is-looked-for-when-its-answer-can-have-changed
+      "look-for-claims! looks for the waiting claim of each open drain when this process has not looked for it, when origin's main was last seen at another commit than at the last look, and, where the last look could not read it, again after a wait that doubles to a bound; it looks for no other."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-claim-is-never-answered-from-an-older-main
+      "Where the project's main as its checkout knows it does not hold the commit origin's main was last seen at, look-for-claims! fetches origin first, under a time limit and without snapshotting the working copy, and notes the claim unread, saying why, when that fails."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation canvas-landing-problem
     "Why a commit is not the canvas-only landing of a drain's claim — it changes nothing, changes beyond the spec dirs, or its message does not name the drain — or nil when it is."
     {:signature [:=> [:catn [:paths [:sequential :string]] [:spec-dirs [:sequential :string]] [:message :string] [:drain-id :string]] [:maybe :string]]})

@@ -17,6 +17,7 @@
    THE CORE IS REACHED THROUGH `core`, a map the work plane supplies, since this lane may not reach
    the work plane that calls it: {:state (fn [project ws-id]) the core's state of a workstream or
    nil, :notice! (fn [project ws-id key text]) a notice to its conductor whose id is `key`,
+   :note-claim! (fn [project ws-id note]) how the drain's waiting claim was found to stand on main,
    :open-slice! (fn [project slice-id unit brief]) the slice's unit opened with `brief` as its first
    turn, :grant! (fn [project slice-id by key]) the :merge grant given on the slice by `by` (\"person\"
    or \"nido\"), :spend! (fn [project slice-id key & [by]]) the slice's held :merge grant spent, only
@@ -610,12 +611,13 @@
 (defn- materialize-canvas!
   "A fresh directory holding the project's spec dirs as they stood at `rev`, beside a link to
    everything else the project's checkout holds, so fukan runs there as it does in the checkout —
-   `jj/materialize-spec-dirs!` in a jj repository, a detached git worktree at `rev` otherwise.
+   `jj/materialize-tree!` in a jj repository, which records nothing a person is editing there, a
+   detached git worktree at `rev` otherwise.
    Answers `{:dir :done!}`, `done!` removing it; nil when the revision names nothing."
   [project rev]
   (let [repo (project-dir project)]
     (if (jj-repo? repo)
-      (when-let [d (jj/materialize-spec-dirs! repo rev (spec-dirs project))]
+      (when-let [d (jj/materialize-tree! repo rev (spec-dirs project))]
         {:dir d :done! #(fs/delete-tree d)})
       (let [d (str (fs/create-temp-dir {:prefix "nido-graduation-"}))
             _ (fs/delete-tree d)
@@ -774,6 +776,88 @@
         :else (let [l (find-landing project drain-id design)]
                 (when-not (= :unread (:standing l)) (swap! !landings assoc k {:main main :landing l}))
                 l)))))
+
+;; ── what main holds of a waiting claim, noted ────────────────────────────────
+
+(def ^:private fetch-ms
+  "The longest a fetch made to look for a claim may take."
+  60000)
+
+(defn- main-holds?
+  "Whether the project's main, as its checkout knows it, holds `commit`."
+  [project commit]
+  (let [dir (project-dir project)
+        r   (sh dir (if (jj-repo? dir)
+                      ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" (str "present(" commit ") & ::main@origin") "-T" "commit_id"]
+                      ["git" "merge-base" "--is-ancestor" commit "origin/main"]))]
+    (and (zero? (:exit r)) (or (not (jj-repo? dir)) (not (str/blank? (:out r)))))))
+
+(defn- fetch-failure
+  "Fetch origin in the project's checkout, touching nothing being edited there: nil, or why it failed."
+  [project]
+  (let [dir (project-dir project)
+        r   (if (jj-repo? dir)
+              (jj/fetch-origin! dir {:ignore-working-copy? true :timeout-ms fetch-ms})
+              (launch/sh! {:dir (str dir) :timeout-ms fetch-ms} ["git" "fetch" "origin"]))]
+    (when-not (zero? (:exit r))
+      (str "origin could not be fetched: " (or (not-empty (str/trim (str (:err r)))) (str "exit " (:exit r)))))))
+
+(defn- found-on-main
+  "How the claim drain `drain-id` holds at :design seq `design` stands, as the core keeps it: what
+   `find-landing` answers, with the :main it was read at in a canvas project, or :unread with :why.
+   `tip` is the commit origin's main was last seen at, nil while unknown: it is fetched where the
+   checkout's main does not hold it, and where that fails the claim is unread at it, never answered
+   from the main before it."
+  [project drain-id design tip]
+  (try
+    (if-not (canvas-project? project)
+      (find-landing project drain-id design)
+      (let [failed (when (and tip (not (main-holds? project tip))) (fetch-failure project))
+            main   (when-not failed (main-commit project))]
+        (cond
+          failed      {:standing :unread :main tip :why failed}
+          (nil? main) {:standing :unread :main tip :why "the project's checkout names no main of origin"}
+          :else       (let [l (find-landing project drain-id design)]
+                        (cond-> (assoc l :main main)
+                          (= :unread (:standing l)) (assoc :why "main, or a commit on it that may be the claim's, could not be read"))))))
+    (catch Exception e {:standing :unread :main tip :why (or (ex-message e) (str (class e)))})))
+
+(def ^:private first-wait-ms "How long after a claim could not be read it is looked for again, at first." 60000)
+(def ^:private longest-wait-ms "The longest such wait, which each failure doubles up to." (* 30 60000))
+
+(defonce ^:private !looked
+  ;; {project {[drain design-seq] {:tip :wait :retry-at}}}: the main each waiting claim was last looked
+  ;; for on by this process, and while it could not be read when it is looked for again. Empty as a
+  ;; process starts, so each is looked for once more then.
+  (atom {}))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :map [:maybe :string] :int] :any]}
+  look-for-claims!
+  "Look on main for the claim each open drain of `project` waits with, and note in the core how each
+   stands (`core`'s :note-claim!): one not looked for yet, one origin's main moved past since — `tip`
+   the commit it was last seen at, nil while unknown — and one that could not be read, after a wait
+   that doubles. Any other is left alone. A look the core did not take, and a drain that cannot be
+   read, is tried again by the next pass; no drain stops another's look."
+  [project core tip now-ms]
+  (let [p       (name project)
+        waiting (vec (for [id (source-drain/open-drains project)
+                           :let [design (try (:seq (drain/pending-claim (assoc (ws/read-ws project id) :project project)))
+                                             (catch Exception _ nil))]
+                           :when design]
+                       [id design]))]
+    (swap! !looked update p select-keys waiting)
+    (doseq [[id design :as k] waiting
+            :let [{:keys [wait retry-at] :as was} (get-in @!looked [p k])]
+            :when (or (nil? was) (not= tip (:tip was)) (and retry-at (<= retry-at now-ms)))]
+      (try
+        (let [{:keys [standing] :as found} (found-on-main project id design tip)
+              wait (if (and wait (= tip (:tip was))) (min longest-wait-ms (* 2 wait)) first-wait-ms)]
+          ((:note-claim! core) project id (assoc found :design design :looked-at now-ms))
+          (swap! !looked assoc-in [p k]
+                 (cond-> {:tip tip} (= :unread standing) (assoc :wait wait :retry-at (+ now-ms wait)))))
+        (catch Exception e
+          (binding [*out* *err*]
+            (println (str "drain " p "/" id ": what main holds of its claim was not noted — " (ex-message e)))))))))
 
 ;; ── the graduation's commit ─────────────────────────────────────────────────
 

@@ -1776,6 +1776,83 @@
                         (is (= {:standing :unread} (lane/claim-landing p d m)) "a main that cannot be read is not one without it"))))))
               (finally (fs/delete-tree dir)))))))))
 
+(deftest a-waiting-claim-is-looked-for-when-its-answer-can-have-changed
+  (doseq [jj? [true false]]
+    (testing (if jj? "in a jj checkout" "in a git checkout")
+      (with-tmp
+        (fn []
+          (let [root   (fs/create-temp-dir {:prefix "nido-claim-look"})
+                at     #(str (fs/path root %))
+                run    (fn [dir & args] (let [r (#'lane/sh dir args)] (assert (zero? (:exit r)) (:err r)) (str/trim (:out r))))
+                git    (fn [dir & args] (apply run dir "git" "-c" "user.name=t" "-c" "user.email=t@t" args))
+                push   (fn [file text message]
+                         (fs/create-dirs (fs/parent (fs/path (at "other") file)))
+                         (spit (str (fs/path (at "other") file)) text)
+                         (git (at "other") "add" ".")
+                         (git (at "other") "commit" "-qm" message)
+                         (git (at "other") "push" "-q" "origin" "HEAD:main")
+                         (git (at "other") "rev-parse" "HEAD"))
+                pure   "(ns canvas.a (:require [canvas.strata :as strata]))\n(Generic pure \"A rule is pure.\" {:owner strata/rule :select '[(plays ?r ?n)]})\n"
+                notes  (atom [])
+                core   {:note-claim! (fn [_ ws-id note] (swap! notes conj (assoc note :ws ws-id)) {:events []})}
+                look   (fn [tip now] (reset! notes []) (lane/look-for-claims! p core tip now) @notes)
+                minute 60000]
+            (try
+              (git (str root) "init" "-q" "--bare" "-b" "main" "origin")
+              (git (str root) "clone" "-q" "origin" "other")
+              (let [c1 (push "canvas/a.clj" "(ns canvas.a)\n" "The canvas")]
+                (if jj? (run (str root) "jj" "git" "clone" "--colocate" "origin" "co") (git (str root) "clone" "-q" "origin" "co"))
+                (with-redefs [project/list-projects (fn [] {"brian" {:directory (at "co")}})]
+                  (let [d    (drain/start-drain! p {:established-by {:ws-id "ws-pattern"} :exit "every renderer pure"})
+                        n    (held-claim! d "canvas.strata/rule")
+                        here #(when jj? (run (at "co") "jj" "--ignore-working-copy" "log" "--no-graph" "-r" "@" "-T" "commit_id"))
+                        was  (here)]
+                    (spit (str (fs/path (at "co") "edited.txt")) "a person's edit\n")
+                    (is (= [{:ws d :design n :standing :missing :main c1 :looked-at 0}] (look c1 0)))
+                    (is (= [] (look c1 minute)) "not again while main stands")
+                    (let [c2 (push "canvas/a.clj" pure (str "State the claim for " d))]
+                      (is (= [] (look c1 minute)) "nor before main was seen to move")
+                      (is (= [{:ws d :design n :standing :landed :commits [c2] :main c2 :looked-at minute
+                               :generics [{:says "A rule is pure." :held-by "rule"}]}]
+                             (look c2 minute))
+                          "a commit the checkout did not hold is fetched, and the claim answered from it")
+                      (is (= was (here)) "the person's edit is not snapshotted by the fetch")
+                      (let [c3 (push "canvas/b.clj" "(ns canvas.b)\n" "Another")]
+                        (fs/move (at "origin") (at "away"))
+                        (let [[note & more] (look c3 0)]
+                          (is (nil? more))
+                          (is (= {:ws d :design n :standing :unread :main c3 :looked-at 0} (dissoc note :why))
+                              "a fetch that fails is unread at the new main, never the old main's answer")
+                          (is (re-find #"origin could not be fetched" (:why note))))
+                        (is (= [] (look c3 (dec minute))))
+                        (is (= [:unread] (map :standing (look c3 minute))) "tried again after the wait")
+                        (is (= [] (look c3 (dec (* 3 minute)))) "which has doubled")
+                        (fs/move (at "away") (at "origin"))
+                        (testing "one the core did not take is tried again by the next pass"
+                          (binding [*err* (java.io.StringWriter.)]
+                            (lane/look-for-claims! p {:note-claim! (fn [& _] (throw (ex-info "down" {})))} c3 (* 3 minute))))
+                        (is (= [[:landed [c2] c3]] (map (juxt :standing :commits :main) (look c3 (* 3 minute)))))
+                        (is (= [] (look c3 (* 300 minute)))))
+                      (testing "a claim written again is looked for at once"
+                        (ws/append-entry! p d {:kind :design} (pr-str (dissoc (ws/entry-at-seq p d n) :seq :at)))
+                        (is (= [(inc n)] (map :design (look (git (at "other") "rev-parse" "HEAD") 0)))))
+                      (testing "and one approved no more"
+                        (with-redefs [drain/pending-claim (constantly nil)]
+                          (is (= [] (look "elsewhere" 0)))))))))
+              (finally (fs/delete-tree root)))))))))
+
+(deftest a-claim-nido-holds-is-looked-for-without-a-main
+  (with-tmp
+    (fn []
+      (let [checkout (str (fs/create-temp-dir {:prefix "nido-claim-look"})) notes (atom [])]
+        (try
+          (with-redefs [project/list-projects (fn [] {"brian" {:directory checkout}})]
+            (let [d (drain/start-drain! p {:established-by {:ws-id "ws-pattern"} :exit "every renderer pure"})
+                  n (held-claim! d)]
+              (lane/look-for-claims! p {:note-claim! (fn [_ ws-id note] (swap! notes conj [ws-id note]))} nil 5)
+              (is (= [[d {:design n :standing :held :generics [{:says "Pure." :held-by "rule"}] :looked-at 5}]] @notes))))
+          (finally (fs/delete-tree checkout)))))))
+
 (deftest a-drain-owing-none-is-given-no-graduation
   (with-tmp
     (fn []

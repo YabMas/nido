@@ -95,6 +95,16 @@
     (is (and started (>= started before)))
     (is (and succeeded (>= succeeded started)))))
 
+(deftest a-fetch-runs-under-the-bound-asked-for
+  (let [{:keys [co]} (repo! "mine\n" "other.txt")
+        seen (atom nil)
+        real nido.platform.launch/sh!]
+    (with-redefs [nido.platform.launch/sh! (fn [opts & args]
+                                             (when (some #{"fetch"} args) (reset! seen (:timeout-ms opts)))
+                                             (apply real opts args))]
+      (jj/fetch-origin! co {:ignore-working-copy? true :timeout-ms 1234})
+      (is (= 1234 @seen) "the bound asked for is the one the fetch runs under"))))
+
 (deftest a-rebase-onto-an-older-revision-moves-only-the-arc
   ;; a clutch following releases: its checkout sits on origin's main, and the release it follows is
   ;; older — only the checkout's own commits move, onto the release

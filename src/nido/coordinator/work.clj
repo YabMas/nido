@@ -4692,6 +4692,13 @@
                       (let [r (get-in (ex-data e) [:outcome :refused])]
                         (when-not (and (= :notice-exists (:reason r)) (= k (:notice r)))
                           (throw e))))))
+   ;; Refused where it says nothing new, which is an answer too; thrown while the core answers none,
+   ;; so the next pass looks again.
+   :note-claim! (fn [project ws-id {:keys [design looked-at] :as note}]
+                  (let [o (wcore/act! project ws-id (assoc note :command :note-claim-on-main)
+                                      {:key (str "claim-on-main/" (name project) "/" ws-id "/" design "/" looked-at)})]
+                    (when (:error o) (throw (ex-info (str "the core did not answer: " (pr-str (:error o))) o)))
+                    o))
    ;; A close retried — by the person, or by a wakes pass finding the ledger closed and the core
    ;; open — over the same state closes it once.
    :close!      (fn [project ws-id & [outcome]]
@@ -4736,6 +4743,14 @@
   [project]
   (let [woken (drain-lane/wakes! project drain-core)]
     (into woken (drain-lane/advance! project drain-core))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id [:maybe :string] :int] :any]}
+  look-for-claims!
+  "The intake host's look on main for the claim each open drain of `project` waits with
+   (`lane-drain/look-for-claims!`), noted in the core. `tip` is the commit origin's main was last seen
+   at."
+  [project tip now-ms]
+  (drain-lane/look-for-claims! project drain-core tip now-ms))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   drain-land!

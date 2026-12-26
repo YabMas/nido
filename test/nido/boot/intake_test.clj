@@ -861,6 +861,26 @@
             (is (contains? (:project-triggers (get @(:states c) d/triggers-stream)) "brian") (pr-str halted)))
           (finally (reset! @#'intake/!recorded-triggers nil)))))))
 
+(deftest waiting-claims-are-looked-for-halted-or-not
+  (doseq [halted [nil {:reason "test"}]]
+    (with-home
+      (fn [_]
+        (let [looks (atom [])]
+          (with-redefs [halt/read-halt-info       (constantly halted)
+                        intake/due?               (fn [k & _] (= :claim-looks k))
+                        intake/notify-attention!  (fn [_])
+                        intake/bind-recipes!      (fn [])
+                        intake/end-dead-loops!    (fn [_])
+                        intake/reconcile-sources! (fn [_])
+                        intake/dispatch-claims!   (fn [_])
+                        intake/retry-pass!        (fn [_])
+                        intake/held-pass!         (fn [_])
+                        intake/hygiene!           (fn [_])
+                        nido.coordinator.source.main/tip (fn [p] (str "tip of " (name p)))
+                        nido.coordinator.work/look-for-claims! (fn [p tip now] (swap! looks conj [p tip (int? now)]))]
+            (intake/tick!)
+            (is (some #{[:brian "tip of brian" true]} @looks) (pr-str halted))))))))
+
 (deftest a-project-that-works-with-notion-has-its-workstreams-tickets-followed
   ;; A ticket's status reaches its workstream through the linked pages it follows — for every
   ;; project that declares Notion views, sync on or not; a project without Notion has none.

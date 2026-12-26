@@ -103,7 +103,10 @@
    :start-failures-interval-ms 3000
    ;; Which sessions each runtime carries is recorded in the core this soon after the registry
    ;; says so (session-members/observe!).
-   :session-members-interval-ms 3000})
+   :session-members-interval-ms 3000
+   ;; A claim a drain waits with is looked for on main this soon after it is written, and again this
+   ;; soon after main was seen to move (work/look-for-claims!).
+   :claim-looks-interval-ms 3000})
 
 (defn- warn [& parts]
   (binding [*out* *err*] (println (apply str "nido intake: " parts))))
@@ -1144,6 +1147,11 @@ exit \"${PIPESTATUS[0]}\"")
                                      (start-failures-source/record-kept!)))
     (off-the-loop :session-members #(when (due? :session-members now-ms (:session-members-interval-ms defaults))
                                       (session-members/observe!)))
+    ;; Not intake: what main holds of a claim is so whether or not a trigger may fire. Halted, no
+    ;; move of main is seen, and only a claim not looked for yet, or not read, is looked for.
+    (off-the-loop :claim-looks #(when (due? :claim-looks now-ms (:claim-looks-interval-ms defaults))
+                                  (doseq [p (registered-projects)]
+                                    (work/look-for-claims! p (main-source/tip p) now-ms))))
     ;; Not intake either: a workstream opened before bindings is bound once, halted or not.
     (off-the-loop :bind-recipes bind-recipes!)
     ;; Not intake either: a dead review's stream is ended within the hour, halted or not.

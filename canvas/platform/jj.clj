@@ -33,9 +33,11 @@
   (Operation fetch-origin!
     "Fetch origin in a checkout, recording at the repository's git store when it started and, when
      it succeeded, when it did — whether or not it changed anything. The one way nido fetches
-     origin. With :async? it records the start, fetches in the background and answers nil."
+     origin. With :async? it records the start, fetches in the background and answers nil; with
+     :timeout-ms a fetch that takes longer has failed."
     {:signature [:=> [:catn [:dir Path] [:opts [:? [:map [:ignore-working-copy? {:optional true} :boolean]
-                                                         [:async? {:optional true} :boolean]]]]]
+                                                         [:async? {:optional true} :boolean]
+                                                         [:timeout-ms {:optional true} :int]]]]]
                  [:maybe ShellResult]]
      :delegates [jj! git-store]})
   (Operation origin-fetch

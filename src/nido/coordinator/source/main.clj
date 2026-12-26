@@ -15,6 +15,7 @@
   (:require
    [clojure.string :as str]
    [nido.coordinator.source.registry :as sources]
+   [nido.coordinator.source.state :as sst]
    [nido.platform.launch :as launch]
    [nido.platform.project :as project]))
 
@@ -89,6 +90,15 @@
           {:result {:error :deliver-failed}}
           {:result :ok})))))
 
+(defn- instance-state-key [project] (str "main-" (name project)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :string]]}
+  tip
+  "The commit origin's main of `project` was last seen at, or nil while no pass has read it. The
+   project's checkout may not hold it yet: a pass fetches nothing."
+  [project]
+  (:cursor (sst/read-state (instance-state-key project))))
+
 (defn ^{:malli/schema [:=> [:cat :map :any] :map]}
   start-instance!
   "Start one configured instance on its `deliver` function: a poller of its own runs `pass`. Its
@@ -98,7 +108,7 @@
   [source-config deliver]
   (sources/poller source-config
                   (fn [prior] (pass source-config prior deliver))
-                  (merge {:state-key (str "main-" (name (:project source-config)))}
+                  (merge {:state-key (instance-state-key (:project source-config))}
                          (assoc (:poller-opts (meta source-config)) :deliver deliver))))
 
 (def events

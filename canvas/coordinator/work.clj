@@ -552,6 +552,9 @@
   (Operation drain-wakes!
     "Wake each open drain's coordinator for each event it has not been woken for."
     {:signature [:=> [:catn [:project :project/id]] :any]})
+  (Operation look-for-claims!
+    "Look on main for the claim each open drain of a project waits with, noted in the core."
+    {:signature [:=> [:catn [:project :project/id] [:tip [:maybe :string]] [:now-ms :int]] :any]})
   (Operation renewal-wakes!
     "Post again the notice of each Try again whose post committed nothing after its :renewed did,
      keyed by that :renewed, while the core holds the :merge grant."
