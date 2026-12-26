@@ -90,6 +90,9 @@
    :main-and-rebase
    {:why "note a project's main moving and record a unit's rebase onto it, which concern the code under the unit, not the workstream's coordination"
     :commands #{:note-main-moved :record-rebase :record-rebase-failed}}
+   :claim-on-main
+   {:why "note what main holds of a drain's waiting claim, which concerns the design on main, not the workstream's coordination"
+    :commands #{:note-claim-on-main}}
    :control-records
    {:why "keep control's record of a unit's failed provision attempts, the backoff a failed stop or destroy waits out, which changes no state this vocabulary declares"
     :commands #{:keep-provision-attempts}}

@@ -512,6 +512,10 @@
       (gen/fmap (fn [[p c n h]] {:command :note-main-moved :project p :commit c :observed-at n :holding h})
                 (gen/tuple (gen/elements ["u1" "u2"]) (gen/elements ["c1" "c2" "c3"]) (gen/choose 0 50)
                            (gen/vector unit 0 2)))
+      (gen/fmap (fn [[d n s]] (merge {:command :note-claim-on-main :design d :looked-at n :main "c1"} s))
+                (gen/tuple (gen/choose 1 3) (gen/choose 0 50)
+                           (gen/elements [{:standing :missing} {:standing :unread :why "w"} {:standing :several :commits ["a" "b"]}
+                                          {:standing :landed :commits ["a"] :generics [{:says "s" :held-by "h"}]}])))
       (gen/fmap (fn [[u c]] {:command :record-rebase :unit u :onto c :at "t"})
                 (gen/tuple unit (gen/elements ["c1" "c2" "c3"])))
       (gen/fmap (fn [[u c]] {:command :record-rebase-failed :unit u :onto c :at "t" :reason "checks failed"})

@@ -167,6 +167,9 @@
    ;; :notices     #{}  ; every notice id posted to the workstream, kept for its life, so a notice
                         ; is posted once (`:post-notice`). Absent until the first notice, so a
                         ; state that never had one reads as it did before notices were a kind.
+   ;; :claim-on-main {}  ; what main holds of the claim the newest :design looked for states
+                        ; (`:note-claim-on-main`): {:design seq :standing :commits :generics :main
+                        ; :why :looked-at}. Absent until the first note.
    ;; :mains       {}   ; project -> {:commit :observed-at}: the newest main of the project noted on
                         ; the workstream (`:note-main-moved`), newest by :observed-at (epoch ms).
                         ; Absent until the first note, so a state that never had one reads as it did.
@@ -2006,6 +2009,9 @@
                         s))
             (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
             holding))))
+
+(defmethod evolve :claim-on-main-noted [state note]
+  (assoc state :claim-on-main (select-keys note [:design :standing :commits :generics :main :why :looked-at])))
 
 (defmethod evolve :rebase-recorded [state {:keys [unit onto]}]
   (without-moot-hand-overs
@@ -4130,6 +4136,44 @@
       :else (accept {:event :main-moved-noted :project project :commit commit :observed-at observed-at
                      :holding (vec (distinct (filter #(contains? (:units state) %)
                                                      (when (coll? holding) holding))))}))))
+
+(def ^:private claim-standings
+  "How a claim looked for on main can stand: stated in the design nido holds, landed by one commit, by
+   one of several, by none, or main unread."
+  #{:held :landed :several :missing :unread})
+
+(defn- claim-note?
+  "Whether `c` says how a claim stands as `:note-claim-on-main` takes it: a landed one names its commit,
+   one of several each of them, no other any; one held or landed is given in its own words, which no
+   other is; one landed, once or by several, names the main; and one unread, and no other, says why."
+  [{:keys [standing commits generics main why looked-at]}]
+  (let [n (when (or (nil? commits) (sequential? commits)) (count commits))]
+    (and (claim-standings standing) (int? looked-at) (some? n)
+         (every? string? commits) (or (nil? main) (string? main))
+         (case standing :landed (= 1 n) :several (< 1 n) (zero? n))
+         (= (boolean (#{:held :landed} standing)) (boolean (and (sequential? generics) (seq generics))))
+         (or (string? main) (contains? #{:held :missing :unread} standing))
+         (= (= :unread standing) (string? why)))))
+
+;; What intake found main to hold of the claim a :design of this workstream states. It is noted only
+;; where it says something new, so a main that moves and changes nothing of a waiting claim writes
+;; nothing, and the noted :main is the one the answer was first read at.
+(defmethod decide :note-claim-on-main [state {:keys [design looked-at] :as c}]
+  (let [noted (:claim-on-main state)
+        note  (into {} (remove (comp nil? val))
+                    (assoc (select-keys c [:design :standing :main :why :looked-at])
+                           :commits (vec (:commits c)) :generics (not-empty (vec (:generics c)))))
+        said  #(select-keys % [:design :standing :commits :generics])]
+    (cond
+      (:closed? state)                                      (refuse :workstream-closed)
+      (not (claim-note? c))                                 (refuse :not-a-claim-standing)
+      (not-any? #(and (= :design (:kind %)) (= design (:seq %))) (:ledger state))
+      (refuse :no-such-design :design design)
+      (and noted (< design (:design noted)))                (refuse :a-later-design-is-noted :noted noted)
+      (and noted (= design (:design noted)) (< looked-at (:looked-at noted)))
+      (refuse :not-newer-than-noted :noted noted)
+      (and noted (= (said noted) (said note)))              (refuse :claim-stands-as-noted :noted noted)
+      :else (accept (assoc note :event :claim-on-main-noted)))))
 
 (defn- rebase-record-refusal
   "Why a rebase outcome for `unit` onto `onto`, appended at `at`, is refused, or nil."

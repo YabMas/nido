@@ -68,6 +68,9 @@
      :delegates [job/transition job/fits?]}
     (Claim triggers-are-recorded-when-they-change
       "decide admits :record-triggers on the triggers stream alone, recording the set of each project named whose set differs from the one the stream holds, and refuses it as unchanged when none does."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-claim-s-standing-is-noted-when-it-changes
+      "decide admits :note-claim-on-main on an open workstream for a :design on its ledger that is no older than the one noted, and refuses it where that design is noted with the same standing, commits and words, so a main that moves and changes none of them records nothing."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation ask-problems
     "What is wrong with the form of an ask's content — its question and each entry of its questions

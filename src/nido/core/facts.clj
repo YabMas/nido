@@ -174,6 +174,9 @@
       :provision-gave-up        [[:session-mark {:unit (:unit e) :op :gave-up}]]
       :main-moved-noted [[:main-noted {:project (:project e) :commit (:commit e)
                                        :observed-at (:observed-at e) :holding (vec (:holding e))}]]
+      :claim-on-main-noted [[:claim-on-main {:design (:design e) :standing (:standing e)
+                                             :commits (vec (:commits e)) :generics (b (:generics e))
+                                             :main (:main e) :why (:why e) :looked-at (:looked-at e)}]]
 
       ;; jobs
       :job-started

@@ -125,6 +125,8 @@
                        :retried-failed (ev :provision-retried {:unit (:unit r) :keeps-failed? true})
                        :gave-up (ev :provision-gave-up {:unit (:unit r)}))]
       :main-noted   [(ev :main-moved-noted (select-keys r [:project :commit :observed-at :holding]))]
+      :claim-on-main [(ev :claim-on-main-noted (-> (select-keys r [:design :standing :commits :main :why :looked-at])
+                                                   (assoc :generics (g (:generics r)))))]
       :job
       (case (:origin r)
         :started [(ev :job-started {:job (:job r) :unit (:unit r) :spec (g (:spec r)) :hears (:hears r)

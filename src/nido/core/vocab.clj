@@ -65,6 +65,12 @@
                      :why-kept [:maybe :string] :attempt [:maybe :string] :ready [:maybe :boolean]}
    :session-mark    {:unit :string :op :keyword :session [:maybe :string]}
    :main-noted      {:project :string :commit :string :observed-at :int :holding [:vector :string]}
+   ;; what main holds of the claim the :design at seq :design states, as intake last found it: its
+   ;; :standing, the :commits that can have landed it and, of one held or landed, its own words
+   ;; (:generics). :main is the commit this was FIRST read at, which main may have left since without
+   ;; changing it; for one :unread, the commit that could not be read, and :why
+   :claim-on-main   {:design :int :standing :keyword :commits [:vector :string] :generics [:maybe :blob]
+                     :main [:maybe :string] :why [:maybe :string] :looked-at :int}
    :job             {:job :string :origin :keyword :unit [:maybe :string] :spec [:maybe :blob]
                      :spec-cwd [:maybe :path] :rebase-onto :any :job-type :any :executor :any
                      :hears [:maybe [:vector :string]] :requests :any :timeouts :any :at :any

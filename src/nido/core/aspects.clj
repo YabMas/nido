@@ -69,7 +69,7 @@
   "What the readings read of a workstream's state beside its Jobs. Its ledger is none of it: the
    entries are relations of their own."
   [:identity :units :grants :closed? :closed-as :operator-asks :inbox :conductor-stopped? :watches
-   :review-claim :mains :queued-landing])
+   :review-claim :mains :claim-on-main :queued-landing])
 
 (defn- viewed-job
   "Job `j` as a reading reads it: of its spec, which is most of what a state weighs, only whether it is
