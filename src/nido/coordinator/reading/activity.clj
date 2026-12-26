@@ -201,6 +201,17 @@
    its own landing, it is not activated — and a drain's claim, its recipe and its close."
   #{:establish-proposed :claim-proposed :recipe-proposed :drain-exhausted})
 
+(defn ^{:malli/schema [:=> [:cat [:map [:at [:maybe :keyword]] [:person? :any] [:drain? :any]]] :boolean]}
+  owed-regardless?
+  "Whether the move of a workstream at position `at` is owed though nido's recipe was never activated
+   on it: a refused landing, which the ledger alone places, whoever owes it; and, where the move is a
+   person's (`person?`), a `decided-regardless` position, or the blocker of a drain (`drain?`), whose
+   coordinator escalates to the person though nobody activates a drain."
+  [{:keys [at person? drain?]}]
+  (boolean (or (= :landing-refused at)
+               (and person? (or (contains? decided-regardless at)
+                                (and drain? (= :blocked at)))))))
+
 ;; ── The function ────────────────────────────────────────────────────────────
 
 (def ^:private merge-queued

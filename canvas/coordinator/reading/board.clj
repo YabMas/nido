@@ -58,7 +58,7 @@
     "What a workstream's activity is read from: the record facts, whether it is settled, its band,
      and what the core answers of it, with the deliberate wait it rests on."
     {:signature [:=> [:catn [:in :map] [:closed? :any] [:band [:maybe :keyword]] [:facts [:maybe :map]]] Observation]
-     :delegates [card/person-lands?]})
+     :delegates [card/person-lands? activity/owed-regardless?]})
   (Operation coordination "The row fields one activity sets."
     {:signature [:=> [:catn [:a :map]] :map]})
   (Operation finished?

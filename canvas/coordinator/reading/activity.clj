@@ -175,4 +175,8 @@
      gives, the row's band, who owes the move and whether it is a landing as the row's placed
      position says, the core's state of it — a failure only the person clears among it — and the
      claim its running turn holds. Reads nothing."
-    {:signature [:=> [:catn [:obs Observation]] Activity]}))
+    {:signature [:=> [:catn [:obs Observation]] Activity]})
+  (Operation owed-regardless?
+    "Whether the move at a position is owed though nido's recipe was never activated on the
+     workstream."
+    {:signature [:=> [:catn [:placed [:map [:at [:maybe :keyword]] [:person? :any] [:drain? :any]]]] :boolean]}))

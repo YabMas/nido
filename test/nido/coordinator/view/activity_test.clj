@@ -4,6 +4,7 @@
   (:require
    [clojure.test :refer [deftest is testing]]
    [malli.core :as m]
+   [nido.coordinator.reading.activity :as reading]
    [nido.coordinator.view.activity :as act]))
 
 (def ^:private quiet {:closed? false :owed-by :agent :activated? true})
@@ -304,8 +305,8 @@
 (deftest a-drain-s-decision-needs-the-person-whether-or-not-the-recipe-runs
   ;; Each position only the person can decide answers as an Establish proposal does, which the
   ;; whole product above covers.
-  (is (= #{:establish-proposed :claim-proposed :recipe-proposed :drain-exhausted} act/decided-regardless))
-  (doseq [at    (disj act/decided-regardless :establish-proposed)
+  (is (= #{:establish-proposed :claim-proposed :recipe-proposed :drain-exhausted} reading/decided-regardless))
+  (doseq [at    (disj reading/decided-regardless :establish-proposed)
           act?  [true false]
           pause [true false]
           core  [nil {:kind :working :turn "t"}]

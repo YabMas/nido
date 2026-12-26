@@ -3,7 +3,11 @@
   (:require
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
+   [nido.coordinator.lane.drain :as drain-lane]
    [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.coordinator.reading.activity :as reading]
+   [nido.coordinator.reading.board :as board]
+   [nido.coordinator.reading.pipeline :as reading-pipeline]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.workstream :as ws]
    [tasks.nido-owed :as owed]))
@@ -22,6 +26,31 @@
     (is (str/includes? (owed/owed-line a) "not activated"))
     (is (str/includes? (owed/owed-line a) "nido activate")
         "and the line names the act that hands it the recipe")))
+
+(deftest the-board-and-the-line-ask-the-person-for-the-same-moves
+  ;; [what-is-owed-unactivated] [what-is-owed-unactivated-on-the-board]
+  ;; [what-is-owed-unactivated-in-the-line], over every position, whoever owes its move, and
+  ;; wherever main has a waiting claim: both place it by what main holds of it (`board/place-claim`)
+  (let [asked (atom #{})]
+    (doseq [pos      pipeline/positions
+            mode     [:human :authoring :mechanical]
+            drain?   [true false]
+            standing (if (= :claim-proposed pos) [:held :landed :several :missing :unread :not-looked] [nil])]
+      (with-redefs [drain-lane/claim-landing (fn [& _] {:standing standing})]
+        (let [given  {:at pos :next {:stage :s :mode mode} :placed-by 3}
+              placed (board/place-claim (fn [_] {:standing standing}) given)
+              line   (owed/owed-line (at given (if drain? [{:kind :drain}] [])))
+              seen   (reading/of (board/observation {} false :in-progress
+                                                    {:position placed :owed-by (reading-pipeline/owed-by placed)
+                                                     :activated? false :drain? drain? :paused false}))]
+          (when (:needs-you seen) (swap! asked conj [pos drain? standing]))
+          (is (= (:needs-you seen) (str/includes? line "a person owes")) (pr-str pos mode drain? standing line)))))
+    (is (= (into #{[:blocked true nil]}
+                 (for [[p standings] {:landing-refused [nil] :establish-proposed [nil] :recipe-proposed [nil] :drain-exhausted [nil]
+                                      :claim-proposed [:held :landed :several]}
+                       standing standings
+                       d [true false]] [p d standing]))
+           @asked))))
 
 (deftest a-terminal-position-owes-nothing
   (let [a (at {:at :shipped :next nil})]

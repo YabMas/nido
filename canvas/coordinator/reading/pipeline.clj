@@ -23,6 +23,7 @@
    [:position :map]
    [:owed-by [:enum :person :agent :machine :nobody]]
    [:activated? :boolean]
+   [:drain? :boolean]
    [:paused :boolean]])
 
 (Module reading-pipeline

@@ -1145,11 +1145,13 @@
    nobody when no move is owed. :paused is a person's standing pause — their choice not to push
    the workstream forward. :activated? is whether nido's recipe runs on it (`activated?`): one not
    activated — a scratch session a person started by hand — owes nothing, so its position never
-   puts it on Needs you."
+   puts it on Needs you. :drain? is whether it is a drain, whose blocker asks the person though
+   nobody activates a drain."
   [ledger position]
   {:position   position
    :owed-by    (owed-by position)
    :activated? (activated? ledger)
+   :drain?     (standing/drain? ledger)
    :paused     (some? (standing/pause ledger))})
 
 (defn ^{:malli/schema [:=> [:cat :Ledger :map] :WorkstreamStatus]}

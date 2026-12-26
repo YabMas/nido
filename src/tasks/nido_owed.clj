@@ -16,6 +16,7 @@
    stronger property than either of them checking for itself."
   (:require
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.view.activity :as act]
@@ -29,7 +30,8 @@
   "What `ws-id` owes: the position, the stage and mode due, the stage a PERSON
    owes if one does, whoever holds the activity claim, and whether the recipe was
    activated on it — the position is what the recipe would owe, which nothing
-   owes before activation.
+   owes before activation, save what is owed regardless (`act/owed-regardless?`),
+   for which it says whether it is a drain.
 
    `:refusal` rides along at :landing-refused: the refusal that placed it, its words and how many
    stand in a row (`pipeline/of`'s). The position is the one the board places (`work/position`).
@@ -42,14 +44,16 @@
    the same answer: a workstream somebody else is already advancing owes this
    caller nothing, whatever its position says."
   [project ws-id]
-  (let [position (work/position project ws-id)]
+  (let [position (work/position project ws-id)
+        w        (ws/read-ws project ws-id)]
     (cond->
      {:at      (:at position)
      :stage   (:stage (:next position))
      :mode    (:mode (:next position))
      :person  (work/awaiting-human position)
      :held-by (:run-id (activity/read-live project ws-id))
-     :activated? (boolean (some-> (ws/read-ws project ws-id) standing/activated?))}
+     :activated? (boolean (some-> w standing/activated?))
+     :drain?  (boolean (some-> w drain/drain?))}
       ;; At :landing-refused, the refusal that placed it, so the conductor is told its words.
       (:refusal position) (assoc :refusal (:refusal position)))))
 
@@ -60,14 +64,11 @@
    Both read it, which is why it names the command as well as the stage: a
    person needs to know what to type and a model needs to know what it may run,
    and neither is served by a keyword on its own."
-  [{:keys [at stage mode person held-by activated?]}]
+  [{:keys [at stage mode person held-by activated? drain?]}]
   (cond
     held-by      (str "held by " held-by " — something is already advancing this"
                       " workstream; nothing is owed to you until it lets go")
-    ;; A refused landing is owed whether or not the recipe runs: the ledger alone places it. So is
-    ;; a decision only the person can make, which the board asks them for all the same.
-    (and (not activated?) (not= :landing-refused at)
-         (not (and person (contains? act/decided-regardless at))))
+    (not (or activated? (act/owed-regardless? {:at at :person? person :drain? drain?})))
                  (str "not activated — a plain session: nothing is owed and nothing drives it."
                       " `nido activate` hands it nido's recipe"
                       (when stage (str ", which would start at " (name stage)))

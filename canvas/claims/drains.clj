@@ -104,7 +104,7 @@
   {:evidence "round" :owner drains-page :reads [drains-page] :kind "guarantee" :source "judged"})
 
 (Claim drains-page-and-one-inbox-row-inbox
-  "A drain's escalations reach the gate inbox as the drain's own card, and each slice's as that slice's own [needs-you-list-is-the-activity]."
+  "A drain's escalations reach the gate inbox as the drain's own card, activated or not, from the :blocker its coordinator raised until it is answered, save while a pause a person gave the drain stands, and each slice's as that slice's own [needs-you-list-is-the-activity]."
   {:evidence "round" :owner coordinator-work :reads [canvas.coordinator.work/gates coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim slices-rest-on-slices

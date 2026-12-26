@@ -5,6 +5,8 @@
    [nido.coordinator.work.core :as wcore]
    [nido.test.fake-core :as fake-core]
    [nido.test.units :as units]
+   [nido.test.drain-claim]
+   [nido.coordinator.record.drain :as rdrain]
    [nido.coordinator.record.history :as history]
    [nido.coordinator.record.establish :as establish]
  [babashka.fs :as fs]
@@ -3972,3 +3974,35 @@
     (is (not (contains? (props [{:effort :squirrel}]) "Effort"))
         "every chosen fix left the size open, so the report's own is not written beside the note saying so")
     (is (= {:select {:name "M"}} (get (props nil) "Effort")) "with none chosen, the report's own is")))
+
+(deftest a-drains-escalated-misfit-is-on-needs-you-until-it-is-answered
+  ;; [drains-page-and-one-inbox-row-inbox]: nobody activates a drain, and its escalation asks the person
+  (with-tmp
+    (fn [_]
+      (with-redefs [nido.platform.project/list-projects (constantly {"brian" {:directory "/tmp/brian"}})]
+        (let [d    (nido.test.drain-claim/claimed! :brian (rdrain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
+              v    (rdrain/approve-recipe! :brian d (rdrain/propose-recipe! :brian d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"] :standing-orders [] :counter {:command "c"}}}))
+              c    (rdrain/record-census! :brian d {:recipe v :remaining 1 :due ["g@a"]})
+              s    (rdrain/start-slice! :brian d (rdrain/plan-slice! :brian d {:instances ["g@a"] :rests-on [] :census c}) :nido)
+              m    (rdrain/record-misfit! :brian d {:slice s :instance "g@a" :note "job shape"})
+              card (fn [] (first (filter #(= d (:ws-id %)) (work/gates :brian))))]
+          (is (nil? (card)) "an open misfit is its coordinator's")
+          (rdrain/answer-misfit! :brian d m {:as :escalated :asks "Should the job shape be in the claim?"})
+          (is (= [:ask :answer-blocker :blocker]
+                 ((juxt :needs :owes (comp :format :report)) (card))))
+          (try (work/hold! {:sweep? false})
+               (work/grouped :brian)
+               (is (some #(= d (:ws-id %)) (:gates (work/read-gates))) "the list every page counts")
+               (finally (work/release!)))
+          (is (true? (:needs-you (first (filter #(= d (:ws-id %)) (work/list-workstreams :brian))))))
+          (testing "paused, it waits on the person's own word"
+            (let [f {:position {:at :blocked :next {:mode :human}} :owed-by :person :activated? false :drain? true :paused true}]
+              (is (not (:needs-you (nido.coordinator.reading.activity/of
+                                    (#'work/observation :brian d nil false :drained f)))))
+              (is (:needs-you (nido.coordinator.reading.activity/of
+                               (#'work/observation :brian d nil false :drained (assoc f :paused false)))))
+              (is (not (:needs-you (nido.coordinator.reading.activity/of
+                                    (#'work/observation :brian d nil false :active (assoc f :paused false :drain? false)))))
+                  "and an unactivated workstream that is no drain owes as it did")))
+          (is (= :answered-unresumed (:decision (work/resolve-gate! :brian d :reply {:seq (:seq (:report (card))) :text "Yes, in the claim."}))))
+          (is (nil? (card)) "answered"))))))

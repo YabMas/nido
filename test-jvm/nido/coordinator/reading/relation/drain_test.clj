@@ -208,6 +208,18 @@
            (is (= (if at [["d" :ask]] []) (map (juxt :about :kind) (r/rows w :project-gate {:project "p"}))))
            (is (= (if at [1] []) (map :n (r/rows w :gate-tally {:project "p"})))))
          (is (= [] (r/differences w)))))
+     (testing "a blocker its coordinator raised, till it is answered"
+       (let [needs? (fn [] (boolean (get-in (first (r/rows w :board-row {:ws d})) [:entry :row :status :needs-you])))]
+         (r/commit! w d (r/append {:format :census :recipe 6 :remaining 1 :due ["x"] :by :nido}))
+         (is (false? (needs?)))
+         (r/commit! w d (r/append {:format :blocker :summary "s" :needs "In the claim?" :after "The drain goes on."}))
+         (is (true? (needs?)))
+         (is (= [["d" :ask]] (map (juxt :about :kind) (r/rows w :project-gate {:project "p"}))))
+         (is (= [1] (map :n (r/rows w :gate-tally {:project "p"}))))
+         (is (= [] (r/differences w)))
+         (r/commit! w d (r/append {:format :blocker-answered :blocker-seq (last (r/seqs w d :blocker)) :summary "Yes."}))
+         (is (false? (needs?)))
+         (is (= [] (r/differences w)))))
      (is (empty? (r/undeclared w))))))
 
 (deftest a-waiting-claim-is-the-person-s-only-once-main-was-found-to-hold-it

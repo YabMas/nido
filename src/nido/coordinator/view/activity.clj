@@ -20,10 +20,12 @@
   "What needing the person can be (`reading.activity/needs-categories`)."
   reading/needs-categories)
 
-(def decided-regardless
-  "The positions that owe the person a decision whether or not the recipe runs
-   (`reading.activity/decided-regardless`)."
-  reading/decided-regardless)
+(defn ^{:malli/schema [:=> [:cat [:map [:at [:maybe :keyword]] [:person? :any] [:drain? :any]]] :boolean]}
+  owed-regardless?
+  "Whether a workstream's move is owed though the recipe was never activated on it
+   (`reading.activity/owed-regardless?`)."
+  [placed]
+  (reading/owed-regardless? placed))
 
 (defn ^{:malli/schema [:=> [:cat :Observation] :Activity]}
   of

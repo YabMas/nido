@@ -16,6 +16,11 @@
      it. Reads nothing."
     {:signature [:=> [:catn [:obs Observation]] Activity]
      :delegates [reading/of]})
+  (Operation owed-regardless?
+    "Whether a workstream's move is owed though the recipe was never activated on it, as reading-activity
+     says."
+    {:signature [:=> [:catn [:placed [:map [:at [:maybe :keyword]] [:person? :any] [:drain? :any]]]] :boolean]
+     :delegates [reading/owed-regardless?]})
   (Operation observe
     "The activity claim held on a workstream now, with its round's progress — the newest :progress
      record of its loop's stream — what a turn the core runs is doing. Never evidence that anything runs."

@@ -249,9 +249,12 @@
     {:closed?    (boolean closed?)
      :band       band
      :owed-by    (:owed-by facts)
-     ;; A refused landing owes its moves whether or not the recipe runs: the ledger alone places
-     ;; it, under a Land the person may have pressed after taking the recipe off.
-     :activated? (boolean (or (:activated? facts) (= :landing-refused (get-in facts [:position :at]))))
+     ;; Some moves are owed whether or not the recipe runs, a refused landing's among them: the person
+     ;; may have pressed Land after taking the recipe off.
+     :activated? (boolean (or (:activated? facts)
+                              (activity/owed-regardless? {:at      (get-in facts [:position :at])
+                                                          :person? (= :person (:owed-by facts))
+                                                          :drain?  (:drain? facts)})))
      :at         (get-in facts [:position :at])
      ;; A Land the person makes. A Land the core already holds as a grant (placed :land-granted) is
      ;; no landing: it is the landing queue's move where the project pushes main, else the seat's.

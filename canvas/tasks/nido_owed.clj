@@ -6,6 +6,8 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.activity :as activity]
+            [canvas.coordinator.record.drain :as drain]
+            [canvas.coordinator.view.activity :as view-activity]
             [canvas.coordinator.work :as work]
             [fukan.common.typing.malli]))
 
@@ -32,11 +34,12 @@
      the two readers want different halves — a boundary wants to know THAT somebody does, a
      person wants to know WHAT — and nil already answers the first."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
-     :delegates [work/position activity/read-live work/awaiting-human]})
+     :delegates [work/position activity/read-live work/awaiting-human drain/drain?]})
   (Operation owed-line
     "One line saying what is owed, read by a person and by a model alike — which is why it names
      the command as well as the stage. Pure over the answer."
-    {:signature [:=> [:catn [:answer :map]] :string]})
+    {:signature [:=> [:catn [:answer :map]] :string]
+     :delegates [view-activity/owed-regardless?]})
   (Operation owed-at
     "The answer for wherever the caller is standing, or nil when that is no workstream. Through
      the home-aware union, because a session HOME is a place an agent legitimately stands and the
