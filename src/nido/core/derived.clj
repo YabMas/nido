@@ -33,8 +33,10 @@
 (def ^{:malli/schema :map} state
   "What the readings read of a workstream's state, each part a relation, so a fact that moves one part
    reaches the readings of that part alone."
-  {:ws-view     {:select {:from :ws-state :where `aspects/view?}}
-   :ws-aspect   {:group [:ws] :key [:ws :aspect] :fn `aspects/aspects :reads {:view {:rel :ws-view :bounded 1}}}
+  {;; cut from the stream fold's own row, whose paths are as the log keeps them: no relation here holds
+   ;; that row. Grouped by its part, so a fact that moves the head alone cuts no view again
+   :ws-aspect   {:group [:ws :part] :key [:ws :part :aspect] :fn `aspects/aspects
+                 :reads {:view {:rel :ws-state :bounded 1}}}
    :ws-live     {:select {:from :ws-aspect :where `aspects/live-aspect?}}
    :ws-record   {:select {:from :ws-aspect :where `aspects/record-aspect?}}
    :ws-sessions {:select {:from :ws-aspect :where `aspects/sessions-aspect?}}
@@ -113,7 +115,10 @@
         of-kind   (fn [pred] {:select {:from :drain-entries :where (f pred)}})
         said      (fn [k from fn-name] {:group [:ws] :key k :fn (f fn-name) :reads {:live (live) :e (entries from)}})
         of-roster (fn [op right] {op {:left :roster :right right :on [[:roster-slice :ws]] :bounded {:left 64}}
-                                  :key [:ws :seq :roster-slice]})]
+                                  :key [:ws :seq :roster-slice]})
+        of-slice  (fn [right] {:join {:left :slice-in-play :right right :on [[:drain :ws] [:ws :slice]]
+                                      :bounded {:left 1 :right 256}}
+                               :key [:ws :seq :drain]})]
     {:drain-entries         {:select {:from :ledger-index :where (f :drain-entry?)}}
      :slice-births          (of-kind :birth?)
      :clearances            (of-kind :clearance?)
@@ -158,6 +163,9 @@
      :slice-siblings-landed {:join {:left :slice-in-play :right :roster-landed :on [[:drain :ws]]
                                     :bounded {:left slices-bound :right slices-bound}}
                              :key [:ws :seq :drain]}
+     ;; what its own drain said of it, and no other's word
+     :slice-clearance       (of-slice :cleared)
+     :slice-request         (of-slice :landing-request)
 
      :slice-position        {:group [:ws] :key [:ws] :fn (f :slice-position)
                              :reads {:live     (live)
@@ -165,8 +173,8 @@
                                      :units    {:rel :ws-units :bounded 1}
                                      :of       {:rel :slice-of :bounded 1}
                                      :mode     {:rel :slice-drain-mode :bounded 1}
-                                     :cleared  {:rel :cleared :by [:slice] :bounded 256}
-                                     :requests {:rel :landing-request :by [:slice] :bounded 256}
+                                     :cleared  {:rel :slice-clearance :bounded 256}
+                                     :requests {:rel :slice-request :bounded 256}
                                      :rests    {:rel :slice-rests :bounded 1}
                                      :moves    {:rel :slice-moves :bounded slices-bound}
                                      :siblings {:rel :slice-siblings-landed :bounded slices-bound}}}

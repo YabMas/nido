@@ -3,6 +3,8 @@
    bound to and the progress of the review it is claimed for."
   (:require
    [clojure.test :refer [deftest is testing]]
+   [nido.core.derived :as derived]
+   [nido.core.facts :as facts]
    [nido.test.relations :as r]))
 
 (def ^:private k "p/ws-a")
@@ -37,3 +39,17 @@
        (r/commit! w k {:command :release-review-claim :loop "l1"})
        (testing "let go, it shows none" (is (empty? (held))))
        (is (empty? (r/undeclared w)))))))
+
+(deftest a-path-in-a-row-is-the-one-it-is-under-the-home
+  (r/call-in-world
+   (fn [w]
+     (binding [facts/*home* {:home r/home :rehome identity}]
+       (r/commit! w k (r/born "p" {:qa nil :landing :push-main})
+                  {:command :open-unit :unit "u" :project "p" :goal "g"}
+                  {:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :done
+                   :session-name "s" :cwd (str r/home "/sessions/p/s") :writable [(str r/home "/wt/s")]}))
+     (let [kept?  #(or (#{"sessions/p/s" "wt/s"} %) (and (map? %) (contains? % :home-relative)))
+           holds  (fn [rel found?] (some found? (tree-seq coll? seq (r/rows w rel))))]
+       (is (holds :ws-state kept?) "the log's form, which the stream fold keeps")
+       (is (= [] (filterv #(holds % kept?) (keys derived/relations))))
+       (is (holds :ws-aspect #{(str r/home "/sessions/p/s")}))))))

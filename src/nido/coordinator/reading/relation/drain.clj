@@ -128,18 +128,17 @@
    drain's word says nothing of it. The relations joined from the drain hold no row for a slice its own
    ledger closed, whose position asks none of them."
   [{k :ws} {:keys [live ix units of mode cleared requests rests moves siblings]}]
-  (when-let [{of-drain :drain} (when (seq live) (workstream/only of))]
-    (let [said (fn [rows] (filter #(= of-drain (:ws %)) (vals rows)))
-          m    (workstream/only mode)
+  (when (and (seq live) (seq of))
+    (let [m    (workstream/only mode)
           plan (some-> (workstream/only rests) (as-> r (assoc r :seq (:plan r))))]
       [{:ws k
         :position (drain/slice-position
                    (workstream/ledger-of k ix)
                    {:units (:units (workstream/only units))
                     :drain (when m
-                             {:cleared?    (boolean (seq (said cleared)))
+                             {:cleared?    (boolean (seq cleared))
                               :autonomous? (= :autonomous (:mode m))
-                              :requests    (count (said requests))
+                              :requests    (count requests)
                               :batch       (some-> plan (drain/batch-held (sort-by :seq (vals moves))))
                               :unlanded    (drain/rests-unlanded plan (into #{} (map :roster-plan) (vals siblings)))})})}])))
 

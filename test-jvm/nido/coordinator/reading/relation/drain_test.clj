@@ -4,6 +4,7 @@
   (:require
    [clojure.edn :as edn]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.reading.drain :as reading]
    [nido.test.relations :as r]))
 
 (def ^:private d "p/d")
@@ -60,6 +61,35 @@
          (when owed (is (= owed (:at (position w a) (position w a)))))
          (is (= [] (r/differences w rels)))))
      (is (empty? (r/undeclared w))))))
+
+(deftest nothing-written-on-a-drain-reaches-a-slice-its-ledger-closed
+  (r/call-in-world
+   (fn [w]
+     (drained! w)
+     (r/commit! w a (passed 9 ["y" "z"]))
+     (r/commit! w d (r/append {:format :slice-cleared :slice "a" :by :coordinator}))
+     (let [joined    [:slice-in-play :slice-drain-mode :slice-rests :slice-moves :slice-siblings-landed
+                      :slice-clearance :slice-request]
+           place     reading/slice-position
+           computed  (fn [c]
+                       (let [ids (atom #{})]
+                         (with-redefs [reading/slice-position (fn [l held] (swap! ids conj (:id l)) (place l held))]
+                           (r/commit! w d c))
+                         @ids))
+           clears    (r/append {:format :slice-cleared :slice "a" :by :coordinator})
+           said      [clears autonomy
+                      (r/append {:format :moved :instance "z" :from 9 :to :out :by :coordinator})
+                      (r/append {:format :slice-returned :slice "a" :note "It owes a test." :by :coordinator})
+                      clears]]
+       (is (contains? (computed clears) "a") "while it is in play, a clearance places it again")
+       (is (seq (r/rows w :slice-clearance {:ws a})))
+       (r/commit! w a (r/append {:format :closed :outcome :dismissed :note "n"}))
+       (doseq [c said]
+         (testing (:kind c)
+           (is (not (contains? (computed c) "a")))
+           (is (= {} (into {} (for [rel joined :let [rows (r/rows w rel {:ws a})] :when (seq rows)] [rel rows]))))
+           (is (= :slice-closed (position w a)))))
+       (is (= [] (r/differences w rels)))))))
 
 (defn- looked
   "The command noting how the claim of the :design at `design` stands on main, looked for at `at`."

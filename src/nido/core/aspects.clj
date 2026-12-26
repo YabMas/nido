@@ -219,18 +219,18 @@
                          (:writable session) (update-in [:session :writable] #(mapv marked %)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} aspects
-  "The group function that cuts a workstream's view into its aspects, one row each, or none for a
-   stream that is no workstream:
+  "The group function that cuts a workstream's view, a row of the stream fold, into its aspects, one
+   row each; none for a stream that is no workstream, or for any other part of one:
      :live      that it is one
      :record    its :identity
      :sessions  its units' :sessions (`answers/unit-sessions`)
      :units     its :units as what is granted on them (`answers/units`)
      :core      what the core answers of it as it stands (:core, `answers/of`) and as it stands once its
                 close reached the core (:settled), and the session whose failed start its card is about"
-  [{:keys [ws]} {:keys [view]}]
-  (when-let [v (some-> (first (vals view)) :view readable)]
+  [gkey {:keys [view]}]
+  (when-let [v (some-> (first (filter view? (vals view))) :view readable)]
     (let [st (dissoc v :identity)]
-      (map #(assoc % :ws ws)
+      (map #(merge % gkey)
            [{:aspect :live}
             {:aspect :record :identity (:identity v)}
             {:aspect :sessions :sessions (answers/unit-sessions st)}
