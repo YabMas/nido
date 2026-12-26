@@ -390,13 +390,23 @@
   "How long a hung du would take: far past any bound the test sets."
   "600")
 
+(def ^:private limit-ms
+  "The limit where some calls answer at once: a healthy fixture script has taken over a second on a
+   loaded host, and one read as hung leaves its unit uncovered."
+  4500)
+
+(def ^:private within-ms
+  "Before this a pass whose hung calls run at once has ended, and one that runs them one after
+   another has not."
+  (* 2 limit-ms))
+
 (def ^:private hung-dirs ["hung-a" "hung-b" "hung-c" "hung-d"])
 
 (defn- hung-pid [bin d] (str bin "/pid-" d))
 
 (deftest a-hung-du-costs-only-its-directorys-point
   (let [tmp (str (fs/create-temp-dir)) home (str tmp "/home") bin (str tmp "/bin")
-        limit-ms 4500 within-ms (* 2 limit-ms) gone-ms 60000
+        gone-ms 60000
         all-gone? (fn [] (every? #(gone? (hung-pid bin %) gone-ms) hung-dirs))]
     (try
       (doseq [d (into ["core" "state"] hung-dirs)] (fs/create-dirs (fs/path home d)))
@@ -440,9 +450,6 @@
                 "no free-space point, never a zero"))))
       (finally (fs/delete-tree tmp)))))
 
-;; A limit here must leave room for the calls that do NOT hang: a fixture tool is a shell script,
-;; and under a loaded suite — macOS spawns slowly — one that answers at once has taken over 300 ms,
-;; read as hung and left its unit uncovered.
 (deftest a-hung-jstat-costs-only-its-jvms-points
   (let [tmp (str (fs/create-temp-dir)) procs (str tmp "/proc")]
     (try
@@ -453,12 +460,12 @@
               (str "0::/user.slice/user-1000.slice/user@1000.service/nido.slice/nido-sessions.slice/" unit "\n")))
       (let [jstat (fixture-tool! tmp "jstat"
                                  (str "for a; do last=$a; done\n"
-                                      "[ \"$last\" = 302 ] && exec sleep 30\n"
+                                      "[ \"$last\" = 302 ] && exec sleep " never-on-its-own "\n"
                                       "cat " (fs/absolutize (str fx "/jstat-gc-snap.txt"))))]
         (with-redefs [sut/tool (fn [n] (when (= "jstat" n) jstat))]
           (let [[r ms] (elapsed-ms #(sut/sample! :jvm {:proc-root procs :cgroup-root cgroup-root
-                                                       :tool-limits-ms {"jstat" 1000}}))]
-            (is (< ms 4000) "two hung calls, each ended at its limit")
+                                                       :tool-limits-ms {"jstat" limit-ms}}))]
+            (is (< ms within-ms) "two hung calls, ended together at their limit")
             (is (= #{svc-unit} (:covered r)) "the hung JVM's unit is not covered")
             (is (= 7 (v (:points r) svc-unit :jvm/threads "301")))
             (is (not-any? #(= run-unit (:unit %)) (:points r))))))
@@ -470,13 +477,13 @@
       (let [[cg home units procs] (pg-fixture! tmp)
             ;; port 6002 is the shared home's cluster (pg-fixture! numbers them in home order)
             psql (fixture-tool! tmp "psql"
-                                (str "[ \"$4\" = 6002 ] && exec sleep 30\n"
+                                (str "[ \"$4\" = 6002 ] && exec sleep " never-on-its-own "\n"
                                      "cat " (fs/absolutize (str fx "/psql-test-pg.txt"))))]
         (with-redefs [sut/tool (fn [n] (when (= "psql" n) psql))]
           (let [[r ms] (elapsed-ms #(sut/sample! :pg {:cgroup-root cg :proc-root procs :home home
                                                       :db-user-by-home (zipmap (keys units) (repeat "user"))
-                                                      :tool-limits-ms {"psql" 1000}}))]
-            (is (< ms 3000))
+                                                      :tool-limits-ms {"psql" limit-ms}}))]
+            (is (< ms within-ms))
             (is (= (disj (set (vals units)) (units "shared")) (:covered r)))
             (is (= 6 (v (:points r) (units "test-pg") :pg/connections))))))
       (finally (fs/delete-tree tmp)))))
@@ -488,11 +495,11 @@
     (try
       (doseq [d ["core" "hung-1" "hung-2" "hung-3" "hung-4"]] (fs/create-dirs (fs/path home d)))
       (fs/create-dirs bin)
-      (let [du (fixture-tool! bin "du" (str "case \"$2\" in */hung-*) exec sleep 30;; esac\n"
+      (let [du (fixture-tool! bin "du" (str "case \"$2\" in */hung-*) exec sleep " never-on-its-own ";; esac\n"
                                             "printf '4\\t%s\\n' \"$2\""))]
         (with-redefs [sut/tool (fn [n] (when (= "du" n) du))]
-          (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 1000}}))]
-            (is (< ms 2500) "the pass waits one limit, not one per hung call")
+          (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" limit-ms}}))]
+            (is (< ms within-ms) "the pass waits one limit, not one per hung call")
             (is (= #{(str home "/core")} (:covered r))))))
       (finally (fs/delete-tree tmp))))
   (let [tmp (str (fs/create-temp-dir)) procs (str tmp "/proc")]
@@ -502,11 +509,11 @@
         (spit (str procs "/" pid "/comm") "java\n")
         (spit (str procs "/" pid "/cgroup")
               (str "0::/user.slice/user-1000.slice/user@1000.service/nido.slice/nido-sessions.slice/" unit "\n")))
-      (let [jstat (fixture-tool! tmp "jstat" "exec sleep 30")]
+      (let [jstat (fixture-tool! tmp "jstat" (str "exec sleep " never-on-its-own))]
         (with-redefs [sut/tool (fn [n] (when (= "jstat" n) jstat))]
           (let [[_ ms] (elapsed-ms #(sut/sample! :jvm {:proc-root procs :cgroup-root cgroup-root
-                                                       :tool-limits-ms {"jstat" 1000}}))]
-            (is (< ms 2500) "four hung jstat calls, two per JVM, end together at one limit"))))
+                                                       :tool-limits-ms {"jstat" limit-ms}}))]
+            (is (< ms within-ms) "four hung jstat calls, two per JVM, end together at one limit"))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest every-tool-has-a-limit
