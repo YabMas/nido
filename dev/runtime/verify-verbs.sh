@@ -693,12 +693,14 @@ sess $B "rm -f dev/runtime/verify-verbs.both-$N" >/dev/null; change $B dev/runti
 BASE=$(main_of)
 if turn $B turn-own-$N <<SH
 ask-gate "\$1" "cd $WTS/$B && nido workstream:pr:land"
+ask-gate "\$1" "true; nido workstream:pr:land"
 cd $WTS/$B && nido workstream:pr:land > /tmp/land.out 2>&1; echo "exit \$?: \$(grep -v 'nido launcher' /tmp/land.out | tr '\n' ' ')"
 echo over
 SH
 then
   o=$T/turn.turn-own-$N
   grep -q "^gate: admits cd $WTS/$B " $o && ok "the turn's gate admits the landing from $B's own working copy, under the person's Land" || bad "the gate, of $B's own landing: $(grep -A1 '^gate:' $o | tr '\n' ' ')"
+  grep -q '^gate: refuses true; nido' $o && grep -A1 '^gate: refuses true; nido' $o | grep -q "nido workstream:pr:land\`" && ok "one with another command before it is refused, in words that say how to write it" || bad "the gate, of a landing not written plainly: $(grep -A1 '^gate: [a-z]* true' $o | tr '\n' ' ')"
   if grep -q "^exit 0: .*pr:land · main — the change is in the landing queue" $o; then
     ok "and the verb queues the change again"
     if until_q 300 "(not= :needs-work (step \"$(wsid $B)\"))" && landed $B 5400; then main_is $BASE 1 $B; paid_up; else not_reached "$B on main, and the upgrade it leaves owed"; fi
