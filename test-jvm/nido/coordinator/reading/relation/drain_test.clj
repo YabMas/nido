@@ -2,6 +2,7 @@
   "Where drains and their slices stand, as the relations hold it, against the readings asked over the
    whole ledgers."
   (:require
+   [clojure.edn :as edn]
    [clojure.test :refer [deftest is testing]]
    [nido.test.relations :as r]))
 
@@ -14,8 +15,8 @@
 
 (defn- drained!
   "A drain with its claim approved, a recipe and a census, and two slices of it: `a`, whose plan rests on
-   `b`'s."
-  [w]
+   `b`'s. The slices land as `landing` says, by pushing main where it is not given."
+  [w & [landing]]
   (r/commit! w d (r/born "p" {:qa nil :landing :push-main})
              (r/append {:format :drain :established-by {:commit "abcdef1"} :exit "x" :by :person})               ; 1
              (r/append {:format :intent :goal "g" :done-when ["d"]})                                             ; 2
@@ -30,7 +31,7 @@
              (r/append {:format :slice-started :plan 8 :ws-id "b" :by :nido})
              (r/append {:format :slice-started :plan 9 :ws-id "a" :by :nido}))
   (doseq [[k plan] {a 9 b 8}]
-    (r/commit! w k (r/born "p" {:qa nil :landing :push-main})
+    (r/commit! w k (r/born "p" {:qa nil :landing (or landing :push-main)})
                (r/append {:format :slice :drain "d" :recipe 6 :plan plan}))))
 
 (defn- position [w k] (get-in (first (r/rows w :slice-position {:ws k})) [:position]))
@@ -93,3 +94,73 @@
                      (is (= [] (r/differences w rels)) (str "seed " seed " at " i))))
          (is (< 2 (count @seen))))
        (is (empty? (r/undeclared w)))))))
+
+;; ── a landing's steps, by GitHub's times ─────────────────────────────────────
+
+(defn- landing-steps
+  "The landing steps slice `a`'s ledger holds, oldest first, as they were written, each with its :seq."
+  [w]
+  (for [n (r/seqs w a :landing)] (assoc (edn/read-string (get @(:contents w) [a n])) :seq n)))
+
+(defn- before? [x y] (< (:seq x) (:seq y)))
+(defn- later? [x y] (pos? (compare (:event-at x) (:event-at y))))
+
+(defn- fails?
+  "Whether step `e` fails the landing: a refusal does, and a removal of a PR no add recorded before it is
+   later than [late-removal-fails-no-landing]."
+  [steps e]
+  (case (:step e)
+    :refused true
+    :ejected (not-any? #(and (= :queued (:step %)) (= (:pr e) (:pr %)) (before? % e) (later? % e)) steps)
+    false))
+
+(defn- clears?
+  "Whether step `e` clears what failed before it: a hand-over does, and an add that no removal recorded
+   under a grant before it, `removals`, is later than [submitted-clears-the-failures-before-it]."
+  [removals e]
+  (case (:step e)
+    :submitted true
+    :queued (not-any? #(and (before? % e) (later? % e)) removals)
+    false))
+
+(defn- landing-failed?
+  "Whether the landing whose grant was given after entry `from` stands failed, said of `steps` whole
+   rather than folded one after the other."
+  [steps removals from]
+  (let [mine (filter #(< from (:seq %)) steps)]
+    (boolean (some (fn [e] (and (fails? steps e) (not-any? #(and (before? e %) (clears? removals %)) mine))) mine))))
+
+(deftest a-landing-stands-failed-as-the-times-of-its-steps-say
+  (let [seen (atom #{})]
+    (doseq [seed (range 1 7)]
+      (r/call-in-world
+       (fn [w]
+         (drained! w :pr-auto)
+         (r/commit! w a {:command :open-unit :unit "u" :project "p" :goal "g"} (passed 9 ["y" "z"]))
+         (r/commit! w d (r/append {:format :slice-cleared :slice "a" :by :coordinator}))
+         (let [granted  (atom nil)                       ; [the grant held, the newest entry when it was given]
+               removals (atom [])]
+           (r/a-walk w seed 150
+                     (fn [rng _]
+                       [a (case (int (r/pick rng (range 12)))
+                            (0 1) {:command :give-grant :grant :merge :by "nido"}
+                            2     {:command :spend-grant :grant :merge}
+                            (r/append (r/a-landing-step rng)))])
+                     (fn [i]
+                       (let [held   (get-in (r/state w a) [:grants :merge :occurrence])
+                             steps  (landing-steps w)
+                             newest (last steps)
+                             _      (when (not= held (first @granted)) (reset! granted [held (:seq newest 0)]))
+                             from   (second @granted)
+                             new?   (and held newest (< from (:seq newest)) (not= (:seq newest) (:seq (peek @removals))))
+                             _      (when (and new? (= :ejected (:step newest))) (swap! removals conj newest))
+                             failed (boolean (and held (landing-failed? steps @removals from)))
+                             [unit] (:units (first (r/rows w :ws-units {:ws a})))]
+                         (when new?
+                           (swap! seen conj [(:step newest) (or (fails? steps newest) (clears? @removals newest))]))
+                         (is (= failed (:landing-failed? unit)) (str "seed " seed " at " i))
+                         (is (= [] (r/differences w rels)) (str "seed " seed " at " i)))))
+           (is (empty? (r/undeclared w)))))))
+    (testing "the walk met removals and adds that count, and ones told too late to"
+      (is (every? @seen [[:ejected true] [:ejected false] [:queued true] [:queued false] [:submitted true] [:refused true]])
+          (pr-str @seen)))))

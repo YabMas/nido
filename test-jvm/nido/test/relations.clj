@@ -438,6 +438,22 @@
     (assoc entry :supersedes {:seq o :why "moved"})
     entry))
 
+(defn a-landing-step
+  "A step of a landing as nido or GitHub's merge queue tells it: refused, asked again, handed over, and
+   its PR added to the queue or removed from it. GitHub's times are drawn apart from the order the steps
+   are written in, so an add or a removal may be recorded after a later one, or tell the same second."
+  [rng]
+  (let [pr (pick rng ["o/r#1" "o/r#1" "o/r#1" "o/r#2"])
+        at (pick rng (range 10))
+        by-github (fn [step] {:format :landing :step step :pr pr :event-id (str "e" (pick rng (range 1000)))
+                              :event-at (str "2026-01-01T00:0" at ":00Z")})]
+    (case (int (pick rng (range 8)))
+      0       {:format :landing :step :refused :words "it conflicts"}
+      1       {:format :landing :step :renewed}
+      2       {:format :landing :step :submitted :pr pr :via :queue}
+      (3 4)   (by-github :queued)
+      (5 6 7) (cond-> (by-github :ejected) (even? at) (assoc :reason "failed_checks")))))
+
 (defn an-entry
   "A command appending to stream `k` an entry the stages of a workstream write, citing entries it holds."
   [rng w k]
@@ -467,7 +483,7 @@
                 15 (when d {:format :pr-opened :url "https://x/1" :title "t" :design {:seq d}})
                 16 {:format :blocker :summary "s" :needs "n?" :after "It resumes once you answer."}
                 17 (when-let [b (at :blocker)] {:format :blocker-answered :blocker-seq b :summary "go"})
-                18 {:format :landing :step (pick rng [:refused :renewed]) :words "it conflicts"}
+                18 (a-landing-step rng)
                 19 {:format :closed :outcome (pick rng [:done :dismissed :between-phases]) :by :nido}
                 20 {:format :reopened :stage :in-progress :by :person}
                 21 (pick rng [{:format :activated :by :person} {:format :paused :by :person}
