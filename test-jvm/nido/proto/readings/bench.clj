@@ -404,7 +404,7 @@
                             :owed-blocker (:seq (get owed k))
                             :owed-blocker-ops (:seq (get owed-ops k))
                             :unspent-grants (:grants (get grants k))
-                            :ledger (->> (get index k) (sort-by :seq) (mapv #(dissoc % :ws :aspect)) not-empty)}
+                            :ledger (->> (get index k) (sort-by :seq) (mapv #(dissoc % :ws :part :aspect)) not-empty)}
                      (not raw?)
                      (assoc :standing (->> (get standing k) (sort-by :design-seq) (mapv #(select-keys % [:design-seq :standing])) not-empty)
                             :pipeline-of (get-in pipeline [k :status :position])

@@ -320,6 +320,48 @@
         (is (eventually #(and (caught-up? c) (empty? (disagreeing store @derivation))) 60000)
             "once a collection leaves less than the soft budget it goes on")))))))
 
+(defn- kept-rows
+  "Every group the derivations' one store under `home` keeps, by relation and key, as written. Left
+   out is what the engine notes of a key's leaving memory, which no reading answers from."
+  [home]
+  (let [[store & more] (stores home "groups-")]
+    (assert (and store (empty? more)))
+    (with-open [c (java.sql.DriverManager/getConnection (str "jdbc:sqlite:" (io/file home "core" "readings" store)))
+                st (.createStatement c)
+                rs (.executeQuery st "SELECT rel, gkey, owner, state FROM murmur_group WHERE rel <> ':murmur/moved'")]
+      (loop [m {}]
+        (if (.next rs)
+          (recur (assoc m [(.getString rs 1) (.getString rs 2)] [(.getString rs 3) (.getString rs 4)]))
+          m)))))
+
+(deftest a-fold-over-the-soft-budget-goes-on-and-keeps-the-same-rows
+  (with-core {:batch 5 :flush-ms 20 :soft-mb 100000}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (let [kept? #(and (caught-up? c) (= (store/position store) (:flushed (derivation/status home))))
+            softened (atom []) soften! guard/soften!]
+        (commits! submit! "a" 8)
+        (start!)
+        (is (eventually kept?))
+        (stop!)
+        (let [without (kept-rows home)]
+          (with-redefs [policy/table (assoc-in policy/table [:derivation :soft-mb] 0)
+                        guard/soften! (fn [g]
+                                        (let [r (soften! g)]
+                                          (swap! softened conj [(:evicted r) (get-in (engine/value (:engine g)) [:state :pos])])
+                                          r))]
+            ;; the budget is read against what a collection left
+            (System/gc)
+            ;; definitions that moved: the log is folded again from its start
+            (start! @domain-edited)
+            (is (eventually kept?))
+            (is (= 0 (:from (derivation/status home))))
+            (is (some (fn [[evicted pos]] (and (pos? evicted) (< pos (store/position store)))) @softened)
+                "streams left memory before the fold was at the log's end")
+            (is (= [] (disagreeing store @derivation)))
+            (stop!))
+          (is (seq without))
+          (is (= without (kept-rows home))))))))
+
 (deftest it-tells-how-far-behind-it-is-while-it-steps-nothing
   (testing "halted for memory"
     (with-core {:guard-ms 600000}
