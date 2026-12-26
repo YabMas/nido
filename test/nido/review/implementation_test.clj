@@ -137,7 +137,15 @@
     (is (= [] (stuck [(waits "c" "p") (fails "p")] ["c" "p"] {})) "the change's own failure is the fixer's")
     (is (= [] (stuck [(claim "c" :live) (fails "p")] ["c" "p"] {:pre ["p"]})) "nothing waits on it")
     (is (= [] (stuck [(waits "c" "p") (claim "p" :due :computed true :why [{:because :rebutted :by []}])] ["c"] {}))
-        "a rule that answers fails is no judge's to answer")))
+        "a rule that answers fails is no judge's to answer")
+    (testing "one with a finding open against it is named, whatever it waits on itself"
+      (let [doubted (fn [& why] (claim "p" :due :why (into [{:because :rebutted :by ["rb"]}] why)))
+            unmet   {:because :premise-not-met :justification "j" :premises ["q"]}]
+        (is (= ["p"] (stuck [(waits "c" "p") (doubted)] ["c"] {})))
+        (is (= ["p" "q"] (stuck [(waits "c" "p") (doubted unmet) (fails "q")] ["c"] {})))
+        (is (= ["p"] (stuck [(waits "c" "p") (doubted unmet) (claim "q" :due)] ["c" "p"] {:pre ["p"]})))
+        (is (= [] (stuck [(waits "c" "p") (assoc (doubted) :assumption true)] ["c"] {}))
+            "an assumption is the person's")))))
 
 (deftest a-claim-standing-on-a-judgement-given-without-the-judge-s-rule-is-the-judge-s-again
   (let [rb  {:id "rb-1" :aim "c" :against :truth :by "reviewer" :at (java.util.Date. 100) :text "drops archived runs"}
@@ -650,6 +658,51 @@
                     (is (= [["c" :waiting]] (map (juxt :id :why) (:agent r))))
                     (is (= ["p"] (keys (:pre-existing r))))))))
           (finally (fs/delete-tree home)))))))
+
+(defn- review-with-a-doubted-premise
+  "Run `review!` where \"c\", at stake, waits on \"p\", which is not and has a finding open against
+   it. The judge says nothing the first `silences` times it is asked, then that \"p\" fails, which
+   the next reading holds. `[review the-claims-asked-in-order]`."
+  [silences]
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-doubted"}))
+        wt    (repo! home)
+        asked (atom [])
+        fails (atom false)
+        tip   #(reading {"c" "1" "p" "1" ev/rule-id "r"}
+                        (claim "p" :due :footprint []
+                               :why (cond->> [{:because :rebutted :by ["rb"]}] @fails (cons {:because :failed})))
+                        (claim "c" :due :root-cause false :footprint []
+                               :why [{:because :premise-not-met :justification "j" :premises ["p"]}]))]
+    (try
+      (with-redefs [nido.coordinator.record.fabric/project-fabric-dir (constantly (str (fs/path home "fabric")))
+                    nido.coordinator.record.fabric/read-project-records (constantly [])
+                    nido.coordinator.record.fabric/write-project-records! (fn [_ _ rs] rs)
+                    impl/read-change! (fn [& _] {:tip (tip) :change (impl/change wt)
+                                                 :agenda {:claims ["c"] :unaccounted []}})]
+        [(impl/review! {:project "p" :worktree wt :max-rounds 4 :budget "1m"
+                        :judge (fn [_ _ routed & _]
+                                 (swap! asked into (:judge-truth routed))
+                                 (when (> (count @asked) silences)
+                                   (reset! fails true)
+                                   (for [id (:judge-truth routed)]
+                                     {:id id :aspect "truth" :verdict "fails" :reason "r"})))
+                        :lens (fn [& _] [])
+                        :base (fn [_ ids _] {:pre {} :regress (set ids) :unknown #{}})
+                        :fix (fn [& _] (throw (ex-info "a premise not at stake is not the fixer's" {})))})
+         @asked])
+      (finally (fs/delete-tree home)))))
+
+(deftest a-doubted-premise-is-asked-until-the-judge-answers-and-then-no-more
+  (let [[r asked] (review-with-a-doubted-premise 0)]
+    (is (= ["p"] asked) "refuted now, it is not asked a second time")
+    (is (= [["c" :waiting]] (map (juxt :id :why) (:agent r)))))
+  (let [[r asked] (review-with-a-doubted-premise 2)]
+    (is (= ["p" "p" "p"] asked) "a silent judge is asked again though nothing else moved")
+    (is (= :agent (:status r))))
+  (let [[r asked] (review-with-a-doubted-premise 99)]
+    (is (= ["p" "p" "p" "p"] asked) "as long as rounds are left")
+    (is (= :stalled (:status r)))
+    (is (str/includes? (:error r) "the judge answered none"))))
 
 (deftest a-claim-the-change-states-refuted-before-its-code-existed-is-judged-again
   ;; At design time the claim's footprint held only the element; once built it reads the code
