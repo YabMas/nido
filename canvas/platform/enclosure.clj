@@ -24,7 +24,7 @@
   "One enclosure: its id (which is also the metrology unit name its usage is recorded under), its
    Owner, its class — :job for a Job's Attempt other than a session service's, :session for a
    Session's chat, a session service Job's Attempt and a project-wide Postgres cluster Sessions
-   share, :operator for its clutch's operator Enclosure [operator-enclosure] — its driver, its
+   share, :operator for its clutch's operator Enclosure — its driver, its
    caps, and the Capabilities the driver gave it. Owner and class are independent: a project-wide
    cluster's Enclosure is of class :session and owned by its clutch's :operator Owner."
   [:map {:closed true}
@@ -64,7 +64,7 @@
   (Operation make
     "The Enclosure of `class` for `owner` on this host: an id of its own (the unit name its usage
      is recorded under), the host's driver — or the container driver where `opts` names it, never
-     for a :session Enclosure [container-is-opt-in] — the caps its class takes, and the
+     for a :session Enclosure — the caps its class takes, and the
      Capabilities that driver gives it. Builds a value; runs no command. The port's own, so that
      which driver encloses and what it can promise stay hidden from whoever asks for one."
     {:signature [:=> [:catn [:owner :map] [:class [:enum :job :session :operator]] [:opts :map]] Enclosure]})
@@ -72,8 +72,7 @@
     "Hand the port the bounded call — platform-launch's call!, handed over as the launcher loads —
      through which it probes, once per process, which driver encloses on this host: systemd's only
      where a probe scope carrying every property a :job Enclosure is placed with runs `true` within
-     10s, the userland driver everywhere else, one line naming the driver it chose logged
-     [no-manager-no-scope]."
+     10s, the userland driver everywhere else, one line naming the driver it chose logged."
     {:signature [:=> [:catn [:call fn?]] :nil]})
   (Operation wrap
     "The argv and environment that start `argv` inside `enclosure`; it runs no command."
@@ -128,7 +127,7 @@
    :operator enclosure sits in nido-operator.slice, a scope of its own for each process started in
    it, uncapped and given no rank by the driver. The clutch's core, intake and dashboard units, as
    the unit renderer writes them — the core's at OOMScoreAdjust=100 — are not in it: they are the
-   factory's own processes, and it holds what they start and call [operator-enclosure]. Slice, cap and rank follow
+   factory's own processes, and it holds what they start and call. Slice, cap and rank follow
    the enclosure's class alone, never its Owner. It adopts a live process by moving it into a new
    scope.
 

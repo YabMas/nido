@@ -115,7 +115,7 @@
     "Whether an Owner is durable in the core store, as a recorder port answers it: its clutch's
      operator, recorded first if it is not yet, or a Session already recorded — :committed with
      the time its stream was opened, else :refused or :unreachable; any other Owner owns no process
-     that is not a Job's Attempt [owned-before-it-exists]."
+     that is not a Job's Attempt."
     {:signature [:=> [:catn [:owner [:map [:kind :keyword] [:id :string]]]] :map]
      :delegates [open-operator! state]})
   (Operation workstream-key?

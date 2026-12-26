@@ -482,7 +482,7 @@
     {:signature [:=> [:catn [:trigger-name :any] [:k :keyword]] :string]})
   (Operation fleet-card "What the fleet costs, and whether another session fits."
     {:signature [:=> [:catn [:fleet [:maybe :map]] [:scope [:? [:maybe :string]]] [:taken [:? [:maybe Taken]]]] :any]})
-  (Operation ops-panel-fragment "The ambient ops chrome: daemon, halt, breakers — each open one saying how many fires it holds — the held fires awaiting a person's Fire or Discard ([held-fire-decided]), triggers, fleet."
+  (Operation ops-panel-fragment "The ambient ops chrome: daemon, halt, breakers — each open one saying how many fires it holds — the held fires awaiting a person's Fire or Discard, triggers, fleet."
     {:signature [:=> [:catn [:ctx :map]] :any] :delegates [fleet-card fire-signal]})
   (Operation shell
     "The page chrome every page sits inside: a top bar — the project drop-down, marking each project

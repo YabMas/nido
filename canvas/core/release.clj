@@ -150,7 +150,7 @@
      from, a caller's :preflight! answering why the installed release could not serve — it answers
      as {:refused why}, current left on the release that ran and nothing stopped. A restore starts
      the previous core with the caller's :start-previous! when given — as it ran before the
-     upgrade, not as :start! writes it now [restore-puts-back-every-definition]. The options' :base
+     upgrade, not as :start! writes it now. The options' :base
      and :tag, when given, are recorded in the release it installs."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation move-dashboard!
@@ -162,7 +162,7 @@
      release it ran and :restart! run again: {:restored previous-rev :why} once it serves there,
      else {:unrestored previous-rev :why}. A failure before anything moved — reading the clutch's
      release, installing the release — is {:refused why}. It never stops, restarts or relinks the
-     core, the intake host, the live link or the previous one [surface-landing-moves-the-dashboard-alone]."
+     core, the intake host, the live link or the previous one."
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [install-release! dashboard-release]})
   (Operation session-claims

@@ -29,7 +29,7 @@
    kept them in memory — is written when the store opens or by the next commit, and read pending
    meanwhile, so no amendment is counted twice. Those the old store kept are carried beside the
    log by the migration, and into control once. Paths under the home are kept relative to it and
-   read under the home that reads them [records-name-their-home-relatively]. A store whose old
+   read under the home that reads them. A store whose old
    database holds history the log does not is refused when opened, naming the migration."
   (Operation open
     "Open the store for writing — its log, blobs and control store, created when absent — every

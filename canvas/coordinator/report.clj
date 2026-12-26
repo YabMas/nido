@@ -241,7 +241,7 @@
   (Operation landing-refusal-words
     "The words a :landing record that refuses a landing is quoted in — a :refused step's :words, or
      for an :ejected step that the merge queue removed its PR, then GitHub's :reason or that it gave
-     none ([refusal-words]). nil for any other record."
+     none; nil for any other record."
     {:signature [:=> [:catn [:record [:maybe :map]]] [:maybe :string]]})
   (Operation slack-mention "The Slack mention of an owner, resolved through owner->slack-id."
     {:signature [:=> [:catn [:owner :keyword]] :string]})

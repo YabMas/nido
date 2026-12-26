@@ -8,7 +8,7 @@
 (Module core-writer
   "The single writer: one thread takes commands from its queue — a surface's input
    ahead of background commands, each in arrival order — decides each against current state
-   unless its key is already committed [commands-are-keyed], commits a batch of bounded size as
+   unless its key is already committed, commits a batch of bounded size as
    one durable unit, and only then answers callers and publishes the change.
 
    HIDES batching, group commit, ordering and the output gate. Idle, it blocks on its queue."

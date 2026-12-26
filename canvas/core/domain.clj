@@ -171,8 +171,7 @@
     "The admission class the dispatcher asks the machine's gate for a Job in, read from the
      stream's committed state: a Job opened from inside another, its owner's; a conductor's hearing
      a person's input, or one the operator owns, :person; a workstream's Job, :unit; anything else
-     — a UnitOfWork's, a loop's, a Session's — :background
-     [order-is-class-then-arrival-core-stamps-class]."
+     — a UnitOfWork's, a loop's, a Session's — :background."
     {:signature [:=> [:catn [:state :map] [:job :map]] [:enum :person :unit :background]]})
   (Operation never-admitted?
     "Whether a Job was opened to wait and has never been admitted, so none of its work exists."
@@ -258,10 +257,10 @@
   (Operation code-held
     "Why a UnitOfWork's Jobs may not change code, or nil when they may: the recipe runs on the
      workstream and no design of it stands cleared. A Job started while it holds runs read-only,
-     save the Job started as the rebase on a UnitOfWork that owes one [code-held-admits-the-rebase]."
+     save the Job started as the rebase on a UnitOfWork that owes one."
     {:signature [:=> [:catn [:state :map]] [:maybe :keyword]]})
   (Operation rebases-owed
-    "The open units that owe a rebase [rebase-owed-is-state], each with the main it owes it onto and
+    "The open units that owe a rebase, each with the main it owes it onto and
      who owes it: the core, or an agent. None whose change is in the landing queue short of
      needing work."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]
@@ -276,7 +275,7 @@
   (Operation first-jobs-owed
     "The first Jobs owed: each open UnitOfWork opened with a first Job that no Job of it but its
      rebase has started yet, whose Session is ready — or which owes none, its first Job running on
-     the command executor — and that owes no rebase [first-turn-waits-for-the-rebase]."
+     the command executor — and that owes no rebase."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation latest-seq
     "The seq of the newest entry on a workstream's ledger; 0 when it holds none."

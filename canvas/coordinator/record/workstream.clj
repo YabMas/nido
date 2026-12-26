@@ -71,8 +71,7 @@
    ones recorded under the key when it holds a choice, else the ones it chose, recorded before
    any is acted on. The writes a
    Lane consumer makes (append-entry!, append-entry-once!, create!, advance-stage!, close!,
-   delete!) keep their signatures and are keyed so inside a bound body
-   ([applied-once-per-identity])."
+   delete!) keep their signatures and are keyed so inside a bound body."
 
   {:child [Workstream LedgerEntry UnitSession WorkstreamUnit]}
   (Operation with-write-key
@@ -84,22 +83,21 @@
      for a command on one, else the workstream — counted in order only among writes of that kind
      to that one target), and only a command whose key holds a count is extended by it, so a
      command that committed before is issued under the key it committed under; a create in it
-     mints its id from that key ([applied-once-per-identity])."
+     mints its id from that key."
     {:signature [:=> [:catn [:write-key :string] [:store :map] [:f fn?]] :any]})
   (Operation chosen-targets
     "The units or asks of a target — a workstream, or another choice a write makes once (the date a
      create mints its id under, a landing's outcome) — a command kind acts on: under a bound write
      key holding a choice for that target and kind, exactly the recorded ones, whatever is open
      now; under one holding none, those `choose` answers from the core's state, recorded in the
-     applied store before any is acted on; outside a bound key, those `choose` answers
-     ([applied-once-per-identity])."
+     applied store before any is acted on; outside a bound key, those `choose` answers."
     {:signature [:=> [:catn [:target :string] [:kind :keyword] [:choose fn?]] [:sequential :string]]})
   (Operation command-key
     "The key of the next core command of a kind on a target of a workstream: under a bound write
      key, {:key :base} — :base made of the write key, the workstream, the kind, the target and its
      place among this dispatch's writes of that kind to that target, :key that base extended by
      the count of thrown refusals the applied store holds for it; outside one, the default as
-     {:key}, or nil ([applied-once-per-identity])."
+     {:key}, or nil."
     {:signature [:=> [:catn [:ws-key :any] [:kind :any] [:target :any] [:default [:? [:maybe :string]]]] [:maybe :map]]})
   (Operation refused!
     "Count, in the bound applied store, a refusal about to be thrown for a command-key, so the next
@@ -108,8 +106,7 @@
   (Operation chosen
     "What the bound write key already chose for a target and kind (chosen-targets), or nil — none
      chosen yet, or no key bound: what tells a dispatch again that its own interrupted one began
-     acting there, so it completes that work rather than stopping on state its own writes changed
-     ([applied-once-per-identity])."
+     acting there, so it completes that work rather than stopping on state its own writes changed."
     {:signature [:=> [:catn [:target :string] [:kind :keyword]] [:maybe [:sequential :string]]]})
   (Operation outbound-once!
     "Make an outbound write (a Notion nudge, a page write), or a best-effort write attempted only

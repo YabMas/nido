@@ -87,7 +87,7 @@
      Its :budget is the trigger's for a Job a trigger's fire
      starts to do its work, and otherwise its JobType's default or one the caller names; no clock of
      its caller's cuts it. A Job owned by another Job is bounded by its owner instead: it ends when
-     the Job owning it ends [one-terminal-row] [owner-ends-enclosure-ends]."
+     the Job owning it ends."
     {:signature [:=> [:catn [:opts :map]] JobAnswer]
      :delegates [parse-budget-ms launch/launcher launch/start-attempt! launch/await-outcome!]})
   (Operation open-handed!
@@ -98,7 +98,7 @@
   (Operation recorder
     "The recorder port a process outside the core binds platform-launch to while it starts an
      Attempt of a Job it opened — one it awaits, or one handed to it: the Attempt's record
-     committed through the core client before any process of it starts [owned-before-it-exists]."
+     committed through the core client before any process of it starts."
     {:signature [:=> [:catn [:stream :string] [:job :string]] :map]})
   (Operation commit-session-down!
     "Commit a Session's down on its :session Owner, without ending that Owner, for the
@@ -112,7 +112,7 @@
      up to when the other accounted for it. Answered as a value."
     {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation open-chat-enclosure!
-    "The Enclosure a Session's chat runs in until its next down [session-enclosure]: the one
+    "The Enclosure a Session's chat runs in until its next down: the one
      recorded on the Session since its latest down, else a :session Enclosure owned by the Session,
      made and recorded on it now, the Session recorded first; the reaper ends it once a down of the
      Session is committed. Answered as a value: the Enclosure, the core's refusal, or that it was
@@ -131,8 +131,8 @@
     {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation record-chat-conversation!
     "Record a chat's conversation on the Session it runs for, else on its clutch's operator: the
-     conversations a Session's row, or an operator day's, is metered from [session-row]
-     [operator-day-row]. Answered as a value: recorded, the core's refusal, or that it was not
+     conversations a Session's row, or an operator day's, is metered from. Answered as a value:
+     recorded, the core's refusal, or that it was not
      reached."
     {:signature [:=> [:catn [:opts :map]]
                  [:or [:map {:closed true} [:answer [:= :recorded]]]

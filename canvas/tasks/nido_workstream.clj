@@ -18,7 +18,7 @@
   (Operation rebase*
     "The unit's seat verb for a rebase onto the main its workstream owes it, run in the unit's
      working copy, one step a call, answering and printing that step's outcome — a failure named in
-     it, never thrown [rebase-recorded-by-the-unit]."
+     it, never thrown."
     {:signature [:=> [:catn [:opts :map]]
                  [:or [:map [:conflicts [:vector :string]]]
                       [:map [:restored :string]]

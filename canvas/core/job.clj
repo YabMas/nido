@@ -34,7 +34,7 @@
    Pending, Starved or Held spends none of it. It is fixed when the Job is opened — a trigger's
    :budget for a Job its fire starts to do its work, else its JobType's default or one its opener
    names — and no clock of its opener's cuts it: a Job owned by another Job is bounded by its
-   owner, ending when its owner ends [one-terminal-row] [owner-ends-enclosure-ends].
+   owner, ending when its owner ends.
    :schedule-to-start, optional, bounds the wait from the Job's opening to its first admission.
    :start-to-close (one Attempt, from its committed start) and :heartbeat (the longest silence an
    Attempt may keep) are optional and are the launcher's watch."
@@ -215,7 +215,7 @@
    whose fire opened the UnitOfWork it served, and — for a Job a review loop opened — that loop,
    its round, the review role it ran as and which attempt it was. These are the facts knowable
    only when the row is folded; everything a reader derives besides — the project, a loop's
-   terminal status — it derives at read [accounting-is-the-read]. A row folded before rows named
+   terminal status — it derives at read. A row folded before rows named
    their conversations carries :tokens in their place. This is the value core-job's
    accounting-row, session-row and operator-row return, and metered-row amends; how the store
    persists it is the store's."
@@ -285,7 +285,7 @@
                  [:maybe [:enum :schedule-to-start :budget]]]})
   (Operation accounting-row
     "The one AccountingRow of a terminal Job, folded from its record and the meter of every
-     Attempt whose end was reported [every-attempt-is-metered], with the owner chain, starved time,
+     Attempt whose end was reported, with the owner chain, starved time,
      trigger and review loop the core hands it."
     {:signature [:=> [:catn [:job Job] [:measured :map]] AccountingRow]})
   (Operation conversation-key
@@ -314,8 +314,8 @@
   (Operation cpu-request
     "A JobType's CPU Request, in centicores, given its AccountingRows of the last fourteen days:
      its static figure, raised to the 95th-percentile CPU peak its rows measured once five rows
-     measured one and never lowered by them — every such reading is partial, so a lower bound
-     [cpu-admission]. The request of a Job that mostly waits on a model — an agent's, a review
+     measured one and never lowered by them — every such reading is partial, so a lower bound.
+     The request of a Job that mostly waits on a model — an agent's, a review
      fixer's, a model call's, a review loop's — and a fukan check's is never raised: they hold it
      through long stretches that use far less, and the gate's measured load covers their bursts."
     {:signature [:=> [:catn [:job-type [:or :keyword :string]] [:rows [:sequential :map]]] Request]})
@@ -325,6 +325,6 @@
     {:signature [:=> [:catn [:session :string] [:owners [:vector Owner]] [:measured :map]] AccountingRow]})
   (Operation operator-row
     "The one AccountingRow of a clutch's operator Enclosure for a finished UTC day, committed by
-     the collector's :operator-days pass [operator-day-row]: what each conversation run in it that
+     the collector's :operator-days pass: what each conversation run in it that
      day spent."
     {:signature [:=> [:catn [:clutch :string] [:day :string] [:measured :map]] AccountingRow]}))

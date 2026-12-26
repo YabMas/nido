@@ -13,7 +13,7 @@
    (a merge, a premise moved) comes to it, and it directs the arc: the
    UnitOfWork's next Job, a new unit proposed for the person to grant, or an
    operator ask, which binds the pending calls of the units' asks it raises or,
-   where no unit's call is pending, its own Dispose Job's call [conductor-asks-go-to-the-person]. Each ask
+   where no unit's call is pending, its own Dispose Job's call. Each ask
    a UnitOfWork's Job raises that no hold on its unit has taken over, it
    answers, returns for further exploration, or raises in an operator ask, alone or consolidated
    with asks from sibling units, bound to their pending calls; it withdraws an operator
