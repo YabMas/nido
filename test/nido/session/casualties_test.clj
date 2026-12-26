@@ -138,6 +138,38 @@
         (let [taken (casualties/take-projects! ["brian"])]
           (is (= #{"brian--ws-1"} (:settled (first taken))) "and a split carries its mark"))))))
 
+(deftest a-mark-by-instance-settles-every-older-loss-of-it-too
+  ;; Marks from before were an instance's, and one answered for every loss of it up to its boot.
+  (with-dirs (atom {})
+    (fn [tmp]
+      (let [wt   #(str (fs/create-dirs (fs/path tmp %)))
+            dir  (fs/create-dirs (fs/path tmp "casualties"))
+            rec! (fn [id began settled & sessions]
+                   (spit (str (fs/path dir (str id ".edn")))
+                         (pr-str {:boot {:id id :began-at began} :settled settled
+                                  :casualties (vec (for [s sessions :let [e (on-ws s (wt s) nil)]]
+                                                     {:instance-id (:instance-id e) :entry e}))})))
+            owed #(mapv :session (:casualties (casualties/unsettled)))]
+        (rec! "1" "2026-10-20T10:00:00Z" #{} "mine")
+        (rec! "2" "2026-10-22T10:00:00Z" #{"brian--ws-1"} "unit")
+        (is (= [] (owed)) "the older boot's session, whose own record holds no mark, was answered with it")
+        (rec! "3" "2026-10-24T10:00:00Z" #{} "later")
+        (is (= ["later"] (owed)) "a loss since is none it answered")))))
+
+(deftest a-split-takes-the-mark-of-a-session-settled-through-anothers-casualty
+  ;; A person's session is offered through a unit's casualty and settled as its own, in the record
+  ;; that holds the unit's alone (`work/owed-revivals`): left behind, it would be offered again.
+  (with-dirs (atom {})
+    (fn [tmp]
+      (let [wt    #(str (fs/create-dirs (fs/path tmp %)))
+            other (assoc (entry "fukan--ws-2" (wt "other") nil) :project-name "fukan" :session-name "other")]
+        (casualties/record! [(on-ws "unit" (wt "unit") nil) other])
+        (let [[unit] (filter #(= "unit" (:session %)) (:casualties (casualties/unsettled)))]
+          (casualties/settle! [(assoc unit :session "mine" :key ["brian" "mine"])
+                               (assoc unit :session "theirs" :key ["fukan" "theirs"])]))
+        (is (= [#{["brian" "mine"]}] (mapv :settled (casualties/take-projects! ["brian"]))))
+        (is (= #{["fukan" "theirs"]} (set (keys (:settled (casualties/unsettled))))) "what stays keeps its own")))))
+
 (deftest a-session-the-runtime-stopped-is-a-casualty-of-that-stop
   ;; r4-sessions I8: a Docker daemon restart stops every session container and leaves the host
   ;; boot as it was, so no reboot's record named them and nothing offered their revive.

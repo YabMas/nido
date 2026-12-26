@@ -1620,9 +1620,11 @@
     (remote! "restart" name opts)
   (with-session
    name opts :restart
-   (fn [{:keys [project-name] :as ctx}]
-     ;; Read before the stop: the Run directory its home links to and the profile it came up with.
+   (fn [{:keys [project-name runtime-key] :as ctx}]
+     ;; Read before the stop: the runtime it is on, the Run directory its home links to and the
+     ;; profile it came up with.
      (let [opts (assoc opts
+                       :runtime-key runtime-key
                        :run-dir (or (:run-dir opts)
                                     (run-link/run-dir (state/session-home-dir project-name name)))
                        :profile (or (:profile opts) (engine/read-profile-for-session project-name name)))]
@@ -1644,10 +1646,11 @@
     (remote! "reset" name opts)
   (with-session
    name opts :reset
-   (fn [{:keys [project-name wt-path] :as ctx}]
+   (fn [{:keys [project-name wt-path runtime-key] :as ctx}]
      (when-not (fs/exists? wt-path)
        (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
-     (let [{:keys [left]} (stop! ctx opts :reset)
+     (let [opts (assoc opts :runtime-key runtime-key)   ; read before the stop, which forgets it
+           {:keys [left]} (stop! ctx opts :reset)
            {:keys [state-dir] :as rctx} (runtime-ctx name opts)
            decl (engine/load-session-edn project-name)]
        (doseq [s (declared/release! launch/call! rctx decl name state-dir)]

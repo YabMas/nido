@@ -688,6 +688,107 @@
     (pass! (fn [id] (swap! log conj [:end id]) {:ended (< 1 (count @log))}) (constantly false))
     (is (= [[:end "e-pg"] [:end "e-pg"] [:remove "u"]] @log) "removed once its end is confirmed")))
 
+(defn- beside-another
+  "One pass at a time over an ended unit `u` whose Session another session's service and chat run on,
+   `members` ([name worktree] pairs) being whom the Session carries: {:sts :log :pass!}, `stop!` the
+   verb's answer to the reaper's stop. `up` is what the unit's start recorded, one that came up unless given."
+  [members stop! & [up]]
+  (let [ws   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                 (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
+                 (step! (merge {:command :record-provision-outcome :unit "u" :attempt "up-u" :want :up}
+                               (or up {:outcome :done :cwd "/wt/u" :session session-k})))
+                 (step! {:command :record-merge :unit "u"})
+                 (step! {:command :close-workstream}))
+        sess (reduce (fn [st [nm wt]] (step! st {:command :record-session-member :name nm :member {:worktree wt} :now 1100}))
+                     (-> d/empty-state
+                         (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                         (step! {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k}
+                                 :spec {} :now 1000})
+                         (step! {:command :record-attempt :job "pg" :attempt 1 :enclosure "e-pg"
+                                 :bound {:launcher launcher :session session-k} :now 1020})
+                         (step! {:command :open-chat-enclosure :enclosure (chat-enc "chat-mine") :now 1030}))
+                     members)
+        sts  (atom {"p/ws" ws session-k sess})
+        log  (atom [])]
+    {:sts sts :log log
+     :pass! #(reconcile/reap! {:states   (fn [] @sts)
+                               :submit   (fn [{:keys [ws command]}] (swap! sts update ws step! (assoc command :now 200)) nil)
+                               :alive?   (constantly true)
+                               :live     (constantly {:live #{"e-pg" "chat-mine"}})
+                               :members  (constantly {:members [{:pid 1}]})
+                               :sample   (constantly {:usage {}})
+                               :end!     (fn [id] (swap! log conj [:end id]) {:ended true})
+                               :stop!    (fn [a] (swap! log conj [:stop (:unit a)]) (stop!))
+                               :remove!  (fn [a] (swap! log conj [:remove (:unit a)])
+                                           {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
+                                            :command {:command :record-provision-outcome :unit (:unit a)
+                                                      :attempt (:attempt a) :want (:want a) :outcome :done}})
+                               :retry-ms 1
+                               :now      (constantly 5000)})}))
+
+(deftest an-ended-owners-session-is-removed-while-another-stays-up-on-its-runtime
+  ;; The workstream's sessions share one Session. The unit's is stopped and gone from it; the person's
+  ;; own is still up, its chat and its service running, so no down is committed: nothing the Session
+  ;; holds is the unit's session's, and it is removed without ending any of it [owner-ends-state-ends].
+  (let [{:keys [sts log pass!]} (beside-another [["u" "/wt/u"] ["mine" "/wt/mine"]]
+                                                (constantly {:stopped true :session session-k}))]
+    (pass!)
+    (is (= [[:stop "u"]] @log) "stopped, but still among those the Session carries")
+    ;; as the watcher of the registry records it, some seconds after the stop
+    (swap! sts update session-k step! {:command :record-session-member-left :name "u" :now 2000})
+    (reset! log [])
+    (pass!)
+    (is (= [[:stop "u"] [:remove "u"]] @log) "then it goes, and what runs for the other session is left running")
+    (reset! log [])
+    (pass!)
+    (is (= [] @log) "and nothing is asked again")))
+
+(deftest a-session-that-never-came-up-is-removed-while-another-stays-up-on-its-runtime
+  ;; Its failed start recorded no worktree and no Session: the stop names the Session, and that it is
+  ;; none of those the Session carries is told by its name.
+  (let [failed {:outcome :failed :detail "no image" :session-name "u-1"}
+        stops  (constantly {:stopped true :session session-k})
+        {:keys [log pass!]} (beside-another [["mine" "/wt/mine"]] stops failed)]
+    (pass!)
+    (is (= [[:stop "u"] [:remove "u"]] @log))
+    (testing "but not while the Session carries one of its name"
+      (let [{:keys [log pass!]} (beside-another [["u-1" "/wt/elsewhere"] ["mine" "/wt/mine"]] stops failed)]
+        (pass!)
+        (is (= [[:stop "u"]] @log))))
+    (testing "another project's session of its name is on another Session, and holds nothing back"
+      (let [{:keys [sts log pass!]} (beside-another [["mine" "/wt/mine"]] stops failed)
+            k "session:other/inst-1"]
+        (swap! sts assoc k (-> d/empty-state
+                               (step! {:command :open-session :session {:id k :project "other" :instance-id "inst-1"}})
+                               (step! {:command :record-session-member :name "u-1" :member {:worktree "/other/u-1"} :now 1100})))
+        (pass!)
+        (is (= [[:stop "u"] [:remove "u"]] @log))
+        (is (= ["u-1"] (keys (get-in @sts [k :members]))) "and is left as it was")))))
+
+(deftest a-session-that-only-looks-gone-beside-another-is-not-removed
+  ;; Whom the Session carries is read off a registry a crash can leave short, so it shows no session
+  ;; stopped: only a stop that answered does. And nothing of the other's is ended meanwhile.
+  (doseq [[how members stop!]
+          [["its stop was cut off half way"      [["mine" "/wt/mine"]] (constantly nil)]
+           ["its stop failed"                    [["mine" "/wt/mine"]] (constantly {:stopped false :session session-k})]
+           ["its stop threw"                     [["mine" "/wt/mine"]] #(throw (ex-info "no docker" {}))]
+           ["a record from before members"       [] (constantly {:stopped true :session session-k})]
+           ["the Session carries it still"       [["u" "/wt/u"] ["mine" "/wt/mine"]] (constantly {:stopped true :session session-k})]
+           ["nobody else is on it: it owes its down" [["u" "/wt/u"]] (constantly {:stopped true :session session-k})]]]
+    (testing how
+      (let [{:keys [log pass!]} (beside-another members stop!)]
+        (pass!)
+        (is (= [[:stop "u"]] @log)))))
+  (testing "never recorded, or its registry entry lost: removed only behind a stop that answered"
+    (let [answer (atom {:stopped false})
+          {:keys [log pass!]} (beside-another [["mine" "/wt/mine"]] #(deref answer))]
+      (pass!)
+      (is (= [[:stop "u"]] @log))
+      (reset! answer {:stopped true :session session-k})
+      (reset! log [])
+      (pass!)
+      (is (= [[:stop "u"] [:remove "u"]] @log)))))
+
 (deftest a-refused-destroy-is-made-again-only-while-its-refusal-is-not-committed
   ;; [refused-is-terminal-refused-destroy-attempted-once]
   (let [st    (atom (step! (closed-with-a-job)

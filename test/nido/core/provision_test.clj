@@ -32,7 +32,9 @@
   (let [argv (fn [a] (provision/verb-argv {:nido-dir "/n"} (merge {:unit "u" :project "brian"} a)))]
     (is (= [":runtime-key" "ws-1"] (take-last 2 (argv {:want :up :ws "brian/ws-1"}))))
     (is (not-any? #{":runtime-key"} (argv {:want :up :ws "run:brian/recover-1"})) "a run's on its own")
-    (is (not-any? #{":runtime-key"} (argv {:want :stopped :ws "brian/ws-1"})) "only a start names it")))
+    (is (= [":runtime-key" "ws-1"] (take-last 2 (argv {:want :stopped :ws "brian/ws-1"})))
+        "a stop names it too: its session's registry entry may be gone")
+    (is (not-any? #{":runtime-key"} (argv {:want :destroyed :ws "brian/ws-1"})))))
 
 (def ^:private refusal-out
   (str "Refusing to destroy session nido: /src/nido is not its own to remove\n"

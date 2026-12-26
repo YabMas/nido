@@ -52,12 +52,13 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :string]]} verb-argv
   "The argv of the session verb for attempt `a` ({:unit :want :project :cwd :profile :ws}). A
    workstream's session is brought up on the workstream's runtime, `:ws` being the core's name
-   for it; a UnitOfWork with no workstream comes up on its own. A start names the unit it is for
+   for it, and a stop names that runtime too, for a session the registry holds no entry of any more;
+   a UnitOfWork with no workstream comes up on its own. A start names the unit it is for
    (`:for-unit`, `:for-ws`), so a start that fails is kept as the unit's, not a person's; a destroy
    names the workstream alone, which work the session leaves uncommitted is kept under."
   [{:keys [bb-bin nido-dir]} {:keys [want project cwd profile ws unit] :as a}]
   (let [prefix (str project "/")
-        ws-id  (when (and (= :up want) (string? ws) (str/starts-with? ws prefix))
+        ws-id  (when (and (#{:up :stopped} want) (string? ws) (str/starts-with? ws prefix))
                  (not-empty (subs ws (count prefix))))]
     (cond-> [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:session:provision"
              ":project" (str project) ":want" (name want) (session-name a)]

@@ -187,18 +187,25 @@
    died in two boots is owed once, at the newer — and a revive or a dismiss that settled it there
    settles it at the older too: a reboot holds one session twice, in the boot's record and in the
    record of its container's stop at shutdown (`stopped`), and one dismiss answers both
-   (r5-sessions N1). `:settled` is when the newest loss a revive or a dismiss answered began, by the
+   (r5-sessions N1). A mark by instance, as a record from before holds them, answers for every session
+   of that instance lost by then, in its own record and in older ones. `:settled` is when the newest loss a revive or a dismiss answered began, by the
    [project session] it was answered for."
   []
   (let [dir      (sstate/casualties-dir)
         files    (if (fs/directory? dir) (sort (map str (fs/glob dir "*.edn"))) [])
         registry (sstate/read-registry)
         read     (map (juxt identity read-record) files)
+        by-inst  (for [[_ {:keys [boot settled]}] read :when boot, k settled :when (string? k)]
+                   [k (instant (:began-at boot))])
+        since?   (fn [id at]
+                   (some (fn [[k marked]] (and (= k id) at marked (not (.isAfter ^java.time.Instant at marked)))) by-inst))
         held     (for [[_ {:keys [boot casualties settled]}] read
                        :when boot
-                       c casualties]
-                   {:at (instant (:began-at boot)) :began-at (:began-at boot) :c c
-                    :settled? (or (contains? settled (:key c)) (contains? settled (:instance-id c)))})
+                       c casualties
+                       :let [at (instant (:began-at boot))]]
+                   {:at at :began-at (:began-at boot) :c c
+                    :settled? (boolean (or (contains? settled (:key c)) (contains? settled (:instance-id c))
+                                           (since? (:instance-id c) at)))})
         newest   (->> held
                       (group-by (comp :key :c))
                       vals
@@ -244,7 +251,8 @@
   take-projects!
   "Remove every casualty of the named projects, settled or not, from every boot's record and
    answer, per boot, the part of its record they made up — {:boot :casualties [entry …] :settled
-   #{mark …}}, their entries verbatim and which of them were settled — split's half in the
+   #{mark …}}, their entries verbatim and which of their sessions were settled, one settled through
+   another's casualty (`nido.coordinator.work/owed-revivals`) among them — split's half in the
    clutch it moves them out of. A record left with no casualty is deleted."
   [projects]
   (let [ps  (set (map name projects))
@@ -256,13 +264,14 @@
                       f (fn [{:keys [casualties settled] :as rec}]
                           (let [mine? #(ps (str (get-in % [:entry :project-name])))
                                 gone  (filterv mine? casualties)
-                                ids   (into #{} (mapcat (juxt held-key :instance-id)) gone)]
+                                ids   (into #{} (mapcat (juxt held-key :instance-id)) gone)
+                                its?  #(or (contains? ids %) (and (vector? %) (contains? ps (first %))))]
                             (when (seq gone)
                               (reset! taken {:boot (:boot rec) :casualties gone
-                                             :settled (into #{} (filter ids) settled)}))
+                                             :settled (into #{} (filter its?) settled)}))
                             (-> rec
                                 (assoc :casualties (vec (remove mine? casualties)))
-                                (assoc :settled (into #{} (remove ids) settled))))))
+                                (assoc :settled (into #{} (remove its?) settled))))))
                      @taken)]
        (do (when (empty? (:casualties (io/read-edn f))) (fs/delete-if-exists f))
            @taken)))))

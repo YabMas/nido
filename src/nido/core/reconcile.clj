@@ -323,16 +323,32 @@
                          (not-any? still-live (job-enclosures st)))]
           [k (vec (sort units))])))
 
+(defn- carries-only-others?
+  "Whether the Session unit `unit` of stream `k` of `states` ran its session on carries sessions and
+   none of them is that one, by its worktree or its name — a start that failed recorded no worktree.
+   It says whose what the Session holds is, not that the
+   unit's session is down: a registry entry lost, or a session never recorded, reads the same.
+   False where the Session is unknown, or records nobody it carries."
+  [states k unit]
+  (let [u (get-in states [k :units unit])
+        {:keys [runtime cwd]} (:session u)
+        members (:members (get states runtime))]
+    (boolean (and runtime (seq members)
+                  (not (contains? members (provision/unit-session-name u)))
+                  (not-any? #(and cwd (= (str cwd) (:worktree %))) (vals members))))))
+
 (defn- removable-units
   "{stream-key [unit ...]} of `ended-owner-units` whose session's Session — the one it runs on, as
-   its :up or its down recorded it — holds nothing still: :clear by `session-hold`. `still-live` is true of
+   its :up or its down recorded it — holds nothing still: :clear by `session-hold`, or, where `left?` says so of
+   [stream-key unit], nothing of that session. `still-live` is true of
    the ids the pass's reading found live, less those it confirmed ended [owner-ends-state-ends]."
-  [states still-live in-flight?]
+  [states still-live in-flight? left?]
   (into {}
         (for [[k units] (ended-owner-units states still-live in-flight?)
-              :let [units (filterv #(= :clear (session-hold states
-                                                            (get-in states [k :units % :session :runtime])
-                                                            still-live))
+              :let [units (filterv #(or (left? [k %])
+                                        (= :clear (session-hold states
+                                                                (get-in states [k :units % :session :runtime])
+                                                                still-live)))
                                    units)]
               :when (seq units)]
           [k units])))
@@ -459,7 +475,8 @@
    recorded in is confirmed not live by this pass, and the Session the session came up on is down
    with every Enclosure it holds — its service Jobs' and its chat's — confirmed ended, a service's
    by an end this pass made and had answered, since a listing can miss one
-   [owner-ends-state-ends]: a Session not down, or not yet named — the verb then names it, and it
+   [owner-ends-state-ends] — or the session was answered stopped in this pass and that Session
+   carries only others, whose those Enclosures then are, and none is ended: a Session not down, or not yet named — the verb then names it, and it
    is recorded on the unit — is brought down through `:stop!`, and its
    Enclosures, ended by the passes that then find its down, are waited on before the removal; the removal is an
    attempt control keeps (one at a time per unit, shared with the provisioner), and its outcome
@@ -593,6 +610,12 @@
       (when remove!
         (let [still-live #(and (not (contains? @ended %))
                                (contains? (:live reading) %))
+              ;; The units whose session the verb answered stopped in this pass.
+              stopped (atom #{})
+              ;; Whether that session is down while another stays up on its Session, whose down is then
+              ;; committed as that one stops: what the Session holds is the other's, and none of it is
+              ;; ended here. Only a stop that answered says it is down, never whom the Session carries.
+              left? (fn [[k unit :as u]] (and (contains? @stopped u) (carries-only-others? (states) k unit)))
               ;; Whether each service Enclosure of the Session unit `unit` of `k` runs on is
               ;; confirmed ended. A service that failed was committed so without ending its
               ;; Enclosure, and one no listing shows may have been missed by it: each is ended here,
@@ -612,6 +635,7 @@
                           r  (try (stop! {:ws k :unit unit :project (get-in st [:units unit :project])
                                           :cwd (get-in st [:units unit :session :cwd])})
                                   (catch Throwable _ nil))]
+                    :let [_ (when (:stopped r) (swap! stopped conj [k unit]))]
                     :when (and (:stopped r) (string? (:session r))
                                (not (get-in st [:units unit :session :runtime])))]
               (await! (submit {:key (str "reap/runtime/" k "/" unit "/" (:session r)) :ws k
@@ -619,7 +643,7 @@
                                          :session (:session r)}}))))
           ;; Each removal is an attempt control keeps: made once at a time per unit, again only
           ;; after the policy's backoff when it failed, and posted only when that adds something.
-          (doseq [[k units] (removable-units (states) still-live in-flight?)
+          (doseq [[k units] (removable-units (states) still-live in-flight? left?)
                   a (d/sessions-owed (get (states) k))
                   :when (and (= :destroyed (:want a)) (some #{(:unit a)} units))
                   :let [t (now)]
@@ -627,7 +651,7 @@
             (try
               (let [prior (provision/standing (attempt k (:unit a)))]
                 (when (and (not (provision/backing-off? prior :destroyed t))
-                           (services-ended? k (:unit a)))
+                           (or (left? [k (:unit a)]) (services-ended? k (:unit a))))
                   (let [a (assoc a :ws k :attempt (str (:unit a) " destroyed " t))
                         [post rec] (provision/settle (remove! a) prior :destroyed (now))
                         answer (when post (await! (submit post)))]

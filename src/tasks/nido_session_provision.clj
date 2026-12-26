@@ -15,7 +15,9 @@
    A session an open workstream holds comes up on that workstream's runtime, as every other
    starting verb brings it: under its own name it would be a fresh runtime, without the database
    the workstream's was isolated onto. The core names the workstream as `:runtime-key`; a call
-   made by hand, which names none, asks the core which workstream holds the session.
+   made by hand, which names none, asks the core which workstream holds the session. A stop goes to
+   the runtime the session's registry entry names; where it has no entry any more — a down made
+   while the core was away removed it — to the one the core names, which still owes its down.
 
    The core names the unit a start is for (`:for-ws`, its workstream's core key, and `:for-unit`),
    so a start that fails is kept with that unit as its origin rather than as a person's. The two
@@ -119,7 +121,10 @@
                                        writable (assoc :writable writable)
                                        runtime  (assoc :session runtime))
                                      0)))
-          "stopped"   (let [runtime (session-key lopts (:instance-id (lifecycle/session-coords session lopts)))]
+          "stopped"   (let [lopts   (cond-> lopts
+                                      (and (:runtime-key opts) (nil? (:on (lifecycle/session-coords session lopts))))
+                                      (assoc :runtime-key (str (:runtime-key opts))))
+                            runtime (session-key lopts (:instance-id (lifecycle/session-coords session lopts)))]
                         (lifecycle/down! session lopts)
                         (result! (cond-> {:stopped true} runtime (assoc :session runtime)) 0))
           "destroyed" (do (lifecycle/destroy! session (cond-> lopts (:for-ws opts) (assoc :workstream (str (:for-ws opts)))))

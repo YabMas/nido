@@ -67,3 +67,20 @@
     (is (= [[:session-start :unit]]
            (run true ":project" "brian" ":want" "up" "s" ":for-ws" "brian/ws-1" ":for-unit" "u1")))
     (is (= [] (run false ":project" "brian" ":want" "up" "s")))))
+
+(deftest a-stop-goes-to-the-workstreams-runtime-only-where-the-registry-holds-no-entry
+  ;; With its entry gone — a down made while the core was away removed it — a session read by its own
+  ;; name alone is on a runtime the core holds no Session of, so its workstream's never went down.
+  (let [stopped (fn [entry-key & args]
+                  (let [seen (atom nil) answered (atom nil)]
+                    (with-redefs [lifecycle/session-coords (fn [_ o] (let [k (or (:runtime-key o) entry-key "s")]
+                                                                       {:on (when entry-key (str "brian--" entry-key))
+                                                                        :instance-id (str "brian--" k)}))
+                                  lifecycle/down!    (fn [_ o] (reset! seen (:runtime-key o)))
+                                  provision/result!  (fn [m _] (reset! answered m))]
+                      (apply provision/provision ":project" "brian" ":want" "stopped" "s" args))
+                    [@seen (:session @answered)]))]
+    (is (= ["ws-9" "session:brian/brian--ws-9"] (stopped nil ":runtime-key" "ws-9")))
+    (is (= [nil "session:brian/brian--ws-2"] (stopped "ws-2" ":runtime-key" "ws-9"))
+        "the runtime its entry names is the one it runs on, whatever the caller says")
+    (is (= [nil "session:brian/brian--s"] (stopped nil)))))

@@ -56,6 +56,14 @@
         (is (= ["feat"] @(:down rec)))
         (is (= [] (instances rec)))))))
 
+(deftest a-restart-or-a-reset-comes-back-on-the-runtime-it-was-on
+  (doseq [verb [lifecycle/restart! lifecycle/reset!]]
+    (with-two
+      (fn [{:keys [wt]}]
+        (verb "feat" {:project "brian"})
+        (is (= "brian--ws-1" (:instance-id (get (state/read-registry) (wt "feat"))))
+            "though the caller names no runtime, as a reset of a person's own session does not")))))
+
 (deftest what-removes-is-refused-only-where-a-down-is-owed
   (with-two
     (fn [{:keys [rec wt]}]
