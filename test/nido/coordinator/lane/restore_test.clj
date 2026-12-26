@@ -123,6 +123,20 @@
         (is (zero? @ups) "nothing is brought up")
         (is (empty? @enqueued))))))
 
+(deftest a-prompt-typed-in-the-millisecond-its-start-failed-is-a-persons
+  (with-tmp
+    (fn [_]
+      (let [home (str (fs/path (sstate/sessions-root) "brian" "feat"))
+            told #(restore/continuation % {:typed? (#'restore/typed-before? %)})
+            f    {:session "feat" :project "brian" :origin {:kind :person}}]
+        (fs/create-dirs home)
+        (spit (str (fs/path home "CLAUDE.md")) "briefing")
+        (session-events/append! "conv" {:event :prompt :cwd home :prompt "bring it up" :at "2026-01-01T00:00:00.058Z"})
+        (is (= {:kind :none} (told (assoc f :at "2026-01-01T00:00:00.058296Z"))) "typed before it")
+        (is (= {:kind :none} (told (assoc f :at "2026-01-01T00:00:00.058Z"))) "at the same moment")
+        (is (= {:kind :withdrawn :why :no-person} (told (assoc f :at "2026-01-01T00:00:00.057999Z")))
+            "a prompt typed after it says nothing of who was at work before")))))
+
 (deftest a-start-whose-prompt-log-cannot-be-read-stays-owed
   ;; An unreadable log says nothing about who typed: withdrawing on it would close a person's
   ;; recovery on a disk error, and throwing would stop every other failure's restore.

@@ -65,9 +65,11 @@
   [f]
   (try
     (boolean
-     (when-let [at-ms (try (.toEpochMilli (java.time.Instant/parse (str (:at f)))) (catch Exception _ nil))]
-       (let [typed (->> (session-events/prompts-since (- at-ms session/worked-window-ms))
-                         (filterv #(not (pos? (compare (str (:at %)) (str (:at f))))))
+     (when-let [failed-at (try (java.time.Instant/parse (str (:at f))) (catch Exception _ nil))]
+       ;; Compared as times, never as text: one that falls on a whole millisecond prints no
+       ;; microseconds, and sorts as text after a later one of the same millisecond.
+       (let [typed (->> (session-events/prompts-since (- (.toEpochMilli failed-at) session/worked-window-ms))
+                         (filterv #(not (pos? (compare (java.time.Instant/parse (str (:at %))) failed-at))))
                          session/prompted-sessions)]
          (contains? typed [(name (:project f)) (str (:session f))]))))
     (catch Exception _ :unread)))
