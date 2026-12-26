@@ -18,7 +18,7 @@
    Enclosure, and its caller's process where the caller asks: an owned process that is no Job's
    Attempt (`start-owned!`), each standard stream kept by the wrapper, piped back to its caller or
    inherited. The desk's end: the tethered process `start-tethered!` starts. Its deadline: a
-   bounded call (`call!`), run synchronously and ended with its descendants at the deadline.
+   bounded call (`call!`), run synchronously and ended with its own descendants at the deadline.
 
    Every process but a bounded call runs under one wrapper, which takes a session and process
    group of its own, writes its pid and when it launched, forks the program with its streams
@@ -510,13 +510,8 @@
 
 ;; ── a bounded call ───────────────────────────────────────────────────────────
 
-(defn- kill-tree!
-  "End process `ph` and every descendant it has: the tree read first, its root ended first, so no
-   descendant is started past the kill."
-  [^java.lang.ProcessHandle ph]
-  (let [ds (vec (iterator-seq (.iterator (.descendants ph))))]
-    (.destroyForcibly ph)
-    (doseq [^java.lang.ProcessHandle c ds] (.destroyForcibly c))))
+(defn- descendants-of [^java.lang.ProcessHandle ph]
+  (into #{} (iterator-seq (.iterator (.descendants ph)))))
 
 (defn- stream-lines!
   "Read `in` line by line, handing each to `on-line`; once it answers :stop, deliver `stop` and read
@@ -581,12 +576,95 @@
          (.waitFor k 5 TimeUnit/SECONDS))
        (catch Exception _ nil)))
 
+;; ── ending a bounded call ────────────────────────────────────────────────────
+
+(declare call!)
+
+(def ^:private ^:dynamic *ending*
+  ;; Whether this thread is ending a bounded call: one made to read what that call left is, at its
+  ;; own deadline, ended with its group alone, so an end never waits on a reading of its own.
+  false)
+
+(def ^:private sort-ms
+  "How long an end may take, in all, to read which Enclosure what the call left is in, before it
+   ends what it may without knowing."
+  5000)
+
+(defn- group-pids
+  "The live pids in process group `pgid`, read through `call`, or nil where they could not be."
+  [call pgid]
+  (let [r (call ["ps" "-A" "-o" "pid=,pgid="] {:timeout-ms sort-ms})]
+    (when (= 0 (:exit r))
+      (into #{} (keep #(when-let [[_ pid g] (re-matches #"\s*(\d+)\s+(\d+)\s*" %)]
+                         (when (= (parse-long g) pgid) (parse-long pid))))
+            (str/split-lines (:out r))))))
+
+(defn- end-call!
+  "End the bounded call `p`, placed as `placed` says, with `known`, its descendants seen while it
+   ran. The call's own process goes at once, before anything is read. Then its process group and
+   its descendants, but any in another Enclosure than the call's — a Job opened beneath it, a
+   Session's service it started, a process adopted into one without leaving the group — which are
+   that one's to end [never-kills-to-make-room-stops-for-own-reasons]. One started while they were
+   read is read too, a few times over. Where which Enclosure they are in could not be read within
+   `sort-ms`, the group is ended and those outside it are left: an unread membership never widens
+   what is ended. The host probe, placed nowhere, is what decides which driver could be asked, so
+   all it started is ended."
+  [^Process p placed known]
+  (let [root  (.pid p)
+        known (into (descendants-of (.toHandle p)) known)
+        kill! (fn [^java.lang.ProcessHandle h] (try (.destroyForcibly h) (catch Exception _ nil)))]
+    (.destroyForcibly p)
+    ;; gone before anything is read, so no process is taken for another Enclosure's by descending
+    ;; from this process through it
+    (.waitFor p 1 TimeUnit/SECONDS)
+    (cond
+      (empty? placed) (do (end-group! root) (run! kill! known))
+      *ending*        (end-group! root)
+      :else
+      (binding [*ending* true]
+        (let [until (+ (System/currentTimeMillis) (long sort-ms))
+              call  (fn [argv opts]
+                      (let [ms (- until (System/currentTimeMillis))]
+                        (if (pos? ms)
+                          (call! argv (update opts :timeout-ms min ms))
+                          {:timed-out true})))
+              home  (or (:id (:enclosure placed))
+                        {:pid    (.pid (java.lang.ProcessHandle/current))
+                         :marker (get (:env placed) enclosure-var)})]
+          (loop [known known, judged #{}, spared #{}, n 0]
+            (let [known  (into known (mapcat descendants-of) known)
+                  group  (disj (or (group-pids call root) #{}) root)
+                  fresh  (into #{} (remove judged)
+                               (into group (map #(.pid ^java.lang.ProcessHandle %)) known))
+                  others (if (empty? fresh)
+                           #{}
+                           ;; waited for no longer than is left, whatever it takes: for a call in no
+                           ;; Enclosure it may wait on the host probe, which has deadlines of its
+                           ;; own and runs on to decide for the next that asks
+                           (let [reading (future (try (:elsewhere (enclosure/elsewhere call home (vec fresh)))
+                                                      (catch Throwable _ nil)))]
+                             (some-> (deref reading (max 0 (- until (System/currentTimeMillis))) nil)
+                                     set)))
+                  spared (into spared others)
+                  ours?  #(and (contains? fresh %) (not (spared %)))]
+              ;; a whole group is ended at once where none of it is known to be another's
+              (if (empty? spared)
+                (end-group! root)
+                (doseq [pid group :when (not (spared pid))]
+                  (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) kill!)))
+              (when (and others (seq fresh))
+                (doseq [^java.lang.ProcessHandle h known :when (ours? (.pid h))] (kill! h))
+                (when (< n 2)
+                  (recur known (into judged fresh) spared (inc n)))))))))))
+
 (defn- inherited-enclosure
   "The id of the Enclosure this process was started inside, as its environment names it — set by
    this launcher on every process it starts in one and on every bounded call — or nil where it
-   names none: a process its supervisor, a person's shell or a session's terminal started."
+   names none: a process its supervisor, a person's shell or a session's terminal started, or one
+   whose marker is no Enclosure's (a background boot's tag of its own), which proves no placement."
   []
-  (not-empty (System/getenv enclosure-var)))
+  (when-let [id (not-empty (System/getenv enclosure-var))]
+    (when (enclosure/class-of id) id)))
 
 (defonce ^:private owners-confirmed
   ;; #{[recorder owner]}: the Owners of a bound Enclosure the recorder port answered durable — an
@@ -823,7 +901,9 @@
 
 (defn- run-call
   "A bounded call of `argv` under `opts`, as `call!` describes it, placed as `placed` says — its
-   `placement`, or {} for the host probe."
+   `placement`, or {} for the host probe. Whatever cuts the wait short once it has started — an
+   interrupt of the calling thread, an :on-start that throws — ends it as its deadline would before
+   that is thrown on: nobody is left to hold it to its deadline."
   [argv {:keys [timeout-ms dir env clear-env? in out err out-file on-line on-start]} placed]
   (if-not (and (int? timeout-ms) (pos? timeout-ms))
     {:not-started true :message "a bounded call runs only under a positive :timeout-ms deadline"}
@@ -862,62 +942,65 @@
               (finally (run! hand-over! (vals @pipes))))]
       (if-let [why (:not-started p)]
         (do (close!) {:not-started true :message why})
-        (try
         (let [^Process p p
-              _    (when on-start (on-start (.toHandle p)))
-              stop (promise)
-              ;; the JDK's own stream where it has no pipe, empty where the stream is sent elsewhere
-              in-of (fn [stream jdks] (if-let [read (:read (get @pipes stream))]
-                                        (Channels/newInputStream ^FileChannel read)
-                                        jdks))
-              out  (in-of :out (.getInputStream p))
-              er   (in-of :err (.getErrorStream p))
-              o    (future (if on-line (stream-lines! out on-line stop) (slurp out :encoding "UTF-8")))
-              e    (future (slurp er :encoding "UTF-8"))
-              deadline (+ (System/currentTimeMillis) (long timeout-ms))]
-          (when (string? in)
-            (future (try (with-open [w (io/writer (.getOutputStream p) :encoding "UTF-8")] (.write w ^String in))
-                         (catch Exception _ nil))))
-          ;; Every descendant seen while it ran: one the direct process leaves behind when it exits
-          ;; — still holding its output — is no longer its descendant, and is ended at the deadline
-          ;; all the same [bounded-call-in-caller-enclosure].
-          (let [known (volatile! #{})
-                note! #(vswap! known into (iterator-seq (.iterator (.descendants (.toHandle p)))))
-                end-all! (fn []
-                           (kill-tree! (.toHandle p))
-                           (end-group! (.pid p))
-                           (doseq [^java.lang.ProcessHandle d @known] (.destroyForcibly d)))
-                left #(max 0 (- deadline (System/currentTimeMillis)))]
-            (loop [n 0]
-              (when (zero? (mod n 5)) (try (note!) (catch Exception _ nil)))
-              (cond
-                (.waitFor p 50 TimeUnit/MILLISECONDS)
-                ;; Its output drained under the same deadline: a descendant holding a stream open
-                ;; past it is ended with the rest, and the call answered timed out.
-                (let [out (deref o (left) ::pending)
-                      er  (deref e (left) ::pending)]
-                  (if (or (= ::pending out) (= ::pending er))
-                    (do (end-all!) {:timed-out true})
-                    {:exit (.exitValue p) :out out :err er}))
+              ;; Every descendant seen while it ran: one the direct process leaves behind when it
+              ;; exits — still holding its output — is no longer its descendant, and is ended at the
+              ;; deadline all the same, unless it is another Enclosure's
+              ;; [bounded-call-in-caller-enclosure].
+              known (volatile! #{})
+              note! #(vswap! known into (descendants-of (.toHandle p)))
+              ;; at most once, and whole: an interrupt part-way would leave some of it running
+              ending   (delay (uninterrupted! #(end-call! p placed @known)))
+              end-all! #(deref ending)]
+          (try
+            (let [deadline (+ (System/currentTimeMillis) (long timeout-ms))
+                  left #(max 0 (- deadline (System/currentTimeMillis)))
+                  _    (when on-start (on-start (.toHandle p)))
+                  stop (promise)
+                  ;; the JDK's own stream where it has no pipe, empty where the stream is sent elsewhere
+                  in-of (fn [stream jdks] (if-let [read (:read (get @pipes stream))]
+                                            (Channels/newInputStream ^FileChannel read)
+                                            jdks))
+                  out  (in-of :out (.getInputStream p))
+                  er   (in-of :err (.getErrorStream p))
+                  o    (future (if on-line (stream-lines! out on-line stop) (slurp out :encoding "UTF-8")))
+                  e    (future (slurp er :encoding "UTF-8"))]
+              (when (string? in)
+                (future (try (with-open [w (io/writer (.getOutputStream p) :encoding "UTF-8")] (.write w ^String in))
+                             (catch Exception _ nil))))
+              (loop [n 0]
+                (when (zero? (mod n 5)) (try (note!) (catch Exception _ nil)))
+                (cond
+                  (.waitFor p 50 TimeUnit/MILLISECONDS)
+                  ;; Its output drained under the same deadline: a descendant holding a stream open
+                  ;; past it is ended with the rest, and the call answered timed out.
+                  (let [out (deref o (left) ::pending)
+                        er  (deref e (left) ::pending)]
+                    (if (or (= ::pending out) (= ::pending er))
+                      (do (end-all!) {:timed-out true})
+                      {:exit (.exitValue p) :out out :err er}))
 
-                (realized? stop)
-                (do (end-all!)
-                    (.waitFor p 5 TimeUnit/SECONDS)
-                    {:exit (if (.isAlive p) -1 (.exitValue p)) :out (deref o 5000 "") :err (deref e 5000 "")})
+                  (realized? stop)
+                  (do (end-all!)
+                      (.waitFor p 5 TimeUnit/SECONDS)
+                      {:exit (if (.isAlive p) -1 (.exitValue p)) :out (deref o 5000 "") :err (deref e 5000 "")})
 
-                (> (System/currentTimeMillis) deadline)
-                (do (end-all!)
-                    (.waitFor p 5 TimeUnit/SECONDS)
-                    {:timed-out true})
+                  (> (System/currentTimeMillis) deadline)
+                  (do (end-all!)
+                      (.waitFor p 5 TimeUnit/SECONDS)
+                      {:timed-out true})
 
-                :else (recur (inc n))))))
-          ;; its pipes are closed however it ended — a reader still blocked is let go, since nothing
-          ;; it reads is answered — and a call that took the terminal's foreground gives it back to
-          ;; this process's group
-          (finally (close!)
-                   (doseq [s [(.getInputStream ^Process p) (.getErrorStream ^Process p)]]
-                     (try (.close ^java.io.Closeable s) (catch Exception _ nil)))
-                   (when (= :inherit in) (take-terminal-back!))))))))
+                  :else (recur (inc n)))))
+            (catch Throwable t
+              (end-all!)
+              (throw t))
+            ;; its pipes are closed however it ended — a reader still blocked is let go, since nothing
+            ;; it reads is answered — and a call that took the terminal's foreground gives it back to
+            ;; this process's group
+            (finally (close!)
+                     (doseq [s [(.getInputStream p) (.getErrorStream p)]]
+                       (try (.close ^java.io.Closeable s) (catch Exception _ nil)))
+                     (when (= :inherit in) (uninterrupted! take-terminal-back!)))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :string] :map] :CallResult]}
   call!
@@ -927,10 +1010,11 @@
    string written to its stdin, or :inherit, this process's own; else it reads nothing). Its output is answered as strings unless `opts` says otherwise: :out
    :inherit and :err :inherit pass a stream through to this process's own, :err :out merges
    stderr into stdout, :out-file sends stdout to that file, and :on-line takes stdout line by line
-   — a line it answers :stop for ends the call and every descendant it has, as its deadline would,
+   — a line it answers :stop for ends the call and what it started, as its deadline would,
    answered as the exit it then has. :on-start is handed the started process's ProcessHandle
    before it is waited for. A stream not answered as a string reads \"\". Answers its
-   exit and output, that its deadline ended it and every descendant it had, or that it could not
+   exit and output, that its deadline ended it — with its process group and every descendant it had
+   but those in another Enclosure (`end-call!`) — or that it could not
    be started and why — :refused :unenclosed among those, for a process that runs in no Enclosure
    and is not the desk on a machine that holds no clutch [bounded-call-in-caller-enclosure].
 

@@ -157,27 +157,48 @@
                          (if (seq now) (assoc m id now) (dissoc m id)))))
        id {}))
 
+(defn- left-in
+  "What `procs` shows left of Enclosure `id`, as pid → process group: its members, and every one of
+   `found` — pid → process group, as earlier readings of its end left them — still running where it
+   was, each with every descendant it has started since. One that has since left its process group,
+   or is another Enclosure's member (`members-of-others`), is not counted."
+  [procs id found]
+  (let [others (members-of-others procs id)
+        kept?  #(and (not (:zombie? %))
+                     (not (others (:pid %)))
+                     (= (:pgid %) (get found (:pid %))))
+        here   (with-descendants procs (comp boolean others :pid)
+                 (into (set (members-of procs id)) (comp (filter kept?) (map :pid)) procs))]
+    (into {} (comp (filter (comp here :pid)) (map (juxt :pid :pgid))) procs)))
+
+(defn- elsewhere
+  "Which of `pids` are in another Enclosure than `home`: an id, or the marker of what a process
+   starts, since here the marker is what places it. What is left of an Enclosure being ended
+   (`ending`) is still that one's, though the tagged parent that named it has gone."
+  [call home pids]
+  (let [id (if (map? home) (:marker home) home)
+        {:keys [procs why]} (processes call)]
+    (if why
+      {:unavailable true :why why}
+      ;; `ending` is read after the listing: an end records its members before it signals any, so a
+      ;; listing that no longer shows a tagged parent is never read with a record made before it went
+      {:elsewhere (filterv (into (members-of-others procs id)
+                                 (mapcat (fn [[other found]] (keys (left-in procs other found))))
+                                 (dissoc @ending id))
+                           pids)})))
+
 (defn- left
-  "What is left of Enclosure `id`, as pid → process group: its members now, and every one found
-   since its end was first asked for (`ending`) still running where it was: the process whose tag
-   or parent chain named it may have gone at the SIGTERM. With each goes every descendant it has
-   started since. One that has since left its process group, or is
-   another Enclosure's member (`members-of-others`), is not counted, so no other Enclosure's
-   process is ever signalled for having been this one's; it is dropped from `ending`, as one gone
-   is. {:unavailable true :why …} when ps did not answer, which drops nothing."
+  "What is left of Enclosure `id`, as pid → process group (`left-in`): its members now, and every
+   one found since its end was first asked for (`ending`) still running where it was: the process
+   whose tag or parent chain named it may have gone at the SIGTERM. One not counted is dropped from
+   `ending`, as one gone is, so no other Enclosure's process is ever signalled for having been this
+   one's. {:unavailable true :why …} when ps did not answer, which drops nothing."
   [call id]
   (let [found (get @ending id {})
         {:keys [procs why]} (processes call)]
     (if why
       {:unavailable true :why why}
-      (let [others (members-of-others procs id)
-            kept?  #(and (not (:zombie? %))
-                         (not (others (:pid %)))
-                         (= (:pgid %) (get found (:pid %))))
-            here   (with-descendants procs (comp boolean others :pid)
-                     (into (set (members-of procs id)) (comp (filter kept?) (map :pid)) procs))]
-        {:left (remember! id found
-                          (into {} (comp (filter (comp here :pid)) (map (juxt :pid :pgid))) procs))}))))
+      {:left (remember! id found (left-in procs id found))})))
 
 (defn- settle
   "Read what is left (`left`) again until nothing is or `ms` has passed: the last reading. One ps
@@ -252,6 +273,7 @@
    :wrap         wrap
    :adopt!       adopt!
    :members      members
+   :elsewhere    elsewhere
    :end!         end!
    :sample       sample
    :live         live})

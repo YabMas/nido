@@ -126,8 +126,8 @@
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:enum :job :session :operator]]]}
   class-of
   "The class an Enclosure id names, or nil for an id no driver made: read from its Owner where
-   the id names one (`owner-of`), else from the id alone where its driver names its class there
-   (macOS's)."
+   the id names one (`owner-of`), else from the id alone where its driver tells its class from it
+   (macOS's, a container's)."
   [id]
   (or (:class (owner-of id))
       (when-let [k (some (fn [[k d]] (when ((:owns? d) (str id)) k)) drivers)]
@@ -156,6 +156,33 @@
    and why — never an empty vector in its place."
   [call enclosure-id]
   ((impl (driver-of enclosure-id) :members) call enclosure-id))
+
+(defn- home-driver
+  "The driver that made the Enclosure `home` names, as `elsewhere` takes it. Of a process and the
+   marker it hands on, the one that made the marker's, whichever encloses on this host now: a
+   process whose own probe chose another driver than its starter's still runs in its starter's
+   Enclosure. But systemd's for a process moved into one of its slices while it ran, whose marker is
+   older than the move; and the host's for a marker that names no Enclosure."
+  [home]
+  (if (string? home)
+    (driver-of home)
+    (let [{:keys [pid marker]} home
+          k (some (fn [[k d]] (when ((:owns? d) marker) k)) drivers)]
+      (cond (nil? k)                         (host-driver)
+            ((:moved-in? systemd/driver) pid) :systemd
+            :else                            k))))
+
+(defn ^{:malli/schema [:=> [:cat fn? [:or :string [:map {:closed true} [:pid :int] [:marker [:maybe :string]]]] [:sequential :int]]
+                        [:or [:map {:closed true} [:elsewhere [:vector :int]]] :Unavailable]]}
+  elsewhere
+  "Which of `pids` are in another Enclosure than `home` — in any, where `home` is none — any
+   command read through `call`; or that it could not be read, and why — never none in its place.
+   `home` is an Enclosure's id, or `{:pid … :marker …}`: the Enclosure of what process `:pid` starts
+   with the marker `:marker`. It is read by the driver that made that Enclosure (`home-driver`),
+   the host's where there is none; the driver tells which one it is by what places a process under
+   it — where the starter runs, or the marker."
+  [call home pids]
+  ((impl (home-driver home) :elsewhere) call home (vec pids)))
 
 (defn ^{:malli/schema [:=> [:cat fn? :string] :Ended]}
   end!

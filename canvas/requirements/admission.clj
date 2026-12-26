@@ -23,6 +23,7 @@
             [fukan.fabric.justification :refer [Justification]]
             [fukan.fabric.decision :refer [Decision Declined]]
             [canvas.claims.admission :as a]
+            [canvas.claims.factory :as factory]
             [canvas.claims.host-admission :as ha]
             [canvas.coordinator.agent :as agent]
             [canvas.core.buffer :as buffer]
@@ -174,10 +175,11 @@
    :premises [ha/order-is-class-then-arrival-own-places-never-block]})
 
 (Justification discharge-nothing-else-makes-room
-  "What nido starts is ended only for a reason of its own or at a declared memory limit, and nothing
-   in nido stops running work to make room, so nothing beside the gate does."
+  "What nido starts is ended only for a reason of its own or at a declared memory limit, a bounded
+   call at its own deadline and sparing what is in another Enclosure, and nothing in nido stops
+   running work to make room, so nothing beside the gate does."
   {:owner admission/platform-admission :form "discharge" :target admission/nothing-else-makes-room
-   :premises [ha/never-kills-to-make-room-stops-for-own-reasons]})
+   :premises [ha/never-kills-to-make-room-stops-for-own-reasons factory/bounded-call-in-caller-enclosure]})
 
 (Justification discharge-deadlines-count-from-admission
   "The core counts a turn's deadline from after its admission and reads a waiting turn as waiting

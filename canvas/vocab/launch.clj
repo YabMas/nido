@@ -50,6 +50,9 @@
   [(spawn-seam-reaches ?g) [?g :val/private true] (uses ?f ?g)
    (spawn-seam-fn ?g ?nse) (spawn-seam-fn ?f ?nse)])
 
+;; A method has no `uses`, and needs none: its `calls` hold every function its body names, called or
+;; handed on as a value, so `(identity run-call)` in one is an edge to `run-call`. What it reaches
+;; through a value of the seam's, the value holds, and that is the namespace's own `uses`.
 (defrelation :spawn-held-by-form
   "In the seam's namespace named ?ns a form that is no function's — a value, a registration — or a
    method reaches the spawn through no entry. ?what names the private function the form names, the

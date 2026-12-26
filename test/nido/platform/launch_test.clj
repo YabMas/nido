@@ -49,6 +49,185 @@
       (is (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
           "the backgrounded child went with the call"))))
 
+(defn- alive? [pid] (boolean (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive)))
+
+(defn- ended-soon? [pid]
+  (let [until (+ (System/currentTimeMillis) 5000)]
+    (loop [] (cond (not (alive? pid)) true
+                   (> (System/currentTimeMillis) until) false
+                   :else (do (Thread/sleep 50) (recur))))))
+
+(defn- pid-in
+  "The pid `file` comes to hold, waited for up to 5s."
+  [file]
+  (let [until (+ (System/currentTimeMillis) 5000)]
+    (loop []
+      (or (when (fs/exists? file) (parse-long (str/trim (slurp file))))
+          (when (< (System/currentTimeMillis) until) (Thread/sleep 50) (recur))))))
+
+(deftest a-bounded-call-whose-wait-is-cut-short-is-ended-first
+  ;; [bounded-call-in-caller-enclosure]: nobody is left to hold it to its deadline
+  (testing "by an interrupt of the calling thread, while it runs and while its output drains"
+    (doseq [[label end] {"runs" "wait" "drains" "exit 0"}]
+      (let [own    (str *root* "/" label "-own") child (str *root* "/" label "-child")
+            answer (promise)
+            caller (doto (Thread. (bound-fn []
+                                    (deliver answer
+                                             (try (launch/call! ["sh" "-c" (str "echo $$ > " own "; sleep 30 & echo $! > " child "; " end)]
+                                                                {:timeout-ms 25000})
+                                                  (catch InterruptedException _ :interrupted)))))
+                     (.start))
+            pids   [(pid-in own) (pid-in child)]]
+        (Thread/sleep 400)
+        (.interrupt caller)
+        (is (= :interrupted (deref answer 15000 :never)) label)
+        (is (every? ended-soon? pids) label))))
+  (testing "by an :on-start that throws"
+    (let [pid (promise)]
+      (is (thrown-with-msg? Exception #"no" (launch/call! ["sleep" "30"] {:timeout-ms 25000
+                                                                         :on-start (fn [^java.lang.ProcessHandle h]
+                                                                                     (deliver pid (.pid h))
+                                                                                     (throw (ex-info "no" {})))})))
+      (is (ended-soon? @pid)))))
+
+(defn- call-leaving-two!
+  "Run a bounded call past its deadline that starts two processes, each in a process group of its
+   own, `f` handed their pids as the call's Enclosure is asked which of them are elsewhere. Answers
+   the call's answer and the pids."
+  [f]
+  (let [a (str *root* "/a-pid") b (str *root* "/b-pid")
+        own-group (fn [marker] (str "perl -e 'setpgrp(0,0); exec @ARGV' sleep 30 >/dev/null 2>&1 & echo $! > " marker "; "))
+        pid #(parse-long (str/trim (slurp %)))
+        r   (with-redefs [enclosure/elsewhere (fn [_ _ pids] (f (pid a) (pid b) pids))]
+              (launch/call! ["sh" "-c" (str (own-group a) (own-group b) "wait")] {:timeout-ms 1000}))]
+    [r (pid a) (pid b)]))
+
+(deftest a-bounded-call-s-deadline-spares-a-descendant-in-another-enclosure
+  ;; [never-kills-to-make-room-stops-for-own-reasons]: a Session's service started beneath a call
+  ;; that runs out of time is its Session's to end.
+  (let [[r theirs ours] (call-leaving-two! (fn [a _ pids] {:elsewhere (filterv #{a} pids)}))]
+    (try
+      (is (= {:timed-out true} r))
+      (is (ended-soon? ours) "the call's own descendant goes, though it left the call's group")
+      (is (alive? theirs) "the other Enclosure's is left running")
+      (finally (some-> (java.lang.ProcessHandle/of theirs) (.orElse nil) .destroyForcibly)))))
+
+(deftest a-bounded-call-whose-descendants-cannot-be-placed-ends-itself-alone
+  (let [[r a b] (call-leaving-two! (fn [_ _ _] {:unavailable true :why "ps did not answer"}))]
+    (try
+      (is (= {:timed-out true} r) "the call still ends, and says so")
+      (is (and (alive? a) (alive? b)) "what may be another Enclosure's is not ended")
+      (finally (doseq [p [a b]] (some-> (java.lang.ProcessHandle/of p) (.orElse nil) .destroyForcibly))))))
+
+;; A process adopted into another Enclosure keeps the process group it was started in.
+(deftest a-bounded-call-s-deadline-spares-one-of-its-group-in-another-enclosure
+  (let [a (str *root* "/adopted-pid") b (str *root* "/own-pid")
+        pid #(parse-long (str/trim (slurp %)))
+        script (str "sleep 30 >/dev/null 2>&1 & echo $! > " a "; sleep 30 >/dev/null 2>&1 & echo $! > " b "; wait")
+        r (with-redefs [enclosure/elsewhere (fn [_ _ pids] {:elsewhere (filterv #{(pid a)} pids)})]
+            (launch/call! ["sh" "-c" script] {:timeout-ms 1000}))]
+    (try
+      (is (= {:timed-out true} r))
+      (is (ended-soon? (pid b)) "the call's own goes")
+      (is (alive? (pid a)) "the adopted one is its Enclosure's to end")
+      (finally (some-> (java.lang.ProcessHandle/of (pid a)) (.orElse nil) .destroyForcibly)))))
+
+;; Both descendants hold the call's output open past its deadline; one is another Enclosure's.
+(deftest a-deadline-ends-its-own-holder-of-the-output-and-waits-for-no-spared-one
+  (let [a (str *root* "/holder-spared") b (str *root* "/holder-own")
+        pid #(parse-long (str/trim (slurp %)))
+        script (str "sleep 30 & echo $! > " a "; sleep 30 & echo $! > " b "; echo begun")
+        t0 (System/currentTimeMillis)
+        r (with-redefs [enclosure/elsewhere (fn [_ _ pids] {:elsewhere (filterv #{(pid a)} pids)})]
+            (launch/call! ["sh" "-c" script] {:timeout-ms 1000}))]
+    (try
+      (is (= {:timed-out true} r) "its program has exited, its output is still held")
+      (is (< (- (System/currentTimeMillis) t0) 10000) "nobody waits for the spared one to let go")
+      (is (ended-soon? (pid b)) "the call's own holder goes")
+      (is (alive? (pid a)) "the other Enclosure's stays")
+      (finally (some-> (java.lang.ProcessHandle/of (pid a)) (.orElse nil) .destroyForcibly)))))
+
+(deftest a-bounded-call-is-ended-before-its-descendants-are-placed
+  (let [root (promise) at-reading (promise) child (str *root* "/slow-child")]
+    (with-redefs [enclosure/elsewhere (fn [call _ _]
+                                        (deliver at-reading (alive? (deref root 1000 nil)))
+                                        ;; a lookup that stalls: ended within the end's own bound
+                                        (call ["sleep" "60"] {:timeout-ms 60000})
+                                        {:unavailable true :why "stalled"})]
+      (let [t0 (System/currentTimeMillis)
+            r  (launch/call! ["sh" "-c" (str "sleep 30 >/dev/null 2>&1 & echo $! > " child "; wait")]
+                             {:timeout-ms 1000 :on-start #(deliver root (.pid ^java.lang.ProcessHandle %))})]
+        (is (= {:timed-out true} r))
+        (is (false? (deref at-reading 0 nil)) "the call's own process was gone before anything was read")
+        (is (< (- (System/currentTimeMillis) t0) 20000) "a stalled lookup does not hold the end")
+        (is (ended-soon? (parse-long (str/trim (slurp child)))) "and its group went, unread")))))
+
+;; [bounded-call-in-caller-enclosure]: the desk's call, in no Enclosure, is placed by the host's
+;; driver, so its end may be the first to ask for the host probe.
+(deftest a-stalled-host-probe-does-not-hold-an-unenclosed-call-s-end
+  (let [host     @#'enclosure/host
+        kept     @host
+        declared @#'launch/desk-without-clutch
+        was      @declared
+        child    (str *root* "/probed-child")
+        asked    (promise)
+        release  (promise)]
+    (try
+      (with-redefs-fn {#'launch/inherited-enclosure (constantly nil)
+                       #'enclosure/decide-host      (fn [_] (deliver asked true) (deref release 60000 nil) :darwin)}
+        (fn []
+          (reset! host nil)
+          (launch/desk-unenclosed!)
+          (let [t0 (System/currentTimeMillis)
+                r  (launch/call! ["sh" "-c" (str "sleep 60 >/dev/null 2>&1 & echo $! > " child "; wait")]
+                                 {:timeout-ms 1000})]
+            (is (= {:timed-out true} r))
+            (is (true? (deref asked 0 nil)) "its end asked for the probe")
+            (is (< (- (System/currentTimeMillis) t0) 20000) "and waited for it no longer than its own bound")
+            (is (ended-soon? (parse-long (str/trim (slurp child)))) "its group went, unread")
+            (deliver release true)
+            (let [until (+ (System/currentTimeMillis) 5000)]
+              (while (and (nil? @host) (< (System/currentTimeMillis) until)) (Thread/sleep 20)))
+            (is (= :darwin @host) "the probe ran on, and its choice is kept"))))
+      (finally (deliver release true)
+               (reset! host kept)
+               (reset! declared was)))))
+
+(deftest the-macos-driver-names-the-processes-of-other-enclosures
+  (let [d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
+        a   "nido-enc-job-aaaaaaaaaaaaaaaa" s "nido-enc-session-cccccccccccccccc"
+        out (str "  10     1    10   1024   0.0 /bin/a NIDO_ENCLOSURE=" a "\n"
+                 "  11    10    10   1024   0.0 /bin/helper\n"
+                 "  30    10    30   1024   0.0 /bin/service NIDO_ENCLOSURE=" s "\n"
+                 "  31    30    31   1024   0.0 /bin/beneath-it\n"
+                 "  40     1    40   1024   0.0 /bin/untagged-orphan\n")
+        call (fn [_ _] {:exit 0 :out out :err ""})]
+    (is (= {:elsewhere [30 31]} ((:elsewhere d) call a [10 11 30 31 40])))
+    (is (= {:elsewhere [10 11 30 31]} ((:elsewhere d) call {:pid 40 :marker nil} [10 11 30 31 40]))
+        "in any, for a call in none")
+    (is (= {:elsewhere [30 31]} ((:elsewhere d) call {:pid 40 :marker a} [10 11 30 31]))
+        "the marker a call is given is what places it, wherever its caller runs")
+    (is (:unavailable ((:elsewhere d) (constantly {:timed-out true}) a [30])) "never none where ps did not answer")))
+
+(deftest the-systemd-driver-names-the-processes-of-other-enclosures
+  (let [d    systemd/driver
+        me   (.pid (java.lang.ProcessHandle/current))
+        a    "nido-jobs-job:j_0000000000000000.slice" s "nido-sessions-session:x_1111111111111111.slice"
+        path #(str "0::/user.slice/user-1.slice/user@1.service/nido.slice/" % "/run.scope\n")
+        read (fn [m] (fn [f] (get m (parse-long (second (re-find #"/proc/(\d+)/" f))))))]
+    (with-redefs [systemd/read-proc (read {1 (path (str "nido-jobs.slice/" a)) 2 (path (str "nido-sessions.slice/" s))
+                                           3 "0::/user.slice/other.scope\n"})]
+      (is (= {:elsewhere [2]} ((:elsewhere d) nil a [1 2 3])))
+      (is (= {:elsewhere [1 2]} ((:elsewhere d) nil {:pid 3 :marker nil} [1 2 3])) "in any, for a caller in none")
+      (is (= {:elsewhere [2]} ((:elsewhere d) nil {:pid 1 :marker s} [1 2 3]))
+          "a caller adopted since its marker was given: its call is where it runs, and what is in the
+           Enclosure the marker still names is that one's"))
+    (when (.exists (io/file (str "/proc/" me)))
+      (with-redefs [systemd/read-proc (constantly nil)]
+        (is (:unavailable ((:elsewhere d) nil a [me])) "a live process whose cgroup cannot be read")))
+    (with-redefs [systemd/read-proc (constantly nil)]
+      (is (= {:elsewhere []} ((:elsewhere d) nil a [999999999])) "one that has ended is in none"))))
+
 (deftest nothing-starts-unless-the-recorder-commits
   (testing "no recorder bound"
     (binding [launch/*recorder* nil]
@@ -316,6 +495,36 @@
     (is (= [["-TERM" [9000071 9000072]] ["-KILL" [9000072]] ["-TERM" [9000072]] ["-KILL" [9000072]]]
            @sent))
     (is (= {} @table))))
+
+(deftest the-macos-driver-still-names-what-is-left-of-another-enclosure-being-ended
+  ;; The tagged parent goes at the SIGTERM; its untagged member 9000072 stays, with 9000073 beneath
+  ;; it in a group of its own. 9000074 is in no Enclosure, 9000081 in the asking call's.
+  (let [id   "nido-enc-job-c123456789abcdef"
+        home "nido-enc-job-d123456789abcdef"
+        {:keys [end! elsewhere]} @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
+        pids [9000072 9000073 9000074 9000081]
+        during (atom nil)
+        {:keys [table call]}
+        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000072 9000073 nil]
+                      9000074 [1 9000074 nil], 9000081 [1 9000081 home]}
+                     (fn [t sig pids]
+                       (if (= "-TERM" sig)
+                         (-> t (dissoc 9000071) (assoc 9000072 [1 9000071 nil]))
+                         (apply dissoc t pids))))
+        asking (fn [[cmd sig :as argv] opts]
+                 (when (and (= "kill" cmd) (= "-KILL" sig))
+                   (reset! during {:in-one  (elsewhere call home pids)
+                                   :in-none (elsewhere call {:pid 9000074 :marker nil} pids)
+                                   :in-it   (elsewhere call id pids)}))
+                 (call argv opts))]
+    (is (= {:ended true} (end! asking id)))
+    (is (= {:in-one  {:elsewhere [9000072 9000073]}
+            :in-none {:elsewhere [9000072 9000073 9000081]}
+            :in-it   {:elsewhere [9000081]}}
+           @during))
+    (is (= #{9000074 9000081} (set (keys @table))))
+    (swap! table assoc 9000072 [1 9000071 nil])
+    (is (= {:elsewhere []} (elsewhere call home [9000072])) "nothing is remembered of one that has ended")))
 
 (deftest a-member-first-read-that-is-no-member-at-the-kill-is-not-killed
   ;; A driver whose membership is exact names the child at first and, once the grace is past, not:
@@ -1036,6 +1245,21 @@
              (:out (launch/call! ["/bin/sh" "-c" "echo $NIDO_ENCLOSURE"] {:timeout-ms 5000 :clear-env? true})))
           "its call carries the Enclosure it inherited, even with its environment cleared"))))
 
+(deftest a-marker-that-names-no-enclosure-places-no-call
+  ;; A background boot carries a tag of its own that no driver made: its calls run in the Enclosure
+  ;; its composition root bound, and with none bound they are refused.
+  (let [inherited (fn [tag]
+                    (let [r @(p/process {:out :string :err :string :extra-env {"NIDO_ENCLOSURE" tag}}
+                                        bb-path "-cp" ((requiring-resolve 'babashka.classpath/get-classpath)) "-e"
+                                        (pr-str '(do (require '[nido.platform.launch :as l])
+                                                     (prn [(@#'l/inherited-enclosure)
+                                                           (:refused (l/call! ["true"] {:timeout-ms 5000}))]))))]
+                      (try (read-string (:out r)) (catch Exception _ r))))]
+    (is (= [nil :unenclosed] (inherited "nido-boot-0123456789abcdef")))
+    (doseq [id ["nido-enc-job-0123456789abcdef" "nido-ctr-0123456789abcdef"
+                "nido-jobs-job:x_0123456789abcdef.slice"]]
+      (is (= [id nil] (inherited id)) "an id any driver made is believed"))))
+
 (deftest the-desk-without-a-clutch-calls-in-no-enclosure
   (let [declared @#'launch/desk-without-clutch]
     (try
@@ -1202,7 +1426,7 @@
                           ~@(when remake? [`(fs/create-dirs ~dir)])
                           (prn (nido.platform.launch/sh! {:timeout-ms 10000} "pwd"))))
         out  (launch/sh! {:timeout-ms 120000 :dir dir
-                          :env {"NIDO_ENCLOSURE" "nido-enc-test-launch-cwd"}}
+                          :env {"NIDO_ENCLOSURE" "nido-enc-job-00000000000000cd"}}
                          bb-path "--config" conf "-e" form)]
     (try [dir (read-string (str/trim (:out out)))]
          (finally (fs/delete-tree dir)))))

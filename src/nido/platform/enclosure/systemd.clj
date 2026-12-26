@@ -246,6 +246,37 @@
               {:members pids}
               {:unavailable true :why (str "the population of " cgroup " could not be read")}))))
 
+(defn- elsewhere
+  "Which of `pids` run in the slice of another Enclosure than `home`, each read from its own
+   /proc/<pid>/cgroup, so no command runs. One that has ended is in none. `home` is an id, or a
+   process whose own slice is meant: what it starts runs in that one, whatever its marker says."
+  [_call home pids]
+  (let [starter (:pid home)
+        slice   (fn [p]
+                  (if-let [text (read-proc (str "/proc/" p "/cgroup"))]
+                    (or (re-find id-pattern text) :none)
+                    (when-not (.exists (io/file (str "/proc/" p))) :none)))
+        read    (mapv (juxt identity slice) (cond->> pids starter (cons starter)))]
+    (if-let [[p] (first (filter (comp nil? second) read))]
+      {:unavailable true :why (str "the cgroup of process " p " could not be read")}
+      (let [own (if starter (second (first read)) home)]
+        {:elsewhere (into [] (comp (remove (comp (hash-set :none own) second)) (map first))
+                          (cond-> read starter rest))}))))
+
+;; `adopt-live!` alone makes scopes of this name, so a process in one was moved there, or descends
+;; from one that was.
+(def ^:private adopted-prefix "nido-adopted-")
+
+(defn- moved-in?
+  "Whether process `pid` runs in a scope of an Enclosure's slice that live processes were moved into
+   (`adopt-live!`), so the marker in its environment may be older than its place. True too where it
+   lives and its cgroup cannot be read: `elsewhere` then answers that, rather than a marker trusted
+   unread. False on a host with no /proc."
+  [pid]
+  (if-let [text (read-proc (str "/proc/" pid "/cgroup"))]
+    (boolean (and (re-find id-pattern text) (str/includes? text (str "/" adopted-prefix))))
+    (.exists (io/file (str "/proc/" pid)))))
+
 (defn- end! [call id]
   (let [stop (answered "systemctl stop" (call ["systemctl" "--user" "stop" id] {:timeout-ms 60000}))]
     (if-let [why (:why stop)]
@@ -309,7 +340,7 @@
    one the class's rank. A process moved into a slice its caps could not be set on is answered
    failed, with why: it runs in the Enclosure, uncapped."
   [call {:keys [id class caps]} pids]
-  (let [unit (str "nido-adopted-" (nonce) ".scope")
+  (let [unit (str adopted-prefix (nonce) ".scope")
         live (filterv alive? pids)
         gone (mapv (fn [p] {:pid p :why "not running"}) (remove (set live) pids))]
     (if (empty? live)
@@ -366,6 +397,8 @@
    :wrap         wrap
    :adopt!       adopt-live!
    :members      members
+   :elsewhere    elsewhere
+   :moved-in?    moved-in?
    :end!         end!
    :sample       sample
    :live         live})

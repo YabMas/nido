@@ -38,6 +38,10 @@
 (defn- new-id [_owner _class]
   (str "nido-ctr-" (nonce)))
 
+;; The id is a nonce, but a container is offered only to a Job type that declares it, so one of this
+;; driver's names a :job Enclosure: what runs in it reads its own marker as an Enclosure's.
+(defn- class-of [_id] :job)
+
 (defn- default-caps [_class]
   {:memory (* 8 1024 1024 1024) :tasks 4096})
 
@@ -69,6 +73,11 @@
       :else (if-let [why (why-not "container top" res)]
               {:unavailable true :why why}
               {:members (vec (keep #(parse-long (str/trim %)) (rest (str/split-lines (:out res)))))}))))
+
+(defn- elsewhere
+  "None: a container holds one Enclosure, so whatever a process in it sees is that one's."
+  [_call _id _pids]
+  {:elsewhere []})
 
 (defn- end! [call id]
   (let [rm (call [(runtime) "rm" "-f" id] {:timeout-ms 60000})]
@@ -118,10 +127,12 @@
    :present?     #(and (some? (System/getenv "NIDO_CONTAINER_IMAGE")) (on-path? (runtime)))
    :capabilities capabilities
    :new-id       new-id
+   :class-of     class-of
    :default-caps default-caps
    :wrap         wrap
    :adopt!       adopt!
    :members      members
+   :elsewhere    elsewhere
    :end!         end!
    :sample       sample
    :live         live})

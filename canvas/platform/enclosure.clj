@@ -89,6 +89,14 @@
     "The live pids of an enclosure, any command read through `call`; or that they could not be
      read, and why — never an empty vector in its place."
     {:signature [:=> [:catn [:call fn?] [:enclosure-id :string]] [:or [:map {:closed true} [:members [:vector :int]]] Unavailable]]})
+  (Operation elsewhere
+    "Which of `pids` are in another Enclosure than `home` — in any, where `home` is none — any
+     command read through `call`; or that it could not be read, and why — never none in its place.
+     `home` is an Enclosure's id, or the process that starts something and the marker it gives it:
+     the driver tells which Enclosure that is by what places a process under it."
+    {:signature [:=> [:catn [:call fn?] [:home [:or :string [:map {:closed true} [:pid :int] [:marker [:maybe :string]]]]]
+                         [:pids [:sequential :int]]]
+                 [:or [:map {:closed true} [:elsewhere [:vector :int]]] Unavailable]]})
   (Operation end!
     "End every member of an enclosure, any command run through `call`: answers :ended once no
      member is left, or that the end was not confirmed, and why."

@@ -405,8 +405,8 @@
      :source "judged"})
   (Rely nothing-else-makes-room
     "Nothing else in nido stops running work to free memory or make room for other work; the only
-   memory reason it ends work for is that work's own declared memory limit."
-    {:reads [process/platform-process] :source "judged"})
+   memory reason work is ended for is a declared memory limit reached."
+    {:reads [process/platform-process launch/platform-launch] :source "judged"})
   (Claim agent-launches-take-leases
     "Every agent session nido starts or reopens is admitted as a start of the agent-run kind before it runs: one the core runs as a Job — a turn, a judge, a review or design run's agent, the cost bench's agent sample — is admitted by the core's dispatcher on the agent-run Request every agent Job makes, and one started outside the core — a session's chat adapter, a `nido work` session, whether nido spawns the process, execs into it or hands its command to a person's terminal tab — runs inside a command launched through wrap-command with the agent-run kind. A claude or codex invocation that runs no agent session, such as a version probe or an agent listing, is not an agent run and takes no lease."
     {:evidence "round" :reads [platform-admission wrap-command turn/core-turn buffer/core-buffer]
