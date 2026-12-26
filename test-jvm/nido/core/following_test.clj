@@ -247,35 +247,80 @@
           (is (= {:n 1 :rel :ws-state} (select-keys (:followers-wrong @(:status @derivation)) [:n :rel])))
           (finally (follower/stop! x)))))))
 
+(defn- followed-to
+  "What a client that reads as the contract says holds of `rel` once it is at position `end`, over the
+   connection `conn` it asked on: {:view :sent}, `sent` the type of each message, :behind of one that
+   says the rows are. Told they are behind it reads on; cut off it asks again, from what it holds."
+  [sock conn rel where end]
+  (let [life (:following (api/next-message conn))]
+    (loop [conn conn opened [] view {:pos 0 :rows {}} sent []]
+      (if (= end (:pos view))
+        (do (run! api/disconnect opened) {:view view :sent sent})
+        (let [m (deref (future (api/next-message conn)) 20000 ::none)
+              sent (conj sent (if (:behind m) :behind (:type m)))
+              {:keys [ok resync]} (when-not (:behind m) (murmur/apply-message view m))]
+          (cond
+            (:behind m) (recur conn opened view sent)
+            ok          (recur conn opened ok sent)
+            (= :cut-off resync)
+            (let [again (api/connect sock)]
+              (api/follow again rel where {:life life :pos (:pos view)})
+              (is (= {:following life :resumed? true} (api/next-message again)) "it goes on from what it holds")
+              (recur again (conj opened again) view sent))
+            :else (throw (ex-info "not what a subscriber is sent" {:message m :sent sent}))))))))
+
+(defn- new-workstreams!
+  "Follow every :board row while workstreams are made, one of them read before it is, each commit
+   `(commit! f)` runs, and answer what the client then holds and was sent (`followed-to`)."
+  [{:keys [sock store submit! start!] :as c} commit!]
+  (open! submit! "nido/ws-a")
+  (start!)
+  (let [conn (api/connect sock)
+        x (follower/follow! {:socket (constantly sock) :rel :board :where {}})]
+    (try
+      (is (eventually #(= 1 (count (rows-now c :board {})))))
+      (is (eventually #(holds-the-engine-s? c x :board {})))
+      (api/follow conn :board {} nil)
+      ;; read before it is, by its key and among all
+      (is (eventually #(= {} (rows-now c :board {:ws "brian/ws-new"}))))
+      (commit! #(do (open! submit! "brian/ws-new" "nido/ws-b")
+                    (submit! "brian/ws-new" {:command :close-workstream :stop? true})))
+      (rows-now c :board {:ws "brian/ws-new"})
+      (commit! #(do (submit! "brian/ws-new" {:command :reopen-workstream})
+                    (open! submit! "nido/ws-c")))
+      (let [{:keys [view sent] :as r} (followed-to sock conn :board {} (store/position store))]
+        (is (= (rows-now c :board {}) (:rows view)) (str "sent " sent))
+        (is (= 4 (count (:rows view))))
+        (is (= 1 (count (filter #{:snapshot} sent))) (str "the whole once, when it asked: " sent))
+        (is (eventually #(holds-the-engine-s? c x :board {})) "nido's own client holds the same")
+        (is (nil? (:wrong (follower/held x))) "none of it asked for again")
+        r)
+      (finally (follower/stop! x) (api/disconnect conn)))))
+
 (deftest a-new-workstream-reaches-a-follower-as-the-rows-it-adds
+  (with-core #(new-workstreams! % (fn [commit] (commit)))))
+
+(deftest one-the-engine-is-late-for-is-told-so-and-then-sent-the-rows
   (with-core
-    (fn [{:keys [sock store submit! start! derivation] :as c}]
-      (open! submit! "nido/ws-a")
-      (start!)
-      (let [conn (api/connect sock)
-            kinds (atom [])]
-        (try
-          (is (eventually #(= 1 (count (rows-now c :board {})))))
-          (api/follow conn :board {} nil)
-          (is (:following (api/next-message conn)))
-          ;; read before it is, by its key and among all
-          (is (eventually #(= {} (rows-now c :board {:ws "brian/ws-new"}))))
-          (open! submit! "brian/ws-new" "nido/ws-b")
-          (submit! "brian/ws-new" {:command :close-workstream :stop? true})
-          (rows-now c :board {:ws "brian/ws-new"})
-          (submit! "brian/ws-new" {:command :reopen-workstream})
-          (open! submit! "nido/ws-c")
-          (let [end (store/position store)
-                view (loop [view {:pos 0 :rows {}}]
-                       (if (= end (:pos view))
-                         view
-                         (let [m (deref (future (api/next-message conn)) 20000 ::none)]
-                           (swap! kinds conj (:type m))
-                           (if-let [ok (:ok (murmur/apply-message view m))] (recur ok) m))))]
-            (is (= (rows-now c :board {}) (:rows view)) (str "sent " @kinds))
-            (is (<= 4 (count (:rows view))))
-            (is (= [:snapshot] (filterv #{:snapshot} @kinds)) "the whole once, when it asked"))
-          (finally (api/disconnect conn)))))))
+    (fn [{:keys [derivation] :as c}]
+      (with-redefs [api/look-ms 20
+                    policy/table (assoc-in policy/table [:follower :behind-ms] 100)]
+        (let [late (fn [commit]
+                     (let [held (promise) let-go (promise)
+                           holder (future (locking (:lock (:engine @(:life @derivation))) (deliver held true) @let-go))]
+                       @held
+                       (try (commit) (Thread/sleep 400)
+                            (finally (deliver let-go true) @holder))))]
+          (is (some #{:behind} (:sent (new-workstreams! c late)))))))))
+
+(deftest one-that-is-written-to-too-slowly-goes-on-where-it-was-cut-off
+  (with-core
+    (fn [c]
+      (let [send-text! @#'api/send-text! slow? (atom false)]
+        (with-redefs [api/send-text! (fn [w ^String text]
+                                       (when (and @slow? (.contains text ":type")) (Thread/sleep 300))
+                                       (send-text! w text))]
+          (is (some #{:cut-off} (:sent (new-workstreams! c (fn [commit] (reset! slow? true) (commit)))))))))))
 
 (deftest a-follower-is-told-that-memory-halted-the-engine-and-not-that-it-is-behind
   (with-core

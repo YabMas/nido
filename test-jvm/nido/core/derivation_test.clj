@@ -1,7 +1,8 @@
 (ns nido.core.derivation-test
   "The readings' engine beside a real writer over a store of its own: it holds what the store serves,
    gets in nobody's way, and comes back from whatever ends it."
-  (:require [clojure.java.io :as io]
+  (:require [babashka.fs :as fs]
+            [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [nido.core.answers :as answers]
             [nido.core.code-key :as code-key]
@@ -21,7 +22,8 @@
             [nido.libraries.murmur.guard :as guard]
             [nido.libraries.murmur.parse :as parse]
             [nido.libraries.murmur.serve :as serve]
-            [nido.platform.clutch :as clutch])
+            [nido.platform.clutch :as clutch]
+            [nido.platform.jj :as jj])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)
            (java.sql DriverManager SQLException)))
@@ -755,6 +757,43 @@
                   (deliver finish true)
                   (is (false? (deref looked 60000 nil))))
                 (finally (deliver finish true) (deref making 60000 nil))))))))))
+
+(deftest a-release-goes-on-from-what-was-made-out-of-its-commit-s-tree
+  ;; the landings' preparation reads the tree main holds at a commit, written out beside links into the
+  ;; checkout; the core that starts reads the keys its release recorded when it was copied from the checkout
+  (let [root (temp-home) repo (str root "/repo") ps (release/paths (str root "/clutch"))
+        sh! (fn [& args] (let [{:keys [exit out err]} (apply jj/jj! repo args)]
+                           (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {}))) out))]
+    (fs/create-dirs repo)
+    (doseq [dir ["src" "resources" "libraries"]] (fs/copy-tree dir (fs/path repo dir)))
+    (doseq [file ["bb.edn" "deps.edn"]] (fs/copy file (fs/path repo file)))
+    (sh! "git" "init")
+    (sh! "--config" "user.name=t" "--config" "user.email=t@t" "commit" "-m" "one")
+    (let [tree (jj/materialize-files! repo (sh! "log" "--no-graph" "-r" "@-" "-T" "commit_id")
+                                      ["src" "resources" "libraries"] ["bb.edn" "deps.edn"])
+          installed #(release/release-code-keys (release/install-release! ps repo %))
+          keys (installed "r1")]
+      (is (re-find #":local/root" (slurp (str tree "/bb.edn"))) "a library of its own is among what it depends on")
+      (with-core {:batch 5 :flush-positions 10 :flush-ms 20}
+        (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+          (commits! submit! "a" 3)
+          (let [{:keys [prepared groups]} (derivation/prepare! {:home home :code #(code-key/of-tree tree)})]
+            (is (= :made prepared))
+            (is (release/readings-stand? {:core (str home "/core")} groups))
+            (start! keys)
+            (is (eventually #(caught-up? c)))
+            (is (pos? (:from (derivation/status home))) "the log not folded again")
+            (is (false? (:making? (derivation/status home))))
+            (is (contains? (stores home "groups-") groups))
+            (is (= [] (disagreeing store @derivation))))
+          (testing "one whose library is another does not"
+            (stop!)
+            (let [f (first (filter #(re-find #"\.clj$" (str %)) (file-seq (io/file repo "libraries" "dock" "src"))))]
+              (spit f "\n(def edited 1)\n" :append true))
+            (start! (installed "r2"))
+            (is (eventually #(caught-up? c)))
+            (is (= 0 (:from (derivation/status home))))))))
+    (fs/delete-tree root {:force true})))
 
 (deftest a-store-left-half-made-gives-way-and-is-removed
   (with-core {:batch 5 :flush-positions 10 :flush-ms 20}
