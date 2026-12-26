@@ -129,6 +129,7 @@
             [canvas.core.code-key :as core-code-key]
             [canvas.core.readings :as core-readings]
             [canvas.core.release :as core-release]
+            [canvas.core.sqlite :as core-sqlite]
             [canvas.core.store :as core-store]
             [canvas.core.streams :as core-streams]
             [canvas.core.turn :as core-turn]
@@ -343,6 +344,7 @@
             core-rebase/core-rebase
             core-reconcile/core-reconcile
             core-release/core-release
+            core-sqlite/core-sqlite
             core-store/core-store
             core-streams/core-streams
             core-turn/core-turn

@@ -43,6 +43,7 @@
             [nido.core.code-key :as code-key]
             [nido.core.readings :as readings]
             [nido.core.policy :as policy]
+            [nido.core.sqlite :as sqlite]
             [clojure.java.io :as io]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -1581,6 +1582,8 @@
    up a clutch — open its store, creating it where there is none, and record its :operator Owner in
    it, before anything of the clutch is started or called; nothing else [operator-enclosure]."
   [& [cmd a]]
+  ;; Before any of them opens a database.
+  (sqlite/use-own!)
   ;; The core's composition root: the core, and its rebuild, decode and gate, run in their
   ;; clutch's operator Enclosure, made at the first bounded call, which runs there
   ;; [operator-enclosure].

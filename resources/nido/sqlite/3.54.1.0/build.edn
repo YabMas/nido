@@ -1,0 +1,12 @@
+{:sqlite-jdbc "3.54.1.0"
+ :sqlite      "3.54.1"
+ :flags       ["-DHAVE_FDATASYNC=1"]
+ :glibc       "2.3"
+ :sha256      "9fe387fe2b6754a0c95a1c5f7c3c2540b3ae0a95c601911b92dbf7123eef69dd"
+ :same-twice? true
+ :built-from  {:sqlite-jdbc-commit "2b39e1f8b315fbe11cdd7271ee929ae8f9638e07"
+               :sqlite-jdbc-tree   "2e0c9481e35f910403fb9739ab4bf64406f94dd8"
+               :sqlite-source-id   "555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
+               :sqlite-zip-sha256  "387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b"
+               :slf4j-api-sha256   "d3ef575e3e4979678dc01bf1dcce51021493b4d11fb7f1be8ad982877c16a1c0"
+               :image              "xerial/centos5-linux-x86_64@sha256:2393b96f07c1c596f6f489c9d6fbc6037e0e76b1b0a621c8f4c245c26718abca"}}

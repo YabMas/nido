@@ -27,6 +27,7 @@
             [nido.core.client :as client]
             [nido.coordinator.control.release :as control-release]
             [nido.core.release :as release]
+            [nido.core.sqlite :as sqlite]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
             [nido.platform.enclosure :as enclosure]
@@ -985,6 +986,8 @@
     (println "serving: " (if (release/serving? ps 2000) "yes" "NO"))
     (println "reads:   " (if (read-model-answers?) "yes" "NO"))
     (println "readings:" (readings-line (:home ps) (:pid rel)))
+    (when-let [line (some-> (:rev rel) str not-empty (->> (fs/path (:releases ps)) str) (sqlite/line (:pid rel)))]
+      (println "sqlite:  " line))
     (println "service: " (pr-str (service! supervisor/status)))
     (when-let [line (memory-floor-line (proc/unit-cgroup (str (:unit (clutch/service-name :core)) ".service")))]
       (println "floor:   " line))))
