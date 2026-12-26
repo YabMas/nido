@@ -6,7 +6,9 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [nido.platform.launch :as launch]))
+            [nido.platform.launch :as launch]
+            [rewrite-clj.node :as node]
+            [rewrite-clj.parser :as parser]))
 
 (def ^:private starts-nothing
   "The seam's private vars other namespaces may name: the reading of the Enclosure this process was
@@ -29,13 +31,45 @@
   (str/replace source #"(?s)\"[^\"\\]*+(?:\\.[^\"\\]*+)*+\"|\\.|;[^\n]*"
                #(if (str/starts-with? % ";") "" %)))
 
+(defn- docstring-of
+  "The node among `forms`, those of a list, that is its docstring: the string after the name that a `ns`
+   or a definition opens with, where a value follows it; nil where it has none. The string a `def`
+   gives as its value is no docstring."
+  [forms]
+  (let [[head named doc & more] forms]
+    (when (and named doc more (= :token (node/tag head))
+               (re-matches #"ns|def(?:n-?|macro|multi|once|protocol|record|type)?" (node/string head))
+               (#{:token :multi-line} (node/tag doc))
+               (str/starts-with? (node/string doc) "\""))
+      doc)))
+
+(defn- without-docs
+  "Node `n` with every docstring in it an empty string, one given as `:doc` in metadata too."
+  [n]
+  (if-not (node/inner? n)
+    n
+    (let [forms (remove node/whitespace-or-comment? (node/children n))
+          docs  (case (node/tag n)
+                  :list [(docstring-of forms)]
+                  :meta (when (= :map (node/tag (first forms)))
+                          (for [[k v] (partition 2 (remove node/whitespace-or-comment? (node/children (first forms))))
+                                :when (= ":doc" (node/string k))] v))
+                  nil)
+          doc?  (fn [c] (some #(identical? c %) docs))
+          bare  (fn [c] (if (doc? c) (node/string-node "") c))]
+      (node/replace-children
+       n (map (fn [c] (without-docs (if (and (= :meta (node/tag n)) (= :map (node/tag c)))
+                                      (node/replace-children c (map bare (node/children c)))
+                                      (bare c))))
+              (node/children n))))))
+
 (defn- named-vars
   "What `source` names of the seam, by the seam's namespace or an alias it requires it by: the name
    of a var, written any way at all — plainly, since Babashka lets any namespace read a private var
    so, or as `#'launch/x`, quoted, in a string — or listed in a `:refer` or an `:only`; and, where it
    takes the namespace whole — `:refer :all`, `use`, or its name alone as `ns-resolve`, `ns-interns`
    or `alias` is handed it, or a string a var's name is built on — the namespace's own name, since
-   any var is within reach from there. A keyword or a comment names no var."
+   any var is within reach from there. A keyword, a comment or a docstring names no var."
   [source]
   (let [source   (without-comments source)
         within   "(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*?"  ; a libspec's options, a :refer vector among them
@@ -53,6 +87,13 @@
      (map (constantly "nido.platform.launch") used)
      (map second (re-seq (re-pattern (str "(?:['`]\\s*|\"|\\(quote\\s+)(nido\\.platform\\.launch)(?:/\"|" ends ")")) source)))))
 
+(defn- found-in
+  "What `source` names that reaches past the seam's entries. Its docstrings are left out, which takes
+   reading it form by form, so only where something was found at all."
+  [source]
+  (when (seq (past-entries (named-vars source)))
+    (seq (past-entries (named-vars (node/string (without-docs (parser/parse-string-all source))))))))
+
 (def ^:private sources
   "Every source of nido's that is no test: its tasks, both source roots, the dock library's demo and
    its scripts."
@@ -62,7 +103,7 @@
 
 (deftest no-source-outside-the-seam-names-a-var-of-it-that-could-start-a-process
   (is (= {} (into {} (for [f sources :when (not= "src/nido/platform/launch.clj" f)
-                           :let [found (past-entries (named-vars (slurp f)))] :when (seq found)]
+                           :let [found (found-in (slurp f))] :when found]
                        [f (vec found)])))))
 
 (deftest every-source-root-is-read
@@ -113,3 +154,19 @@
                   "(def t \"launch/jobs\")"
                   "(def t 1) ; not launch/run-call"]]
       (is (= [] (past-entries (named-vars (str ns-form form)))) form))))
+
+(deftest a-docstring-names-no-var
+  (let [ns-form "(ns a (:require [nido.platform.launch :as launch]))\n"]
+    (doseq [form ["(defn f \"Runs as `launch/run-call` does.\" [] 1)"
+                  "(defn- ^{:malli/schema [:=> [:cat [:map [:a :int]]] :any]}\n  f\n  \"Not `launch/run-call`,\n   nor `nido.platform.launch/run-call`.\"\n  [_] 1)"
+                  "(def x \"What `launch/run-call` answered.\" 1)"
+                  "(def ^{:doc \"What `launch/run-call` answered.\"} x 1)"
+                  "(defmulti m \"As `launch/run-call`.\" :k)"]]
+      (is (nil? (found-in (str ns-form form))) form))
+    (is (nil? (found-in "(ns a \"Beside `launch/run-call`.\" (:require [nido.platform.launch :as launch]))")))
+    (doseq [form ["(def t (resolve (symbol \"nido.platform.launch/run-call\")))"
+                  "(defn f \"Starts nothing.\" [] (resolve (symbol \"nido.platform.launch/run-call\")))"
+                  "(def t \"nido.platform.launch/run-call\")"
+                  "(defn f \"As `launch/run-call`.\" [] (launch/run-call [\"x\"] {} {}))"
+                  "(def x \"As `launch/run-call`.\" launch/run-call)"]]
+      (is (= ["run-call"] (found-in (str ns-form form))) form))))
