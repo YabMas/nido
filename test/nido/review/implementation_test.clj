@@ -7,6 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.record.activity :as activity]
             [nido.coordinator.record.records :as records]
+            [nido.coordinator.report :as report]
             [nido.review.envision :as ev]
             [nido.review.implementation :as impl]))
 
@@ -920,3 +921,28 @@
     (testing "a judge that gave no verdict at all did not run, and refutes nothing"
       (is (= {:refuted [] :unanswered ["due" "due2"] :ran? false}
              (select-keys (:answer (rejudged tip ["due" "due2"] (constantly nil))) [:refuted :unanswered :ran?]))))))
+
+(deftest every-reason-an-item-is-the-agent-s-can-be-recorded
+  (let [r (impl/route (-> (reading {}
+                               (claim "argued-with" :due :why [{:because :failed} {:because :rebutted :by ["rb"]}])
+                               (claim "two-in-one" :due)
+                               (claim "no-rule" :due :why [{:because :unanswered}])
+                               (claim "waits" :due :root-cause false
+                                      :why [{:because :premise-not-met :justification "j" :premises ["p"]}])
+                               (claim "argued" :due :why [{:because :argument-not-met :justifications ["not-read"]}])
+                               (argument "bad-argument" "fine" :rebutted :failed true :rebutted-by ["rb-j"])
+                               (claim "fine" :live))
+                          (assoc-in [:flags :compound] [{:claim "two-in-one"}]))
+                      {:claims ["argued-with" "two-in-one" "no-rule" "waits" "argued" "fine"]
+                       :unaccounted ["a/new-fn"] :unresolved ["a.never-written"]}
+                      {:raised ["left"] :gaps [{:id "gap: x" :statement "x"}]
+                       :disputed {"argued-with" "the claim asks for the old order"}
+                       :records [{:id "rb" :aim "argued-with" :text "t"}]})]
+    (is (= #{:disputed :compound :unanswered :waiting :argument :refuted-argument :unaccounted :unresolved :stale :gap}
+           (set (map :why (:agent r))))
+        "every reason route gives is among these: one added to it is added here")
+    (doseq [item (:agent r)]
+      (let [e {:format :fabric-review :status :agent :base "abc123" :rounds 1 :at-stake [] :live []
+               :unaccounted [] :agent [(select-keys item [:id :why :because :statement :owner :reads :where])]
+               :fixer [] :person [] :judged 0 :dropped 0}]
+        (is (= e (report/validate-event :review e)) (str (:why item)))))))

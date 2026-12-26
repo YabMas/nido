@@ -402,10 +402,16 @@
   "Where a project with no `deps.edn` `:paths` keeps its namespaces."
   ["src/main" "src/clj" "src" "dev"])
 
+(defn- root-path
+  "`p`, a root as a `deps.edn` writes it, as jj lists the files under it: `./test` and `src//test`
+   are `test` and `src/test`. Empty for the tree's own root."
+  [p]
+  (str (fs/normalize p)))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :string]]}
   source-roots
   "Where `worktree`'s Clojure namespaces live, relative to it: the `:paths` its `deps.edn`
-   declares, else `default-roots` (also when `worktree` is nil). Deepest first, so a file under a
+   declares, each as `root-path` spells it, else `default-roots` (also when `worktree` is nil). Deepest first, so a file under a
    nested root names its namespace from the nearest one."
   [worktree]
   (let [declared (when worktree
@@ -414,8 +420,8 @@
                        (try (seq (filter string? (:paths (edn/read-string (slurp (fs/file f))))))
                             (catch Exception _ nil)))))]
     (->> (or declared default-roots)
-         (map #(str/replace % #"/+$" ""))
-         (remove #(contains? #{"" "."} %))
+         (map root-path)
+         (remove #{""})
          distinct
          (sort-by (comp - count))
          vec)))
@@ -666,11 +672,74 @@
   [planes]
   (into #{} (comp cat (map :slots) (mapcat #(tree-seq coll? seq %)) (filter string?)) (vals planes)))
 
+(defn- alias-roots
+  "The directories only an alias of `tree`'s `deps.edn` puts on the classpath, relative to it
+   and as `root-path` spells them: brian's `src/test`. None when it has no `deps.edn` or it cannot be read."
+  [tree]
+  (let [f    (fs/path tree "deps.edn")
+        deps (when (fs/regular-file? f) (try (edn/read-string (slurp (fs/file f))) (catch Exception _ nil)))]
+    (vec (distinct (for [[_ a] (:aliases deps) :when (map? a)
+                         p     (:extra-paths a)
+                         :when (string? p)
+                         :let  [p (root-path p)]
+                         :when (not (or (re-find #"^/|^\.\.(/|$)|^$" p)
+                                        (some #{p} (source-roots tree))))]
+                     p)))))
+
+(defn- named-nss
+  "The namespaces `store`, a design nido holds, may mean by the names it gives: the namespace part of
+   each name its facts hold that is written as one. A name of one segment (`user`) is written as an
+   element's is, so it is one only where nothing but code is meant: before a function's name, as an
+   element's `:code`, or in the form of a role or generic."
+  [{:keys [elements roles generics] :as store}]
+  (when store
+    (let [code (into (set (keep :code (vals elements)))
+                     (comp (mapcat (juxt :derive :select)) (mapcat #(tree-seq coll? seq %)) (filter string?))
+                     (concat (vals roles) (vals generics)))]
+      (distinct (for [s (names-in-facts {"design" (design-facts store)})
+                      :let [n (first (str/split (str/replace s #"^design:" "") #"/"))]
+                      :when (and (re-matches #"[\w*+!?<>=-]+(\.[\w*+!?<>=-]+)*" n)
+                                 (or (str/includes? n ".")
+                                     (and (not (str/starts-with? s "design:"))
+                                          (or (str/includes? s "/") (contains? code s)))))]
+                  n)))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:maybe :map]] [:map-of :string :string]]}
+  aside-code
+  "`{namespace file}` of the code `store`, a design nido holds, names that no source root of `tree`
+   holds and a root only an alias adds does: a test a design is about. Code the design names is read
+   wherever it lives; the rest of such a root is not, being nothing any design speaks of. Empty for
+   a project whose design is its canvas."
+  [tree store]
+  (let [roots (alias-roots tree)]
+    (if (empty? roots)
+      {}
+      (into (sorted-map)
+            (for [n (named-nss store)
+                  :when (empty? (design/reading-src tree {:scope [n] :roots (source-roots tree)}))
+                  :let [f (first (design/reading-src tree {:scope [n] :roots roots}))]
+                  :when f]
+              [n f])))))
+
+(defn- paths-under
+  "Every path a namespace of `nss` could have under one of `roots`, whether or not a file is there."
+  [roots nss]
+  (vec (for [r roots, n nss, ext [".clj" ".cljc" ".cljs"]]
+         (str r "/" (-> n (str/replace "-" "_") (str/replace "." "/")) ext))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:maybe :map]] [:vector :string]]}
+  code-src
+  "The code a reading of `tree` over the design `store` extracts: its whole code (`tip-src`), and the
+   code the design names outside it (`aside-code`)."
+  [tree store]
+  (into (tip-src tree) (vals (aside-code tree store))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :string :string [:maybe [:sequential :string]] [:sequential :string] :string] :map]}
   read-base!
   "The project's own design as it stood at `base`, the commit `worktree`'s change left main at,
-   read on the fabric over the files `src` names (relative to the worktree) as they stood there —
-   over the base's own whole code (`tip-src` of its tree) when `src` is nil: its canvas at that commit, or the design nido holds — never a workstream's delta, which is the
+   read on the fabric over the files `src` names (relative to the worktree) as they stood there, and
+   the code that design names outside the base's source roots (`aside-code` of its tree) —
+   over the base's own whole code (`code-src` of its tree) when `src` is nil: its canvas at that commit, or the design nido holds — never a workstream's delta, which is the
    change's — with the standing intent and an empty ledger, since only its digests and flags are
    read. A file the base does not hold is left out. It carries the digest of every function of the
    namespaces of `probe` the base holds (`probe-facts`), and, as `:names`, every name main's design
@@ -687,17 +756,26 @@
         ;; roots, and the classpath fukan reads them on, are the base's
         ;; a base file jj could not read leaves the base unread, never read as a smaller one
         [dir why] (try [(when-let [d (jj/materialize-files! worktree base [] ["deps.edn"])]
-                          (let [roots (try (cond-> (design/source-dirs d)
-                                             (nil? src) (-> (into (remove #(re-find #"^(/|\.\.)" %)) (source-roots d))
-                                                            distinct vec))
-                                           (finally (fs/delete-tree d)))]
+                          (let [[roots aside]
+                                (try [(cond-> (design/source-dirs d)
+                                        (nil? src) (-> (into (remove #(re-find #"^(/|\.\.)" %)) (source-roots d))
+                                                       distinct vec))
+                                      ;; the alias roots are the base's too. Of `d` only deps.edn is
+                                      ;; the base's, so which of the named namespaces a source root
+                                      ;; holds there is `aside-code`'s to say, once the base's are written
+                                      (paths-under (alias-roots d) (named-nss held))]
+                                     (finally (fs/delete-tree d)))]
                             (jj/materialize-files! worktree base
                                                    (-> (vec (design/spec-dirs project)) (into roots) (into src))
-                                                   (vec (concat src ["deps.edn"])))))
+                                                   (-> (vec src)
+                                                       (into aside)
+                                                       (conj "deps.edn")))))
                         nil]
                        (catch clojure.lang.ExceptionInfo e
                          (if (:unreadable (ex-data e)) [nil (ex-message e)] (throw e))))
-        src   (if (and dir (nil? src)) (tip-src dir) src)
+        src   (cond (nil? dir) src
+                    (nil? src) (code-src dir held)
+                    :else      (vec (distinct (concat src (vals (aside-code dir held))))))
         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
     (try
       (if dir
@@ -803,7 +881,7 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:maybe :map]] :map]}
   design-base!
   "Main's design for the workstream's change at `worktree`: `read-base!` over the base's whole code
-   (`tip-src` of the base's own tree, as the tip is read over its — a function's digest holds the
+   (`code-src` of the base's own tree, as the tip is read over its — a function's digest holds the
    calls it makes, so a base read over less would give unchanged code another digest and every
    function a change's; a root whose last source the change deleted is read there) — what its
    claims say there, the digests of the scope's functions and which of them it accounted for. A reading whose `:status` is not
@@ -847,12 +925,17 @@
                         (when-not (false? base) (probe-facts (probed-nss worktree (map str (:scope design))))))
          facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))
          ledger  (into [(rf/touch-ledger! project ws-id)] (rf/project-ledger-files project))
-         reading (assoc (with-unruled
-                         (without-probes
-                          (design/liveness project worktree {:ledger ledger :facts facts
-                                                             :src (tip-src worktree)}))
-                         (concat (rf/read-records project ws-id) (rf/read-project-records project)))
-                        :home h)
+         aside   (aside-code worktree store)
+         ;; no function of code read beside the project's own is owed an element: a test is named
+         ;; for what it holds, not itemized
+         itemized? #(not (contains? aside (first (str/split % #"/"))))
+         reading (-> (with-unruled
+                      (without-probes
+                       (design/liveness project worktree {:ledger ledger :facts facts
+                                                          :src (into (tip-src worktree) (vals aside))}))
+                      (concat (rf/read-records project ws-id) (rf/read-project-records project)))
+                     (cond-> (seq aside) (update-in [:flags :unaccounted] #(vec (filter itemized? %))))
+                     (assoc :home h))
          base    (if (nil? base) (when (= :read (:status reading)) (design-base! project ws-id worktree design)) base)
          scope   (set (map str (:scope design)))
          in-scope? #(scope (first (str/split % #"/")))]

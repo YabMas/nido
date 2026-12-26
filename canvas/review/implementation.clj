@@ -54,10 +54,22 @@
        when it is given one, whether or not the change put anything at stake. The readings its
        agenda is taken from, at the base and at the tip, are read over none, and nothing they say of
        a claim's status is answered."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim code-a-held-design-names-is-read-wherever-it-lives
+      "When a design nido holds names code that no top-level :paths root of the project's deps.edn
+       holds and a root only an alias's :extra-paths adds does — a test, say — read-change! reads
+       that code's file at the tip and, as main held it, at the base. A file of such code the change
+       edited or deleted is read at the base too, so every claim that read its functions is on the
+       agenda, as it is for code under a :paths root. No other file of such a root is read, and none
+       of that code's functions is owed an element."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation route
     "Who must act on each item at stake: the judge, the fixer, the workstream's agent or the person."
-    {:signature [:=> [:catn [:reading :map] [:agenda :map] [:run :map]] :map]})
+    {:signature [:=> [:catn [:reading :map] [:agenda :map] [:run :map]] :map]}
+    (Claim every-reason-the-agent-is-owed-one-can-be-recorded
+      "Every :why that route can give an item it routes to the workstream's agent is one the :review
+       entry's contract accepts, so no review is refused its record for the reason it names."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation lens-prompt
     "What the lens is asked about the change."
     {:signature [:=> [:catn [:reading :map] [:agenda :map] [:base :string]] :string]})

@@ -284,7 +284,7 @@
    with no ledger, since the agenda reads digests alone, and no ledger moves one. A node's digest counts its outgoing relations, so two
    readings over different code would disagree about code neither changed; over the same files
    they disagree only where the change moved something. The `agenda` (`agenda`) is read off the
-   two. The tip is then read again over the WHOLE code (`ev/tip-src`), with the change's goal wanting
+   two. The tip is then read again over the WHOLE code (`ev/code-src`), with the change's goal wanting
    what is at stake — and the claims `:raised` and `:must-hold` name besides, so a wanted claim
    missing from it is one the whole tip does not produce, never one whose code went unread (one
    nothing answers to is an unresolved mention to fukan, not a refusal) — over the project's fabric ledger
@@ -307,12 +307,23 @@
         ;; from its parent's unlanded work — never its own alone, or an inherited claim whose code
         ;; the change moves would fall off the agenda and the landing
         tip-st (when held (rf/overlay held (if ws-id (ev/design-delta project ws-id design) (:design design))))
-        src    (ev/tip-src worktree)
+        ;; the code the design names outside the project's own — a test the change is about — is
+        ;; read at both ends, or it would answer as never written
+        aside  (ev/aside-code worktree tip-st)
+        ;; and none of its functions is owed an element, as in the Design stage — not even where
+        ;; the change touched its namespace by moving it there from a source root
+        without-aside (fn [reading]
+                        (cond-> reading
+                          (seq aside) (update-in [:flags :unaccounted]
+                                                 (fn [fs] (vec (remove #(contains? aside (first (str/split % #"/"))) fs))))))
+        src    (into (ev/tip-src worktree) (vals aside))
         roots  (ev/source-roots worktree)
         ;; the change's files the base reads: those the tip holds, and those the change deleted —
         ;; a function it removed is a member the base has and the tip has not, which moved
         bsrc   (vec (distinct (concat (design/reading-src worktree {:changed (:files chg) :scope []
                                                                     :held (distinct (concat (held-code held) (held-code tip-st)))})
+                                      ;; what main's design named there the base reads itself
+                                      (vals aside)
                                       (filter #(and (path-ns roots %) (not (fs/exists? (fs/path worktree %)))) (:files chg)))))
         label  (subs (goal-id worktree) 7)
         design-of (fn [store] (when store {"design" (ev/design-facts store)}))
@@ -322,14 +333,15 @@
         ;; the plain tip and the base carry the digest of every function of the namespaces the
         ;; change touched (`ev/probe-facts`): what tells one it wrote from one it left as it was
         read-tip (fn [ledger src keeps probe]
-                   (ev/without-probes
-                    (design/liveness project worktree
-                                     {:ledger ledger :src src
-                                      :facts (write-facts! project (str label ".tip")
-                                                           (merge (ev/with-standing project home
-                                                                                    (merge (design-of tip-st)
-                                                                                           (when (seq keeps) (change-facts worktree keeps))))
-                                                                  (ev/probe-facts (ev/probed-nss worktree probe))))})))
+                   (without-aside
+                    (ev/without-probes
+                     (design/liveness project worktree
+                                      {:ledger ledger :src src
+                                       :facts (write-facts! project (str label ".tip")
+                                                            (merge (ev/with-standing project home
+                                                                                     (merge (design-of tip-st)
+                                                                                            (when (seq keeps) (change-facts worktree keeps))))
+                                                                   (ev/probe-facts (ev/probed-nss worktree probe))))}))))
         ;; a base read by another fukan than the tip's computes other digests for what neither
         ;; moved: a run the pin moves under reads its base again
         k      [(:base chg) bsrc (some-> (design/design-of project worktree) (design/fukan-revision worktree))]
@@ -921,7 +933,7 @@
               read!  #(design/liveness project dir
                                        {:ledger (cond-> (conj (rf/project-ledger-files project) none)
                                                   ws-id (conj (rf/touch-ledger! project ws-id)))
-                                        :src    (ev/tip-src dir)
+                                        :src    (ev/code-src dir held)
                                         :facts  (write-facts! project (str (subs (goal-id worktree) 7) ".at-base")
                                                               (ev/with-standing project home
                                                                                 (merge (when held {"design" (ev/design-facts held)})

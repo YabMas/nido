@@ -2955,7 +2955,8 @@
    [:unaccounted [:vector string?]]
    [:agent     [:vector [:map
                          [:id string?]
-                         [:why [:enum :disputed :compound :unanswered :waiting :unaccounted :gap :stale]]
+                         [:why [:enum :disputed :compound :unanswered :waiting :unaccounted :unresolved :gap :stale
+                                     :refuted-argument :argument]]
                          [:because {:optional true} [:maybe string?]]
                          [:statement {:optional true} string?]
                          [:owner {:optional true} string?]

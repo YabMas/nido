@@ -370,12 +370,13 @@
 (deftest a-name-only-a-claim-gives-the-code-of-is-read-at-both-ends
   ;; no element of main's design has sim.store as its code: a claim alone names a function there,
   ;; outside the change's scope
-  ;; every reading reads the roots deps.edn :paths declares (`ev/tip-src`): a root only an alias
-  ;; adds — brian's src/test, src/dev — is read at neither end
+  ;; every reading reads the roots deps.edn :paths declares (`ev/tip-src`), and of a root only an
+  ;; alias adds — brian's src/test, src/dev — the code the design names (`ev/code-src`), at both ends
   ;; — and the base reads its own roots: one whose last source the change deleted is no root of the
   ;; tip, and is still read at the base
   (doseq [[root store-root deps] [["src" "src" nil] ["lib" "lib" "{:paths [\"lib\"]}"]
-                                  ["src" "lib" "{:paths [\"src\" \"lib\"]}"]]
+                                  ["src" "lib" "{:paths [\"src\" \"lib\"]}"]
+                                  ["src" "test" "{:paths [\"src\"] :aliases {:test {:extra-paths [\"test\"]}}}"]]
           gone? [true false]]
     (testing (str "under " store-root (if gone? ", the code deleted" ", the code kept"))
       (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
@@ -405,6 +406,47 @@
                 (is (= [] (:main-unresolved rd)) "main answered it")
                 (is (= (if gone? #{"sim.store/put!"} #{}) owed) (pr-str (:flags rd))))))
           (finally (fs/delete-tree home) (fs/delete-tree wt)))))))
+
+(deftest a-name-under-a-root-only-mains-alias-adds-is-read-where-main-kept-it
+  ;; main's alias adds test/, where the design names a function; the change takes the function away
+  ;; and, with it, what would lead to the file from the tip's own tree
+  (let [aliased #(str "{:paths [\"src\"] :aliases {:test {:extra-paths [\"" % "\"]}}}")
+        without "(ns sim.store \"The store.\")\n(defn all \"Every one.\" [] [])\n"]
+    (doseq [[what deps moved-to spelled]
+            [["the alias dropped" "{:paths [\"src\"]}" nil]
+             ["the root spelled ./test, the file deleted" (aliased "./test") nil "./test"]
+             ["the root spelled .//test/, the function deleted" (aliased ".//test/") "test" ".//test/"]
+             ["the alias's root renamed" (aliased "itest") "itest"]
+             ["the namespace moved under a source root" (aliased "test") "src"]]]
+      (testing what
+        (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+              wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
+              file (fn [root nm] (let [f (fs/path wt root "sim" nm)] (fs/create-dirs (fs/parent f)) (str f)))]
+          (try
+            (spit (str (fs/path wt "deps.edn")) (aliased (or spelled "test")))
+            (spit (file "src" "queue.clj") "(ns sim.queue \"The queue.\")\n(defn size \"How many.\" [q] (count q))\n")
+            (spit (file "test" "store.clj") "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n")
+            (jj! wt "git" "init")
+            (jj! wt "describe" "-m" "main")
+            (jj! wt "bookmark" "create" "main" "-r" "@")
+            (jj! wt "new")
+            (spit (str (fs/path wt "deps.edn")) deps)
+            (fs/delete (file "test" "store.clj"))
+            (when moved-to (spit (file moved-to "store.clj") without))
+            (with-redefs [state/nido-root     (constantly home)
+                          project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+              (binding [design/*runner* run]
+                (rf/fold-design! "p" {:elements {"runs" {:doc "What keeps runs."}}
+                                      :claims   {"runs-kept" {:doc "Putting a run returns it."
+                                                              :owner "runs" :reads ["sim.store/put!"]}}})
+                (let [design {:scope ["sim.queue"]
+                              :design {:elements {"queue" {:doc "The queue." :code "sim.queue"}}}}
+                      rd     (ev/read! "p" "ws-1" wt intent design)
+                      owed   (set (keep #(when (= :unresolved (:why %)) (:id %)) (:designer (ev/route rd "ws-1" intent design))))]
+                  (is (nil? (:base-error rd)) (str (:base-error rd)))
+                  (is (= [] (:main-unresolved rd)) "main answered it")
+                  (is (= #{"sim.store/put!"} owed) (pr-str (:flags rd))))))
+            (finally (fs/delete-tree home) (fs/delete-tree wt))))))))
 
 (deftest a-verdict-the-review-records-stands-in-the-design-reading-on-unchanged-code
   ;; the held design names only sim.board, whose render calls into sim.store, which it does not

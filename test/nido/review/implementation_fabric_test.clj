@@ -11,6 +11,7 @@
             [nido.coordinator.record.state :as state]
             [nido.design.check :as design]
             [nido.platform.project :as project]
+            [nido.review.envision :as ev]
             [nido.review.implementation :as impl]
             [nido.review.launch :as launch]))
 
@@ -570,3 +571,145 @@
                 (is (= [[id :disputed]] (map (juxt :id :why) (:agent r))))
                 (is (= :agent (:status r))))))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-test-the-design-names-is-read-where-an-alias-keeps-it
+  ;; the change's design is about a test: its code lives under a root only the :test alias adds,
+  ;; which no reading of the project's own code holds
+  (doseq [on-main? [false true]]
+    (testing (if on-main? "a test main holds, which the change edits" "a test the change brings")
+      (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-home"}))
+            wt    (str (fs/create-temp-dir {:prefix "nido-impl-wt"}))
+            guard (str (fs/path wt "test" "sim" "guard_test.clj"))
+            v1    "(ns sim.guard-test \"Holds the board to its runs.\")\n(defn refuses \"Names a stray.\" [x] x)\n"
+            store' (-> store
+                       (assoc-in [:elements "guard"] {:doc "The guard of the board." :code "sim.guard-test"})
+                       (assoc-in [:claims "guard-names"] {:doc "The guard names a stray." :owner "guard" :reads ["guard"]}))
+            design {:scope ["sim.guard-test"] :design store'}]
+        (try
+          (doseq [d ["src" "test"]] (fs/create-dirs (fs/path wt d "sim")))
+          (spit (str (fs/path wt "deps.edn")) (pr-str {:paths ["src"] :aliases {:test {:extra-paths ["test"]}}}))
+          (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+          (spit (str (fs/path wt "test" "sim" "other_test.clj")) "(ns sim.other-test)\n(defn stray [] 1)\n")
+          (when on-main? (spit guard v1))
+          (sh! wt "jj" "git" "init")
+          (sh! wt "jj" "describe" "-m" "main")
+          (sh! wt "jj" "bookmark" "create" "main" "-r" "@")
+          (sh! wt "jj" "new" "-m" "the change")
+          (spit guard (if on-main? (str/replace v1 "[x] x" "[x] [x]") v1))
+          (with-redefs [state/nido-root     (constantly home)
+                        project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+            (binding [design/*runner* run]
+              (rf/fold-design! "p" (if on-main? store' store))
+              (let [{:keys [tip agenda error]} (impl/read-change! {:project "p" :ws-id "ws-1" :worktree wt :design design})]
+                (is (nil? error))
+                (is (= [] (:unresolved agenda)) "the test is there, so nothing says it was never written")
+                (is (some #{"design:guard-names"} (:claims agenda)) (pr-str agenda))
+                (is (not-any? #{"design:board-lists"} (:claims agenda)) "the untouched claim is not at stake")
+                (is (= [] (:unaccounted agenda)) "a test's functions are owed no element")
+                (is (contains? (:digests tip) "sim.guard-test/refuses") "the judge's verdict is traced at the test")
+                (is (not (contains? (:digests tip) "sim.other-test/stray")) "a test the design does not name is not read"))
+              (let [rd (ev/read! "p" "ws-1" wt {:summary "s" :done-when ["The guard names a stray."] :seq 1} design)]
+                (is (nil? (:base-error rd)) (str (:base-error rd)))
+                (is (= [] (:own-unresolved rd)))
+                (is (not-any? #(str/starts-with? % "sim.guard-test") (get-in rd [:flags :unaccounted]))))))
+          (finally (fs/delete-tree home) (fs/delete-tree wt)))))))
+
+(deftest a-test-main-s-design-names-that-the-change-deletes-puts-its-claims-at-stake
+  (doseq [[case deps] {"the root stays"                {}
+                       "its root goes with it"         {:paths ["src"] :aliases {:test {:extra-paths []}}}
+                       "another root takes its place"  {:paths ["src"] :aliases {:test {:extra-paths ["spec"]}}}}
+          :let [deps (not-empty deps)]]
+    (testing case
+      (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-home"}))
+            wt    (str (fs/create-temp-dir {:prefix "nido-impl-wt"}))
+            guard (str (fs/path wt "test" "sim" "guard_test.clj"))]
+        (try
+          (doseq [d ["src" "test"]] (fs/create-dirs (fs/path wt d "sim")))
+          (spit (str (fs/path wt "deps.edn")) (pr-str {:paths ["src"] :aliases {:test {:extra-paths ["test"]}}}))
+          (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+          (spit guard "(ns sim.guard-test \"Holds the board to its runs.\")\n(defn refuses \"Names a stray.\" [x] x)\n")
+          (sh! wt "jj" "git" "init")
+          (sh! wt "jj" "describe" "-m" "main")
+          (sh! wt "jj" "bookmark" "create" "main" "-r" "@")
+          (sh! wt "jj" "new" "-m" "the change")
+          (fs/delete guard)
+          (when deps (spit (str (fs/path wt "deps.edn")) (pr-str deps)))
+          (with-redefs [state/nido-root     (constantly home)
+                        project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+            (binding [design/*runner* run]
+              (rf/fold-design! "p" (-> store
+                                       (assoc-in [:elements "guard"] {:doc "The guard of the board." :code "sim.guard-test"})
+                                       (assoc-in [:claims "guard-names"] {:doc "The guard names a stray." :owner "guard" :reads ["guard"]})))
+              (let [{:keys [base agenda error]} (impl/read-change! {:project "p" :worktree wt})]
+                (is (nil? error))
+                (is (contains? (:digests base) "sim.guard-test/refuses") "the base reads the test as main held it")
+                (is (some #{"design:guard-names"} (:claims agenda)) (pr-str agenda))
+                (is (not-any? #{"design:board-lists"} (:claims agenda))))))
+          (finally (fs/delete-tree home) (fs/delete-tree wt)))))))
+
+(defn- read-aside-change
+  "`read-change!` and the Design stage's reading of a change in a project whose `test` root only an
+   alias adds, its held design `held`: main holds the files `before` (`{path text}`) and the change
+   leaves `after`, a nil text deleting the file."
+  [held scope before after]
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-wt"}))
+        write (fn [files]
+                (doseq [[path text] files :let [f (fs/path wt path)]]
+                  (if text
+                    (do (fs/create-dirs (fs/parent f)) (spit (str f) text))
+                    (fs/delete f))))]
+    (try
+      (write {"deps.edn"          (pr-str {:paths ["src"] :aliases {:test {:extra-paths ["test"]}}})
+              "src/sim/board.clj" board-v1})
+      (write before)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "describe" "-m" "main")
+      (sh! wt "jj" "bookmark" "create" "main" "-r" "@")
+      (sh! wt "jj" "new" "-m" "the change")
+      (write after)
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (rf/fold-design! "p" held)
+          {:change (impl/read-change! {:project "p" :worktree wt})
+           :design (ev/read! "p" "ws-1" wt {:summary "s" :done-when ["Runs are kept."] :seq 1} {:scope scope})}))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest code-moved-to-a-root-only-an-alias-adds-is-owed-no-element
+  ;; the deleted source file puts sim.store among the namespaces the change touched, and the design
+  ;; names one of its functions, so fukan flags the others
+  (let [text "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n(defn all \"Every one.\" [] [])\n"
+        {:keys [change design]}
+        (read-aside-change (-> store
+                               (assoc-in [:elements "store"] {:doc "Keeps one run." :code "sim.store/put!"})
+                               (assoc-in [:claims "store-keeps"] {:doc "Putting a run returns it." :owner "store" :reads ["store"]}))
+                           ["sim.store"]
+                           {"src/sim/store.clj" text}
+                           {"src/sim/store.clj" nil "test/sim/store.clj" text})]
+    (is (nil? (:error change)))
+    (is (contains? (get-in change [:tip :digests]) "sim.store/put!") "the moved file is read")
+    (is (= [] (get-in change [:agenda :unaccounted])))
+    (is (= [] (get-in change [:tip :flags :unaccounted])))
+    (is (= [] (get-in design [:flags :unaccounted])) "as the Design stage reads it")))
+
+(deftest a-test-whose-namespace-has-one-segment-is-read-at-both-ends
+  (doseq [[what code reads] [["an element's code" "guard-test" ["guard"]]
+                             ["a function a claim reads" nil ["guard-test/refuses"]]]]
+    (testing what
+      (let [text "(ns guard-test \"Holds the board to its runs.\")\n(defn refuses \"Names a stray.\" [x] x)\n"
+            {:keys [change]}
+            (read-aside-change (-> store
+                                   (assoc-in [:elements "guard"] (cond-> {:doc "The guard of the board."} code (assoc :code code)))
+                                   (assoc-in [:claims "guard-names"] {:doc "The guard names a stray." :owner "guard" :reads reads}))
+                               ["guard-test"]
+                               {"test/guard_test.clj" text
+                                ;; a file an element's bare name happens to spell is not one it names
+                                "test/board.clj"      "(ns board)\n(defn stray [] 1)\n"}
+                               {"test/guard_test.clj" (str/replace text "[x] x" "[x] [x]")})]
+        (is (nil? (:error change)))
+        (is (contains? (get-in change [:base :digests]) "guard-test/refuses"))
+        (is (contains? (get-in change [:tip :digests]) "guard-test/refuses"))
+        (is (= ["design:guard-names"] (get-in change [:agenda :claims])))
+        (is (= [] (get-in change [:tip :flags :unresolved])))
+        (is (not (contains? (get-in change [:tip :digests]) "board/stray")))))))
