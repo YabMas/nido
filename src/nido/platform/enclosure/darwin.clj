@@ -19,7 +19,9 @@
    HIDES ps/pgid/ppid reading, the env tag, the niceness and how an end escalates. Every
    command it makes — ps, kill — runs through the bounded call its caller hands it; it starts
    nothing itself. Its one public var is `driver`."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.enclosure.systemd :as systemd]))
 
 (def ^:private capabilities
   {:enforcement :watchdog :measures #{:mem-peak :cpu} :membership :reconstructed})
@@ -27,6 +29,16 @@
 (def ^:private tag "NIDO_ENCLOSURE")
 
 (def ^:private id-pattern #"nido-enc-[a-z]+-[0-9a-f]{16}")
+
+(defn- enclosure-id
+  "The Enclosure id marker `m` is, in the form of the driver that made it, or nil for one that names
+   no Enclosure — a background boot's tag of its own — which places a process nowhere: such a
+   process is where its group and its parent chain put it, as one that shows no marker is."
+  [m]
+  (when (or (re-matches id-pattern m)
+            ((:owns? systemd/driver) m)
+            ((:owns? container/driver) m))
+    m))
 
 (def ^:private call-ms 15000)
 
@@ -65,7 +77,7 @@
 
 (defn- processes
   "Every process `ps` lists, as {:pid :ppid :pgid :rss-bytes :cpu-pct :tag :zombie?} — :tag the
-   Enclosure id its environment carries, nil when it shows none; :zombie? one that has ended and
+   Enclosure id its environment carries, nil when it shows none (`enclosure-id`); :zombie? one that has ended and
    whose parent has not read its exit — or {:why …} when ps did not answer. The one
    command every reading of this driver makes, always the same, so a caller reading several
    Enclosures through a call that answers a repeated command from its first answer lists the
@@ -86,7 +98,8 @@
                               :rss-bytes (* 1024 (parse-long rss))
                               :cpu-pct (or (parse-double (str/replace cpu "," ".")) 0.0)
                               :zombie? (boolean (re-find #"<defunct>\s*$" rest))
-                              :tag (second (re-find (re-pattern (str "(?:^|\\s)" tag "=(\\S+)")) rest))}))
+                              :tag (some-> (re-find (re-pattern (str "(?:^|\\s)" tag "=(\\S+)")) rest)
+                                           second enclosure-id)}))
                          (str/split-lines (:out res))))})))
 
 (defn- elsewhere?

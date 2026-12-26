@@ -193,6 +193,8 @@
                (reset! host kept)
                (reset! declared was)))))
 
+(declare macos-table)
+
 (deftest the-macos-driver-names-the-processes-of-other-enclosures
   (let [d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
         a   "nido-enc-job-aaaaaaaaaaaaaaaa" s "nido-enc-session-cccccccccccccccc"
@@ -208,6 +210,27 @@
     (is (= {:elsewhere [30 31]} ((:elsewhere d) call {:pid 40 :marker a} [10 11 30 31]))
         "the marker a call is given is what places it, wherever its caller runs")
     (is (:unavailable ((:elsewhere d) (constantly {:timed-out true}) a [30])) "never none where ps did not answer")))
+
+(deftest the-macos-driver-places-no-process-by-a-marker-that-names-no-enclosure
+  ;; [bounded-call-in-caller-enclosure]: such a marker proves no membership, so its process is the
+  ;; call's to end — but where its group or its parent chain puts it in another Enclosure.
+  (let [d    @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
+        a    "nido-enc-job-aaaaaaaaaaaaaaaa" o "nido-enc-operator-bbbbbbbbbbbbbbbb"
+        s    "nido-jobs-job:j_0000000000000000.slice"
+        boot "nido-boot-0123456789abcdef"
+        {:keys [call]} (macos-table {9000010 [1 9000010 a]
+                                     9000020 [1 9000020 boot], 9000021 [9000020 9000021 nil]
+                                     ;; a background boot beneath its operator Enclosure's wrapper
+                                     9000030 [9000010 9000030 o], 9000031 [9000030 9000030 boot]
+                                     9000032 [9000031 9000032 boot]
+                                     9000040 [1 9000040 s]}
+                                    (constantly nil))
+        pids [9000010 9000020 9000021 9000030 9000031 9000032 9000040]]
+    (is (= {:elsewhere [9000030 9000031 9000032 9000040]} ((:elsewhere d) call a pids)))
+    (is (= {:elsewhere [9000010 9000030 9000031 9000032 9000040]}
+           ((:elsewhere d) call {:pid 9000020 :marker nil} pids))
+        "for a call in none")
+    (is (= {:members [9000010]} ((:members d) call a)) "the boot is no member of its spawner's Enclosure")))
 
 (deftest the-systemd-driver-names-the-processes-of-other-enclosures
   (let [d    systemd/driver
