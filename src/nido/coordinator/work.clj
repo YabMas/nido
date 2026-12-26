@@ -4578,12 +4578,13 @@
    `reading.board/row-settled?` says), a drain and a slice sitting on the :drained band — with :lands,
    who lands it where the pipeline places it: :person (`card/person-lands?`), or :nido at
    :slice-autonomous — :waits, where the pipeline places it, the stage owed there and whose it is, while
-   something on it has not settled (`reading.pipeline/unsettled`). A workstream whose reading throws reads as nothing running and nobody's to
+   something on it has not settled (`reading.pipeline/unsettled`), and :close-held, on a drain, why it may not close
+   (`pipeline/close-held`). A workstream whose reading throws reads as nothing running and nobody's to
    land."
   [project ws-ids]
   (into {}
         (for [id ws-ids
-              :let [[a lands waits]
+              :let [[a lands waits close-held]
                     (try
                         (let [w       (cws/read-ws project id)
                               cw      (core-of project id)
@@ -4597,11 +4598,13 @@
                            (cond (card/person-lands? placed)         :person
                                  (= :slice-autonomous (:at placed))  :nido)
                            (when (pipeline-reading/unsettled placed)
-                             {:at (:at placed) :stage (get-in placed [:next :stage]) :by (pipeline/owed-by placed)})])
+                             {:at (:at placed) :stage (get-in placed [:next :stage]) :by (pipeline/owed-by placed)})
+                           (when (some-> w rdrain/drain?) (:message (pipeline/close-held project id)))])
                         (catch Throwable _ nil))]]
           [id (cond-> {:engagement (or (:engagement a) :settled)}
                 lands      (assoc :lands lands)
                 waits      (assoc :waits waits)
+                close-held (assoc :close-held close-held)
                 (:doing a) (assoc :doing (:doing a))
                 (:live a)  (assoc :live true)
                 (:stuck a) (assoc :stuck true))])))

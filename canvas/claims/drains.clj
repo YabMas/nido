@@ -80,7 +80,7 @@
   {:evidence "round" :owner position/of :reads [position/of] :kind "guarantee" :source "judged"})
 
 (Claim drain-closes-on-observed-exit
-  "A drain is closed done only through close!, by the person — which the drain page offers — or by advance! on a drain that is autonomous. close! refuses unless the drain's newest census reads zero remaining — every instance of its claim live on main, or exempt — and names no instance unbound [an-unbound-instance-keeps-the-drain-open], and the drain owes no graduation it is not given [a-computed-generic-graduates-at-exit], and otherwise appends an :exit-observed naming who closed it and that census's seq (and the charter's exit label, where it has one), then the drain's close; advance! closes an autonomous drain on the first pass on which it holds and no graduation is owed."
+  "A drain is closed done only through close!, by the person — which the drain page offers — or by advance! on a drain that is autonomous. close! refuses unless the drain's newest census reads zero remaining — every instance of its claim live on main, or exempt — and names no instance unbound [an-unbound-instance-keeps-the-drain-open], the drain owes no graduation it is not given [a-computed-generic-graduates-at-exit], and nothing is open on it [no-drain-closes-with-something-open], and otherwise appends an :exit-observed naming who closed it and that census's seq (and the charter's exit label, where it has one), then the drain's close; advance! closes an autonomous drain on the first pass on which it holds, no graduation is owed and nothing is open on the drain."
   {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/close! advance!] :kind "guarantee" :source "judged"})
 
 (Claim a-computed-generic-graduates-at-exit

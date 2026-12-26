@@ -395,6 +395,18 @@
     (is (= :coordinator (owner :closed)))
     (is (= :coordinator (owner :landed)))))
 
+(deftest a-drain-that-may-not-close-offers-no-close-and-says-what-it-waits-for
+  ;; [no-drain-closes-with-something-open]
+  (with-tmp
+    (fn []
+      (let [{:keys [d v]} (drain-with [])
+            read (fn [m] (view/drain p d {d (merge {:engagement :settled} m)}))]
+        (drain/record-census! p d {:recipe v :remaining 0 :due []})
+        (is (= [:close] (map :kind (:needs (read {})))))
+        (let [r (read {:close-held "it may not close yet"})]
+          (is (empty? (:needs r)))
+          (is (= {:owner :coordinator :why "it may not close yet"} (:next r))))))))
+
 (deftest a-slice-between-phases-is-named-only-when-nothing-else-can-move
   ;; [next-move-derived-from-the-value]: closed on its ledger, it cannot act; its gate is the person's
   (let [paused {:ws-id "ws-s" :column :building :position nil :unlandable {:reason :between-phases}}

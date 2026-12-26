@@ -744,6 +744,15 @@
       (when (reading/activated? (of-record w))
         (some->> (reading/unsettled (of project ws-id)) (unsettled-refusal ws-id "land"))))))
 
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
+  close-held
+  "Why drain `drain-id` may not be closed now though its exit holds, as {:reason :message}, or nil when
+   nothing on it is open: a question on it waits for an answer, or findings are open on it."
+  [project drain-id]
+  (let [{:keys [at] :as position} (of project drain-id)]
+    (when (#{:blocked :findings-open} at)
+      (unsettled-refusal "The drain" "close" (reading/unsettled position)))))
+
 ;; ── What every surface shows ───────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :keyword]} owed-by

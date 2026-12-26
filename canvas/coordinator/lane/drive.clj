@@ -108,6 +108,13 @@
     (Claim landing-held-by-the-one-rule
       "landing-held answers a drain's slice as slice-held does, and any other workstream nido's recipe runs on as reading-pipeline's unsettled answers the position `of` places it at. A workstream the recipe does not run on it holds by nothing: having recorded no review, QA or design is not the same as having left one unsettled."
       {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation close-held
+    "Why a drain may not be closed now though its exit holds, or nil when nothing on it is open."
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id]] [:maybe :map]]
+     :delegates [of reading/unsettled]}
+    (Claim close-held-while-something-is-open
+      "close-held answers words for a drain `of` places at an unanswered question or at open findings, and nil at every other position."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation owed-by
     "Who owes a position's next move, by its mode: what a row reads off the one position it is
      placed at, which may not be the one `status` read."

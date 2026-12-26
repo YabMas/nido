@@ -83,7 +83,11 @@
     "The person closing the drain — or nido's advance! closing an autonomous one: the exit observed — the newest census reads zero and every residue item is covered by a landed slice, or it is refused — then the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no more, then the drain closed done on its ledger, the :exit-observed naming who closed it. A canvas drain whose claim has a computed generic owes its graduation to a law at exit (D9): the person's close takes the canvas-only commit on main naming the drain that made it as :graduated, checked as the claim's landing is, unless the coordinator recorded one; until then every close is refused (:graduation-owed), and the :exit-observed and the close name the commit. Answers the :exit-observed seq."
     {:signature [:function
                  [:=> [:catn [:core :map] [:project :project/id] [:drain-id :workstream/id]] :any]
-                 [:=> [:catn [:core :map] [:project :project/id] [:drain-id :workstream/id] [:arg3 [:maybe :map]]] :any]]})
+                 [:=> [:catn [:core :map] [:project :project/id] [:drain-id :workstream/id] [:arg3 [:maybe :map]]] :any]]
+     :delegates [pipeline/close-held]}
+    (Claim no-drain-closes-with-something-open
+      "While the core holds a drain open and lane-pipeline's close-held says why it may not close, close! refuses in those words, recording nothing, whoever asks: the person, or advance! on an autonomous drain, which leaves it open and closes it on a later pass once that has settled."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation graduate!
     "The coordinator recording the drain's graduation (D9): the canvas-only commit on main naming the drain that replaced each computed generic its exit owes one for with a law, checked as the claim's landing is. Answers the :graduated seq."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:commit :string]] :any]})

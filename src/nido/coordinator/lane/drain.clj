@@ -976,14 +976,15 @@
                            "the claim itself, the Generic its holder owns")))
                :no-commit {:ws-id drain-id}))))
 
-(declare close-as!)
+(declare close-as! core-open?)
 
 (defn ^{:malli/schema [:function
                        [:=> [:cat :map :project/id :workstream/id] :any]
                        [:=> [:cat :map :project/id :workstream/id [:maybe :map]] :any]]}
   close!
   "The person closing the drain — or nido's advance! closing an autonomous one (`close-as!` :nido,
-   which record-drain refuses on a supervised drain): refused (:closed) on a drain closed already; then the exit observed
+   which record-drain refuses on a supervised drain): refused (:closed) on a drain closed already, and
+   (:unsettled) on one with a question unanswered or findings open (`pipeline/close-held`); then the exit observed
    — the newest census reads zero and every residue item is covered by a landed slice, or it is
    refused; an exit observed by an earlier close that went no further is taken as it stands only
    while it cites the newest census and the exit still holds, and is observed again otherwise — then
@@ -1014,6 +1015,10 @@
   (let [w (ws/read-ws project drain-id)]
      (when (some-> w ws/closure)
        (refuse! (str drain-id " is closed already") :closed {:ws-id drain-id}))
+     ;; One the core closed already is finished: only its ledger is still to say so.
+     (when-let [{:keys [reason message]} (when (core-open? core project drain-id)
+                                           (pipeline/close-held project drain-id))]
+       (refuse! message reason {:ws-id drain-id}))
      ;; An exit an earlier close observed and went no further with stands only while it still
      ;; holds as observed: it cites the newest census, the exit holds now, and — for nido — the
      ;; drain is still autonomous. Otherwise it is observed again, which refuses what no longer holds.
@@ -1147,7 +1152,7 @@
    while it has no recipe version and no pending proposal, every rejected proposal with the
    person's reason, every census reading, each slice whose last phase landed, each open misfit, each slice handed
    back (`handed-back`), an exit that holds while it owes a
-   graduation (D9) — keyed by the generics owed —
+   graduation (D9) — keyed by the generics owed — or while findings are open on it,
    and each failed slice landing, a turn or a refused or ejected :landing step — every one, never a newest per kind, so one appended before the
    last pass is woken too; the keys post each once. Grouped by kind, not ordered by when each
    happened."
@@ -1201,6 +1206,12 @@
                   "canvas-only commit on main, naming " (:id w) ", replaces " (if (next owed) "each" "it")
                   " with a law of the same statement. Plan that as the drain's last slice — nido:drain:plan :graduation true, naming no "
                   "instance — and, once it has landed, record it with nido:drain:graduate :commit <sha>.")}])
+   ;; Findings filed on a drain whose exit holds keep it from closing, whoever closes it.
+   (when-let [n (and (drain/exit-holds? w) (= :findings-open (:at (pipeline/of project (:id w))))
+                     (:seq (last (filter #(= :findings (:kind %)) (:entries w)))))]
+     [{:key  (str "wake:findings:" n)
+       :text (str (:message (pipeline/close-held project (:id w))) " (entry " n "). Plan what each asks, or ask the "
+                  "person, and mark each one settled with nido:findings:resolve.")}])
    (for [{:keys [slice seq step]} (refused-landing-steps core project w)]
      {:key (str "wake:landing-refused:" slice ":" seq)
       :text (str "Slice " slice "'s landing failed: its :landing step (entry " seq ") was "
@@ -1816,8 +1827,8 @@
    making its keyed core writes again under the same keys, then grant the landing of each such
    slice that holds no grant, and renew the failed landing of such a slice — whether nido or the
    person gave its grant — once no turn of the slice runs, neither path past record-drain's cap per
-   slice; and close the drain (`close!`'s close, by :nido) once its exit holds and it owes no
-   graduation (D9) the coordinator has not recorded. Nothing on a supervised
+   slice; and close the drain (`close!`'s close, by :nido) once its exit holds, no question
+   or findings stand open on it, and it owes no graduation (D9) the coordinator has not recorded. Nothing on a supervised
    drain, and no grant given before it turned supervised is withdrawn. A refusal on one slice or
    drain is logged and leaves the rest to act on; the next pass asks again. Answers what each grant
    and close answered."
@@ -1844,6 +1855,9 @@
                          ;; A drain owing a graduation is not tried: its close would be refused
                          ;; (:graduation-owed) on every pass, and the coordinator is woken for it.
                          (when (and (nil? (ws/closure w')) (= :autonomous (:mode (drain/autonomy w'))) (drain/exit-holds? w')
-                                    (empty? (drain/graduation-owed w')))
+                                    (empty? (drain/graduation-owed w'))
+                                    ;; nor one with a question unanswered or findings open, told already
+                                    (or (not (core-open? core project (:id w)))
+                                        (nil? (pipeline/close-held project (:id w)))))
                            [{:closed (:id w) :exit (close-as! core project (:id w) :nido)}]))))]
        r))))

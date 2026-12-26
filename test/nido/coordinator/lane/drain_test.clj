@@ -1537,6 +1537,44 @@
           (lane/wakes! p *core*)
           (is (= 1 (count (held-notices s))) "until it stops with that left"))))))
 
+;; ── a drain is closed only with nothing open on it ─────────────────────────────
+
+(def ^:private open-on-a-drain
+  {:blocked       [#"question"          #(slice-append! % :blocker {:summary "which?" :after "a" :needs "Which one?"})]
+   :findings-open [#"findings are open" #(slice-append! % :findings {:round 1 :items [{:id "f1" :summary "off" :severity :tweak}]})]})
+
+(defn- exhausted-drain! []
+  (let [[d] (coordinated-drain)]
+    (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
+    d))
+
+(deftest a-drain-with-something-open-is-closed-by-nobody
+  ;; [no-drain-closes-with-something-open]
+  (doseq [[at [words open!]] open-on-a-drain]
+    (testing (name at)
+      (with-tmp
+        (fn []
+          (let [d (exhausted-drain!)
+                e (do (open! d)
+                      (is (= at (:at (pipeline/of p d))))
+                      (try (lane/close! *core* p d) nil (catch clojure.lang.ExceptionInfo e e)))]
+            (is (= :unsettled (:reason (ex-data e))))
+            (is (re-find words (str (some-> e ex-message))) "the refusal names it")
+            (lane/set-mode! p d :autonomous)
+            (lane/advance! p *core*)
+            (is (nil? (ws/closure (ws/read-ws p d))) "nido's pass waits too")
+            (is (empty? (ws/entries-of p d :exit-observed)))
+            (if (= :blocked at)
+              (ws/append-entry! p d {:kind :blocker-answered}
+                                (pr-str {:format :blocker-answered :blocker-seq (:seq (last (ws/entries-of p d :blocker)))
+                                         :summary "The first."}))
+              (do (lane/wakes! p *core*)
+                  (is (= 1 (count (filter #(str/starts-with? (:id %) "wake:findings:") (wakes d))))
+                      "its coordinator hears of the findings")
+                  (findings/resolve! p d ["f1"] "abcdef1")))
+            (lane/advance! p *core*)
+            (is (= :done (:outcome (ws/closure (ws/read-ws p d)))) "and closes it once settled")))))))
+
 (deftest nido-grants-nothing-a-slice-the-land-checks-refuse-or-the-coordinator-did-not-clear
   (with-tmp
     (fn []

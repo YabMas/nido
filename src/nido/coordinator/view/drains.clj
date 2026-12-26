@@ -36,9 +36,11 @@
   "What runs on a drain and on each of its slices, keyed by ws-id: for each, the Activity
    view-activity's of answered over that workstream's observation in the work plane, trusted as
    given — and :lands, who lands it where the pipeline places it to land with nothing unsettled: the
-   person or nido; :waits, where the pipeline places it while something on it has not settled. A workstream absent from it has nothing running and is nobody's to land."
+   person or nido; :waits, where the pipeline places it while something on it has not settled; and
+   :close-held, why a drain may not close though its exit holds. A workstream absent from it has nothing running and is nobody's to land."
   [:map-of :string [:map [:engagement :keyword] [:lands {:optional true} [:enum :person :nido]]
-                       [:waits {:optional true} [:map [:at :keyword] [:stage [:maybe :keyword]] [:by :keyword]]]]])
+                       [:waits {:optional true} [:map [:at :keyword] [:stage [:maybe :keyword]] [:by :keyword]]]
+                       [:close-held {:optional true} [:maybe :string]]]])
 
 (def Landings
   "Where each drain's waiting claim stands for approving, keyed by ws-id: what lane-drain's
@@ -350,12 +352,13 @@
    (`claim-owed?`), its open escalations, its pending proposals, each
    cleared slice slice-unlandable admits that the pipeline places as the person's to land (:lands
    — never one whose QA is owed or failed, that has open findings or a question unanswered, whose
-   landing is under way, or that nido lands on an autonomous drain), its close while its position is :drain-exhausted — never while a proposal is pending,
+   landing is under way, or that nido lands on an autonomous drain), its close while its position is
+   :drain-exhausted and neither a question nor findings stand open on it (`observed`'s :close-held) — never while a proposal is pending,
    which places it at :recipe-proposed, nor on an autonomous drain whose exit holds, which nido
    closes at :drain-closing — and, on a
    drain whose autonomy lapsed with a newer recipe, the offer to run autonomously under the
    current version. None once the drain is closed: a closed drain owes no decision."
-  [project w claim escs pending slices]
+  [project w claim escs pending slices observed]
   (if (ws/closure w)
    []
    (vec (concat
@@ -367,7 +370,8 @@
         (for [s slices :when (and (= :slice-cleared (:position s)) (= :awaiting-land (:column s))
                                   (nil? (:unlandable s)) (= :person (:lands s)))]
           (land-need s))
-        (when (= :drain-exhausted (drain/drain-position project w))
+        (when (and (= :drain-exhausted (drain/drain-position project w))
+                   (nil? (:close-held (get observed (:id w)))))
           [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])}])
         (when-let [lapsed (:lapsed-from (drain/autonomy w))]
           [{:kind :autonomy :lapsed-from lapsed :claim (:seq (drain/claim-approval w))}])))))
@@ -378,7 +382,9 @@
    progress: the coordinator while its conductor works, it owes a claim or a recipe, a misfit is
    open, the newest reading holds an unbound instance, a slice is ready to clear, its waiting claim
    is not on main or the last poll of its census failed, and nido while main could not be read for
-   that claim, while it closes the drain or lands a slice in flight; (3) the slices in flight, but
+   that claim, while it closes the drain or lands a slice in flight; where the exit holds and
+   findings keep the drain from closing (:close-held), the coordinator, whose they are to settle — a
+   question is a decision of the person's in :needs; (3) the slices in flight, but
    those between phases; (4) nido awaiting the first census
    under the recipe; (5) nido awaiting the start of the plan the source would start; (6) the
    coordinator, naming the instances moved out of every batch and still due when there are any;
@@ -415,6 +421,9 @@
       (:failed (:outcome poll))
       {:owner :coordinator :why (str "the last census could not be read ("
                                      (name (:failed (:outcome poll))) ")")}
+
+      (and (#{:drain-exhausted :drain-closing} position) (:close-held conductor))
+      {:owner :coordinator :why (:close-held conductor)}
 
       (= :drain-closing position)
       {:owner :nido :why "nido closes the drain: every instance of its claim is live or exempt"}
@@ -549,7 +558,7 @@
                        :escalations escs
                        :claim       claim
                        :needs       (needs project w claim escs (filter #(= :pending (:standing %)) proposals)
-                                           slices)
+                                           slices observed)
                        :observed    observed
                        :entries     (entries project w)}]
         (assoc value :next (next-move value))))))
