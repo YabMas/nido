@@ -108,6 +108,25 @@
       (is (eventually #(caught-up? c)))
       (is (= [] (disagreeing store @derivation)) "and after a restart, with commits it was not told of"))))
 
+(deftest it-steps-every-commit-and-folds-none-together
+  ;; a batch sees no key a commit in the middle of it named: under an admission only steps read it
+  (with-core {:batch 3}
+    (fn [{:keys [store submit! start! stop! derivation] :as c}]
+      (let [together (atom 0) apply-one @#'engine/apply-one]
+        (with-redefs-fn {#'engine/apply-one (fn [e v tx] (when (:txs tx) (swap! together inc)) (apply-one e v tx))}
+          (fn []
+            (commits! submit! "a" 3)
+            (start!)
+            (is (eventually #(caught-up? c)) "a log it finds, into an empty store")
+            (commits! submit! "b" 2)
+            (is (eventually #(caught-up? c)) "what is committed while it runs")
+            (stop!)
+            (commits! submit! "c" 3)
+            (start!)
+            (is (eventually #(caught-up? c)) "and the log after its store's cut")
+            (is (= 0 @together))
+            (is (= [] (disagreeing store @derivation)))))))))
+
 (deftest a-commit-and-a-read-wait-for-nothing-it-does
   (with-core {}
     (fn [{:keys [store submit! start! derivation] :as c}]

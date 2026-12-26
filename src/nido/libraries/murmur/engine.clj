@@ -1801,10 +1801,14 @@
   batch!
   "Apply every transaction after the engine's position as one batch: their changes netted
    together, in order, and every group they reach repaired once, as one step stamped with the last
-   position. A cold start without an :admission folds its log this way. A halted engine refuses, as it
-   does a step; a restart's pending rebuild runs first, and where it fails nothing is applied."
+   position. A cold start without an :admission folds its log this way. Under an :admission every
+   transaction is a step of its own (`step!`): a step reads each key its derivations name at its
+   position, and a batch would never see one a later fact names no more. A halted engine refuses, as
+   it does a step; a restart's pending rebuild runs first, and where it fails nothing is applied."
   [engine]
-  (batch-to! engine nil))
+  (if (:admission (:vocab @(:db engine)))
+    (step! engine)
+    (batch-to! engine nil)))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; A start past a step that failed

@@ -266,7 +266,7 @@
   (Operation batch!
     "Apply every transaction after the engine's position as one batch — their changes netted
      together and every group they reach repaired once — as one step stamped with the last
-     position. A cold start folds its log this way."
+     position. Under an admission each is a step of its own, so every key one of them names is read."
     {:signature [:=> [:catn [:engine :any]] StepResult]})
   (Operation rebuilt
     "A state computed under one set of definition hashes made the state of a checked vocabulary:

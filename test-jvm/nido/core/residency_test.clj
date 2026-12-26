@@ -200,3 +200,16 @@
     (is again? "and it leaves again at the next sweep")
     (is written-same? "its next fact loads it, and is folded onto what it held")
     (is (= :completed own-after))))
+
+(deftest no-key-moves-between-the-inputs-of-a-union
+  (let [{:keys [base derived]} vocab/declaration
+        unions (for [[rel d] derived :when (:union d)] [rel (:union d)])]
+    (is (seq unions))
+    (doseq [[rel inputs] unions]
+      (is (every? #(true? (get-in base [% :append-only])) inputs)
+          (str rel " is of relations no row ever leaves")))
+    (testing "the log refuses what would move one"
+      (let [lg (log/in-memory (:ok (mvocab/vocabulary vocab/declaration)))]
+        (is (:ok (log/append! lg [{:op :assert :rel :loop-ended :key ["p/ws" 1 0] :row {:status :clear :at 1 :rounds nil}}])))
+        (is (= :append-only
+               (get-in (log/append! lg [{:op :retract :rel :loop-ended :key ["p/ws" 1 0]}]) [:failed :rule])))))))

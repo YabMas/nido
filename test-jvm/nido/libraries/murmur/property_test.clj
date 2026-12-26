@@ -20,7 +20,21 @@
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
-(def checked (:ok (vocab/vocabulary fns/decl)))
+(def checked
+  "Every kind of derivation, and a union whose inputs a transaction may move a key between, passed
+   through (:held) and by group (:kept), each read by an aggregate."
+  (let [side {:key [:k] :attrs {:k :string :v :int}}
+        by-v (fn [from] {:group-by {:from from :by [:v] :agg {:n :count}}})]
+    (:ok (vocab/vocabulary
+          (-> fns/decl
+              (update :base assoc :left side :right side)
+              (update :derived assoc
+                      :held {:union [:left :right] :key [:k]}
+                      :held-by-v (by-v :held)
+                      :lefts {:select {:from :left :where `some?}}
+                      :rights {:select {:from :right :where `some?}}
+                      :kept {:union [:lefts :rights] :key [:k]}
+                      :kept-by-v (by-v :kept)))))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; From scratch
@@ -115,7 +129,19 @@
       {:op :assert :rel :main :key [project] :row {:rev rev}})
     (gen/let [project project-gen] {:op :retract :rel :main :key [project]})]))
 
-(def ^:private log-gen (gen/vector (gen/vector change-gen 1 4) 1 25))
+(def ^:private held-gen
+  "A key held by one side of the two unions from now on, whichever held it before, or by neither."
+  (gen/let [k (gen/elements ["k" "l"]) v (gen/choose 0 2) side (gen/elements [:left :right nil]) swap gen/boolean]
+    (cond-> (vec (for [s [:left :right]]
+                   (if (= s side)
+                     {:op :assert :rel s :key [k] :row {:v v}}
+                     {:op :retract :rel s :key [k]})))
+      swap (-> rseq vec))))
+
+(def ^:private log-gen
+  (gen/vector (gen/fmap #(into [] cat %)
+                        (gen/vector (gen/frequency [[4 (gen/fmap vector change-gen)] [1 held-gen]]) 1 4))
+              1 25))
 
 (defn- holds-at-every-position? [txs]
   (let [lg (log/in-memory checked)
@@ -138,6 +164,18 @@
 (deftest incremental-equals-recompute-at-every-position
   (let [r (tc/quick-check 150 (prop/for-all [txs log-gen] (holds-at-every-position? txs)) :seed 20261210)]
     (is (:pass? r) (pr-str (select-keys r [:shrunk :seed :fail])))))
+
+(deftest the-generated-logs-move-keys-between-a-union-s-inputs
+  (let [moves (fn [txs]
+                (first (reduce (fn [[n base] changes]
+                                 (let [after (base-rows [{:changes (into (vec (for [[rel rows] base [k row] rows] {:op :assert :rel rel :key k :row row}))
+                                                                         changes)}])
+                                       on (fn [b k] (first (filter #(contains? (get b %) k) [:left :right])))]
+                                   [(+ n (count (for [k [["k"] ["l"]] :let [was (on base k) is (on after k)]
+                                                      :when (and was is (not= was is))] k)))
+                                    after]))
+                               [0 {}] txs)))]
+    (is (< 50 (reduce + (map moves (gen/sample log-gen 100)))))))
 
 (deftest the-generated-logs-reach-cold-groups-and-retractions
   (testing "the vocabulary the property runs over exercises tiers, broadcasts and retraction"

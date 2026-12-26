@@ -71,6 +71,8 @@
                             facts))
                     g)))
 
+(defn- rows-of [e] (into {} (for [rel compared] [rel (:ok (engine/read-rel e rel {}))])))
+
 ;; ── the keys read, from the log alone ────────────────────────────────────────
 
 (defn- read-keys
@@ -95,6 +97,17 @@
       (engine/batch! e)
       (into {} (for [rel compared] [rel (:ok (engine/read-rel e rel {}))])))))
 
+(defn- batched
+  "Every compared relation from an admitting engine that folded the first `p`+1 transactions by
+   `batch!`, the reads of `g` made of it afterwards."
+  [g txs p]
+  (let [lg (log/in-memory admitting)
+        e (engine/engine {:log lg :vocab admitting :policies {}})]
+    (doseq [cs (take (inc p) txs)] (log/append! lg cs))
+    (engine/batch! e)
+    (doseq [[_ x] (take (inc p) g) :when x] (engine/read-rel e :target-sum {:s x}))
+    (rows-of e)))
+
 (defn- agrees-at-every-position? [g]
   (let [txs (txs-of g)
         lg (log/in-memory admitting)
@@ -105,14 +118,26 @@
                 (when-let [x (second (nth g p))] (engine/read-rel e :target-sum {:s x}))
                 (and (not (:failed r))
                      (let [ref (reference txs p (read-keys g txs p))
-                           got (into {} (for [rel compared] [rel (:ok (engine/read-rel e rel {}))]))]
-                       (or (= ref got)
-                           (do (println "differs at" p "\n ref" ref "\n got" got) false))))))
+                           got (rows-of e)
+                           batch (batched g txs p)]
+                       (or (= ref got batch)
+                           (do (println "differs at" p "\n ref" ref "\n got" got "\n batched" batch) false))))))
             (range (count txs)))))
 
 (deftest an-admitting-engine-derives-what-a-plain-one-does-over-the-keys-read
   (let [r (tc/quick-check 150 (prop/for-all [g log-gen] (agrees-at-every-position? g)) :seed 20261218)]
     (is (:pass? r) (pr-str (select-keys r [:shrunk :seed :fail])))))
+
+(deftest a-batch-reads-the-key-a-fact-in-the-middle-of-it-named
+  (let [ev (fn [s n v] {:op :assert :rel :ev :key [s n] :row {:s s :n n :v v}})
+        claim (fn [s n target] {:op :assert :rel :claim :key [s n] :row {:s s :n n :target target}})
+        after (fn [fold!]
+                (let [lg (log/in-memory admitting) e (engine/engine {:log lg :vocab admitting})]
+                  (doseq [t [[(ev "x1" 1 5)] [(claim "w1" 2 "x1")] [(claim "w1" 3 "x2")]]] (log/append! lg t))
+                  (is (:ok (fold! e)))
+                  (rows-of e)))]
+    (is (contains? (:st (after engine/step!)) ["x1"]))
+    (is (= (after engine/step!) (after engine/batch!)))))
 
 (deftest unread-keys-hold-no-rows
   (let [lg (log/in-memory admitting)
@@ -137,7 +162,6 @@
 
 (defn- ev [s n v] {:op :assert :rel :ev :key [s n] :row {:s s :n n :v v}})
 (defn- claim [s n target] {:op :assert :rel :claim :key [s n] :row {:s s :n n :target target}})
-(defn- rows-of [e] (into {} (for [rel compared] [rel (:ok (engine/read-rel e rel {}))])))
 (defn- tmp [] (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0))))
 
 (deftest admitting-a-key-that-names-another-keeps-both-histories
