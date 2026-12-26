@@ -918,6 +918,25 @@ one the remaining clutches' records can have come from. The home itself stays on
 disk until a person removes it. Conversation transcripts (`~/.claude/projects/`)
 live outside every home and do not move.
 
+**Test runs with memory of their own.** A container is the Docker daemon's child, so no Enclosure holds
+it and no cap of nido's reaches it: a project's test containers share the cgroup the daemon places
+them in (`cgroup-parent` in `/etc/docker/daemon.json`) and that cgroup's limit. So a project's
+`session.edn` declares such a run as a project-command with the most its containers use together,
+measured once:
+
+```clojure
+:project-commands
+{:unit-tests {:cwd "{{session.worktree}}" :cmd "bb ci:unit" :memory "8g"}}
+```
+
+`nido run unit-tests -- --focus some.ns-test`, from anywhere in the session, waits until that share has
+room for all of it, saying so on stderr, then runs the command with those arguments and holds the room
+until it ends. The size is reserved, not enforced: Docker stops only what the project's own scripts give
+a limit. In a session's Claude, and in every turn the core runs, the commit gate refuses the bare
+`bb ci:unit` and names the verb; a script file that runs it is not seen, and a Codex has no such gate. The
+hook is written with the declarations of that moment, so after adding one restart the core and `up` the
+sessions. `bb nido:admission:status` lists what is held and what waits.
+
 **Where an out-of-memory kill lands (Linux).** Three placements, ranked. The core's unit
 carries `OOMPolicy=continue` (a kernel OOM kill of a child — a Chrome renderer, a leftover shell
 — no longer stops the core), `OOMScoreAdjust=100` and `MemoryLow=8G`; the intake's and the

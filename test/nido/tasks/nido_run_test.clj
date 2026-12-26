@@ -26,9 +26,17 @@
   ;; test JVM. This pins the parse → coerce → delegate contract.
   (let [captured (atom nil)]
     (with-redefs [run/run-command-in-session!
-                  (fn [project session ref]
-                    (reset! captured {:project project :session session :ref ref})
+                  (fn [project session ref _opts args]
+                    (reset! captured {:project project :session session :ref ref :args args})
                     (throw (ex-info "stop-before-exit" {})))]
       (is (thrown-with-msg? Exception #"stop-before-exit"
             (task/run ":project" "brian" "feat-x" "ci")))
-      (is (= {:project "brian" :session "feat-x" :ref :ci} @captured)))))
+      (is (= {:project "brian" :session "feat-x" :ref :ci :args []} @captured))
+      (is (thrown-with-msg? Exception #"stop-before-exit"
+            (task/run ":project" "brian" "feat-x" "ci" "--" "--focus" "a b" "--")))
+      (is (= ["--focus" "a b" "--"] (:args @captured)) "what follows the first -- is the command's own, as written")
+      (with-redefs [run/session-at (constantly ["p" "s"])]
+        (is (thrown-with-msg? Exception #"stop-before-exit" (task/run "ci" "--" "x")))
+        (is (= {:project "p" :session "s" :ref :ci :args ["x"]} @captured) "in a session, the ref is enough"))
+      (with-redefs [run/session-at (constantly nil)]
+        (is (thrown-with-msg? Exception #"No nido session here" (task/run "ci")))))))

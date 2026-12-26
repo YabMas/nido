@@ -69,8 +69,13 @@
                                                             {:pid 22 :ppid 21 :argv ["child"] :rss-bytes 50}
                                                             {:pid 11 :ppid 10 :argv ["sh"] :rss-bytes 3}]})
                 admission/status   (constantly {:leases [{:id "s" :kind :session-start :holder 1}
-                                                         {:id "f" :kind :fukan :holder 1 :container {:pid 21}}]})]
-    (is (= 10 (#'bench/tree-rss [10 20] #(= :session-start (:kind %)))))))
+                                                         {:id "f" :kind :fukan :holder 1 :container {:pid 21}}
+                                                         ;; The script a container's room is reserved for stays the session's.
+                                                         {:id "c" :kind :container :holder 1 :pool "containers"
+                                                          :container {:pid 11}}]})]
+    (is (= 10 (#'bench/tree-rss [10 20] #(= :session-start (:kind %)))))
+    (is (= 7 (with-redefs-fn {#'bench/*in-a-job?* #{11}} (fn [] (#'bench/tree-rss [10 20] #(= :session-start (:kind %))))))
+        "a Job started beneath the sample is another's, though its lease names no process")))
 
 (deftest a-reading-not-taken-fails-the-bench-and-writes-nothing
   ;; Where the host gives no process table (macOS) a sample is no measurement: a zero peak written
@@ -89,3 +94,18 @@
                                (with-out-str (bench/measure-costs! {:kinds [:fukan] :samples 1 :nido-dir (str tmp)})))))
       (is (= old (slurp file)) "the table it had is left as it was")
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-session-is-measured-under-a-lease-of-its-own-or-not-at-all
+  ;; inside another start's allocation the session's start would run on that, taking no lease
+  (let [tasks (:tasks (clojure.edn/read-string {:default (fn [_ v] v)} (slurp "bb.edn")))]
+    (is (= [:light :light] (map #(get-in tasks [% :admission]) '[nido:bench:memory nido:bench:costs]))
+        "the verb itself is no start, or every session it starts would run on it"))
+  (let [touched (atom [])
+        reason  (fn [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))]
+    (with-redefs [admission/covered? (fn [kind] (= :session-start kind))
+                  lifecycle/up!      (fn [& _] (swap! touched conj :up))
+                  lifecycle/down!    (fn [& _] (swap! touched conj :down))]
+      (is (= :inside-allocation (reason #(bench/run-all! "p"))))
+      (is (= :inside-allocation
+             (reason (get-in (#'bench/cost-benches "/tmp" {:session-project "p" :session-name "s"}) [:session-start :run])))))
+    (is (empty? @touched))))

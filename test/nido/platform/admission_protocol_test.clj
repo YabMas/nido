@@ -73,7 +73,8 @@
         pid   (.pid ph)
         start (some-> ph .info .startInstant (.orElse nil) .toEpochMilli)
         now   (System/currentTimeMillis)]
-    (update-vals (edn/read-string (slurp (str (fs/path @root (str id ".edn")))))
+    (update-vals (edn/read-string (slurp (str (first (filter fs/exists? (map #(fs/path @root (str id %))
+                                                                             [".edn" ".pool"]))))))
                  (fn norm [v]
                    (cond (map? v)                              (update-vals v norm)
                          (= pid v)                             ::pid
@@ -130,7 +131,18 @@
     (let [{:keys [id]} (admission/admit! :light {:class :unit :container :self :nest? false})]
       (is (= (assoc admitted :container {:pid ::pid :start ::process-start} :contained-at ::moment)
              (written id))
-          take-a-new-version))))
+          take-a-new-version)))
+  (testing "a container's reservation names the pool it draws on and the process that runs it"
+    (with-redefs-fn {#'admission/*read-pool* (constantly {:limit-bytes nil :used-bytes nil})}
+      (fn []
+        (let [pid (.pid (java.lang.ProcessHandle/current))
+              {:keys [id]} (admission/reserve-container! {:pid pid :memory-bytes GiB :class :unit})]
+          (is (= (assoc admitted :kind :container :pool "containers"
+                        :container {:pid ::pid :start ::process-start} :contained-at ::moment)
+                 (written id))
+              take-a-new-version)
+          (is (= [(str id ".pool")] (filter #(str/starts-with? % id) (files)))
+              "in a file code from before pools, which reads every .edn file here, never opens"))))))
 
 (deftest the-shared-cpu-reading-a-start-writes
   (is (= "cpu-busy.reading" (str (fs/file-name (#'admission/cpu-busy-file))))
@@ -174,10 +186,12 @@
       (let [w (-> base (dissoc :admitted-at) (assoc :state :waiting))]
         (is (= :as-written (reads w)) take-a-new-version)
         (is (= :deleted (reads (assoc w :holder 1002))) take-a-new-version)
+        (is (= :as-written (reads (assoc w :pool "containers" :container {:pid 1001 :start 5}))) take-a-new-version)
+        (is (= :deleted (reads (assoc w :pool "containers" :container {:pid 1002 :start 5}))) take-a-new-version)
         (is (= :as-written (reads (assoc w :key "job" :cpu 300 :asked-at (ago 20000)))) take-a-new-version)
         (is (= :deleted (reads (assoc w :key "job" :asked-at (ago 30001)))) take-a-new-version)))
     (testing "an admitted one naming no container, while the process that took it lives"
-      (is (= :as-written (reads (assoc base :cpu 300 :excess 200 :key "job"))) take-a-new-version)
+      (is (= :as-written (reads (assoc base :cpu 300 :excess 200 :key "job" :pool "containers"))) take-a-new-version)
       (is (= :deleted (reads dead)) take-a-new-version))
     (testing "one naming a container, while that container lives, whoever took it"
       (doseq [c [{:pid 1001 :start 5} {:pid 1001 :start 5 :marker "m" :tag "t"} {:enclosure "enc"} {:cgroup "enc"}]]

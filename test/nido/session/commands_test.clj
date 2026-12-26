@@ -125,3 +125,69 @@
           (commands/run-command! cmd :probe {} {:out :string :err :string}))
         (is (zero? (calls (:calls fx)))))
       (finally (fs/delete-tree dir)))))
+
+(deftest a-command-s-memory-is-read-or-refused
+  (is (nil? (commands/memory-bytes :t {:cmd "x"})) "one that declares none needs none")
+  (is (= (* 8 1073741824) (commands/memory-bytes :t {:memory "8g"})))
+  (is (= (* 900 1048576) (commands/memory-bytes :t {:memory "900M"})))
+  (doseq [m ["8" "0g" "1.5g" "8gb" 8 "" "-1g"]]
+    (is (thrown-with-msg? Exception #"is no size" (commands/memory-bytes :t {:memory m})) (pr-str m))))
+
+(deftest a-command-is-handed-its-arguments-as-they-are
+  (is (= "own|a b|$HOME|'q'|"
+         (:out (commands/run-command! {:p {:cmd "printf '%s|' own"}} :p {}
+                                      {:out :string :err :string :args ["a b" "$HOME" "'q'"]})))))
+
+(deftest a-command-whose-memory-nobody-reserved-is-not-started
+  (let [d (fs/create-temp-dir {:prefix "nido-cmd-memory"})]
+    (try
+      (doseq [m ["8g" "lots"]
+              :let [cmds {:restore {:cmd "touch ran" :cwd (str d) :memory m}}]]
+        (is (thrown-with-msg? Exception #"nothing has reserved" (commands/run-command! cmds :restore {}))
+            "as a template's refresh runs its steps")
+        (is (not (fs/exists? (fs/path d "ran")))))
+      (is (zero? (:exit (commands/run-command! {:restore {:cmd "touch ran" :cwd (str d) :memory "8g"}} :restore {}
+                                               {:memory-reserved? true}))))
+      (is (fs/exists? (fs/path d "ran")) "its caller holds the memory")
+      (finally (fs/delete-tree d)))))
+
+(defn- job-like-runner
+  "A runner that runs its argv as a Job does: its output echoed where asked, its error output only
+   ever answered, as :err."
+  [argv {:keys [echo?]}]
+  (let [{:keys [exit out err]} @(apply babashka.process/process {:out :string :err :string} argv)]
+    (when echo? (print out) (flush))
+    {:exit exit :out out :err err}))
+
+(deftest an-inherited-error-output-is-said-once
+  (testing "a Job's is echoed with its output, in order, and not answered again"
+    (let [answer (atom nil)
+          shown  (with-out-str
+                   (reset! answer (commands/run-command!
+                                   {:t {:cmd "echo one; echo two >&2; printf '%s\\n'"}} :t {}
+                                   {:continue? true :runner job-like-runner :args ["a b"]})))]
+      (is (re-find #"(?m)^one\ntwo\na b$" shown))
+      (is (= 1 (count (re-seq #"(?m)^two$" shown))))
+      (is (= "" (:err @answer)))))
+  (testing "and its exit is the command's own"
+    (let [exit (atom nil)
+          shown (with-out-str
+                  (reset! exit (:exit (commands/run-command! {:t {:cmd "echo why >&2; exit 3"}} :t {}
+                                                             {:continue? true :runner job-like-runner}))))]
+      (is (= 3 @exit))
+      (is (re-find #"(?m)^why$" shown))))
+  (testing "a caller that captured it is given it"
+    (is (= "why\n" (:err (commands/run-command! {:t {:cmd "echo why >&2"}} :t {}
+                                                {:out :string :err :string :runner job-like-runner})))))
+  (testing "one a Job could not show is refused before it starts"
+    (is (thrown-with-msg? Exception #"inherit both"
+                          (commands/run-command! {:t {:cmd "x"}} :t {}
+                                                 {:out :string :runner (fn [_ _] (is false "never started"))}))))
+  (testing "nido's own reason is answered"
+    (let [err-of (fn [answer] (:err (commands/run-command! {:t {:cmd "x"}} :t {}
+                                                           {:continue? true :runner (fn [_ _] answer)})))]
+      (is (= "its Job ended cancelled" (err-of {:exit -1 :out "" :err "its Job ended cancelled"})))
+      (is (= "no slot" (err-of {:not-started true :message "no slot"})))
+      (is (re-find #"did not end within" (err-of {:timed-out true})))))
+  (is (= "" (str (:err (commands/run-command! {:t {:cmd "echo said >&2; exit 4"}} :t {} {:continue? true}))))
+      "and a bounded call's is not answered again"))

@@ -37,6 +37,10 @@
   "Every start of a session's services or JVM a session-lifecycle verb makes, and an on-demand JVM's start on its first connection, runs under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]."
   {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/up! lifecycle/restart! lifecycle/reset!] :kind "guarantee" :source "judged"})
 
+(Claim a-sample-counts-a-container-s-script
+  "A sample of a kind's cost leaves out only the process subtrees that another live lease's allocation holds; a container's reservation (a lease naming a :pool) holds no process, so the script it names and that script's descendants stay counted in the sample of the allocation they run in."
+  {:evidence "round" :owner misc/measure-costs! :reads [misc/measure-costs!] :kind "guarantee" :source "judged"})
+
 (Claim fukan-and-bringup-take-leases-bench
   "Every fukan process and session sample the cost bench starts runs under a lease of its kind and does not start before admission, and a bench sample's measured peak covers only the job's own processes, never the admission wrapper it runs under."
   {:evidence "round" :owner misc/bench-memory :reads [misc/measure-costs! misc/run-all!] :kind "guarantee" :source "judged"})
@@ -53,3 +57,7 @@
   "A session-fleet stop candidate is only offered: nido never stops a session itself for being one."
   {:evidence "round" :owner fleet/session-fleet :reads [fleet/candidates fleet/candidate?] :kind "guarantee" :source "judged"})
 
+
+(Claim a-command-with-memory-waits-for-it
+  "A project-command that declares a :memory is started only once the machine's gate has reserved that much for its containers, held by the process that runs the command until that process ends; where the declaration is no size, or the reservation is refused, the command is not started. Waiting is no part of the command's own deadline, which is counted from its start."
+  {:evidence "test" :owner misc/run-command-in-session! :reads [misc/run-command-in-session!] :kind "guarantee" :source "judged"})

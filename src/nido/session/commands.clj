@@ -6,7 +6,9 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.io :as io]
    [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
    [nido.platform.process :as proc]
@@ -20,6 +22,38 @@
       (throw (ex-info (str "Unknown project-command: " ref)
                       {:ref ref
                        :available (vec (keys commands-map))}))))
+
+(defn ^{:malli/schema [:=> [:cat :any :map] [:maybe :int]]}
+  memory-bytes
+  "The most memory the containers of the command `cmd-def`, declared as `ref`, may use together, in
+   bytes, or nil where it declares none. Throws where its `:memory` is no whole number of gibibytes
+   or mebibytes, as \"8g\" or \"900m\"."
+  [ref {:keys [memory]}]
+  (when (some? memory)
+    (let [[_ n unit] (re-matches #"0*([1-9]\d{0,8})([gGmM])" (str memory))]
+      (when-not n
+        (throw (ex-info (str "project-command " ref " declares :memory " (pr-str memory)
+                             ", which is no size: write \"8g\" or \"900m\"")
+                        {:ref ref :memory memory})))
+      (* (parse-long n) (if (#{"g" "G"} unit) 1073741824 1048576)))))
+
+(defn ^{:malli/schema [:=> [:cat] [:map-of :string [:vector :map]]]}
+  jobs
+  "The commands each project of this clutch has nido run as jobs with memory of their own — those
+   declaring a `:memory` — by project, each `{:ref r :memory m :words [w …]}`, `:words` its `:cmd`
+   as typed. A command of more than plain words — a quote, an expansion, an operator — is none. A project whose
+   session.edn does not read has none."
+  []
+  (into {}
+        (for [project (keys (config/read-projects))
+              :let [f    (fs/path (core/nido-home) "projects" project "session.edn")
+                    defs (try (when (fs/exists? f) (:project-commands (io/read-edn (str f))))
+                              (catch Exception _ nil))
+                    js   (vec (for [[ref {:keys [cmd memory]}] defs
+                                    :when (and memory (string? cmd) (re-matches #"[\w./:=@%+,~ \t-]*\w[\w./:=@%+,~ \t-]*" cmd))]
+                                {:ref ref :memory memory :words (str/split (str/trim cmd) #"[ \t]+")}))]
+              :when (seq js)]
+          [project js])))
 
 (def ^:private probe-ms 30000)
 
@@ -74,12 +108,18 @@
    opts:         {:continue? bool — default false (throw on non-zero exit)
                   :out       :inherit|:string (default :inherit)
                   :err       :inherit|:string (default :inherit)
+                  :args      words handed to the command after its own, each as it is given
                   :extra-env a map of variables, added to the command's environment, over its
                              own :env: what the caller hands the command, which it cannot hand
                              through its own environment because the shell's is built here
                   :runner    (fn [argv {:dir :env :timeout-ms :echo?}]) running the shell as
                              the Job of its JobType it is — a test suite's [jobs-by-type] —
-                             answering a CallResult; absent, a bounded call runs it}
+                             answering a CallResult; absent, a bounded call runs it. A Job's
+                             standard output alone is echoed as it runs, so an inherited :err is
+                             written there, in order with the rest, and needs :out inherited too
+                  :memory-reserved? true from the caller that has reserved the command's
+                             :memory with the machine's gate, and holds it; without it, a
+                             command declaring one is refused, never started}
 
    The command def looks like:
      {:cmd \"bb db:dump staging\"   ; shell command, may contain {{refs}}
@@ -88,6 +128,7 @@
       :lock \"brian-ci\"            ; optional machine-wide mutex name
       :lock-wait-ms 3600000        ; how long to queue for it (default: forever-ish)
       :timeout-ms 14400000         ; its deadline once started (default 4h)
+      :memory \"8g\"                ; session commands only: the most its containers use together
       :checkout :committed         ; session commands only: see nido.session.run
       :keep [\"e2e-results\"]}       ; with :checkout, outputs copied back to the worktree
 
@@ -100,16 +141,29 @@
   ([commands-map ref context]
    (run-command! commands-map ref context {}))
   ([commands-map ref context opts]
-   (let [{:keys [continue? out err extra-env runner]
+   (let [{:keys [continue? out err extra-env runner args memory-reserved?]
           :or {continue? false out :inherit err :inherit}} opts
          cmd-def (resolve-command commands-map ref)
          resolved (ctx/substitute context cmd-def)
-         {:keys [cmd cwd env lock lock-wait-ms timeout-ms]} resolved]
+         {:keys [cmd cwd env lock lock-wait-ms timeout-ms]} resolved
+         shell (if (seq args)
+                 (into ["bash" "-lc" (str cmd " \"$@\"") "bash"] args)
+                 ["bash" "-lc" cmd])]
      (when-not cmd
        (throw (ex-info "Command has no :cmd" {:ref ref :def cmd-def})))
+     (when (and (some? (:memory cmd-def)) (not memory-reserved?))
+       (throw (ex-info (str "project-command " ref " declares :memory " (pr-str (:memory cmd-def))
+                            ", which nothing has reserved for it: only a command run in a session"
+                            " waits for its memory, so run it with `nido run`, or take :memory out"
+                            " of the one that is run here (a template's refresh step)")
+                       {:reason :memory-unreserved :ref ref :memory (:memory cmd-def)})))
+     (when (and runner (= :inherit err) (not= :inherit out))
+       (throw (ex-info (str "project-command " ref " runs as a Job, which shows its error output only"
+                            " beside its output: inherit both, or capture :err")
+                       {:reason :err-unshown :ref ref})))
      (core/log-step (str "Running " ref
                          (when cwd (str " (cwd=" cwd ")"))
-                         ": " cmd))
+                         ": " (str/join " " (cons cmd args))))
      ;; Inject JAVA_HOME so subprocesses that shell out to the Clojure CLI find
      ;; a runtime even from a login shell whose PATH has been reordered (see
      ;; resolve-java-home). The command's own :env always wins.
@@ -128,15 +182,19 @@
                     ;; As a Job: its environment is the shell's alone, every variable of this
                     ;; process's it does not name removed, as :clear-env? would.
                     #(let [penv (:env shell-opts)
-                           r (runner ["bash" "-lc" cmd]
+                           r (runner (cond->> shell
+                                       ;; only a Job's standard output is echoed as it runs
+                                       (= :inherit err) (into ["bash" "-c" "exec \"$@\" 2>&1" "bash"]))
                                      {:dir cwd :echo? (= :inherit out) :timeout-ms (:timeout-ms shell-opts)
                                       :env (merge (zipmap (keys (System/getenv)) (repeat nil)) penv)})]
                        (cond (:timed-out r)   {:exit 124 :out "" :err (str cmd " did not end within "
                                                                            (:timeout-ms shell-opts) " ms")
                                                :timed-out true}
                              (:not-started r) {:exit 127 :out "" :err (str (:message r))}
+                             ;; inherited, the command's error output went out with its output, so
+                             ;; an :err here is why its Job did not start it or did not see it end
                              :else            r))
-                    #(launch/sh! shell-opts "bash" "-lc" cmd))
+                    #(launch/sh! shell-opts shell))
            result (if lock
                     (lock/with-lock*
                       lock

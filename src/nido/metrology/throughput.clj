@@ -162,9 +162,11 @@
    `from`), `:events` (metrology's unit lifecycle, from a day before `from` to `now`), `:series`
    ({[unit metric label] points} of :unit/oom-kills, :unit/oom-events, :host/psi-memory-some-us
    and :host/psi-cpu-some-us over the same span), `:censuses` (admission's census lines in
-   [from, to)) and `now`. Pure."
+   [from, to)) and `now`. A start that draws on a pool, a container's reservation, is no allocation
+   and is left out: its unit is the one of the script that asked for it. Pure."
   [{:keys [from to now admissions events series censuses]}]
-  (let [life     (lifecycle events)
+  (let [admissions (remove :pool admissions)
+        life     (lifecycle events)
         owned    (owned-units admissions)
         ctx      {:lifecycle life :series series :now now}
         allocs   (vec (for [a admissions

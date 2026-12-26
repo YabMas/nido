@@ -2,8 +2,9 @@
 (ns tasks.nido-commit-gate
   "bb-task entrypoint: nido's commit gate, run as a Claude Code `PreToolUse`
    hook on Bash. Exit 2 with the reason on stderr blocks the command; 0 lets it
-   run. Two judges: the project's own convention
-   (`nido.session.commit-gate/verdict`), which fails open, and `refusal`: a
+   run. Three judges: the project's own convention
+   (`nido.session.commit-gate/verdict`), which fails open; a command the project has nido run as a
+   job (`nido.session.commit-gate/job-refusal`), which does too; and `refusal`: a
    person's act is not run in a turn the core runs unless the person granted it. Writing down the
    goal of the turn's own workstream is an agent's to do, and needs no grant.
 
@@ -23,7 +24,8 @@
    [nido.coordinator.work.core :as wcore]
    [nido.platform.clutch :as clutch]
    [nido.platform.task-args :as task-args]
-   [nido.session.commit-gate :as gate]))
+   [nido.session.commit-gate :as gate]
+   [nido.session.run :as session-run]))
 
 (defn- hook-input
   "The host's JSON on stdin, or nil when there is none. Only read when there is
@@ -452,9 +454,16 @@
   [& _args]
   (println (gate/settings-json)))
 
+(defn- project-of
+  "The project of the session the directory `dir` is in, running or stopped, or nil: found as
+   `nido:run`, which a refusal names, finds it."
+  [dir]
+  (first (session-run/session-at dir)))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   gate-cmd [& _args]
-  (if-let [reason (when-let [in (hook-input)] (or (refusal in) (gate/verdict in)))]
+  (if-let [reason (when-let [in (hook-input)]
+                    (or (refusal in) (gate/job-refusal in project-of) (gate/verdict in)))]
     (do (binding [*out* *err*] (println reason))
         (System/exit 2))
     (System/exit 0)))

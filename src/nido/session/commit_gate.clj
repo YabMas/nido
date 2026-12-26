@@ -32,7 +32,8 @@
    [clojure.string :as str]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
-   [nido.platform.launch :as launch]))
+   [nido.platform.launch :as launch]
+   [nido.session.commands :as commands]))
 
 ;; ── reading a shell command ─────────────────────────────────────────────────
 
@@ -747,22 +748,46 @@
   "What stands for something the command does not spell out: a substitution's output."
   "$__outside")
 
+(def ^:private heredoc-start
+  "A heredoc's `<<` and its end word, as the text from the `<<` on begins: the `-`, the quote that
+   makes its body plain, and the word."
+  #"^<<(-?)\s*(['\"\\]?)([\w.-]+)['\"]?")
+
+(defn- heredoc-end
+  "The `[begin end]` of the line ending, by the word `end`, a heredoc whose body begins at `i` of
+   `s`, or nil when no line does."
+  [^String s i end]
+  (let [m (re-matcher (re-pattern (str "(?m)^\\t*" (java.util.regex.Pattern/quote end) "$")) (subs s (min (count s) i)))]
+    (when (.find m) [(+ i (.start m)) (+ i (.end m))])))
+
 (defn- closing
   "The index of the `)` closing the parenthesis whose inside begins at `i` of `s`, parentheses
-   counted outside quotes; the length of `s` when nothing closes it."
+   counted outside quotes, comments, heredocs' bodies and the substitutions inside, each of which
+   closes by its own; the length of `s` when nothing closes it."
   [^String s i]
   (let [n (count s)]
-    (loop [j i, depth 1, q nil]
+    ;; `waiting` holds the end words of the heredocs whose bodies begin at the next line
+    (loop [j i, depth 1, q nil, waiting []]
       (if (>= j n)
         n
         (let [d (.charAt s j)]
           (cond
-            (and (= d \\) (not= q \')) (recur (+ j 2) depth q)
-            q                          (recur (inc j) depth (when (not= d q) q))
-            (#{\' \"} d)               (recur (inc j) depth d)
-            (= d \()                   (recur (inc j) (inc depth) q)
-            (= d \))                   (if (= 1 depth) j (recur (inc j) (dec depth) q))
-            :else                      (recur (inc j) depth q)))))))
+            (and (= d \\) (not= q \')) (recur (+ j 2) depth q waiting)
+            (and (not= q \') (.startsWith s "$(" (int j))) (recur (inc (closing s (+ j 2))) depth q waiting)
+            q                          (recur (inc j) depth (when (not= d q) q) waiting)
+            (#{\' \"} d)               (recur (inc j) depth d waiting)
+            (and (= d \#) (or (= j i) (#{\space \tab \newline \; \| \& \(} (.charAt s (dec j)))))
+            (recur (or (str/index-of s "\n" j) n) depth q waiting)
+            (.startsWith s "<<<" (int j)) (recur (+ j 3) depth q waiting)
+            (= d \<)                   (if-let [[all _ _ end] (re-find heredoc-start (subs s j))]
+                                         (recur (+ j (count all)) depth q (conj waiting end))
+                                         (recur (inc j) depth q waiting))
+            ;; one no line ends, as the shift of an arithmetic expression, has no body to pass
+            (= d \newline)             (recur (reduce (fn [j end] (or (second (heredoc-end s j end)) j)) (inc j) waiting)
+                                              depth q [])
+            (= d \()                   (recur (inc j) (inc depth) q waiting)
+            (= d \))                   (if (= 1 depth) j (recur (inc j) (dec depth) q waiting))
+            :else                      (recur (inc j) depth q waiting)))))))
 
 (defn- brace-end
   "The index after the `}` closing the `${` whose inside begins at `i` of `s`, which stands in
@@ -867,7 +892,7 @@
             (recur (or (str/index-of s "\n" i) n) nil waiting inner bodies)
 
             (and (= c \<) (= \< (at (inc i))) (not= \< (at (+ i 2))) (not= \< (at (dec i))))
-            (if-let [[all _ q word] (re-find #"^<<(-?)\s*(['\"\\]?)([\w.-]+)['\"]?" (subs s i))]
+            (if-let [[all _ q word] (re-find heredoc-start (subs s i))]
               (let [line (subs s (inc (or (str/last-index-of s "\n" i) -1)) i)]
                 (recur (+ i (count all)) nil
                        (conj waiting {:end word :plain? (seq q) :by line
@@ -882,11 +907,9 @@
             (and (= c \newline) (seq waiting))
             (let [[j inner bodies]
                   (reduce (fn [[j inner bodies] {:keys [end plain?] :as waits}]
-                            (let [rest* (subs s (min n j))
-                                  m     (re-matcher (re-pattern (str "(?m)^\\t*" (java.util.regex.Pattern/quote end) "$")) rest*)
-                                  [b e] (if (.find m) [(.start m) (.end m)] [(count rest*) (count rest*)])
-                                  body  (subs rest* 0 b)]
-                              [(+ j e) (if plain? inner (into inner (:inner (lifted body :expanded))))
+                            (let [[b e] (or (heredoc-end s j end) [n n])
+                                  body  (subs s (min n j) b)]
+                              [e (if plain? inner (into inner (:inner (lifted body :expanded))))
                                (conj bodies (assoc (select-keys waits [:fed? :by :piped?]) :text body))]))
                           [(inc i) inner bodies] waiting)]
               (.append out \newline)
@@ -1783,6 +1806,81 @@
   (let [settings (assoc (settings-in command) :aliases (aliases-in command) :text-may-run? (text-may-run? command))]
     (into [] (distinct) (acts-in command cwd settings (telling-names settings) (volatile! most-readings) false))))
 
+(defn- program-starts
+  "The words `ws` of a simple command from each point the program it runs may be read from: as they
+   stand, then past each assignment, word of `openers` and program of `wrappers` before it, so the
+   last begins with that program. They end where the gate cannot tell what a wrapper runs, and at a
+   `command -v`, which runs nothing."
+  [ws]
+  (loop [ws (mapv text-of ws), out []]
+    (if-let [w (first ws)]
+      (let [wrapper (wrappers (last (str/split w #"/")))
+            left    (cond
+                      (and (= "command" w) (re-matches #"-[pvV]*[vV][pvV]*" (str (second ws)))) nil
+                      wrapper                                                    (after-wrapper wrapper (rest ws))
+                      (or (re-matches assignment w) (openers w) (= "noglob" w))  (rest ws))]
+        (recur left (conj out ws)))
+      out)))
+
+(defn- shell-line
+  "The command line the words `ws`, a program and its arguments, hand to a shell as one: the line
+   after a shell's `-c`, or the words of an `eval`; else nil."
+  [[program & args]]
+  (when (and program (shell-runner? program))
+    (if (= "eval" program)
+      (str/join " " args)
+      (first (drop-while #(re-find #"^[-+]" %)
+                         (rest (drop-while #(not (re-matches #"-[A-Za-z]*c[A-Za-z]*" %)) args)))))))
+
+(defn- lines-run
+  "The simple commands of `command`, run in `cwd`, those of its substitutions and of the lines it
+   hands to a shell (`shell-line`) included, each `{:starts [[w …] …] :dir d}`: its words as
+   `program-starts` reads them, and where it runs, nil where the gate cannot tell. A heredoc's text
+   is none."
+  [command cwd]
+  (let [{:keys [text inner]} (lifted command)]
+    (into (into [] (comp (filter map?)
+                         (mapcat (fn [{:keys [text dir]}]
+                                   (let [starts (program-starts (words text))]
+                                     (cons {:starts starts :dir dir}
+                                           (some-> (shell-line (last starts)) (lines-run dir)))))))
+                (in-directories (simple-commands text) cwd))
+          (mapcat #(lines-run % cwd)) inner)))
+
+(defn- runs?
+  "Whether a simple command, its words read from each of `starts` (`program-starts`), runs `job`, a
+   command written as the words `job`, whatever arguments follow them."
+  [starts job]
+  (boolean (some #(= job (take (count job) %)) starts)))
+
+(defn ^{:malli/schema [:=> [:cat :map [:=> [:cat :string] [:maybe :string]]] [:maybe :string]]}
+  job-refusal
+  "Why the command in a Claude Code `PreToolUse` input must not run, or nil: it runs, itself, a
+   command its project has nido run as a job with memory of its own (`commands/jobs`), so nothing
+   would wait for that memory. `project-of` answers the project of the session a directory is in,
+   or nil. It fails open, as `verdict` does, and reads what the command spells out: one a script
+   runs is not seen."
+  [{:keys [tool_name tool_input cwd]} project-of]
+  (try
+    (when (and (= "Bash" tool_name) (string? (:command tool_input)) (string? cwd))
+      (let [declared   (commands/jobs)
+            project-of (memoize project-of)]
+        (some (fn [{:keys [starts dir]}]
+                (some (fn [[project js]]
+                        ;; of two that both match, the longer is the one written
+                        (when-let [{:keys [ref memory words]} (last (sort-by (comp count :words) (filter #(runs? starts (:words %)) js)))]
+                          (when (= project (project-of (or dir cwd)))
+                            (str "Blocked: nido runs `" (str/join " " words) "` as a job here, which first waits until "
+                                 "the machine has the " memory " of memory it needs. From the same directory, run\n\n"
+                                 "  bb --config " (fs/path (core/nido-source-dir) "bb.edn") " nido:run " (subs (str ref) 1)
+                                 " -- <the same arguments>\n\n"
+                                 "in the background, and with no `timeout` around it: it may wait its turn first, and the "
+                                 "run's own time limits start only after. It prints the run's output and exits with "
+                                 "its code. Write it so in any script too."))))
+                      declared))
+              (lines-run (:command tool_input) cwd))))
+    (catch Throwable _ nil)))
+
 (defn- check-rejection
   "The first rejection `check` meets, as `{:subject s :output o :hook h}`, or nil."
   [{:keys [kind dir args title]}]
@@ -1855,6 +1953,13 @@
                                (conj (subvec words 0 i) m))))]
         (pattern ws))))))
 
+(defn- job-patterns
+  "The `case` patterns for what `job-refusal` reads: any text holding, in order, the words of a
+   command a project of this clutch has nido run as a job, as declared when the hook is written."
+  []
+  (distinct (for [[_ js] (commands/jobs), {:keys [words]} js]
+              (str "*" (str/join "*" (map #(str "'" (str/replace % #"[BGH]" str/lower-case) "'") words)) "*"))))
+
 (defn- clutch-env
   "The shell prefix pinning the gate to the clutch the session belongs to, whatever NIDO_HOME the
    agent's environment holds."
@@ -1865,7 +1970,7 @@
   "The shell command the host runs on each Bash call. It reads the host's JSON
    once and starts bb only when the command could name a publication — read off
    `publication-verbs`, as `publications` is — or an act `acts` reads, spelled out or put
-   together from an expansion, so nothing
+   together from an expansion, or a command nido runs as a job (`job-patterns`), so nothing
    either recognises goes unchecked. The patterns are matched against the text with every line
    continuation, quote and backslash removed and `GH` and `BB` in lower case, because `tokenize` removes them before either reads a word: `ni''do`
    and `g\\h` are the words `nido` and `gh` to the parse, and must be to the prefilter. Every
@@ -1875,7 +1980,7 @@
   []
   ;; in JSON a line continuation is `\\\n`: an escaped backslash, then an escaped newline
   (str "i=$(cat); case \"$(printf '%s' \"$i\" | LC_ALL=C sed -e 's/\\\\\\\\\\\\n//g' -e \"s/['\\\"]//g\" -e 's/\\\\//g' -e 'y/BGH/bgh/')\" in "
-       (str/join "|" (concat (map verb-pattern publication-verbs) act-patterns)) ") "
+       (str/join "|" (concat (map verb-pattern publication-verbs) act-patterns (job-patterns))) ") "
        "printf '%s' \"$i\" | " (clutch-env) "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' nido:commit:gate; r=$?; "
        "if [ $r != 0 ] && [ $r != 2 ] && [ -n \"$NIDO_CORE_WS$NIDO_CORE_WORK\" ]; then "
        "echo \"Blocked: nido's commit gate could not run (exit $r), so nothing checked this command. "

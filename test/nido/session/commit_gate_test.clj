@@ -5,6 +5,9 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.config :as config]
+   [nido.platform.core :as core]
+   [nido.session.commands :as commands]
    [nido.session.commit-gate :as gate]
    [nido.test.repos :as repos]))
 
@@ -566,3 +569,57 @@
   (testing "an alias of another program, one never used, and a listing are none"
     (doseq [cmd ["alias ll='ls -l'; ll" "alias g=git; g status" "alias g=gh" "gh alias list"]]
       (is (= [] (gate/acts cmd "/s")) cmd))))
+
+(deftest a-command-nido-runs-as-a-job-is-refused-when-run-directly
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (fs/create-dirs (fs/path tmp "projects" "p"))
+      (spit (str (fs/path tmp "projects" "p" "session.edn"))
+            (pr-str {:project-commands {:unit-tests {:cmd "bb ci:unit" :memory "8g"}
+                                        :odd        {:cmd "x=1; bb odd" :memory "1g"}
+                                        :script     {:cmd "./ci.sh" :memory "2g"}
+                                        :spaced     {:cmd " make  test@all,x " :memory "2g"}
+                                        :ci/slow    {:cmd "bb ci:slow" :memory "2g"}
+                                        :light      {:cmd "bb lint"}}}))
+      (with-redefs [core/nido-home (constantly (str tmp))
+                    config/read-projects (constantly {"p" {:directory "/p"} "q" {:directory "/q"}})]
+        (let [home    (fn [dir] (cond (str/starts-with? dir "/s") "p" (str/starts-with? dir "/q") "q"))
+              refusal (fn [cmd & [cwd]] (gate/job-refusal {:tool_name "Bash" :cwd (or cwd "/s") :tool_input {:command cmd}} home))
+              hook    (str/replace (#'gate/gate-command) #"printf '%s' \"\$i\" \| [^|]*bb .* nido:commit:gate" "echo reached")
+              reached? (fn [cmd] (= "reached\n" (:out (p/sh {:in (json/generate-string {:tool_name "Bash" :tool_input {:command cmd}})}
+                                                            "sh" "-c" hook))))]
+          (is (= {:unit-tests ["bb" "ci:unit"] :script ["./ci.sh"] :spaced ["make" "test@all,x"] :ci/slow ["bb" "ci:slow"]}
+                 (into {} (map (juxt :ref :words)) (get (commands/jobs) "p"))))
+          (doseq [cmd ["bb ci:unit" "bb ci:unit --focus a.b-test --focus c" "timeout 500 bb ci:unit --focus x"
+                       "cd sub && FOO=1 bb ci:unit 2>&1 | tail" "(sleep 1 && bb  ci:unit --focus x) > out"
+                       "bash -c 'bb ci:unit --focus x'" "r=$(bb ci:unit --focus x)" "time nice -n 5 bb ci:unit"
+                       "time -p bb ci:unit" "timeout $T bb ci:unit" "env A=1 bb ci:unit" "if bb ci:unit; then echo ok; fi"
+                       "bash -c \"bb ci:unit --focus $X\"" "timeout 9 bash -lc 'cd sub && bb ci:unit'"
+                       "jj desc -m \"$(cat <<'EOF'\nDon't x\nEOF\n)\" && bb ci:unit"
+                       "jj desc -m \"$(cat <<-A <<B\nit's (\n\tA\na \"b\nB\n)\" && bb ci:unit --focus x"
+                       "jj desc -m \"$(printf '%s' \"$(cat <<'E'\na \"b (it's\nE\n)\")\" && bb ci:unit"
+                       "x=$(ls # don't\n) && bb ci:unit" "x=$(cat <<< \"it's\") && bb ci:unit"
+                       "echo \"$((1<<3))\" && bb ci:unit" "x=$(((1 <<\n3) + 1)) && bb ci:unit"
+                       "(cd /q/w && bb ci:unit); bb ci:unit" "cd /elsewhere && bash -c 'cd /s && bb ci:unit'"]]
+            (is (str/includes? (str (refusal cmd)) "nido:run unit-tests -- <the same arguments>") cmd)
+            (is (reached? cmd) (str "the hook starts the gate for: " cmd)))
+          (doseq [cmd ["./ci.sh" "./ci.sh --fast" "cd sub && A=1 ./ci.sh" "nice timeout -k 5 500 ./ci.sh" "bash -c './ci.sh x'"]]
+            (is (str/includes? (str (refusal cmd)) "nido:run script -- ") cmd)
+            (is (reached? cmd) (str "the hook starts the gate for: " cmd)))
+          (is (str/includes? (str (refusal "make test@all,x")) "nido:run spaced -- "))
+          (is (str/includes? (str (refusal "bb ci:slow")) "nido:run ci/slow -- ") "a ref is named whole, as nido:run reads it")
+          (doseq [cmd ["cat ./ci.sh" "grep x ./ci.sh" "timeout 5 grep -e bb ci:unit f" "time echo bb ci:unit"
+                       "for i in 1 2; do echo bb ci:unit $i; done" "command -v ./ci.sh" "git add ./ci.sh"
+                       "bb --config n/bb.edn nido:run unit-tests -- bb ci:unit" "bash run.sh ./ci.sh"
+                       "bash -c 'cd /q/w && bb ci:unit'"
+                       "bb ci:unit:list" "bb lint" "bb odd" "grep -rn 'bb ci:unit' docs" "echo bb ci:unit"
+                       "bb --config n/bb.edn nido:run unit-tests -- --focus x"
+                       "cat > notes.md <<'E'\nrun bb ci:unit first\nE" "jj desc -m \"$(cat <<'EOF'\nDon't\nbb ci:unit\nEOF\n)\""
+                       "jj desc -m 'say bb ci:unit less'"]]
+            (is (nil? (refusal cmd)) cmd))
+          (is (nil? (refusal "bb ci:unit" "/elsewhere")) "outside every session")
+          (is (nil? (refusal "cd /q/w && bb ci:unit")) "in another project's session")
+          (is (nil? (gate/job-refusal {:tool_name "Bash" :cwd "/s" :tool_input {:command "bb ci:unit"}}
+                                      (fn [_] (throw (ex-info "down" {})))))
+              "it fails open")))
+      (finally (fs/delete-tree tmp)))))

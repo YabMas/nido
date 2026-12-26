@@ -16,7 +16,7 @@
   (Operation gate-cmd
     "The `gate-cmd` entry point."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [gate/verdict refusal]})
+     :delegates [gate/verdict gate/job-refusal refusal]})
   (Operation settings-cmd
     "Print the settings document that installs the gate, which the core asks for once at start and
      writes into the settings of every run."

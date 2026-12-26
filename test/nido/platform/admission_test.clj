@@ -35,6 +35,10 @@
   "The reading as nido takes it, kept before any test stubs it."
   @#'admission/*read-host*)
 
+(def ^:private real-read-pool
+  "A pool's reading as nido takes it, kept before any test stubs it."
+  @#'admission/*read-pool*)
+
 (def ^:private host-root
   "The host's gate directory for the protocol this code declares."
   @#'admission/host-root)
@@ -68,6 +72,7 @@
                          #'admission/*own-cgroup*      (constantly nil)
                          #'admission/*own-tag*         (constantly nil)
                          #'admission/*cgroup-of*       (constantly nil)
+                         #'admission/*read-pool*       (constantly {:limit-bytes nil :used-bytes nil})
                          #'admission/*terminal?*       (constantly false)
                          #'admission/enclosing         (fn [] (when-not *elsewhere?* (real-enclosing)))
                          #'admission/poll-ms           20}
@@ -1908,3 +1913,243 @@
          (first (get-in (edn/read-string {:default (fn [_ v] v)} (slurp "bb.edn"))
                         [:tasks 'nido:bench:readings :task])))
       "the readings bench, which execs its JVM, goes through it"))
+
+;; ── the containers' share ────────────────────────────────────────────────────
+
+(defn- with-pool
+  "Run `f` with the containers' cgroup reading what the atom `pool` holds."
+  [pool f]
+  (with-redefs-fn {#'admission/*read-pool* (fn [_] @pool)} f))
+
+(defn- sleeper
+  "A process standing in for the script that runs a container."
+  []
+  (.start (ProcessBuilder. ["sleep" "60"])))
+
+(defn- reserve-async [^Process p gib]
+  (future (admission/reserve-container! {:pid (.pid p) :memory-bytes (* gib GiB) :class :unit})))
+
+(deftest containers-reserve-the-most-they-may-use-of-the-share-they-have
+  (let [pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0}) ps (repeatedly 4 sleeper) [a b c d] (doall ps)]
+    (try
+      (with-pool pool
+        (fn []
+          (is (settles? (reserve-async a 7) 5000))
+          (is (settles? (reserve-async b 7) 5000))
+          (testing "a third waits, though the first two use next to nothing yet"
+            (let [third (reserve-async c 7)]
+              (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+              (is (= "containers" (:pool (first (:waiters (admission/status))))))
+              (is (not (settles? third 300)))
+              (testing "and holds back no start that runs outside the share"
+                (is (settles? (admit-async :light) 2000)))
+              (testing "but does one behind it in its own line, which would fit"
+                (let [small (reserve-async d 1)]
+                  (is (not (settles? small 300)))
+                  (testing "until a script that runs one ends"
+                    (.destroyForcibly a) (.waitFor a)
+                    (is (settles? third 5000))
+                    (is (settles? small 5000)))))))))
+      (finally (run! #(.destroyForcibly ^Process %) [a b c d])))))
+
+(deftest containers-nothing-asked-for-count-as-what-they-use
+  (let [pool (atom {:limit-bytes (* 16 GiB) :used-bytes (* 12 GiB)}) p (sleeper)]
+    (try
+      (with-pool pool
+        (fn []
+          (let [f (reserve-async p 6)]
+            (is (not (settles? f 400)))
+            (swap! pool assoc :used-bytes (* 9 GiB))
+            (is (settles? f 5000)))))
+      (finally (.destroyForcibly p)))))
+
+(deftest a-container-that-can-never-fit-is-refused-at-once
+  (let [p (sleeper)]
+    (try
+      (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
+        #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"can never fit"
+                               (admission/reserve-container! {:pid (.pid p) :memory-bytes (* 17 GiB)}))))
+      (finally (.destroyForcibly p) (.waitFor p)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no process"
+                          (admission/reserve-container! {:pid (.pid p) :memory-bytes GiB})))))
+
+(deftest a-waiting-container-is-refused-once-the-limit-shows-it-can-never-fit
+  (doseq [[why before] {"the limit could not be read as it asked" {:limit-bytes nil :used-bytes nil :unread? true}
+                        "the limit was lowered while it waited"  {:limit-bytes (* 32 GiB) :used-bytes (* 20 GiB)}}]
+    (testing why
+      (let [pool (atom before) [a b] (doall (repeatedly 2 sleeper)) host @reading]
+        (try
+          (with-pool pool
+            (fn []
+              (swap! reading assoc :available-bytes (* 4 GiB))
+              (let [big (reserve-async a 17)]
+                (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+                (is (not (settles? big 300)))
+                (let [small (reserve-async b 1)]
+                  (is (wait-until #(= 2 (count (:waiters (admission/status))))))
+                  (reset! pool {:limit-bytes (* 16 GiB) :used-bytes 0})
+                  (is (thrown-with-msg? java.util.concurrent.ExecutionException #"can never fit"
+                                        (deref big 5000 nil)))
+                  (reset! reading host)
+                  (is (settles? small 5000) "and holds back none behind it")))))
+          (finally (reset! reading host)
+                   (run! #(.destroyForcibly ^Process %) [a b])
+                   (run! #(.waitFor ^Process %) [a b])))))))
+
+(deftest a-container-larger-than-any-machine-is-refused-whatever-the-share-reads
+  (with-pool (atom {:limit-bytes nil :used-bytes nil})
+    #(doseq [bytes [(inc (bit-shift-left 1 60)) Long/MAX_VALUE]]
+       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"can never fit"
+                             (admission/reserve-container! {:pid (.pid (java.lang.ProcessHandle/current))
+                                                            :memory-bytes bytes})))
+       (is (= [] (:waiters (admission/status)))))))
+
+(deftest a-script-reserves-once-so-no-two-wait-for-each-other
+  (let [[a b] (doall (repeatedly 2 sleeper))]
+    (try
+      (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
+        (fn []
+          (is (settles? (reserve-async a 10) 5000))
+          (let [other (reserve-async b 10)]
+            (is (wait-until #(= 1 (count (:waiters (admission/status))))) "another script's waits")
+            (is (thrown-with-msg? java.util.concurrent.ExecutionException #"already holds"
+                                  (deref (reserve-async a 6) 5000 nil))
+                "its second would fit, and would wait behind one that waits for its first")
+            (.destroyForcibly ^Process a) (.waitFor ^Process a)
+            (is (settles? other 5000)))))
+      (finally (run! #(.destroyForcibly ^Process %) [a b])))))
+
+(deftest a-script-s-own-reservations-are-its-own-however-its-start-time-was-read
+  (let [read-start @#'admission/process-start]
+    (doseq [[reading later] {"a little later" #(some-> % (+ 400))
+                             "not at all"     (constantly nil)}]
+      (testing (str "its start time is read " reading " by its second call")
+        (let [p (sleeper)]
+          (try
+            (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
+              (fn []
+                (is (settles? (reserve-async p 10) 5000))
+                (with-redefs-fn {#'admission/process-start
+                                 (fn [pid] (cond-> (read-start pid) (= pid (.pid ^Process p)) later))}
+                  (fn []
+                    (is (thrown-with-msg? java.util.concurrent.ExecutionException #"already holds"
+                                          (deref (reserve-async p 10) 5000 nil)))))))
+            (finally (.destroyForcibly ^Process p))))))))
+
+(deftest a-gate-with-a-declared-reading-reads-no-real-containers
+  (let [real {:limit-bytes 100 :used-bytes 90}]
+    (with-redefs-fn {#'admission/container-cgroup (constantly "/containers.slice")
+                     #'admission/pool-memory      (constantly real)}
+      (fn []
+        (with-redefs [admission/declared-reading (constantly {:available-bytes GiB :pressure 0.0})]
+          (is (= {:limit-bytes nil :used-bytes nil} (real-read-pool "containers"))))
+        (with-redefs [admission/declared-reading (constantly nil)]
+          (is (= real (real-read-pool "containers")) "any other gate reads the host's"))))))
+
+(deftest every-other-start-leaves-room-for-what-containers-may-still-take
+  (let [pool (atom {:limit-bytes nil :used-bytes 0}) p (sleeper)]
+    (try
+      (with-pool pool
+        (fn []
+          (is (settles? (reserve-async p 8) 5000) "a host whose containers share no limit holds none on it")
+          (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 4 GiB)))
+          (let [heavy (admit-async :heavy)]
+            (is (not (settles? heavy 300)) "the container may still take 8 GiB of the 16")
+            ;; it has grown by 4 GiB, which the host's available memory now shows too
+            (swap! pool assoc :used-bytes (* 8 GiB))
+            (is (settles? heavy 2000))
+            (admission/release! @heavy))))
+      (finally (.destroyForcibly p)))))
+
+(deftest a-container-s-reservation-is-no-allocation-of-the-script-that-runs-it
+  (with-pool (atom {:limit-bytes nil :used-bytes nil})
+    (fn []
+      (let [l (admission/reserve-container! {:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes GiB})]
+        (is (nil? (#'admission/containing [(assoc l :arrival 1)])))
+        (testing "nor of the process that reserved it, whose next start is nested in nothing"
+          (is (nil? (real-enclosing)))
+          (is (nil? (:nested-in (admission/admit! :light {}))))
+          (is (nil? (:nested-in (admission/admit! :light {:nested-in (:id l) :nest? false})))))))))
+
+(deftest a-reservation-leaves-the-allocation-it-is-made-in-the-parent
+  (let [outer (admission/admit! :light {})]
+    (admission/reserve-container! {:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes GiB})
+    (is (= (:id outer) (:nested-in (admission/admit! :light {}))))))
+
+(deftest a-reservation-whose-script-ends-while-it-waits-is-given-up
+  (let [pool (atom {:limit-bytes (* 16 GiB) :used-bytes (* 12 GiB)}) [a b] (doall (repeatedly 2 sleeper))]
+    (try
+      (with-pool pool
+        (fn []
+          (let [big (reserve-async a 8)]
+            (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+            (.destroyForcibly ^Process a) (.waitFor ^Process a)
+            (is (settles? (reserve-async b 2) 5000) "it holds back none behind it")
+            (is (thrown-with-msg? java.util.concurrent.ExecutionException #"has ended" (deref big 5000 nil))))))
+      (finally (run! #(.destroyForcibly ^Process %) [a b])))))
+
+(deftest an-unreadable-containers-share-is-said
+  (with-pool (atom {:limit-bytes nil :used-bytes nil :unread? true})
+    (fn []
+      (is (= {:measured? false :unmeasured #{:containers}}
+             (select-keys (admission/status) [:measured? :unmeasured])))
+      (let [err  (java.io.StringWriter.)
+            self (.pid (java.lang.ProcessHandle/current))]
+        (binding [*err* err]
+          (admission/admit! :light {})
+          (is (= "" (str err)) "a start that draws nothing on it is told nothing")
+          (admission/reserve-container! {:pid self :memory-bytes GiB}))
+        (is (str/includes? (str err) "could not read containers"))))))
+
+(deftest the-census-reads-no-reservation-as-an-allocation
+  (let [procs [{:pid 10 :ppid 1 :command "bb nido:intake:run"}
+               {:pid 20 :ppid 10 :command "bash test.sh"}
+               {:pid 30 :ppid 20 :command "claude -p stray"}]
+        cg    "/user.slice/nido.service"
+        seen  (fn [rec]
+                (with-redefs-fn {#'admission/*cgroup-of* (constantly cg)}
+                  #(map :pid (:started-by-services (#'admission/census-of [rec] procs #{} (constantly cg))))))
+        rec   {:id "r" :state :admitted :holder 21 :arrival 1 :container {:pid 20}}]
+    (is (= [] (seen rec)) "a wrapper's allocation holds what runs beneath it")
+    (is (= [30] (seen (assoc rec :pool "containers"))))
+    (let [waits {:id "w" :state :waiting :holder 20 :arrival 1}]
+      (is (not (some #{20} (seen waits))) "a start waiting at the gate is left out")
+      (is (= (seen {:id "x" :state :waiting :holder 99 :arrival 1}) (seen (assoc waits :pool "containers")))
+          "but a script that runs, and waits only for its container's room, is seen as it is without it"))))
+
+(deftest a-process-beneath-one-that-holds-a-reservation-is-refused-one
+  ;; its ancestor waits for it, so what the ancestor holds is freed only once it has ended
+  (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes 0})
+    (fn []
+      (let [child (.start (ProcessBuilder. ["sleep" "60"]))]
+        (try
+          (admission/reserve-container! {:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes GiB})
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"already holds a reservation of 1024 MiB"
+                                (admission/reserve-container! {:pid (.pid child) :memory-bytes GiB}))
+              "though it would fit")
+          (testing "or never could: it is told of what is held, since no size would be admitted"
+            (doseq [pid [(.pid child) (.pid (java.lang.ProcessHandle/current))]
+                    ask [(* 17 GiB) Long/MAX_VALUE]]
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"already holds a reservation of 1024 MiB"
+                                    (admission/reserve-container! {:pid pid :memory-bytes ask})))))
+          (is (= [] (:waiters (admission/status))))
+          (finally (.destroyForcibly child)))))))
+
+(deftest what-the-containers-cgroup-reads
+  (is (= "/containers.slice" (#'admission/container-cgroup "{\n \"cgroup-parent\": \"containers.slice\"\n}")))
+  (testing "a dashed slice is where systemd nests it, unless the daemon makes its cgroups itself"
+    (is (= "/nido.slice/nido-containers.slice"
+           (#'admission/container-cgroup "{\"cgroup-parent\": \"nido-containers.slice\"}")))
+    (is (= "/nido-containers.slice"
+           (#'admission/container-cgroup
+            "{\"exec-opts\": [\"native.cgroupdriver=cgroupfs\"], \"cgroup-parent\": \"nido-containers.slice\"}")))
+    (is (= "/a-b/c" (#'admission/container-cgroup "{\"cgroup-parent\": \"/a-b/c\"}"))))
+  (is (nil? (#'admission/container-cgroup "{}")))
+  (is (nil? (#'admission/container-cgroup nil)))
+  (testing "page cache is no use, shared memory is"
+    (is (= {:limit-bytes 100 :used-bytes 70}
+           (#'admission/pool-memory "100\n" "90\n" "anon 50\nfile 30\nshmem 10\nfile_mapped 5\n"))))
+  (testing "a limit of max is none; one that cannot be read is not taken for none"
+    (is (= {:limit-bytes nil :used-bytes 90} (#'admission/pool-memory "max\n" "90\n" nil)))
+    (is (= {:limit-bytes nil :used-bytes 90 :unread? true} (#'admission/pool-memory nil "90\n" nil)))
+    (is (= {:limit-bytes 100 :used-bytes nil :unread? true} (#'admission/pool-memory "100\n" nil nil)))))

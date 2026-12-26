@@ -4,12 +4,14 @@
    [babashka.process]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core]
    [nido.session.run :as run]
    [nido.session.engine :as engine]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.service-job :as service-job]
+   [nido.session.state :as state]
    [nido.test.repos :as repos]))
 
 (deftest session-context-shape
@@ -209,3 +211,59 @@
           (is (zero? (:exit (run/run-command-in-session! "p" "feat" :other))))
           (is (= 1 (count @seen)) "any other command as it always did")))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-command-with-memory-of-its-own-starts-once-it-is-reserved
+  (let [tmp (fs/create-temp-dir)
+        wt  (str (fs/path tmp "wt"))
+        asked (atom [])]
+    (fs/create-dirs wt)
+    (try
+      (with-redefs [config/read-projects    (constantly {"p" {:directory (str tmp)}})
+                    lifecycle/worktree-path (constantly wt)
+                    engine/load-session-edn (constantly
+                                             {:project-commands
+                                              {:tests {:cwd "{{session.worktree}}" :memory "8g" :cmd "touch ran"}
+                                               :plain {:cwd "{{session.worktree}}" :cmd "true"}
+                                               :bad   {:cwd "{{session.worktree}}" :memory "lots" :cmd "touch bad"}}})
+                    admission/reserve-container!
+                    (fn [opts] (swap! asked conj (assoc (dissoc opts :on-wait) :ran? (fs/exists? (fs/path wt "ran")))))]
+        (is (zero? (:exit (run/run-command-in-session! "p" "s" :plain))))
+        (is (= [] @asked) "one that declares no memory waits for none")
+        (is (zero? (:exit (run/run-command-in-session! "p" "s" :tests))))
+        (is (= [{:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes (* 8 1073741824) :ran? false}] @asked)
+            "held by this process, before the command runs")
+        (is (fs/exists? (fs/path wt "ran")))
+        (is (thrown-with-msg? Exception #"is no size" (run/run-command-in-session! "p" "s" :bad)))
+        (is (not (fs/exists? (fs/path wt "bad"))) "a size it cannot read starts nothing"))
+      (with-redefs [config/read-projects    (constantly {"p" {:directory (str tmp)}})
+                    lifecycle/worktree-path (constantly wt)
+                    engine/load-session-edn (constantly {:project-commands {:tests {:memory "8g" :cmd (str "touch " wt "/late")}}})
+                    admission/reserve-container! (fn [_] (throw (ex-info "never fits" {})))]
+        (is (thrown-with-msg? Exception #"never fits" (run/run-command-in-session! "p" "s" :tests)))
+        (is (not (fs/exists? (fs/path wt "late"))) "nor does one whose memory it did not get"))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest the-session-a-directory-is-in-is-found-running-or-stopped
+  (fs/with-temp-dir [tmp {}]
+    (let [tmp   (fs/canonicalize tmp)
+          mk    (fn [& p] (str (fs/create-dirs (apply fs/path tmp p))))
+          proj  (mk "p")
+          home  (mk "sessions" "p" "feat" "x")
+          lite  (mk "sessions" "p" "lite")]
+      (mk "p" ".git")
+      (mk "p" "src")
+      (mk "p-worktrees" "feat" "x" ".jj")
+      (mk "p-worktrees" "feat" "x" "src")
+      (mk "sessions" "p" "feat" "x" ".claude")
+      (fs/create-sym-link (fs/path home "worktree") (fs/path tmp "p-worktrees" "feat" "x"))
+      (fs/create-sym-link (fs/path lite "worktree") proj)
+      (with-redefs [config/read-projects        (constantly {"p" {:directory proj}})
+                    engine/read-session-edn     (constantly {})
+                    state/sessions-root         (constantly (str (fs/path tmp "sessions")))
+                    state/read-registry         (constantly {})]
+        (doseq [d [["p-worktrees" "feat" "x"] ["p-worktrees" "feat" "x" "src"] ["sessions" "p" "feat" "x"]
+                   ["sessions" "p" "feat" "x" ".claude"] ["sessions" "p" "feat" "x" "worktree" "src"]]]
+          (is (= ["p" "feat/x"] (#'run/session-at (str (apply fs/path tmp d)))) (str d)))
+        (is (= ["p" "lite"] (#'run/session-at (str (fs/path lite "worktree" "src")))))
+        (doseq [d [["p"] ["p" "src"] ["p-worktrees"] ["sessions" "p"]]]
+          (is (nil? (#'run/session-at (str (apply fs/path tmp d)))) (str d)))))))

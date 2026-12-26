@@ -186,3 +186,11 @@
                     :series {}})]
     (is (empty? (filter #(= :old-kind (:kind %)) (:by r))) "admitted the day before: no row of the day's admissions")
     (is (= [:old-kind] (map :kind (:little-by r))) "but its span in the day is read under its kind")))
+
+(deftest a-containers-reservation-is-no-allocation
+  ;; it is logged with the unit of the script that asked for it, which is another start's
+  (let [u     (scope 1)
+        base  {:from 0 :to 100000 :now 100000 :events (life u 1000 50000) :series {} :censuses []}
+        own   (adm "a" u 1000)
+        whole (#'sut/reading (assoc base :admissions [own]))]
+    (is (= whole (#'sut/reading (assoc base :admissions [own (assoc (adm "c" u 2000) :kind :container :pool "containers")]))))))

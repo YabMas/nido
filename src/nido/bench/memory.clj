@@ -287,6 +287,14 @@
   (Thread/sleep (long settle-ms))
   (snapshot pid))
 
+(defn- refuse-inside-allocation!
+  "Throw where a session's start made here would run on what is already admitted (`covered?`): it
+   would take no lease of its own, so what it holds could not be told from what it runs inside."
+  []
+  (when (admission/covered? :session-start)
+    (throw (ex-info "nido bench: a session is measured under a lease of its own, so run this outside every nido job — from your own terminal"
+                    {:reason :inside-allocation}))))
+
 (defn- run-boot!
   "Patch the deps for `lever`, boot the session with `opts` and snapshot it; the deps and the
    session are put back whatever happens."
@@ -419,6 +427,7 @@
   [project-name & {:keys [session-name levers settle-ms runtime-key]
                    :or {session-name "perf-bench"
                         settle-ms default-settle-ms}}]
+  (refuse-inside-allocation!)
   (let [session-edn (engine/load-session-edn project-name)
         defaults (:defaults session-edn)
         worktree-dir (ensure-worktree! project-name session-name runtime-key)
@@ -474,11 +483,22 @@
   [{:keys [argv]}]
   (boolean (some #{"tasks.nido-admission"} argv)))
 
+(defn- ^:dynamic *in-a-job?*
+  "Whether process `pid` runs in a :job Enclosure, as its cgroup's path names it: a Job started
+   beneath the sample is an allocation of its own from its first process on, before its lease names
+   the Enclosure. A process that has ended is in none."
+  [pid]
+  (let [path (try (String. (java.nio.file.Files/readAllBytes (java.nio.file.Path/of (str "/proc/" pid "/cgroup") (into-array String []))) "UTF-8")
+                  (catch Exception _ ""))]
+    (boolean (some #(= :job (enclosure/class-of %)) (str/split (str/trim path) #"/")))))
+
 (defn- tree-rss
   "Resident bytes of the sample's own processes under the `roots` (each root included), from one
    /proc read: those whose innermost covering lease is the sample's own — `own?` picks its leases
    among the live ones. Never an admission wrapper, and never a subtree another lease's wrapper heads: a
-   start nested in the job is that lease's to pay for, as the gate counts it. A host that gives no
+   start nested in the job is that lease's to pay for, as the gate counts it — nor a Job's
+   (`*in-a-job?*`), which is its own lease's. A container's
+   reservation (a lease naming a :pool) covers no process, so the script it names stays counted. A host that gives no
    process table (macOS) is a reading not taken, never a sample of nothing: it throws."
   [roots own?]
   (let [ps       (or (:processes (host/read-host {:path "/"}))
@@ -486,11 +506,11 @@
                                      {:reading :processes})))
         children (group-by :ppid ps)
         by-pid   (into {} (map (juxt :pid identity)) ps)
-        foreign  (into #{} (comp (remove own?) (keep #(get-in % [:container :pid]))) (:leases (admission/status)))]
+        foreign  (into #{} (comp (remove own?) (remove :pool) (keep #(get-in % [:container :pid]))) (:leases (admission/status)))]
     (loop [todo (vec (filter by-pid roots)) seen #{} total 0]
       (if-let [p (peek todo)]
         (cond
-          (or (seen p) (foreign p)) (recur (pop todo) (conj seen p) total)
+          (or (seen p) (foreign p) (*in-a-job?* p)) (recur (pop todo) (conj seen p) total)
           :else (recur (into (pop todo) (map :pid (children p)))
                        (conj seen p)
                        (+ total (if (wrapper? (by-pid p)) 0 (or (:rss-bytes (by-pid p)) 0)))))
@@ -573,6 +593,7 @@
    {:bench (str "nido:session:up of " session-project "/" session-name
                 " (worktree, shared PG attach, repl JVM, app), to the end of its start")
     :run   (fn []
+             (refuse-inside-allocation!)
              (let [opts {:project session-project}
                    wt   (ensure-worktree! session-project session-name nil)
                    _    (try (lifecycle/down! session-name opts) (catch Exception _))
@@ -591,8 +612,8 @@
                                                  (fs/glob sdir "pg-data/postmaster.pid"))))
                    done (promise)
                    t0   (System/currentTimeMillis)
-                   ;; This process holds the start's own lease; the briefing's fukan reading runs
-                   ;; under a lease of its own, which `tree-rss` leaves out with its wrapper.
+                   ;; This process holds the start's own lease; the briefing's fukan reading is a
+                   ;; Job under a lease of its own, which `tree-rss` leaves out.
                    own? #(and (= self (:holder %)) (= :session-start (:kind %)))
                    peak (future (sampling #(into (kids) (detached)) own? #(realized? done)))]
                (try

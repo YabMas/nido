@@ -5,7 +5,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.session.commit-gate :refer [session-commit-gate verdict checks push-range commit-msg-hook
-                                                with-gate settings-json]]
+                                                with-gate settings-json job-refusal]]
             [canvas.session.briefing :refer [session-launcher session-briefing read-project-briefing]]
             [canvas.tasks.nido-commit-gate :refer [refusal]]
             [canvas.tasks.nido-work :refer [nido-work]]
@@ -81,3 +81,7 @@
 (Claim briefing-defers-subject-form
   "The description doctrine in every briefing defers the subject's form to the project's convention, giving its own form only for a project that states none; brian's project briefing names docs/guidelines/commits.md."
   {:evidence "round" :owner session-launcher :reads [session-briefing read-project-briefing] :kind "guarantee" :source "judged"})
+
+(Claim a-job-command-is-not-run-directly
+  "In a session of a project, a Bash command that spells out a project-command that project declares a :memory for, whose :cmd is plain words, is refused by job-refusal, naming the `nido:run` that runs it in its place, and the installed hook, which knows the commands declared when it was written (a core reads its hooks as it starts, a session as it comes up), starts the gate for it. Spelled out means its words as written, with whatever arguments after them: as a command of its own, after `cd <dir> &&`, behind variable assignments, `time`, `nice` or `timeout`, or as the line of a `bash -c`. Any other form is outside this promise, as is one a script file runs, a session whose worktree is a link to the project's own checkout, and an agent whose host runs no such hook: the gate stops an agent's slip, it is no wall. `grep`, `echo`, `cat` with a heredoc, and `nido:run` itself are not refused for naming it."
+  {:evidence "test" :owner session-commit-gate :reads [job-refusal with-gate] :kind "guarantee" :source "judged"})

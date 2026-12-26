@@ -7,6 +7,7 @@
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.session.service :as service]
             [canvas.session.state :as sstate]
+            [canvas.session.support :as support]
             [fukan.common.typing.malli]))
 
 (Module services-eval
@@ -54,16 +55,24 @@
     {:signature [:=> [:catn [:project-name :project/id] [:session-name :string] [:worktree Path]
                             [:keep [:sequential :string]] [:f [:=> [:cat Path] :any]]] :any]
      :delegates [committed-tip checkout-root]})
+  (Operation session-at
+    "The project and session a directory is in — a session's home or its worktree, running or
+     stopped — or nil."
+    {:signature [:=> [:catn [:dir :string]] [:maybe [:tuple :project/id :string]]]})
   (Operation run-command-in-session!
     "Resolve a session's worktree and run a named command there, with an environment to add when
      given: the shell it starts is given an environment built from this process's own, which a
      caller holding something its command must see cannot change from inside itself. The project's
-     declared test suite runs as the :test-suite Job it is, through the job port."
+     declared test suite runs as the :test-suite Job it is, through the job port. A command that
+     declares the memory its containers need starts once that is reserved."
     {:signature [:function
                  [:=> [:catn [:project-name :project/id] [:session-name :string] [:ref :any]] :any]
                  [:=> [:catn [:project-name :project/id] [:session-name :string] [:ref :any]
-                             [:extra-env [:map-of :string :string]]] :any]]
-     :delegates [session-context with-committed-checkout*]}))
+                             [:extra-env [:map-of :string :string]]] :any]
+                 [:=> [:catn [:project-name :project/id] [:session-name :string] [:ref :any]
+                             [:extra-env [:map-of :string :string]]
+                             [:args [:maybe [:sequential :string]]]] :any]]
+     :delegates [session-context with-committed-checkout* support/memory-bytes]}))
 
 (Module session-reclaim
   "Reclaiming the state directories of instances nobody is using.

@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.clutch :as clutch]
+            [canvas.session.support :refer [jobs]]
             [fukan.common.typing.malli]))
 
 (Module session-commit-gate
@@ -54,6 +55,12 @@
      hook's own output — or nil to let it."
     {:signature [:=> [:catn [:hook-input :map]] [:maybe :string]]
      :delegates [checks push-range commit-msg-hook]})
+  (Operation job-refusal
+    "Why a Claude Code `PreToolUse` input must not run, or nil: in a session of a project, it runs
+     itself a command that project has nido run as a job with memory of its own. It names the verb
+     that runs it, and fails open."
+    {:signature [:=> [:catn [:hook-input :map] [:project-of [:=> [:cat :string] [:maybe :string]]]] [:maybe :string]]
+     :delegates [jobs]})
   (Operation with-gate
     "A Claude settings map with the gate added as a `PreToolUse` hook on Bash; every hook it
      already declares stays. The hook starts the gate on each Bash call the publication verbs, or
@@ -61,7 +68,7 @@
      clutch the writing process acts for, so the gate acts for that clutch whatever NIDO_HOME the
      agent inherited."
     {:signature [:=> [:catn [:settings :map]] :map]
-     :delegates [clutch/child-env clutch/shell-env]})
+     :delegates [clutch/child-env clutch/shell-env jobs]})
   (Operation settings-json
     "The gate alone as a settings document, for `--settings` on a launch that loads no
      session's local settings: every run the core starts."

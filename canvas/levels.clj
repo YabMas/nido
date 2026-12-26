@@ -391,7 +391,7 @@
             session-fleet/session-fleet
             session-front/session-front
             session-lifecycle/session-lifecycle
-            session-misc/bench-memory session-misc/session-reclaim
+            session-misc/bench-memory session-misc/session-reclaim session-misc/session-run
             session-postgres/services-postgresql session-postgres/session-shared-pg
             session-provisioning/session-engine
             session-revive/session-revive

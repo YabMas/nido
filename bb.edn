@@ -408,13 +408,13 @@
    :task (apply nido-admission/status *command-line-args*)}
 
   nido:bench:memory
-  {:admission :bench-memory
+  {:admission :light
    :requires ([tasks.nido-bench :as nido-bench])
    :doc "Run the memory-bench lever matrix for a project: :project <name> [:levers [kw...]] [:session <name>]"
    :task (apply nido-bench/memory *command-line-args*)}
 
   nido:bench:costs
-  {:admission :bench-memory
+  {:admission :light
    :requires ([tasks.nido-bench :as nido-bench])
    :doc "Measure each admitted job kind's peak memory and write the admission cost table (resources/nido/admission/costs.edn): [:kinds [:fukan :agent-run :session-start]] [:samples 3] [:session-project \"brian\"] [:session-name \"cost-bench\"]"
    :task (apply nido-bench/costs *command-line-args*)}
@@ -474,7 +474,7 @@
   nido:run
   {:admission :light
    :requires ([tasks.nido-run :as nido-run])
-   :doc "Run a project-declared command in a session worktree: :project <p> <session> <command-ref>"
+   :doc "Run a project-declared command in a session worktree: [:project <p> <session>] <command-ref> [-- <arg>…]. One declaring a :memory waits until the machine has room for it."
    :task (apply nido-run/run *command-line-args*)}
 
   nido:land

@@ -7,6 +7,7 @@
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.platform.io :as io]
             [canvas.session.state :as sstate :refer []]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind SessionContext
@@ -112,8 +113,19 @@
    commands ARE stays in the project's own configuration, and nido carries no per-project shell."
   (Operation resolve-command "A command definition by reference."
     {:signature [:=> [:catn [:commands-map :map] [:ref :any]] [:maybe :any]]})
+  (Operation memory-bytes
+    "The most memory the containers of a command may use together, as its declaration states it, or
+     nil where it states none. One that is no size is refused."
+    {:signature [:=> [:catn [:ref :any] [:cmd-def :map]] [:maybe :int]]})
+  (Operation jobs
+    "The commands each project of the clutch has nido run as jobs with memory of their own, by
+     project, each with the words it is typed as."
+    {:signature [:=> [:catn] [:map-of :string [:vector :map]]]})
   (Operation resolve-java-home "A JDK home for subprocesses that need one. Best-effort."
     {:signature [:=> [:catn] [:maybe :string]]})
   (Operation run-command! "Run a named project command against a context."
     {:signature [:=> [:catn [:commands-map :map] [:ref :any] [:context :map] [:opts [:? :any]]] :any]
-     :delegates [resolve-command resolve-java-home]}))
+     :delegates [resolve-command resolve-java-home]}
+    (Claim an-inherited-error-output-is-said-once
+      "What run-command! answers as :err for a command whose error output its caller inherits is only nido's own reason that the command did not start or did not run to its end, never what the command wrote, whether a bounded call or a runner ran it: the caller printed that as it ran."
+      {:evidence "test" :kind "guarantee" :source "judged"})))

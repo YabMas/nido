@@ -15,6 +15,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.platform.launch :as launch]
    [nido.session.commands :as commands]
@@ -22,7 +23,8 @@
    [nido.session.engine :as engine]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.service-job :as service-job]
-   [nido.platform.project :as project]))
+   [nido.platform.project :as project]
+   [nido.session.state :as state]))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :Path :string :Path] :map]}
   session-context
@@ -32,6 +34,53 @@
   [project-name project-dir session-name worktree]
   {:project {:name project-name :dir project-dir}
    :session {:name session-name :worktree worktree}})
+
+(defn- below
+  "The names on the way from the directory `root` down to `dir`, once per way of matching the two —
+   each as named, then as resolved — that puts `dir` under `root`, each with that form of `root`."
+  [root dir]
+  (let [forms (fn [p] (distinct [(fs/normalize (fs/absolutize p)) (fs/path (lifecycle/canonical p))]))]
+    (for [d (forms dir), r (forms root)
+          :when (and (fs/starts-with? d r) (not= d r))]
+      [r (mapv str (fs/relativize r d))])))
+
+(defn- home-session
+  "The [project session] whose session home holds `dir`, or nil: the deepest directory on the way
+   down that carries a `worktree` link, no link followed, so what lies below it — `worktree/src`,
+   `.claude` — is no part of the session's name."
+  [dir]
+  (some (fn [[root names]]
+          (let [at (fn [i] (apply fs/path root (subvec names 0 i)))
+                i  (->> (range 1 (inc (count names)))
+                        (take-while #(not (fs/sym-link? (at %))))
+                        (filter #(and (<= 2 %) (fs/exists? (fs/path (at %) "worktree") {:nofollow-links true})))
+                        last)]
+            (when i [(first names) (str/join "/" (subvec names 1 i))])))
+        (below (state/sessions-root) dir)))
+
+(defn- retained-session
+  "The [project session] whose worktree holds `dir`, read from the disk alone, since a stopped
+   session keeps its worktree but not its registry entry: the outermost checkout under a project's
+   worktrees directory on the way down to `dir`. Nil when there is none."
+  [dir]
+  (some (fn [[project {:keys [directory]}]]
+          (some (fn [[root names]]
+                  (some (fn [i]
+                          (let [at (apply fs/path root (subvec names 0 i))]
+                            (when (some #(fs/exists? (fs/path at %)) [".jj" ".git"])
+                              [project (str/join "/" (subvec names 0 i))])))
+                        (range 1 (inc (count names)))))
+                (below (lifecycle/worktrees-dir project directory) dir)))
+        (config/read-projects)))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :project/id :string]]]}
+  session-at
+  "The [project session] the directory `dir` is in — its home or its worktree, running or stopped —
+   or nil. A directory named under a session home is that home's session, whatever it links to."
+  [dir]
+  (or (home-session dir)
+      (when-let [{:keys [project session]} (lifecycle/session-from-cwd dir)] [project session])
+      (retained-session dir)))
 
 (defn- resolve-project-dir
   [project-name]
@@ -156,14 +205,36 @@
                              " is " project-name "'s test suite, run only as a :test-suite Job")
                         {:reason :no-job-port :ref ref})))))
 
+(defn- reserve!
+  "Wait until the machine's containers have room for the `:memory` command `ref` declares, saying on
+   stderr what it waits for, and hold that room until this process ends. A command declaring none
+   waits for nothing. Its own deadline starts only after."
+  [ref cmd-def]
+  (when-let [bytes (commands/memory-bytes ref cmd-def)]
+    (let [say (fn [& xs] (binding [*out* *err*] (println (str "nido: " (apply str xs))) (flush)))
+          t0  (System/currentTimeMillis)
+          waited? (volatile! false)]
+      (admission/reserve-container!
+       {:pid (.pid (java.lang.ProcessHandle/current)) :memory-bytes bytes
+        :on-wait (fn [why]
+                   (vreset! waited? true)
+                   (say (name ref) " waits for " (:memory cmd-def) " of memory — " why))})
+      (when @waited?
+        (say (name ref) " has its memory after " (quot (- (System/currentTimeMillis) t0) 1000) " s")))))
+
 (defn ^{:malli/schema [:function [:=> [:cat :project/id :string :any] :any]
-                       [:=> [:cat :project/id :string :any [:map-of :string :string]] :any]]}
+                       [:=> [:cat :project/id :string :any [:map-of :string :string]] :any]
+                       [:=> [:cat :project/id :string :any [:map-of :string :string]
+                             [:maybe [:sequential :string]]] :any]]}
   run-command-in-session!
   "Resolve the session worktree and run the named :project-commands entry there
    with live (inherited) IO — as a :test-suite Job when it is the project's declared
    test suite (`suite-runner`) — with `extra-env` added to its environment when given —
    the shell it starts is given an environment built from this process's own, so a
-   caller that must hand the command a variable (a test-slot hold) passes it here.
+   caller that must hand the command a variable (a test-slot hold) passes it here — and `args`,
+   words, handed to the command after its own. One declaring a `:memory` starts once the machine's
+   containers have room for that much, which this process then holds until it ends (`reserve!`):
+   a process runs one such command.
    Returns the command's result map (:exit ...).
    Throws if the project is unregistered, the worktree is missing, or the ref
    is not a declared command. A command with `:checkout :committed` runs with
@@ -173,6 +244,8 @@
   ([project-name session-name ref]
    (run-command-in-session! project-name session-name ref {}))
   ([project-name session-name ref extra-env]
+   (run-command-in-session! project-name session-name ref extra-env nil))
+  ([project-name session-name ref extra-env args]
   (let [runner      (suite-runner project-name ref)
         project-dir (resolve-project-dir project-name)
         worktree    (lifecycle/worktree-path project-name project-dir session-name)]
@@ -185,9 +258,11 @@
           cmd-def     (commands/resolve-command commands ref)
           context     (session-context project-name project-dir session-name worktree)
           run!        (fn [ctx]
+                        (reserve! ref cmd-def)
                         (commands/run-command! commands ref ctx
                                                (cond-> {:continue? true :out :inherit :err :inherit
-                                                        :extra-env extra-env}
+                                                        :extra-env extra-env :args args
+                                                        :memory-reserved? true}
                                                  runner (assoc :runner runner))))]
       (case (:checkout cmd-def)
         nil        (run! context)

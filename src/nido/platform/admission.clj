@@ -52,6 +52,13 @@
    its lease from the `NIDO_ADMISSION_LEASE` environment variable, or, in the leasing process
    itself, from the leases it holds — and draws on that lease first.
 
+   A start whose work runs in a container (`reserve-container!`) is in the containers' pool: the
+   container daemon holds its memory, in a cgroup all containers share and under that cgroup's
+   limit, so the start's own process uses none of it. It is admitted while the pool's admitted
+   requests, or what the pool uses where that is more, leave room for its whole request under that
+   limit, and while the host's memory covers it as any start's [pool-holds-whole-requests]. Pool
+   starts wait in a line of their own.
+
    Waiters are admitted strictly in order [order-is-class-then-arrival]: every nested start before
    every start that is not — its parent holds memory and waits on it — then by admission class,
    :person (a person waits on it now), then :unit (a workstream's unit needs it), then
@@ -329,7 +336,9 @@
    writes, or that one do so to this code's, takes the next version, and with it a directory the
    other never opens (`gate-dir`). `nido.platform.admission-protocol-test` pins what this version
    means. Gates of two versions do not see each other's leases: until the older processes end, each
-   accounts for the other's work only through the host's free memory and load."
+   accounts for the other's work only through the host's free memory and load. A new sort of start
+   needs no new version where its descriptions go in files older code never opens
+   (`pool-suffix`)."
   1)
 
 (def ^:private unversioned-root
@@ -363,7 +372,8 @@
 (def ^:private reading-env
   "The variable declaring, as EDN `{:available-bytes n :pressure p}` — with `:load` and `:cores`
    where it declares them, else no load and this host's cores — the reading a gate named by
-   `NIDO_ADMISSION_ROOT` takes in place of the host's. The machine-wide gate never takes it."
+   `NIDO_ADMISSION_ROOT` takes in place of the host's, its containers' share included: such a gate
+   has none (`*read-pool*`). The machine-wide gate never takes it."
   "NIDO_ADMISSION_READING")
 
 (def ^:private test-home-env
@@ -589,7 +599,20 @@
   "The span one log file holds: a UTC day, named by the epoch ms it begins at."
   86400000)
 
-(defn- record-file [id] (file (*root*) (str id ".edn")))
+(def ^:private suffix
+  "What the file of every start's description ends in but a pool's."
+  ".edn")
+
+(def ^:private pool-suffix
+  "What the file of a pool's start ends in. Code from before pools reads only `.edn` files, so it
+   never opens one: it would drop the :pool, and let a start waiting for the containers' share hold
+   back its own line. It accounts for a container only through the host's free memory and load."
+  ".pool")
+
+(defn- record-file
+  "Where a start's description is, its file ending in `end`."
+  [id end]
+  (file (*root*) (str id end)))
 ;; A start's record is a DESCRIPTION it writes of itself — what it is, what it requests, when it
 ;; arrived and the CONTAINER its work lives in — and whether it holds is read off the kernel, never
 ;; kept: a waiting start while its own process lives; an admitted one while its container has a
@@ -717,9 +740,10 @@
   "Replace `id`'s record in one rename, so a reader sees the old record or the new, never half. What
    a reader read of its container is not part of it."
   [{:keys [id] :as rec}]
-  (let [tmp (file (*root*) (str id ".edn.tmp"))]
+  (let [end (if (:pool rec) pool-suffix suffix)
+        tmp (record-file id (str end ".tmp"))]
     (spit tmp (pr-str (dissoc rec ::reading)))
-    (move! tmp (record-file id) StandardCopyOption/REPLACE_EXISTING)))
+    (move! tmp (record-file id end) StandardCopyOption/REPLACE_EXISTING)))
 
 (defn- end-all!
   "Run every cleanup in `steps`, each a fn of no arguments, whatever any of them throws — eagerly,
@@ -749,9 +773,9 @@
 
 (defn- forget! [id]
   ;; The record's half-written copy too: a write that failed leaves it (`write-record!`).
-  (end-all! [#(delete-if-exists! (record-file id))
-             #(delete-if-exists! (file (*root*) (str id ".edn.tmp")))
-             #(delete-if-exists! (lock-file id))]))
+  (end-all! (conj (vec (for [end [suffix pool-suffix], f [end (str end ".tmp")]]
+                         #(delete-if-exists! (record-file id f))))
+                  #(delete-if-exists! (lock-file id)))))
 
 (defn- container-shape?
   "Whether `c` is a container every reader can take: `{:pid int :start int?}`, `{:cgroup string}`
@@ -790,12 +814,12 @@
                    (every? (fn [[k ok?]] (or (nil? (get m k)) (ok? (get m k))))
                            {:holder-start int? :class class-rank :nested-in string? :cpu int? :excess int?
                             :asked-at int?
-                            :key string? :contained-at int? :admitted-at int? :awaited-at int?
+                            :key string? :pool string? :contained-at int? :admitted-at int? :awaited-at int?
                             :began-at int?
                             :awaits #(and (map? %) (string? (:enclosure %)))
                             :awaited-by #(and (map? %) (int? (:pid %)) (or (nil? (:start %)) (int? (:start %))))}))
           (-> (select-keys m [:id :kind :state :holder :holder-start :arrival :request-bytes :class
-                              :nested-in :cpu :excess :key :container :contained-at :admitted-at
+                              :nested-in :cpu :excess :key :pool :container :contained-at :admitted-at
                               :awaits :awaited-at :awaited-by :began-at :asked-at])
               ;; A start that states no class — an older release's among them — is :background.
               (update :class #(or % :background))
@@ -804,7 +828,9 @@
 (defn- reading-of
   "What holds `rec` at `now`, or nil once nothing does — it is then stale. A waiting start holds
    while the process that took it lives — and one `try-admit!` refused, only within
-   `starved-hold-ms` of when it was last asked. An admitted one naming no container holds while
+   `starved-hold-ms` of when it was last asked — and, where it names another process as its
+   container (`reserve-container!`), only while that one lives too; a cgroup or an Enclosure a
+   waiting start names is the one its own process runs in, and lives with it. An admitted one naming no container holds while
    the process that took it lives, until it awaits an Enclosure (`contain!`): from then on while
    that Enclosure has a process, and — before its process is started — while the process that will
    start it lives (:awaited-by), else, that being unnamed, while its taker lives or for
@@ -820,7 +846,8 @@
     (cond
       ;; A start `try-admit!` refused keeps its place only while its dispatcher keeps asking.
       (= :waiting state) (when (and (process-alive? holder holder-start)
-                                    (or (nil? asked-at) (< (- (long now) (long asked-at)) starved-hold-ms)))
+                                    (or (nil? asked-at) (< (- (long now) (long asked-at)) starved-hold-ms))
+                                    (or (nil? (:pid container)) (alive? container)))
                            {:live? true})
       (and (nil? container) (nil? awaits)) (when (process-alive? holder holder-start) {:live? true})
       (nil? container) (let [r (*read-container* awaits)]
@@ -851,9 +878,9 @@
         ;; from before its process ran, and deleted as stale.
         files (into [] (keep (fn [^File f]
                                (let [n (.getName f)]
-                                 (when (str/ends-with? n ".edn")
+                                 (when-let [end (some #(when (str/ends-with? n %) %) [suffix pool-suffix])]
                                    (when-let [text (try (slurp f) (catch Exception _ nil))]
-                                     [n (subs n 0 (- (count n) 4)) text])))))
+                                     [n (subs n 0 (- (count n) (count end))) text])))))
                     (.listFiles dir))
         read (binding [*container-call* (memoize launch/call!)]
                (into [] (keep (fn [[n id text]]
@@ -873,19 +900,79 @@
   []
   (:records (read-descriptions)))
 
+(def container-pool
+  "The pool the machine's containers share: a start whose work runs in a container names it, since
+   the container daemon, not the start, holds its memory."
+  "containers")
+
+(defn- slice-path
+  "Where systemd keeps the slice named `slice`: beneath each slice its dashes name, so
+   `a-b.slice` is `/a.slice/a-b.slice`."
+  [slice]
+  (let [parts (str/split (str/replace slice #"\.slice$" "") #"-")]
+    (str/join (map #(str "/" (str/join "-" (take % parts)) ".slice")
+                   (range 1 (inc (count parts)))))))
+
+(defn- container-cgroup
+  "The cgroup every container of this host is placed beneath, as the Docker daemon's configuration
+   `text` names it (`cgroup-parent`), or nil where it names none: containers then share no limit.
+   A slice's name is systemd's to place (`slice-path`), unless the daemon is configured to make its
+   cgroups itself (the `cgroupfs` driver), which takes the name as a path."
+  [text]
+  (when-let [parent (second (re-find #"\"cgroup-parent\"\s*:\s*\"([^\"]+)\"" (str text)))]
+    (if (and (re-matches #"[^/]+\.slice" parent)
+             (not (re-find #"native\.cgroupdriver=cgroupfs" (str text))))
+      (slice-path parent)
+      (str/replace parent #"^/*" "/"))))
+
+(defn- pool-memory
+  "A pool's memory from its cgroup's `memory.max`, `memory.current` and `memory.stat` texts:
+   `{:limit-bytes :used-bytes}`, each nil where it is not a number — a limit of `max` is none.
+   Used leaves out the page cache, which the kernel takes back before the limit kills anything;
+   shared memory and tmpfs, counted in `file`, stay in. `:unread? true` is there where the limit or
+   the use could not be read, which a limit of `max` is not."
+  [limit current stat]
+  (let [n    #(some-> % str/trim parse-long)
+        stat (fn [k] (some-> (re-find (re-pattern (str "(?m)^" k " (\\d+)$")) (str stat)) second parse-long))
+        used (n current)]
+    (cond-> {:limit-bytes (n limit)
+             :used-bytes  (when used (max 0 (- used (max 0 (- (or (stat "file") 0) (or (stat "shmem") 0))))))}
+      (or (nil? used) (not (or (n limit) (= "max" (some-> limit str/trim)))))
+      (assoc :unread? true))))
+
+(defn- ^:dynamic *read-pool*
+  "What the kernel says of the pool named `pool` now (`pool-memory`); both nil where the host gives
+   it no cgroup, as macOS does. Where the host does and it cannot be read, or the file that would
+   say so cannot, it carries `:unread? true`: a reading not taken, never one of no limit. A gate
+   that takes a declared reading (`declared-reading`) reads nothing of the host here either: its
+   pools have no limit and no use, so no real container holds back a stand-in's start."
+  [pool]
+  (if (declared-reading (str (*root*)) (System/getenv reading-env))
+    {:limit-bytes nil :used-bytes nil}
+    (let [read #(try (slurp (io/file %)) (catch Exception _ nil))
+          conf "/etc/docker/daemon.json"
+          text (when (= container-pool pool) (read conf))
+          dir  (some->> (container-cgroup text) (str "/sys/fs/cgroup"))]
+      (if dir
+        (pool-memory (read (str dir "/memory.max")) (read (str dir "/memory.current")) (read (str dir "/memory.stat")))
+        (cond-> {:limit-bytes nil :used-bytes nil}
+          (and (= container-pool pool) (nil? text) (.exists (io/file conf))) (assoc :unread? true))))))
+
 (defn- ->lease
   "A record as a Lease, carrying what it requests as its cost and the container it names, where it
    names one; with the CPU it requested, the excess it was admitted with beyond its parent's and
    the key its dispatcher took it under, where it has them."
-  [{:keys [id kind request-bytes holder container nested-in cpu excess key]}]
+  [{:keys [id kind request-bytes holder container nested-in cpu excess key pool]}]
   (cond-> {:id id :kind kind :cost-bytes request-bytes :holder holder :nested-in nested-in}
+    pool              (assoc :pool pool)
     container         (assoc :container container)
     (pos-int? cpu)    (assoc :cpu cpu)
     (pos-int? excess) (assoc :excess excess)
     key               (assoc :key key)))
 
-(defn- ->waiter [{:keys [kind class arrival holder nested-in cpu]}]
+(defn- ->waiter [{:keys [kind class arrival holder nested-in cpu pool]}]
   (cond-> {:kind kind :class class :arrival arrival :holder holder :nested-in nested-in}
+    pool           (assoc :pool pool)
     (pos-int? cpu) (assoc :cpu cpu)))
 
 ;; ---------------------------------------------------------------------------
@@ -932,14 +1019,82 @@
   "`{start-id bytes}`: what each admitted start still owes — its request less what its container
    uses now (`used-bytes`), never below zero [admit-on-observed-headroom]. A start nested in
    another is an allocation of its own: its request is its own to owe, never drawn from its
-   parent's."
+   parent's. A start in a pool is not among them: its work is the pool's (`pool-owed`)."
   [records processes]
-  (let [leases (filter #(= :admitted (:state %)) records)
+  (let [leases (filter #(and (= :admitted (:state %)) (nil? (:pool %))) records)
         used   (used-bytes leases processes)]
     (into {}
           (map (fn [{:keys [id request-bytes]}]
                  [id (max 0 (- (or request-bytes 0) (get used id 0)))]))
           leases)))
+
+(defn- pool-requests
+  "`{pool bytes}`: what the admitted starts of each pool request together."
+  [records]
+  (reduce (fn [m {:keys [pool request-bytes]}] (update m pool (fnil + 0) (or request-bytes 0)))
+          {} (filter #(and (:pool %) (= :admitted (:state %))) records)))
+
+(defn- pool-owed
+  "What the pools' admitted starts may still take of the host's memory: each pool's requests less
+   what the pool uses now, never below zero. Read for the pool as a whole, since a container is
+   the daemon's child and no start's; a pool whose use cannot be read owes every request whole."
+  [records]
+  (reduce + 0 (map (fn [[pool asked]] (max 0 (- asked (or (:used-bytes (*read-pool* pool)) 0))))
+                   (pool-requests records))))
+
+(defn- pool-refusal
+  "Why the pool `rec` runs in has no room for it now, or nil where it has, or where the pool has no
+   limit or `rec` names none [pool-holds-whole-requests]. Its starts count at all they requested,
+   never at what they use: a test run grows for minutes to its peak, so what is free as one starts
+   is no room. The pool's use counts where it is larger, which covers containers nothing asked for."
+  [rec records]
+  (when-let [pool (:pool rec)]
+    (let [{:keys [limit-bytes used-bytes]} (*read-pool* pool)
+          want  (or (:request-bytes rec) 0)
+          taken (max (get (pool-requests records) pool 0) (or used-bytes 0))]
+      (when (and limit-bytes (> (+ taken want) limit-bytes))
+        (format "needs %d MiB, %d of the %d MiB the machine's %s share is taken"
+                (quot want 1048576) (quot taken 1048576) (quot limit-bytes 1048576) pool)))))
+
+(defn- refuse-never-fits!
+  "Throw where `rec` requests more than the limit of the pool it runs in: no wait would admit it,
+   and waiting it would hold back every start behind it in the pool's line. Nothing where it names
+   no pool, or the pool's limit is not there to read [pool-holds-whole-requests]."
+  [{:keys [pool request-bytes]}]
+  (when-let [limit (when pool (:limit-bytes (*read-pool* pool)))]
+    (when (> request-bytes limit)
+      (throw (ex-info (format "a container of %d MiB can never fit: this machine's containers share %d MiB"
+                              (quot request-bytes 1048576) (quot limit 1048576))
+                      {:reason :never-fits :memory-bytes request-bytes :limit-bytes limit})))))
+
+(defn- with-ancestors
+  "Process `pid` and those it descends from, as the host says now."
+  [pid]
+  (into #{pid} (keep #(some-> ^java.lang.ProcessHandle % .pid))
+        (take-while some? (iterate (fn [^java.lang.ProcessHandle h] (some-> h .parent (.orElse nil)))
+                                   (.orElse (java.lang.ProcessHandle/of pid) nil)))))
+
+(defn- refuse-second-reservation!
+  "Throw where the process that would hold the pool's start `rec`, or one it descends from, already
+   holds one among the live `records`: an ancestor waits for its child, so a child waiting for what
+   its ancestor holds would wait for good. A reservation ends only with its process, so one waiting for a second keeps its first
+   from every start ahead of it: two such processes would wait for each other for good. It states
+   what all its containers may use together, once.
+
+   The pid alone says which are its own: every live record's process runs now, so two that name
+   one pid name one process. Their start times may differ, or be missing: each was read by the
+   process that reserved, and the host does not give every reader the same one (`process-alive?`)."
+  [rec records]
+  (when-let [pool (:pool rec)]
+    (let [pid  (:pid (:container rec))
+          line (with-ancestors pid)]
+      (when-let [mine (some #(when (and (= :admitted (:state %)) (= pool (:pool %))
+                                        (line (:pid (:container %))))
+                               %)
+                            records)]
+        (throw (ex-info (format "process %d already holds a reservation of %d MiB until it ends: reserve what all its containers, and those of what it runs, may use together, once"
+                                (:pid (:container mine)) (quot (or (:request-bytes mine) 0) 1048576))
+                        {:reason :holds-already :pid pid}))))))
 
 (defn- cpu-capacity
   "The centicores starts may be admitted into on a host of `cores`: all of them less
@@ -1024,28 +1179,35 @@
   "Whether waiter `rec` may be admitted now, given the live `records` and a host `reading` at
    `now`: `{:admit? bool :unmeasured #{…} :why str :excess n}` — :excess, on an admission, the CPU
    a nested start takes beyond its parent's (`cpu-decision`). An unread load is named unmeasured
-   only for a start that requests CPU, the one condition it waives."
+   only for a start that requests CPU, and an unread containers' share (:containers) only for one
+   that draws on it: the one condition each waives."
   [rec records {:keys [available-bytes pressure processes load cores]} now]
   (let [rec        (or (some #(when (= (:id rec) (:id %)) %) records) rec)
         ahead      (->> records
-                        (filter #(= :waiting (:state %)))
+                        ;; A pool's starts wait in a line of their own: one the pool has no room for
+                        ;; holds back no start that runs outside it [pool-holds-whole-requests].
+                        (filter #(and (= :waiting (:state %)) (= (:pool rec) (:pool %))))
                         ;; Strictly, with no exception for any caller: a dispatcher's own Jobs
                         ;; keep the gate's order because each states its arrival (`admit*`).
                         (sort-by precedence)
                         first)
         by-id      (into {} (map (juxt :id identity)) records)
         leases     (filter #(= :admitted (:state %)) records)
-        owed       (reduce + 0 (vals (outstanding records (or processes []))))
+        owed       (+ (reduce + 0 (vals (outstanding records (or processes [])))) (pool-owed records))
+        full       (pool-refusal rec records)
         need       (+ (or (:request-bytes rec) 0) (headroom))
         free       (some-> available-bytes (- owed))
         cpu        (cpu-decision rec records load cores now)
         unmeasured (cond-> #{}
                      (nil? available-bytes) (conj :memory)
                      (nil? pressure)        (conj :pressure)
-                     (and (nil? load) (pos-int? (:cpu rec))) (conj :load))]
+                     (and (nil? load) (pos-int? (:cpu rec))) (conj :load)
+                     (and (:pool rec) (:unread? (*read-pool* (:pool rec)))) (conj :containers))]
     (cond
       (and ahead (not= (:id ahead) (:id rec)))
       {:admit? false :why (str "behind " (name (:kind ahead)) " (pid " (:holder ahead) ")")}
+
+      full {:admit? false :why full}
 
       (and pressure (> pressure pressure-threshold))
       {:admit? false :why (format "memory pressure %.2f above %.2f" pressure pressure-threshold)}
@@ -1184,9 +1346,10 @@
   "The id of the live lease, among `leases`, whose allocation holds this process (`containment`)
    — the innermost where several do, the newest among equals; or nil. A start made from inside an
    allocation is nested in it whether or not anything told it so, and one placed outside it is
-   not, whatever its environment or ancestry say."
-  [leases]
-  (when (seq leases)
+   not, whatever its environment or ancestry say. A pool's start holds none: the process its
+   container is run from stays in the allocation it was started in [pool-holds-whole-requests]."
+  [all]
+  (when-let [leases (seq (remove :pool all))]
     (let [env   (*inherited-lease*)
           cg    (*own-cgroup*)
           tag   (*own-tag*)
@@ -1206,10 +1369,11 @@
    this process runs on another thread, which the lease does not cover (`with-lease`), still
    draws on it — else the innermost whose allocation holds this process (`containing`): the one
    its environment names, where it was not placed outside it, or one whose cgroup or Enclosure it
-   runs in — or nil. It follows that two bring-ups one process makes at once nest the later in the
+   runs in — or nil. A pool's start this process took holds a container's room, never this process,
+   so nothing is nested in it [pool-holds-whole-requests]. It follows that two bring-ups one process makes at once nest the later in the
    earlier, as the process rule says."
   []
-  (let [leases (filter #(= :admitted (:state %)) (read-records))
+  (let [leases (filter #(and (= :admitted (:state %)) (nil? (:pool %))) (read-records))
         ids    (set (map :id leases))
         me     (Thread/currentThread)
         newest (fn [pred] (->> @held (keep (fn [[id {:keys [thread]}]] (when (pred thread) id))) (filter ids) sort last))]
@@ -1240,9 +1404,10 @@
    Inside means held by this process — taken here, or adopted here (`keyed`) from a dispatcher
    before it — descended from the process that took it, the process that is its container, or a
    member of the Enclosure that is, or running in its cgroup or Enclosure (`containment`). Where
-   the host gives no process table, a live lease is."
+   the host gives no process table, a live lease is. A pool's start holds and covers no process."
   [id]
-  (when-let [lease (and id (some #(when (and (= :admitted (:state %)) (= id (:id %))) %) (read-records)))]
+  (when-let [lease (and id (some #(when (and (= :admitted (:state %)) (nil? (:pool %)) (= id (:id %))) %)
+                                (read-records)))]
     (if-let [processes (and (not (contains? @adopted id)) (:processes (*read-host*)))]
       (let [chain  (ancestry processes)
             inside (into #{(:holder lease)}
@@ -1284,6 +1449,7 @@
                                      :unit       (*own-unit*)
                                      :class      (:class rec)
                                      :nested?    (some? (:nested-in rec))}
+                              (:pool rec)               (assoc :pool (:pool rec))
                               (:request-bytes rec)      (assoc :cost-bytes (:request-bytes rec))
                               (pos-int? (:cpu rec))     (assoc :cpu (:cpu rec))
                               (pos-int? (:excess rec))  (assoc :excess (:excess rec))
@@ -1704,7 +1870,7 @@
         (System/exit 75)))))
 
 (defn- admit*
-  [kind {:keys [class on-wait nested-in nest? cpu cap-bytes container key arrival]} wait?]
+  [kind {:keys [class on-wait nested-in nest? cpu cap-bytes container key arrival pool]} wait?]
   (let [cost (or (:peak-bytes (get (*read-cost-table*) kind))
                  (when (pos-int? cap-bytes) cap-bytes)
                  (job-cap-bytes))
@@ -1738,6 +1904,7 @@
                                                 :request-bytes cost}
                                          keep?           (assoc :asked-at now)
                                          (pos-int? cpu)  (assoc :cpu cpu)
+                                         pool            (assoc :pool pool)
                                          key             (assoc :key key)
                                          (= :self container) (assoc :container (own-container (read-records)))
                                          (map? container)    (assoc :container container
@@ -1756,7 +1923,17 @@
                        (let [records (read-records)
                              host    (*read-host*)
                              now     (System/currentTimeMillis)
+                             {:keys [pid start]} (:container rec)
                              {:keys [admit? unmeasured why excess]} (decide rec records host now)]
+                         ;; Its container ended while it waited: the description is stale, and
+                         ;; there is nothing left to admit.
+                         (when (and pid (not (process-alive? pid start)))
+                           (throw (ex-info (str "process " pid ", which was to hold this start, has ended")
+                                           {:reason :no-holder :pid pid})))
+                         ;; At every look, not only as it asks: the pool's limit may first be
+                         ;; readable, or be lowered, while this waits.
+                         (refuse-second-reservation! rec records)
+                         (refuse-never-fits! rec)
                          (if admit?
                            (let [admitted (cond-> (-> rec (assoc :state :admitted :admitted-at now) (dissoc :asked-at))
                                             (:container rec)  (assoc :contained-at now)
@@ -1873,6 +2050,43 @@
         (forget! id)))
     nil))
 
+(def ^:private beyond-any-host-bytes
+  "More memory than any host has: 1 EiB. A request above it never fits, whether or not the
+   containers' limit can be read, and one within it can be summed with others as a long."
+  (bit-shift-left 1 60))
+
+(defn ^{:malli/schema [:=> [:cat [:map [:pid :int] [:memory-bytes :int]
+                               [:class {:optional true} [:enum :person :unit :background]]
+                               [:on-wait {:optional true} fn?]]]
+                       :Lease]}
+  reserve-container!
+  "Wait until the machine's containers have room for one that may use `:memory-bytes`, then return
+   its lease, held while process `:pid` — the one that runs the container — lives
+   [held-is-read-off-the-kernel], whatever becomes of this process. The request is what the caller
+   states, the memory limit it gives the container [request-is-the-kinds-peak]. It is asked for
+   inside an allocation too, and nested in none: a container is the daemon's child, so it runs on
+   no allocation of its starter's [pool-holds-whole-requests].
+
+   Throws, admitting nothing, where `:pid` is no live process or ends while this waits, or where
+   none would end well: `:pid` already holds a reservation — it asks once, for all the containers
+   it runs — or the request is over the limit all containers share, as it asks or as that limit reads at any
+   look while it waits, or over what any host has."
+  [{:keys [pid memory-bytes class on-wait]}]
+  (let [start (process-start pid)]
+    (when-not (process-alive? pid start)
+      (throw (ex-info (str "no process " pid " runs to hold the reservation") {:reason :no-holder :pid pid})))
+    ;; Before its size is judged: a process that holds one is told so, whatever it asks for, since
+    ;; no size would be admitted.
+    (refuse-second-reservation! {:pool container-pool :container {:pid pid}} (read-records))
+    (when (> memory-bytes beyond-any-host-bytes)
+      (throw (ex-info "a container of that size can never fit: it is more memory than any machine has"
+                      {:reason :never-fits :memory-bytes memory-bytes})))
+    (refuse-never-fits! {:pool container-pool :request-bytes memory-bytes})
+    (when (locked?) (refuse-under-lock! :container))
+    (admit* :container {:class class :on-wait on-wait :nest? false :cap-bytes memory-bytes :pool container-pool
+                  :container {:pid pid :start start}}
+            true)))
+
 (defn- bb-binary
   "The babashka running this process — the same one runs the wrapper, whatever PATH a service has."
   []
@@ -1930,7 +2144,8 @@
 (defn ^{:malli/schema [:=> [:cat] :GateStatus]}
   status
   "The gate now: measured, carrying every reading, or unmeasured, naming the readings it could not
-   take; its CPU — :capacity, :load (the CPU busy in centicores as the gate reads it — the
+   take — :containers among them, where this host's containers share a cgroup whose limit or use
+   cannot be read; its CPU — :capacity, :load (the CPU busy in centicores as the gate reads it — the
    1-minute load, or on macOS the measured minute average — nil unread) and :reserved,
    what the live leases reserve (`cpu-owed`), all in centicores; with every live lease and every
    waiter, the waiters in the order they will be admitted; and `:unparsed`, the description files
@@ -1942,7 +2157,8 @@
         unmeasured (cond-> #{}
                      (nil? available-bytes) (conj :memory)
                      (nil? pressure)        (conj :pressure)
-                     (and (nil? load) *measure-cpu?*) (conj :load))]
+                     (and (nil? load) *measure-cpu?*) (conj :load)
+                     (:unread? (*read-pool* container-pool)) (conj :containers))]
     (cond-> {:measured?       (empty? unmeasured)
              :pressure        pressure
              :available-bytes available-bytes
@@ -2129,7 +2345,8 @@
    nido-jobs.slice; elsewhere, in a :job Enclosure) that no admitted start's allocation holds; and
    every process one of nido's long-running services started, directly or not, that is of a named
    kind (`named-kind`) and that no admitted start's allocation holds — a Session's Enclosure is
-   none. Where no cgroup an Enclosure driver placed it in says where a process is — it has none,
+   none, and neither is a container's reservation, which holds nothing of the script that made it
+   [pool-holds-whole-requests]. Where no cgroup an Enclosure driver placed it in says where a process is — it has none,
    or a driver that tags rather than places left it in its starter's (Linux without a systemd user
    manager) — an Enclosure holds what its driver reconstructs as
    its members (`enclosure-members`): an untagged descendant of a tagged process is its — both for
@@ -2137,8 +2354,8 @@
    service's own processes, its tool calls, the light verbs it runs and a start still waiting at
    the gate are none of these [bypass-is-closed-unadmitted-reading]."
   [records procs verbs cgroup-of]
-  (let [admitted (filter #(= :admitted (:state %)) records)
-        waiting  (set (keep #(when (= :waiting (:state %)) (:holder %)) records))
+  (let [admitted (filter #(and (= :admitted (:state %)) (nil? (:pool %))) records)
+        waiting  (set (keep #(when (and (= :waiting (:state %)) (nil? (:pool %))) (:holder %)) records))
         parent   (into {} (map (juxt :pid :ppid)) procs)
         chain    (fn [pid] (loop [p pid acc [] seen #{}]
                              (if (or (nil? p) (zero? p) (seen p)) acc
