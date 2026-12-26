@@ -301,20 +301,29 @@
 
 (defn- submitted?
   "Whether one of workstream `w`'s landings submitted pull request `number` on `repo`: a
-   :landing :submitted naming it, whatever phase or reopening has come since."
+   :landing :submitted naming it, whatever phase or reopening has come since. Throws, naming the
+   entry, where one of its :landing entries could not be read."
   [project repo number w]
   (let [id (str/lower-case (str repo "#" number))]
     (some #(and (= :submitted (:step %)) (= id (some-> (:pr %) str/lower-case)))
-          (ws/entries-of project (:id w) :landing))))
+          (ws/every-entry-of project (:id w) :landing))))
 
 (defn- landing-of
-  "The workstreams one of whose landings submitted pull request `number` on `repo`: the open ones,
-   else — a merge having closed it before its queue steps were consumed — any. A step consumed
-   after the workstream opened its next phase, or was reopened, still finds it."
+  "The workstreams one of whose landings submitted pull request `number` on `repo`, by id: the open
+   ones, else — a merge having closed it before its queue steps were consumed — any. A step consumed
+   after the workstream opened its next phase, or was reopened, still finds it. One whose landings
+   could not be read is among them, its value what reading them threw: whether it submitted the PR
+   is not known. The others' value is nil."
   [project repo number]
-  (let [of (fn [records] (filter #(submitted? project repo number %) records))]
-    (or (seq (of (ws/project-records project {:open? true})))
-        (of (ws/project-records project)))))
+  (let [of   (fn [records]
+               (into {} (keep (fn [w]
+                                (try (when (submitted? project repo number w) [(:id w) nil])
+                                     (catch Throwable t [(:id w) t]))))
+                     records))
+        open (of (ws/project-records project {:open? true}))]
+    (if (some nil? (vals open))
+      open
+      (of (ws/project-records project)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map [:? [:maybe :map]]] :any]}
   on-queue-step!
@@ -322,7 +331,8 @@
    \"added\"|\"removed\" :queue-event :at (:reason)} — recording it on the workstream one of whose
    landings submitted that PR (`landing-of`): :queued for an add, :ejected for a removal whose reason
    is not the PR's merge — whether or not the PR has merged since, since an ejection followed by a
-   merge is still an ejection. At most once per GitHub event id.
+   merge is still an ejection. At most once per GitHub event id. Throws, once every other workstream
+   has its step, where one's landings could not be read: the event is not consumed.
 
    An ejection is a refused landing that no unit turn's end reports, so on a workstream whose core
    holds the person's :merge grant — `core`'s :granted?, (fn [project ws-id]) — it also posts the
@@ -332,19 +342,24 @@
   ([project step] (on-queue-step! project step nil))
   ([project {:keys [repo pr number step queue-event at reason] :as e} {:keys [granted? notice!]}]
    (when-not (and (= "removed" step) (merge-removal? e))
-     (doseq [w (landing-of project repo number)]
-       (ws/append-entry-once! project (:id w) {:kind :landing}
-                              (pr-str (cond-> {:format   :landing
-                                               :step     (if (= "added" step) :queued :ejected)
-                                               :pr       pr
-                                               :event-id queue-event
-                                               :event-at at}
-                                        (and (= "removed" step) reason) (assoc :reason reason)))
-                              #(= queue-event (:event-id %)))
-       (when (and (= "removed" step) granted? notice! (granted? project (:id w)))
-         (notice! project (:id w) (str "landing-ejected/" queue-event)
-                  (str "The merge queue removed " pr " without merging it"
-                       (if (str/blank? (str reason)) "" (str " (GitHub: " reason ")"))
-                       ". The person's Land stands: the landing is refused, and the recipe says how "
-                       "to clear it and land again.")))))
+     (let [landings (landing-of project repo number)]
+       (ws/try-each!
+        (str pr "'s merge-queue step not recorded")
+        (fn [ws-id]
+          (some-> (landings ws-id) throw)
+          (ws/append-entry-once! project ws-id {:kind :landing}
+                                 (pr-str (cond-> {:format   :landing
+                                                  :step     (if (= "added" step) :queued :ejected)
+                                                  :pr       pr
+                                                  :event-id queue-event
+                                                  :event-at at}
+                                           (and (= "removed" step) reason) (assoc :reason reason)))
+                                 #(= queue-event (:event-id %)))
+          (when (and (= "removed" step) granted? notice! (granted? project ws-id))
+            (notice! project ws-id (str "landing-ejected/" queue-event)
+                     (str "The merge queue removed " pr " without merging it"
+                          (if (str/blank? (str reason)) "" (str " (GitHub: " reason ")"))
+                          ". The person's Land stands: the landing is refused, and the recipe says how "
+                          "to clear it and land again."))))
+        (vec (keys landings)))))
    nil))

@@ -246,7 +246,6 @@
    were tried."
   [project {:keys [page-id status] :as event} cfg core also]
   (let [page   (as-page event)
-        failed (volatile! [])
         ;; Chosen once under the write key: a dispatch of this event again settles the
         ;; workstreams its interrupted one chose — one it closed itself among them, so what that
         ;; close left undone is completed — not those open now.
@@ -257,36 +256,29 @@
                                     (when (and also (if core ((:open? core) project also)
                                                         (let [w (ws/read-ws project also)] (and w (nil? (ws/closure w))))))
                                       [also]))))]
-    (doseq [ws-id targets]
-      (try
-        (let [rs (recorded project ws-id)]
-          (when (admits? rs event)
-            (when-not (:dry-run? cfg) (record-admitted! project ws-id rs event))
-            (when-let [{:keys [me terminal status->stage dry-run?]} cfg]
-              (let [w      (ws/read-ws project ws-id)
-                    decide #(let [a (sync-action {:status         status
-                                                  :ballholder-ids (page-ballholder-ids page)
-                                                  :me             me
-                                                  :terminal       terminal
-                                                  :status->stage  status->stage
-                                                  :current-stage  (current-stage w)})]
-                              [(pr-str a) (if (= :noop a) "" (action-desc project a w status page me))])
-                    ;; Chosen once per event and workstream: a dispatch of this event again
-                    ;; applies what this one decided, not what its own advance — the stage it
-                    ;; already set, read back as current — would decide (a :noop, its note lost).
-                    [a desc] (if dry-run? (decide) (ws/chosen-targets ws-id :notion-action decide))]
-                (apply-action! project w (edn/read-string a) desc dry-run? core)))))
-        (catch Throwable t
-          (vswap! failed conj [ws-id t])
-          (warn (str "notion-sync: " ws-id " (" page-id ") — " (ex-message t) "; skipping")))))
-    ;; The rest settled; an incomplete settlement fails the dispatch, so the envelope stays
-    ;; claimed and is dispatched again — its committed writes answered by their keys. Each
-    ;; workstream's own failure rides along suppressed, so what refused it is what is shown.
-    (when (seq @failed)
-      (let [e (ex-info (str "notion-sync: " page-id " not settled on " (pr-str (mapv first @failed)))
-                       {:page-id page-id :ws-ids (mapv first @failed)})]
-        (doseq [[_ t] @failed] (.addSuppressed e t))
-        (throw e)))
+    ;; An incomplete settlement fails the dispatch, so the envelope stays claimed and is
+    ;; dispatched again — its committed writes answered by their keys.
+    (ws/try-each!
+     (str "notion-sync: " page-id " not settled")
+     (fn [ws-id]
+       (let [rs (recorded project ws-id)]
+         (when (admits? rs event)
+           (when-not (:dry-run? cfg) (record-admitted! project ws-id rs event))
+           (when-let [{:keys [me terminal status->stage dry-run?]} cfg]
+             (let [w      (ws/read-ws project ws-id)
+                   decide #(let [a (sync-action {:status         status
+                                                 :ballholder-ids (page-ballholder-ids page)
+                                                 :me             me
+                                                 :terminal       terminal
+                                                 :status->stage  status->stage
+                                                 :current-stage  (current-stage w)})]
+                             [(pr-str a) (if (= :noop a) "" (action-desc project a w status page me))])
+                   ;; Chosen once per event and workstream: a dispatch of this event again
+                   ;; applies what this one decided, not what its own advance — the stage it
+                   ;; already set, read back as current — would decide (a :noop, its note lost).
+                   [a desc] (if dry-run? (decide) (ws/chosen-targets ws-id :notion-action decide))]
+               (apply-action! project w (edn/read-string a) desc dry-run? core))))))
+     targets)
     nil))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map [:maybe :map] [:? [:maybe :map]]] :any]}

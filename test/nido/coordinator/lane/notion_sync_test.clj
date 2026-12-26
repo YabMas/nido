@@ -171,6 +171,53 @@
         (is (false? (ns-sync/record-status! :brian id event)) "read again, it is found")
         (is (= 1 (held)))))))
 
+(deftest a-workstream-whose-record-cannot-be-read-keeps-no-status-from-the-one-behind-it
+  (with-tmp
+    (fn [_]
+      (let [a      (:id (ws-with :brian :triage "P-1"))
+            b      (:id (ws-with :brian :triage "P-1"))
+            event  (fn [n status] {:event-id (str "P-1@" n) :page-id "P-1" :status status
+                                   :edited-time (str "2026-12-26T1" n ":00:00.000Z")})
+            status (fn [id] (map :status (ws/entries-of :brian id :notion-status)))
+            unread (fn [f] (fn [w kind] (if (and (= a (:id w)) (= :notion-status kind))
+                                          (throw (ex-info "could not be read" {}))
+                                          (f w kind))))]
+        (ns-sync/on-page-status! :brian (event 0 "In progress") nil)
+        (with-redefs [entry/every-of (unread entry/every-of)]
+          (let [e (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not settled on"
+                                        (ns-sync/on-page-status! :brian (event 1 "Review") nil)))]
+            (is (= ["could not be read"] (map ex-message (.getSuppressed ^Throwable e))))))
+        (is (= ["In progress"] (status a)))
+        (is (= ["In progress" "Review"] (status b)))
+        (ns-sync/on-page-status! :brian (event 1 "Review") nil)
+        (is (= [["In progress" "Review"] ["In progress" "Review"]] (map status [a b]))
+            "dispatched again, it reaches the one it missed and doubles nothing")))))
+
+;; The write key's store keeps what a dispatch chose, so an action chosen from a stage that could not
+;; be read would be applied, and its note written, once the stage reads again.
+(deftest a-stage-that-cannot-be-read-decides-no-action
+  (with-tmp
+    (fn [_]
+      (let [id     (:id (ws-with :brian :triage "P-1"))
+            chosen (atom {})
+            store  {:refusals (constantly 0) :refused! (constantly nil)
+                    :choice   (fn [t k] (get @chosen [t k]))
+                    :choose!  (fn [t k ids] (swap! chosen assoc [t k] ids))
+                    :marked?  (constantly false) :mark! (constantly nil)}
+            event  {:event-id "P-1@1" :page-id "P-1" :status "In progress" :edited-time "2026-12-26T10:00:00.000Z"}
+            settle #(ws/with-write-key "event/P-1@1" store
+                      (fn [] (ns-sync/on-page-status! :brian event cfg)))
+            real   client/entry-contents
+            kinds  #(mapv :kind (:entries (ws/read-ws :brian id)))]
+        (ws/advance-stage! :brian id :in-progress)
+        (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+        (with-redefs [client/entry-contents (fn [k seqs] (if (some #{1} seqs) {:entries {}} (real k seqs)))]
+          (let [e (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not settled on" (settle)))]
+            (is (= [[:entry-unread 1 :stage-set]]
+                   (map (comp (juxt :reason :seq :kind) ex-data) (.getSuppressed ^Throwable e))))))
+        (settle)
+        (is (= [:stage-set :notion-status] (kinds)) "already there: no note of a move never made")))))
+
 (deftest poll-reacts-close-drop-advance
   (with-tmp
     (fn [_]

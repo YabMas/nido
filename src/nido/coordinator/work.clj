@@ -2498,7 +2498,8 @@
    (ensure-ticket-workstream!), which is then concluded as any single proposal is — filed for
    verification and linked in the thread — so each is gated, accepted and driven on its own. The
    thread workstream files nothing and is closed once every ticket's workstream is initialised;
-   a ticket whose filing failed is retried by its own workstream's gate, not by this one.
+   a ticket whose filing failed is retried by its own workstream's gate, not by this one. One that
+   could not be initialised stops none beside it, and is thrown once all were tried.
    Returns {:decision :doubted} | {:decision :fanned-out :tickets [{:key :ws-id :decision …}]} |
    {:decision :error :error kw}."
   [project ws-id {:keys [doubt tickets]} w]
@@ -2510,12 +2511,15 @@
       ;; One fan-out at a time: finding a ticket's workstream and minting it is one step.
       (one-at-a-time project ws-id :conclude
         (fn []
-          (let [results (mapv (fn [t]
-                                (let [tw (ensure-ticket-workstream! project w t)]
-                                  (merge {:key (:key t) :ws-id (:id tw)}
-                                         (select-keys (conclude! project (:id tw))
-                                                      [:decision :error :br :url]))))
-                              tickets)]
+          (let [by-key  (into {} (map (juxt :key identity)) tickets)
+                results (cws/try-each!
+                         "proposed tickets not brought to a workstream each"
+                         (fn [k]
+                           (let [tw (ensure-ticket-workstream! project w (by-key k))]
+                             (merge {:key k :ws-id (:id tw)}
+                                    (select-keys (conclude! project (:id tw))
+                                                 [:decision :error :br :url]))))
+                         (mapv :key tickets))]
             (cws/close! project ws-id :done nil :nido)
             {:decision :fanned-out :tickets results}))))
     {:decision :error :error :no-slack-ref}))
@@ -4019,13 +4023,15 @@
    nil per question>]} when the gate asked questions, else the :seq alone.
    Every other action resolves entirely nido-side and ignores it.
    An act that appends only what the ledger does not already say, where an entry it compares with
-   could not be read, appends nothing and is {:decision :core-refused}, :because naming the entry.
+   could not be read, appends nothing and is {:decision :core-refused}, :because naming the entry;
+   so is an accepted thread one of whose tickets met such an entry, the others carried out.
    Returns the resolver's result map."
   ([project ws-id action-id] (resolve-gate! project ws-id action-id nil))
   ([project ws-id action-id payload]
    (try (resolve-gate-action! project ws-id action-id payload)
         (catch clojure.lang.ExceptionInfo e
-          (if (= :entry-unread (:reason (ex-data e)))
+          ;; what `cws/try-each!` throws holds each one's own failure suppressed
+          (if (some #(= :entry-unread (:reason (ex-data %))) (cons e (.getSuppressed e)))
             {:decision :core-refused :because (ex-message e)}
             (throw e))))))
 

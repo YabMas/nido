@@ -2470,6 +2470,22 @@
     (entry/every-of w kind)
     []))
 
+(defn ^{:malli/schema [:=> [:cat :string :any [:sequential :string]] [:sequential :any]]}
+  try-each!
+  "`(f id)` for each of `ids` — workstreams, or what a workstream is brought to be for — in order,
+   every one tried whatever another throws: what each answered. Where any threw it throws once all
+   were tried, saying `what`, the ids not done and what each one threw, those failures suppressed
+   into it — so one stops none beside it, and what they were done for is not taken for done."
+  [what f ids]
+  (let [tried  (mapv (fn [id] (try [id (f id) nil] (catch Throwable t [id nil t]))) ids)
+        failed (filterv peek tried)]
+    (when (seq failed)
+      (let [e (ex-info (str what " on " (pr-str (mapv first failed)) ": "
+                            (str/join "; " (map (fn [[_ _ t]] (or (ex-message t) (str (class t)))) failed)))
+                       {:ids (mapv first failed)})]
+        (doseq [[_ _ t] failed] (.addSuppressed e t))
+        (throw e)))
+    (mapv second tried)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:sequential [:map [:kind :keyword] [:seq :int]]]]}
   unspent-grants

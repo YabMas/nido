@@ -35,6 +35,7 @@
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.view.schedules :as schedules]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.view.workstreams :as wsv]
    [nido.notion.client :as notion-client]
    [nido.notion.views :as views]
@@ -3676,6 +3677,51 @@
               "no second workstream for a key")
           (is (= 1 (count (workstream/entries-of :brian (first ids) :proposed-ticket)))
               "the ticket is appended once"))))))
+
+(deftest a-ticket-that-cannot-be-brought-to-its-workstream-stops-none-beside-it
+  (with-tmp
+    (fn [_]
+      (let [ws    (slack-thread-ws! (thread-verdict "a" "b"))
+            of    #(workstream/find-by-ref :brian :slack-message (str "slack-C1-100.0~" %))
+            every workstream/every-entry-of]
+        (with-slack-stubs {:create (counting-create)}
+          #(with-redefs [workstream/every-entry-of (fn [p id kind]
+                                                     (if (= id (:id (of "a")))
+                                                       (throw (ex-info "could not be read" {}))
+                                                       (every p id kind)))]
+             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"on \[.a.\]" (work/conclude! :brian (:id ws))))))
+        (is (= 1 (count (workstream/entries-of :brian (:id (of "b")) :proposed-ticket))))
+        (is (nil? (workstream/closure (workstream/read-ws :brian (:id ws)))) "the thread still owes the first")
+        (with-slack-stubs {:create (counting-create)} #(work/conclude! :brian (:id ws)))
+        (is (= [1 1] (map #(count (workstream/entries-of :brian (:id (of %)) :proposed-ticket)) ["a" "b"])))
+        (is (= :done (:outcome (workstream/closure (workstream/read-ws :brian (:id ws))))))))))
+
+(deftest accepting-a-thread-one-of-whose-tickets-cannot-be-read-names-the-entry
+  (with-tmp
+    (fn [_]
+      (let [ws     (slack-thread-ws! (thread-verdict "a" "b" "c"))
+            of     #(:id (workstream/find-by-ref :brian :slack-message (str "slack-C1-100.0~" %)))
+            _      (with-slack-stubs {:create (constantly {:error :http :status 400})}
+                     #(work/conclude! :brian (:id ws)))
+            n      (:seq (first (workstream/entries-of :brian (of "a") :proposed-ticket)))
+            every  entry/every-of
+            accept (fn [throws]
+                     (let [r (atom nil)]
+                       (with-slack-stubs {:create (counting-create)}
+                         #(with-redefs [entry/every-of (fn [w kind]
+                                                         (if-let [t (throws (:id w))] (throw t) (every w kind)))]
+                            (reset! r (work/resolve-gate! :brian (:id ws) :apply {:seq 1}))))
+                       @r))
+            unread (ex-info (str "Entry " n " of " (of "a") ", a :proposed-ticket, could not be read")
+                            {:reason :entry-unread})
+            {:keys [decision because]} (accept {(of "a") unread (of "b") (ex-info "the disk is full" {})})]
+        (is (= :core-refused decision))
+        (is (str/includes? because (str "Entry " n " of " (of "a") ", a :proposed-ticket, could not be read")))
+        (is (str/includes? because "the disk is full") "each one's own failure is said")
+        (is (some? (wsv/notion-ref (workstream/read-ws :brian (of "c")))) "the one behind them is filed")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"the disk is full"
+                              (accept {(of "a") (ex-info "the disk is full" {})}))
+            "a failure of any other kind is thrown, as ever")))))
 
 (deftest accepting-one-ticket-leaves-its-sibling-gated
   (with-tmp

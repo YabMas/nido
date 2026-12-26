@@ -5,9 +5,11 @@
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.lane.github-merge :as gm]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.lane.reentry :as reentry]
    [nido.coordinator.record.workstream :as ws]
+   [nido.core.client :as client]
    [nido.github.client :as gh]
    [nido.notion.client :as notion]))
 
@@ -447,6 +449,35 @@
           (is (ws/latest-entry :brian id :merged) "the landing is still recorded")
           (is (not @nudged) "phase 1 of 2 moves no ticket"))))))
 
+;; Read as holding no plan, a design that could not be read would close the workstream done and
+;; deliver its ticket on the landing of its first phase.
+(deftest a-landing-whose-plan-could-not-be-read-closes-nothing
+  (with-tmp
+    (fn [_]
+      (let [id     (:id (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-9" :page-id "PAGE9"}]}))
+            add!   #(ws/append-entry! :brian id {:kind %1} (pr-str %2))
+            nudged (atom false)
+            real   client/entry-contents
+            merge! #(gm/on-merged! :brian cfg {:repo "brian-study/brian" :number 9 :url "https://gh/9" :title "p1"
+                                               :merged-at "z" :base "main"})]
+        (add! :intent {:format :intent :goal "g" :done-when ["d"]})
+        (add! :baseline a-baseline)
+        (add! :design a-phased-design)
+        (decide-and-clear! id 3)
+        (ws/add-ref! :brian id {:adapter :github :id "brian-study/brian#9" :url "https://gh/9" :title "p1"} {:design 3})
+        (with-redefs [notion/keychain-token (constantly "tok")
+                      notion/update-page-properties! (fn [& _] (reset! nudged true) {:ok true})
+                      notion/retrieve-page (fn [& _] {:properties {}})]
+          (let [before (ws/read-ws :brian id)]
+            (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+            (with-redefs [client/entry-contents (fn [k seqs] (update (real k seqs) :entries dissoc 3))]
+              (is (= [:entry-unread 3 :design]
+                     (try (merge!) (catch clojure.lang.ExceptionInfo e ((juxt :reason :seq :kind) (ex-data e)))))))
+            (is (= before (ws/read-ws :brian id)) "nothing is recorded"))
+          (merge!)
+          (is (= :between-phases (:outcome (ws/closure (ws/read-ws :brian id)))) "tried again, it lands the phase")
+          (is (not @nudged)))))))
+
 (deftest a-phase-closes-under-the-plan-its-pr-was-opened-under
   ;; A design appended after the PR opened is not the plan this landing is a
   ;; phase of. Reading the newest would close :done under D2 and deliver the
@@ -525,6 +556,53 @@
                (landing-steps (:id landing)))
             "each event once, however often it is consumed; the ejection kept beside the re-queue")
         (is (empty? (landing-steps (:id idle))))))))
+
+(deftest a-queue-step-one-workstream-cannot-record-still-reaches-the-other
+  (with-tmp
+    (fn [_]
+      (let [[a b] (repeatedly 2 #(:id (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#7"}]})))
+            told  (atom [])
+            core  {:granted? (constantly true) :notice! (fn [_ id _ _] (swap! told conj id))}
+            once! ws/append-entry-once!]
+        (run! #(submitted! % "brian-study/brian#7") [a b])
+        (doseq [bad [a b]]
+          (with-redefs [ws/append-entry-once! (fn [p id & more]
+                                                (if (= bad id) (throw (ex-info "could not be read" {}))
+                                                    (apply once! p id more)))]
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not recorded on"
+                                  (gm/on-queue-step! :brian (step 7 "removed" (str "R-" bad) "t1" "CI failed") core)))))
+        (is (= [[(str "R-" b)] [(str "R-" a)]] (map #(map :event-id (landing-steps %)) [a b])))
+        (is (= [b a] @told))))))
+
+(deftest a-queue-step-is-not-consumed-while-a-landing-could-not-be-read
+  (with-tmp
+    (fn [_]
+      (let [[a b] (repeatedly 2 #(:id (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#7"}]})))
+            told  (atom [])
+            core  {:granted? (constantly true) :notice! (fn [_ id _ _] (swap! told conj id))}
+            real  client/entry-contents
+            eject #(gm/on-queue-step! :brian (step 7 "removed" "R1" "t1" "CI failed") core)
+            ;; the content of `id`'s entries is not answered, and nothing read before is held
+            blind (fn [id f]
+                    (run! (fn [c] (reset! c {})) [@#'entry/texts @#'entry/parsed-cache])
+                    (with-redefs [client/entry-contents
+                                  (fn [k seqs] (if (= k (client/ws-key :brian id)) {:entries {}} (real k seqs)))]
+                      (f)))
+            unread (fn [id]
+                     (try (blind id eject) nil
+                          (catch clojure.lang.ExceptionInfo e
+                            (map (comp (juxt :reason :ws-id :seq :kind) ex-data) (.getSuppressed e)))))]
+        (run! #(submitted! % "brian-study/brian#7") [a b])
+        (is (= [[:entry-unread a 1 :landing]] (unread a)) "the unread entry is named")
+        (is (= [[] ["R1"]] (map #(map :event-id (landing-steps %)) [a b])) "the one read has its step")
+        (eject)
+        (is (= [["R1"] ["R1"]] (map #(map :event-id (landing-steps %)) [a b])) "tried again, once each")
+        (is (= #{a b} (set @told)))
+        (testing "a closed workstream's step is recorded beside an open one that could not be read"
+          (ws/close! :brian b :done nil :person)
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (blind a #(gm/on-queue-step! :brian (step 7 "added" "A2" "t2")))))
+          (is (= ["R1" "A2"] (map :event-id (landing-steps b)))))))))
 
 (deftest a-removal-that-was-the-merge-is-not-an-ejection
   (with-tmp

@@ -465,6 +465,10 @@
      there yet: refused where the content of one could not be read."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:kind :keyword]] [:sequential LedgerEntry]]
      :delegates [read-ws entry/every-of]})
+  (Operation try-each!
+    "Do one thing for each of several workstreams, every one tried whatever another throws, and
+     throw once all were tried where any did, naming those not done."
+    {:signature [:=> [:catn [:what :string] [:f :any] [:ids [:sequential :string]]] [:sequential :any]]})
   (Operation entry-at-seq
     "The entry at one position, parsed through the READ contract — how a record cites another
      and gets back what it cited rather than what has since been written."

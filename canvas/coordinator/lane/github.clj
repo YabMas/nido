@@ -33,4 +33,4 @@
      whose core holds the :merge grant also posts a notice keyed by that event id to the
      workstream's core."
     {:signature [:=> [:catn [:project :project/id] [:step :map] [:core [:? [:maybe :map]]]] :any]
-     :delegates [workstream/append-entry-once!]}))
+     :delegates [workstream/append-entry-once! workstream/try-each!]}))

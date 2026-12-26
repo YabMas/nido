@@ -52,10 +52,10 @@
      whichever watcher's report of an edit is recorded
      first, the edit's sync action is the one both reports call for, and it is applied."
     {:signature [:=> [:catn [:project :project/id] [:event :map] [:cfg [:maybe :map]] [:core [:? [:maybe :map]]]] :any]
-     :delegates [open-notion-workstreams record-status! sync-action page-ballholder-ids page-ballholder-name workstream/advance-stage!]})
+     :delegates [open-notion-workstreams record-status! sync-action page-ballholder-ids page-ballholder-name workstream/try-each! workstream/advance-stage!]})
   (Operation on-page-changed!
     "Consume a linked page's status-or-ball-holder change, which the :notion-pages adapter
      delivers: for a report newer-report? admits, record it and, sync being on, apply
      `sync-action` — on a replay of its own recorded report too."
     {:signature [:=> [:catn [:project :project/id] [:event :map] [:cfg [:maybe :map]] [:core [:? [:maybe :map]]]] :any]
-     :delegates [open-notion-workstreams record-status! sync-action page-ballholder-ids page-ballholder-name workstream/advance-stage!]}))
+     :delegates [open-notion-workstreams record-status! sync-action page-ballholder-ids page-ballholder-name workstream/try-each! workstream/advance-stage!]}))
