@@ -788,6 +788,8 @@
         (assoc :inbox-seq n)
         (assoc-in [:inbox id] (assoc item :id id)))))
 
+(declare hand-over-released)
+
 (defn- hear-later
   "`item` put in the conductor's inbox — but nothing about a unit whose change the landing queue is
    moving on by itself, save its merge: there is nothing for the conductor to do with it. What does
@@ -801,7 +803,8 @@
       ;; a landing step's end is read by its outcome, never as a job the conductor started
       (and (= :job-ended (:kind item)) (landing-job? (get-in state [:jobs (:job item)]))) state
       (or (= :unit-merged (:kind item)) (not (landing-queued? state (:unit item)))) (put-in-inbox state item)
-      (and out (not (:refused out))) (put-in-inbox (assoc state :queued-landing out) item)
+      (and out (not (:refused out)))
+      (put-in-inbox (hand-over-released (assoc state :queued-landing out) (:unit item)) item)
       :else state)))
 
 (defn- hear-once
@@ -1626,17 +1629,23 @@
 (defn- rebase-tried
   "`state` with the core's try `t` of its unit's rebase settled as `outcome` says at `at`
    [reported-outcome-is-settled], and the hand-over it made, where it made one onto the newest
-   noted main, put in the conductor's inbox once [handed-over-is-heard-once]."
+   noted main, put in the conductor's inbox once — or, while the landing queue moves the unit's
+   change, kept as :withheld until it leaves the queue (`hand-over-released`)
+   [handed-over-is-heard-once]."
   [state {:keys [unit id]} {:keys [onto from] :as outcome} at]
   (let [u        (get-in state [:units unit])
         settled  (rebase/settled u outcome (or at 0))
         u'       (if (= :rebased (:outcome outcome)) (brought-onto u onto from) settled)
         state    (assoc-in state [:units unit] u')
-        main     (get-in state [:mains (:project u)])]
-    (cond-> (without-moot-hand-overs state)
-      (and (= onto (:commit main)) (= :open (:status u)) (get-in u' [:rebase :handed-over]))
-      (hear-later (merge {:kind :rebase-handed-over :unit unit :project (:project u) :onto onto :job id}
-                         (get-in u' [:rebase :handed-over]))))))
+        main     (get-in state [:mains (:project u)])
+        over     (get-in u' [:rebase :handed-over])
+        state    (without-moot-hand-overs state)]
+    (if-not (and over (= onto (:commit main)) (= :open (:status u)))
+      state
+      (let [item (merge {:kind :rebase-handed-over :unit unit :project (:project u) :onto onto :job id} over)]
+        (if (landing-queued? state unit)
+          (assoc-in state [:units unit :rebase :withheld] item)
+          (put-in-inbox state item))))))
 
 (declare terminal-machine?)
 
@@ -1995,6 +2004,9 @@
       (without-obsolete-rebases)
       ;; a Land another unit's change is queued under stays that change's to spend
       (cond-> (contains? #{nil unit} (get-in state [:queued-landing :unit])) (update :grants dissoc :merge))
+      ;; its change landed: a hand-over of its rebase nobody heard — one the queue's withdrawal put
+      ;; back in this very commit included — is nobody's any more [handed-over-is-heard-once]
+      (without-moot-hand-overs)
       (hear-later {:kind :unit-merged :unit unit})))
 
 (defmethod evolve :main-moved-noted [state {:keys [project commit observed-at holding]}]

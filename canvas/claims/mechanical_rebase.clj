@@ -276,7 +276,7 @@
   {:evidence "round" :owner rebase/settled :reads [rebase/settled] :kind "guarantee" :source "judged"})
 
 (Claim handed-over-is-heard-once
-  "A rebase handed over onto the project's newest noted main puts one item in the conductor's inbox, naming the unit, that main and the conflicted paths or the reason it kept failing."
+  "A rebase of an open unit handed over onto the project's newest noted main puts one item in the conductor's inbox, naming the unit, that main and the conflicted paths or the reason it kept failing. While the landing queue is moving the unit's change at a step before :needs-work, the item is kept back instead, and it is put in the inbox when the change leaves those steps — withdrawn, or waiting on the person after its interruptions — if an agent still owes the rebase onto that main then. It is dropped when that rebase is no longer owed, the change having landed or a newer main having been noted, and when the change comes to need work, which wakes the conductor with an item of its own."
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim overtaken-outcome-is-not-heard

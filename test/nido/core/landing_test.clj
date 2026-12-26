@@ -156,10 +156,12 @@
       (fold/state (reduce fold/add nil (remove (or unwritten? (constantly false)) all))))))
 
 (defn- unnamed
-  "State `s` with its inbox read as what it holds: an item is named by the row it was heard from in
-   one fold and by its ordinal in the other."
+  "State `s` with its inbox, and what each Job heard of it, read as what it holds: an item is named by
+   the row it was heard from in one fold and by its ordinal in the other."
   [s]
-  (update s :inbox #(frequencies (map (fn [i] (dissoc i :id)) (vals %)))))
+  (let [held #(frequencies (map (fn [i] (dissoc i :id)) (vals %)))]
+    (-> (update s :inbox held)
+        (update :jobs update-vals #(cond-> % (:hears %) (update :hears held))))))
 
 (defn- play
   "`commands` decided in order from nothing, each stamped as the writer stamps it: {:state :refused}.
@@ -568,6 +570,48 @@
         (is (re-find #"owes a rebase onto m2" (brief s)))))
     (testing "interrupted until the person is asked, the rebase is directed all the same"
       (is (some #{:rebase-handed-over} (hears (concat handed [land] (interrupt-times cap))))))))
+
+;; [handed-over-is-heard-once]: the core's rebase was under way as the change was queued, and ends in
+;; a conflict while the queue moves it.
+(deftest a-conflict-found-while-the-change-is-queued-is-heard-once-it-leaves-the-queue
+  (let [main-at (fn [c at] {:command :note-main-moved :project "p" :commit c :observed-at at :holding []})
+        queued  (concat begun
+                        [(main-at "m2" 5)
+                         {:command :start-job :job "u rebase" :unit "u" :now 11
+                          :spec {:executor :command :job-type :core-rebase :argv ["step"] :cwd "/w" :rebase-onto "m2"}}
+                         land
+                         {:command :record-outcome :job "u rebase" :outcome :completed :now 12
+                          :output {:outcome :conflicted :onto "m2" :paths ["a.clj"]}}])
+        back    {:command :spend-grant :grant :merge}
+        after   (fn [& cs] (let [{s :state r :refused} (play (concat queued cs))]
+                             (is (every? nil? r) (pr-str r))
+                             (is (empty? (d/violations s)))
+                             s))
+        told    (fn [s] (filter #(= :rebase-handed-over (:kind %)) (vals (:inbox s))))]
+    (testing "nothing while the queue moves it"
+      (is (= [] (heard (after)))))
+    (testing "withdrawn, it is heard with its paths, once however often the change is queued and withdrawn"
+      (is (= [["u" "m2" ["a.clj"]]] (map (juxt :unit :onto :paths) (told (after back)))))
+      (is (= 1 (count (told (after back land back))))))
+    (testing "a conductor that heard it is not told again by a later withdrawal"
+      (let [hears {:command :start-job :job "k" :unit nil :spec {:executor :fake :instructions "i"}
+                   :hears (vec (keys (:inbox (after back))))}]
+        (is (= [] (told (after back hears))) "it is heard by that turn")
+        (is (= [] (told (after back hears land back))))))
+    (testing "nor is it heard where the landing landed the change"
+      (is (= [] (told (after (start "p1" :prepare) (admit "p1") (prepared "p1") (exit "p1")
+                             (start "l1" :land) (admit "l1") push (end "l1" (landed "c")))))))
+    (testing "nor where its merge by another route took it out of the queue, in one commit"
+      (let [s (after {:command :record-merge :unit "u"})]
+        (is (= [] (told s)))
+        (is (= [:unit-merged] (heard s)))))
+    (testing "nor is it left unheard in the inbox where the change merges after a withdrawal"
+      (is (= [] (told (after back {:command :record-merge :unit "u"})))))
+    (testing "nor where main moved on, the rebase being the core's again"
+      (is (= [] (told (after (main-at "m3" 20) back)))))
+    (testing "needing work it is not heard beside that, nor by a withdrawal after it"
+      (is (= [:landing-needs-work] (heard (after (start "p1" :prepare) (end "p1" needs-work)))))
+      (is (= [] (told (after (start "p1" :prepare) (end "p1" needs-work) back)))))))
 
 (def moved {:command :note-main-moved :project "p" :commit "m2" :observed-at 5 :holding []})
 (def first-turn {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}})
