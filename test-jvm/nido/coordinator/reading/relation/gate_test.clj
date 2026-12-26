@@ -62,10 +62,11 @@
 
 (defn- work-command [rng w]
   (let [k (r/pick rng streams) u (r/pick rng ["u" "v"])]
-    (case (int (r/pick rng (range 13)))
+    (case (int (r/pick rng (range 14)))
       (9 10) [k (r/pick rng asked)]
       11 [k {:command :answer-operator-ask :ask "a1" :answer {:option "Yes"} :by :person}]
       12 [k {:command :withdraw-operator-ask :ask "a1"}]
+      13 [k (r/a-choice rng)]
       0 [k {:command :open-unit :unit u :project (subs k 0 1) :goal "g"}]
       1 [k {:command :record-provision-outcome :unit u :attempt "p1" :want :up :outcome (r/pick rng [:done :failed])
             :cwd (str r/home "/sessions/" (subs k 0 1) "/" u) :detail {:message "m"}}]
@@ -129,6 +130,28 @@
        (is (= [true [["a" :ask]] [[:ask 1]]] [(:needs-you (row)) (cards) (tally)])
            "and stands when the ticket is chosen back onto a stage")
        (agree)))))
+
+(deftest an-ask-on-a-ticket-done-in-notion-is-the-persons-until-it-is-answered-or-the-ledger-closes
+  (r/call-in-world
+   (fn [w]
+     (let [born   (assoc-in (r/born "p" {:qa nil :landing :push-main})
+                            [:identity :external-refs] [{:adapter :notion :id "BR-9" :title "t"}])
+           again  [{:command :resume-job :job "j1"}
+                   {:command :record-outcome :job "j1" :attempt 2 :outcome :asked :call (assoc question :id "call-2")}
+                   {:command :raise-operator-ask :ask "a2" :binds #{"j1"} :content question}]
+           reads  (fn [] [((juxt :stage :engagement :needs-you) (get-in (first (r/rows w :board-row {:ws "p/a"})) [:entry :row]))
+                          (mapv (juxt :about :kind (comp :core-ask :gate)) (r/rows w :project-gate {:project "p"}))
+                          (mapv (juxt :kind :n) (r/rows w :gate-tally {:project "p"}))])
+           asks   (fn [ask] [[:done :parked-at-gate true] [["a" :ask ask]] [[:ask 1]]])
+           nobody [[:done :settled false] [] []]
+           after! (fn [& commands] (apply r/commit! w "p/a" commands) (is (= [] (r/differences w))) (reads))]
+       (after! born {:command :open-unit :unit "u" :project "p" :goal "g"})
+       (apply after! asked)
+       (is (= (asks "a1") (after! (r/append {:format :notion-status :page-id "p" :status "Done" :by :poller}))))
+       (is (= nobody (after! {:command :answer-operator-ask :ask "a1" :answer {:option "Yes"} :by :person})) "answered")
+       (is (= (asks "a2") (apply after! again)) "asked again, the ticket still Done")
+       (is (= nobody (after! (r/append {:format :closed :outcome :done :by :nido}))) "closed by its ledger")
+       (is (d/asks-the-person? (r/state w "p/a")) "while the core still holds the ask")))))
 
 (deftest an-ask-of-a-workstream-whose-ledger-cannot-be-read-keeps-its-card
   (r/call-in-world

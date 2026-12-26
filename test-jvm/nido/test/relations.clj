@@ -454,6 +454,13 @@
       (3 4)   (by-github :queued)
       (5 6 7) (cond-> (by-github :ejected) (even? at) (assoc :reason "failed_checks")))))
 
+(defn a-choice
+  "Where a person puts the work: the status of its ticket in Notion, or a stage chosen for it."
+  [rng]
+  (append (if (pos? (pick rng (range 3)))
+            {:format :notion-status :page-id "p" :status (pick rng ["Done" "Done" "Review" "In progress" nil]) :by :poller}
+            {:format :stage-set :stage (pick rng [:in-progress :done]) :by :person})))
+
 (defn an-entry
   "A command appending to stream `k` an entry the stages of a workstream write, citing entries it holds."
   [rng w k]
