@@ -32,8 +32,9 @@
      and a ui chat's close run inside."
     {:signature [:=> [:catn [:desk :map] [:f :any]] :any]})
   (Operation ensure-preview!
-    "Start the session's preview where none answers, under the worktree lock; answers whether it did."
-    {:signature [:=> [:catn [:desk :map]] [:maybe :boolean]] :delegates [preview/ensure!]})
+    "Start the session's preview, under the worktree lock, where it is only stopped and no turn runs."
+    {:signature [:=> [:catn [:desk :map]] :any]
+     :delegates [preview/standing preview/ensure! preview/waiting? chat/note! chat/note-error! chat/transcript]})
   (Operation after-turn!
     "After a turn on the session: bring the worktree onto main when a landing left it behind,
      refresh the session's preview, and tell the caller the change and the preview moved; a

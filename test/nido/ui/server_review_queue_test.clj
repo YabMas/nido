@@ -81,7 +81,7 @@
       (let [body (get-body "/_fragment/operations/review-queue")]
         (is (str/includes? body "What changed: …") "the full text is on the page")
         (is (not (str/includes? body "<details")) "not a native element the patch resets")
-        (is (str/includes? body "data-signals__ifmissing=\"{rqOpen2: false}\"")
+        (is (str/includes? body "data-signals__ifmissing=\"{&quot;rqOpen2&quot;:false}\"")
             "a signal a re-patch leaves as the reader set it")))))
 
 (deftest a-decision-is-recorded-and-an-unknown-verdict-is-not

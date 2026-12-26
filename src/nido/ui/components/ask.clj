@@ -15,6 +15,7 @@
    and why a scene can host it with a router that goes nowhere. The instance id is the
    workstream's, so two cards on one page share no id and no signal."
   (:require [clojure.string :as str]
+            [nido.libraries.ui.action :as action]
             [nido.libraries.ui.block :as block]
             [nido.ui.components.control :as c]
             [nido.ui.markdown :as md]))
@@ -169,7 +170,8 @@
    button at all."
   [{:keys [project ws-id by-id pending? primary-option? action signal]} i
    {:keys [letter label summary consequence recommended?] opt-action :action :as opt}]
-  (let [chosen (str (answer-signal signal i) " === '" letter "'")
+  (let [as     (action/js-string letter)
+        chosen (str (answer-signal signal i) " === " as)
         body   (list [:span.qc-opt-label [:strong label]
                       (when recommended? [:span.chip.c-opt-rec "recommended"])
                       (when-not opt-action [:span.qc-chosen {"data-show" chosen} "✓ chosen"])]
@@ -183,7 +185,7 @@
                              "data-on:click" (click action project ws-id :click d)}
                    body)
       :else (apply c/choice {:chosen chosen
-                             "data-on:click" (str (answer-signal signal i) " = (" chosen ") ? '' : '" letter "'")}
+                             "data-on:click" (str (answer-signal signal i) " = (" chosen ") ? '' : " as)}
                    body))))
 
 (defn- question-section

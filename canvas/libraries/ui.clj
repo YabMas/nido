@@ -81,12 +81,22 @@
   "Actions as data, and their decoding.
 
    HIDES how an Action becomes a Datastar expression — the @get/@post spelling, how signal and
-   event values reach the body — and how a posted body is parsed. The decoder is derived from the
+   event values reach the body, how a value is written so that it is data in one — and how a posted
+   body is parsed. The decoder is derived from the
    same declaration, so an untrusted request body is read by nothing else."
+  (Operation js-string "A value as a string literal of a Datastar expression, whatever it holds. Pure."
+    {:signature [:=> [:catn [:value :any]] :string]})
+  (Operation url "The path of its segments, with a query, each encoded so that none is read as another part. Pure."
+    {:signature [:=> [:catn [:segments [:sequential :any]] [:query [:? [:maybe [:or :map [:sequential [:tuple :any :any]]]]]]] :string]})
+  (Operation request "The expression that requests a URL. Pure."
+    {:signature [:=> [:catn [:method [:enum :get :post]] [:url :string] [:options [:? :string]]] :string]
+     :delegates [js-string]})
+  (Operation signals "Signals and their values as the expression that seeds them. Pure."
+    {:signature [:=> [:catn [:values :map]] :string]})
   (Operation expression
     "The Datastar expression that performs an action, its URL from the caller's router."
     {:signature [:=> [:catn [:action :any] [:router :any] [:opts [:? :map]]] :string]
-     :delegates [signal]})
+     :delegates [signal js-string request]})
   (Operation decode
     "A posted body read against an action's declared fields, as one arm per outcome: the fields,
      each validated against its schema; :unparseable; :missing, carrying the absent key; or
@@ -127,8 +137,8 @@
     "The policy of a page that runs its own origin's scripts and the inline ones given, by their
      hashes, and nothing else. Pure."
     {:signature [:=> [:catn [:scripts [:sequential :any]]] :string]})
-  (Operation script "The script element a page loads Datastar with."
-    {:signature [:=> [:catn] :any]})
+  (Operation script "The script element a page loads Datastar with, from its origin's root or under a base."
+    {:signature [:=> [:catn [:base [:? :string]]] :any]})
   (Operation patch-elements-event
     "One server-sent event patching markup into a page, by id or appended under a selector."
     {:signature [:=> [:catn [:html :string] [:opts [:? :map]]] :string]})

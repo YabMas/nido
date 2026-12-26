@@ -18,8 +18,9 @@
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   bundle
-  "The response to a request of `bundle-path`: Datastar's script. Readable by any origin: a page in a
-   sandboxed frame has none of its own, and a browser asks a module's leave of whoever serves it."
+  "The response to a request of `bundle-path`: Datastar's script. Readable by any origin it is answered
+   to: a page in a sandboxed frame has none of its own, and a browser asks a module's leave of whoever
+   serves it. Whom it is answered to is the server's to say."
   []
   {:status 200
    :headers {"Content-Type" "text/javascript; charset=utf-8" "Cache-Control" "no-cache"
@@ -48,11 +49,13 @@
   {"Content-Security-Policy" "sandbox; default-src 'none'"
    "X-Content-Type-Options"  "nosniff"})
 
-(defn ^{:malli/schema [:=> [:cat] :any]}
+(defn ^{:malli/schema [:=> [:cat [:? :string]] :any]}
   script
-  "The script element a page loads Datastar with, as hiccup for its <head>."
-  []
-  [:script {:type "module" :src bundle-path}])
+  "The script element a page loads Datastar with, as hiccup for its <head>: from the root of its
+   origin, or from under `base`, \"\" being beside the page itself, for one that may be served under a
+   prefix."
+  ([] (script "/"))
+  ([base] [:script {:type "module" :src (str base (subs bundle-path 1))}]))
 
 (defn ^{:malli/schema [:=> [:cat :string [:? :map]] :string]}
   patch-elements-event

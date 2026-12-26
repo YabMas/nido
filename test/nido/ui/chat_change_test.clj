@@ -140,8 +140,8 @@
       (reset! moved [])
       (with-redefs [preview/refresh! (fn [& _] (throw (ex-info "the working copies conflict" {})))]
         (chat-change/after-turn! (desk "ui-t" moved)))
-      (is (= [[:change "ui-t"]] @moved) "a refused refresh tells no one the preview moved")
-      (is (str/includes? (peek (said-in notes "ui-t")) "still shows the code before this turn")))))
+      (is (= [[:preview "ui-t"] [:change "ui-t"]] @moved) "what a refused refresh showed before is gone as well")
+      (is (= "The preview was not refreshed: the working copies conflict" (peek (said-in notes "ui-t")))))))
 
 (deftest a-refusal-never-erases-a-publish-claimed-meanwhile
   (forget! "ui-a" "ui-b")
@@ -483,17 +483,44 @@
     (reset! @#'chat-change/watched {})
     (reset! @#'chat-change/telling #{})))
 
-(deftest a-preview-that-waits-for-memory-is-said-once-and-shown-when-it-starts
-  (let [notes (atom []) shown (atom 0) up (promise) waits #(throw (ex-info "waits" {:nido.session.preview/waiting true}))
-        desk {:project "nido" :session (str "s-" (random-uuid)) :chat {:id "c"} :on-preview #(swap! shown inc)}]
-    (with-redefs [preview/ensure! (fn [& _] (waits)) preview/refresh! (fn [& _] (waits))
-                  preview/await-started! (fn [& _] @up)
+(deftest a-preview-that-waits-for-memory-is-said-and-is-no-error
+  (let [notes (atom []) shown (atom 0) stands (atom :stopped)
+        waits (fn [& _] (reset! stands :waiting) (throw (ex-info "waits" {:nido.session.preview/waiting true})))
+        desk  {:project "nido" :session (str "s-" (random-uuid)) :chat {:id "c"} :on-preview #(swap! shown inc)}]
+    (with-redefs [preview/ensure! waits preview/refresh! waits preview/standing (fn [& _] {:status @stands})
+                  chat/transcript (constantly {:items [] :busy? false})
                   chat/note! (fn [_ t] (swap! notes conj t)) chat/note-error! (fn [_ t] (swap! notes conj [:error t]))]
-      (is (not (chat-change/ensure-preview! desk)))
-      (#'chat-change/refresh-preview! desk "why: ")
-      (is (= 1 (count @notes)) "one wait, said once, and no error")
+      (chat-change/ensure-preview! desk)
+      (chat-change/ensure-preview! desk)
+      (is (= 1 (count @notes)) "asked again while it waits, no second is started")
       (is (re-find #"waits for memory" (first @notes)))
       (is (zero? @shown))
-      (deliver up true)
-      (loop [n 0] (when (and (< n 100) (zero? @shown)) (Thread/sleep 20) (recur (inc n))))
-      (is (= 1 @shown) "every open page shows it once it has started"))))
+      (#'chat-change/refresh-preview! desk "why: ")
+      (is (= 1 @shown) "the frame asks again, and is told that it waits"))))
+
+(deftest a-page-that-waited-for-anothers-start-starts-no-second
+  (let [stands (atom :stopped) started (atom 0) go (promise) under-way (promise)
+        desk {:project "nido" :session (str "s-" (random-uuid)) :chat {:id "c"}}]
+    (with-redefs [preview/standing (fn [& _] {:status @stands}) chat/transcript (constantly {:items [] :busy? false}) chat/note-error! (constantly nil)
+                  preview/ensure! (fn [& _] (swap! started inc) (deliver under-way true) (deref go 5000 nil) (reset! stands :failed) (throw (ex-info "load error" {})))]
+      (let [one (future (chat-change/ensure-preview! desk)) _ (deref under-way 5000 nil)
+            two (future (chat-change/ensure-preview! desk))]
+        (Thread/sleep 100)
+        (deliver go true)
+        @one @two
+        (is (= 1 @started))))))
+
+(deftest a-page-that-asks-while-a-turns-end-brings-the-worktree-onto-main-starts-nothing
+  ;; the turn has ended by then, and its own refresh is still to come: a start here would be ended by it
+  (let [started (atom []) in-rejoin (promise) go (promise)
+        desk {:project "nido" :session (str "s-" (random-uuid)) :chat {:id "c"}}]
+    (with-redefs [preview/standing (constantly {:status :stopped}) chat/transcript (constantly {:items [] :busy? false})
+                  chat-change/rejoin! (fn [d] (chat-change/guard d #(do (deliver in-rejoin true) (deref go 5000 nil))))
+                  change/pending (constantly nil)
+                  preview/ensure! (fn [& _] (swap! started conj :asked)) preview/refresh! (fn [& _] (swap! started conj :turn-end))]
+      (let [end (future (chat-change/after-turn! desk)) _ (deref in-rejoin 5000 nil)
+            asked (doall (repeatedly 3 #(future (chat-change/ensure-preview! desk) :answered)))]
+        (is (= [:answered :answered :answered] (mapv #(deref % 1000 :waits) asked)) "none waits for the worktree")
+        (deliver go true)
+        (run! deref (cons end asked))
+        (is (= [:turn-end] @started))))))

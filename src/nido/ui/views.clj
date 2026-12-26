@@ -16,6 +16,7 @@
             [nido.ui.components.control :as c]
             [nido.ui.components.state :as state]
             [nido.ui.components.row :as row]
+            [nido.libraries.ui.action :as action]
             [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
             [nido.ui.components.domain :as domain]
@@ -152,7 +153,7 @@
      [:summary {:title "focused project"} [:span scope] " ▾"]
      [:div.menu
       (for [p projects]
-        [:a {:href (str path "?scope=" p) :class (when (= p scope) "active")}
+        [:a {:href (action/url [(subs path 1)] {:scope p}) :class (when (= p scope) "active")}
          [:span.switcher-name p] (switcher-mark tally p)])]]))
 
 (defn- topbar
@@ -162,7 +163,7 @@
   [{:keys [active scope rail-polled?] :as ctx}]
   [:header (cond-> {:class "topbar"}
              (not rail-polled?)
-             (merge (live/site 5 (str "/_fragment/rail?scope=" scope))))
+             (merge (live/site 5 (action/url ["_fragment" "rail"] {:scope scope}))))
    [:a.topbar-brand {:href "/" :title "nido"}
     [:img.topbar-logo {:src "/nido-logo.png" :alt "nido" :width 44 :height 44}]]
    (project-switcher ctx)
@@ -184,7 +185,7 @@
    person's stored choice, and with none stored the sidebar starts collapsed. The `_live` signals
    are the tab's stream's (`live/signals`). <body> is never patched, so __ifmissing only seeds it
    on a full page load."
-  (str "{opsOpen: false, sideOpen: localStorage.getItem('" side-open-storage-key "')==='true', _actRefused: false, "
+  (str "{opsOpen: false, sideOpen: localStorage.getItem(" (action/js-string side-open-storage-key) ")==='true', _actRefused: false, "
        live/signal-init "}"))
 
 (defn- sidebar
@@ -200,8 +201,8 @@
   [{:keys [active scope daemon]}]
   [:nav.sidebar {"data-class:open" "$sideOpen"}
    (c/icon-button {:class "side-toggle"
-                   "data-on:click" (str "$sideOpen = !$sideOpen; localStorage.setItem('"
-                                        side-open-storage-key "', $sideOpen)")
+                   "data-on:click" (str "$sideOpen = !$sideOpen; localStorage.setItem("
+                                        (action/js-string side-open-storage-key) ", $sideOpen)")
                    "data-attr:aria-expanded" "$sideOpen"
                    :aria-expanded "false"
                    :title "Show or hide the sidebar" :label "Toggle the sidebar"}
@@ -209,7 +210,7 @@
    (for [[id href label] slices]
      (list
       [:a {:class (str "side-link" (when (= id active) " active"))
-           :href  (str href "?scope=" scope)}
+           :href  (action/url [(subs href 1)] {:scope scope})}
        label]
       (when (= :workstreams id) [:hr.side-divider])))
    (rail-health daemon)])
@@ -227,12 +228,12 @@
 
 (defn ^{:malli/schema [:=> [:cat :any :keyword] :string]}
   fire-signal
-  "Signal name for one fire-form input: JS-identifier-safe (hyphens → underscores).
+  "Signal name for one fire-form input: JS-identifier-safe (any other character → an underscore).
    The /ops/fire route reads the SAME name back out of the signal body — keep the
    two sides on this one fn."
   [trigger-name k]
-  (str "fire_" (str/replace (name trigger-name) "-" "_")
-       "_" (str/replace (name k) "-" "_")))
+  (str "fire_" (str/replace (name trigger-name) #"[^A-Za-z0-9_]" "_")
+       "_" (str/replace (name k) #"[^A-Za-z0-9_]" "_")))
 
 (defn- fleet-idle-str [{:keys [idle-ms]}]
   (if (nil? idle-ms)
@@ -241,11 +242,11 @@
       (if (>= h 48) (str (quot h 24) "d") (str h "h")))))
 
 (defn- ops-post
-  "`@post(…)` expression for ops action `path`, carrying the focused project `scope` of the page
-   it was drawn on: the action answers with the top bar's counts, and without it they would be
+  "`@post(…)` expression for the ops action at path segments `path`, carrying the focused project
+   `scope` of the page it was drawn on: the action answers with the top bar's counts, and without it they would be
    read for whichever project the focus cookie last named, not the page's."
   [scope path]
-  (str "@post('" path (when scope (str "?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8"))) "')"))
+  (action/request :post (action/url (into ["ops"] path) {:scope scope})))
 
 (defn- being-read?
   "Whether a value's first reading is still under way: its Taken names no time and no failure."
@@ -307,9 +308,7 @@
                  [:span.meta "stopping…"]
                  (c/button
                   {"data-on:click"
-                   (ops-post scope (str "/ops/fleet/" (:project c) "/"
-                                        (java.net.URLEncoder/encode (str (:session c)) "UTF-8")
-                                        "/down"))}
+                   (ops-post scope ["fleet" (:project c) (:session c) "down"])}
                   "down"))]
               ;; A stop that failed keeps its button — the action stays retryable —
               ;; and says why. The panel polls every 5s, so this is the only place
@@ -349,9 +348,9 @@
       (if halt
         (list [:span "⏸ halted by " (name (:source halt))
                (when (:note halt) (str " — " (:note halt)))]
-              (c/button {:emphasis :primary "data-on:click" (ops-post scope "/ops/resume")} "Resume"))
+              (c/button {:emphasis :primary "data-on:click" (ops-post scope ["resume"])} "Resume"))
         (list [:span "running"]
-              (c/button {:emphasis :danger "data-on:click" (ops-post scope "/ops/halt")} "Halt")))]
+              (c/button {:emphasis :danger "data-on:click" (ops-post scope ["halt"])} "Halt")))]
      (fleet-card fleet scope fleet-taken)
      [:div.card
       [:strong "Breakers"]
@@ -361,7 +360,7 @@
         (for [{:keys [project trigger info]} breakers
               :let [lever (fn [verb label]
                             (c/button {"data-on:click"
-                                       (ops-post scope (str "/ops/breakers/" (name project) "/" (name trigger) "/" verb))}
+                                       (ops-post scope ["breakers" (name project) (name trigger) verb])}
                                       label))]]
           [:div.actions
            [:span.mono (str (name project) "/" (name trigger))]
@@ -382,9 +381,7 @@
         (for [{:keys [project trigger ref identity held-at state breaker-open?]} held
               :let [lever (fn [verb label]
                             (c/button {"data-on:click"
-                                       (ops-post scope (str "/ops/held/" (name project) "/" (name trigger) "/"
-                                                            (java.net.URLEncoder/encode (str identity) "UTF-8")
-                                                            "/" verb))}
+                                       (ops-post scope ["held" (name project) (name trigger) identity verb])}
                                       label))]]
           [:div.actions
            [:span.mono (str (name project) "/" (name trigger))]
@@ -406,8 +403,7 @@
              (c/text-input {"data-bind" (fire-signal name k)
                             :placeholder (clojure.core/name k)}))
            (c/button {"data-on:click"
-                      (ops-post scope (str "/ops/fire/" (clojure.core/name project)
-                                           "/" (clojure.core/name name)))}
+                      (ops-post scope ["fire" (clojure.core/name project) (clojure.core/name name)])}
                      "fire")]))]])))
 
 (defn- refused-act
@@ -458,7 +454,7 @@
       (refused-act (:acting ctx))
       [:div.live live/opener]
       [:div.ops-wrap {:data-show "$opsOpen"
-                      :data-on-interval__duration.5s (when-visible (str "$opsOpen && @get('/_fragment/ops?scope=" (:scope ctx) "')"))}
+                      :data-on-interval__duration.5s (when-visible (str "$opsOpen && " (action/request :get (action/url ["_fragment" "ops"] {:scope (:scope ctx)}))))}
        [:div {:id "ops-panel"} [:p.meta "…"]]]]])))
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword] :any]}
@@ -471,7 +467,7 @@
      (assoc ctx :active slice :title label)
      [:h1 label]
      [:p.meta "Nothing populates this slice yet. "
-      [:a {:href (str (slice-path :workstreams) "?scope=" scope)} (slice-label :workstreams)]
+      [:a {:href (action/url ["workstreams"] {:scope scope})} (slice-label :workstreams)]
       " holds " scope "'s workstreams meanwhile."])))
 
 (defn- structure-tabs
@@ -479,11 +475,11 @@
    design, and Explorer chats over its code — Establish — the sessions stress-testing a candidate
    pattern — and Drain — the drains rolling an established pattern out across it."
   [scope current]
-  (let [q (str "?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8"))]
+  (let [at #(action/url (into ["structure"] %) {:scope scope})]
     (c/tabs {:class "structure-tabs" :aria-label "Structure views"}
-            [{:label "Explore" :href (str "/structure" q) :current? (= :explore current)}
-             {:label "Establish" :href (str "/structure/establish" q) :current? (= :establish current)}
-             {:label "Drain" :href (str "/structure/drains" q) :current? (= :drains current)}])))
+            [{:label "Explore" :href (at []) :current? (= :explore current)}
+             {:label "Establish" :href (at ["establish"]) :current? (= :establish current)}
+             {:label "Drain" :href (at ["drains"]) :current? (= :drains current)}])))
 
 (defn- explore-start
   "The start of an Explorer chat on the focused project: a side chat, pinned to this tab, that
@@ -509,7 +505,7 @@
            [:div.structure-wrap
             [:div (structure-tabs scope :explore) (explore-start scope)]
             [:iframe.structure-frame
-             {:src   (person-key/frame-address
+             {:src   (person-key/guest-address
                       (str "/structure/explorer/" (java.net.URLEncoder/encode (str scope) "UTF-8")
                            "/?" view))
               :title (str scope "'s declared design")}]])
@@ -541,7 +537,7 @@
        [:h3.domain-reading-h "The drawing"]
        (if drawing
          [:iframe.domain-frame
-          {:src   (person-key/frame-address
+          {:src   (person-key/guest-address
                    (str "/domain/explorer/" (java.net.URLEncoder/encode (str scope) "UTF-8") "/?" view))
            :title (str scope "'s vocabulary, drawn")}]
          [:p.meta (str scope " declares no design for fukan's explorer to draw the vocabulary on.")])])
@@ -561,8 +557,7 @@
      [:p.meta (str scope " has no main bookmark to read a vocabulary from.")]
 
      (list [:p.meta.meta-failed (str "fukan could not read " scope "'s vocabulary: " error)]
-           (c/link-button {:href (str "/domain?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8")
-                                      "&reread=1")}
+           (c/link-button {:href (action/url ["domain"] [[:scope scope] [:reread 1]])}
                           "Read again")))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :any]}
@@ -573,7 +568,7 @@
   [{:keys [scope] :as ctx} {:keys [src why]}]
   (if src
     (shell (assoc ctx :active :presentation :title "Presentation" :bleed? true)
-           [:iframe.presentation-frame {:src (person-key/frame-address src) :title (str scope "'s component catalog")}])
+           [:iframe.presentation-frame {:src (person-key/guest-address src) :title (str scope "'s component catalog")}])
     (shell (assoc ctx :active :presentation :title "Presentation")
            [:h1 "Presentation"]
            [:p.meta why])))
@@ -600,12 +595,17 @@
 ;; ---------------------------------------------------------------------------
 ;; Gate inbox (cross-project human-decision queue over nido.coordinator.work)
 
+(defn- ws-url
+  "The address of what `more`, path segments, names under workstream `ws-id` of `project`."
+  [project ws-id more & [query]]
+  (action/url (into ["workstreams" project ws-id] more) query))
+
 (defn- pause-line
   "The pane's pause control under its Status heading: while a person's pause stands, that it does
    and why, with Resume; otherwise a quiet Pause. Pausing is the person's choice not to push the
    workstream forward for now, so it is offered on every open workstream and asks nothing."
   [project ws-id pause]
-  (let [post (fn [verb] (str "@post('/workstreams/" project "/" ws-id "/" verb "')"))]
+  (let [post (fn [verb] (action/request :post (ws-url project ws-id [verb])))]
     (if pause
       [:div.pause-line
        [:span (str "Paused" (when-let [n (:note pause)] (str " — " n)))]
@@ -630,7 +630,7 @@
    destination goes. The board's rows link to ?sel= instead: opening a row there is glancing,
    and keeps the board beside it."
   [project ws-id]
-  (str "/workstreams/" project "/" ws-id))
+  (ws-url project ws-id []))
 
 (defn- pane-heading
   "A detail pane's <h1>: origin badge + label, with the label linking out to the
@@ -650,20 +650,13 @@
       [:a.pane-open {:href (ws-page-href project ws-id)} "open page →"]])))
 
 (defn- screen-query
-  "Query string (leading ?) rebuilding the active scope from the screen, with
+  "The query (`action/url`) rebuilding the active scope from the screen, with
    optional overrides. `:sel` adds the selection (\"project:ws-id\"). The single
    place scope and selection are serialized — so a row link, a poll refresh, and
    a deep link all carry the identical view-state. Scope \"all\" is omitted,
-   keeping /workstreams clean. Each value is encoded, quotes and parentheses too: the query is
-   spelled into Datastar expressions, inside a string."
+   keeping /workstreams clean."
   [{:keys [scope kind]} & [overrides]]
-  (let [enc   (fn [v] (str/replace (java.net.URLEncoder/encode (str v) "UTF-8") "%3A" ":"))
-        sel   (:sel overrides)
-        pairs (cond-> []
-                (and scope (not= "all" scope)) (conj (str "scope=" (enc scope)))
-                kind (conj (str "kind=" (name kind)))
-                sel (conj (str "sel=" (enc sel))))]
-    (if (seq pairs) (str "?" (str/join "&" pairs)) "")))
+  [[:scope (when-not (= "all" scope) scope)] [:kind kind] [:sel (:sel overrides)]])
 
 ;; The workstream pane's READING POSITION —
 ;; {:project :ws-id :entry :rounds :stage :history?} — and the one expression
@@ -677,13 +670,13 @@
 ;; exactly where they were rather than resetting the fold under their cursor.
 
 (defn- position-params
-  "The reading position's query params, omitting whatever is at rest."
+  "The reading position's query, omitting whatever is at rest."
   [{:keys [entry rounds stage history?]}]
   (cond-> []
-    entry        (conj (str "entry=" entry))
-    (seq rounds) (conj (str "rounds=" (str/join "," (sort rounds))))
-    stage        (conj (str "stage=" (name stage)))
-    history?     (conj "history=1")))
+    entry        (conj [:entry entry])
+    (seq rounds) (conj [:rounds (str/join "," (sort rounds))])
+    stage        (conj [:stage stage])
+    history?     (conj [:history 1])))
 
 (defn- pane-fragment-url
   "The URL of the pane fragment at reading position `pos`. Omits whatever is at rest, so a pane
@@ -691,14 +684,12 @@
    names that page's fragment, which answers with every region the page draws apart, so a render
    made for a stream — which carries no signals — knows the page it is for."
   [{:keys [project ws-id page?] :as pos}]
-  (let [ps (position-params pos)]
-    (str (if page? "/_fragment/workstream-page/" "/_fragment/workstream/") project "/" ws-id
-         (when (seq ps) (str "?" (str/join "&" ps))))))
+  (action/url ["_fragment" (if page? "workstream-page" "workstream") project ws-id] (position-params pos)))
 
 (defn- pane-fragment
   "`@get(…)` expression for the pane fragment at reading position `pos`."
   [pos]
-  (str "@get('" (pane-fragment-url pos) "')"))
+  (action/request :get (pane-fragment-url pos)))
 
 (defn- no-router
   "The router for a block that declares no action: nothing is ever routed through it."
@@ -723,16 +714,18 @@
 
    One expression, no statements: Datastar splits an expression on semicolons."
   [{:keys [project ws-id] :as pos}]
-  (let [own   (ws-page-href project ws-id)
-        own?  (str "location.pathname === '" own "'")
+  (let [own   (action/js-string (ws-page-href project ws-id))
+        own?  (str "location.pathname === " own)
+        ;; one parameter as the address spells it: the query of an address with no path
+        param #(action/js-string (subs (action/url [] [%]) 2))
         home? "location.pathname === '/'"
         scope "new URLSearchParams(location.search).get('scope')"
         kind  "new URLSearchParams(location.search).get('kind')"
         ps    (concat [(str "(" scope " ? 'scope=' + encodeURIComponent(" scope ") : '')")
                        (str "(" kind " ? 'kind=' + encodeURIComponent(" kind ") : '')")
-                       (str "(" own? " ? '' : 'sel=" project ":" ws-id "')")]
-                      (map #(str "'" % "'") (position-params pos)))]
-    (str "history.replaceState(history.state, '', [" own? " ? '" own "' : " home? " ? '/' : '/workstreams', ["
+                       (str "(" own? " ? '' : " (param [:sel (str project ":" ws-id)]) ")")]
+                      (map param (position-params pos)))]
+    (str "history.replaceState(history.state, '', [" own? " ? " own " : " home? " ? '/' : '/workstreams', ["
          (str/join ", " ps) "].filter(Boolean).join('&')].filter(Boolean).join('?'))")))
 
 (defn- at-entry
@@ -792,7 +785,7 @@
         sel     (str project ":" ws-id)
         open?   (and (= project (str (:project selection))) (= ws-id (str (:ws-id selection))))
         ;; A card that is no workstream's (a red schedule) names the page it is answered on.
-        href    (or (:href item) (str "/" (screen-query screen {:sel sel})))]
+        href    (or (:href item) (action/url [] (screen-query screen {:sel sel})))]
     (if (gate-kind? kind)
       (list
        (block/render row/gate-row sel
@@ -803,7 +796,7 @@
        ;; A drain its slices raised escalations through: their questions are answered on
        ;; the drains page, which lists them beside the drain's own.
        (when (seq (:raised-by item))
-         [:a.gate-tag.gate-says {:href (str "/drains?scope=" project)}
+         [:a.gate-tag.gate-says {:href (action/url ["drains"] {:scope project})}
           (str (count (:raised-by item)) " slice question" (when (< 1 (count (:raised-by item))) "s")
                " on the drains page →")]))
       (block/render row/board-row sel
@@ -1766,7 +1759,7 @@
      (assoc ctx :active :needs :title "Needs you" :rail-polled? true)
      [:div.gate-wrap
       [:div.queue-col
-       [:div.inbox (live/site 3 (str "/_fragment/needs" q))
+       [:div.inbox (live/site 3 (action/url ["_fragment" "needs"] q))
         (h/raw (needs-fragment screen))]]
       [:div.pane (h/raw (workstream-pane (:ws selection) (:dev-states selection) (:machine selection)))]])))
 
@@ -1803,14 +1796,14 @@
        (str/join ", "
                  (for [[_ suf] ws-fold-stages]
                    (str "wsFold" suf
-                        ": (JSON.parse(localStorage.getItem('" ws-fold-storage-key
-                        "')||'{}')." suf ")===true")))
+                        ": (JSON.parse(localStorage.getItem(" (action/js-string ws-fold-storage-key)
+                        ")||'{}')." suf ")===true")))
        "}"))
 
 (def ^:private ws-fold-persist-js
   "JS appended to every section toggle: after a flag flips, write the full fold
    state back to localStorage so both a reload and the 5s poll restore it."
-  (str "localStorage.setItem('" ws-fold-storage-key "', JSON.stringify({"
+  (str "localStorage.setItem(" (action/js-string ws-fold-storage-key) ", JSON.stringify({"
        (str/join ", " (for [[_ suf] ws-fold-stages] (str suf ":$wsFold" suf)))
        "}))"))
 
@@ -1866,11 +1859,11 @@
                                              {:row (assoc r :project project)
                                               :chat? (contains? (:chats-unseen screen) {:project (name project) :ws-id (str (:ws-id r))})}
                                              {} (fn [_ {:keys [project ws-id]}]
-                                                  (str "/workstreams/" project "/" ws-id "/winddown" wd-q)))
+                                                  (ws-url project ws-id ["winddown"] wd-q)))
                  (block/render row/board-row (str project ":" (:ws-id r))
                                {:project project :row r
-                                :href (str "/workstreams"
-                                           (screen-query screen {:sel (str project ":" (:ws-id r))}))
+                                :href (action/url ["workstreams"]
+                                                  (screen-query screen {:sel (str project ":" (:ws-id r))}))
                                 :selected? (= sel-id (:ws-id r))
                                 :chat? (contains? (:chats-unseen screen) {:project (name project) :ws-id (str (:ws-id r))})}
                                {} no-router)))]]))]))))
@@ -1881,9 +1874,7 @@
    POST to the per-session lifecycle route; the session name is URL-encoded so a
    slash-namespaced name (feat/foo) stays a single path segment."
   [project ws-id session {:keys [state url error-msg warning]}]
-  (let [enc (java.net.URLEncoder/encode (str session) "UTF-8")
-        act (fn [a] (str "@post('/workstreams/" project "/" ws-id
-                         "/sessions/" enc "/dev/" a "')"))
+  (let [act (fn [a] (action/request :post (ws-url project ws-id ["sessions" session "dev" a])))
         control
     (case state
       :running
@@ -2101,7 +2092,7 @@
   "POST target for the pane-scoped resolve route — responses patch #ws-pane so the
    action stays inside the overview/detail pane rather than the home gate inbox."
   [project ws-id action-id]
-  (str "/workstreams/" project "/" ws-id "/gate/" (name action-id)))
+  (ws-url project ws-id ["gate" action-id]))
 
 (defn- gate-router
   "The ask blocks' router: their one action name, :gate, to the pane-scoped resolve route."
@@ -2222,7 +2213,7 @@
                  :placeholder "blocker | Login | Save button 500s"})
     (c/text-input {"data-bind" (forms/bound (forms/form :findings) :staging) :aria-label "Staging ref"
                    :placeholder "staging ref (optional)"})
-    [:div (c/button {"data-on:click" (forms/posting (forms/form :findings) (str "/workstreams/" project "/" ws-id "/findings"))}
+    [:div (c/button {"data-on:click" (forms/posting (forms/form :findings) (ws-url project ws-id ["findings"]))}
                     "File findings & reopen")])])
 
 (defn- open-findings
@@ -2236,8 +2227,7 @@
    (fn [id]
      (let [form (forms/form :finding-done ws-id filed-at id)]
        {:by   (forms/bound form :by)
-        :done (forms/posting form (str "/workstreams/" project "/" ws-id "/findings/" filed-at "/"
-                                       (java.net.URLEncoder/encode (str id) "UTF-8") "/done"))}))))
+        :done (forms/posting form (ws-url project ws-id ["findings" filed-at id "done"]))}))))
 
 (defn- pane-ask
   "The Ask card of workstream `ws` — the one render of it on the dashboard, whether the pane
@@ -2389,7 +2379,7 @@
    inside workstreams-fragment, so the 5s poll never clobbers the result."
   [project]
   (let [form (forms/form :pickup)
-        post (forms/posting form (str "/workstreams/pickup/" project))]
+        post (forms/posting form (action/url ["workstreams" "pickup" project]))]
     [:div.pickup
      (c/form-section
       "Drive a ticket"
@@ -2449,7 +2439,7 @@
      [:div.gate-wrap {:data-signals__ifmissing ws-fold-signals-init}
       [:div.queue-col
        (pickup-bar project)
-       [:div.inbox (live/site 5 (str "/_fragment/workstreams" q))
+       [:div.inbox (live/site 5 (action/url ["_fragment" "workstreams"] q))
         (h/raw (workstreams-fragment screen))]]
       [:div.pane (h/raw (workstream-pane (:ws selection) (:dev-states selection) (:machine selection)))]])))
 
@@ -2496,7 +2486,7 @@
      (assoc ctx :active :workstreams :title (or (:label ws) ws-id) :bleed? true)
      [:div.ws-page.ws-dock
       [:p.ws-page-crumb
-       [:a {:href (str "/workstreams" (screen-query screen {:sel (str project ":" ws-id)}))}
+       [:a {:href (action/url ["workstreams"] (screen-query screen {:sel (str project ":" ws-id)}))}
         "← board"]]
       (frame/frame {:page    "workstream"
                     :assets  dock-assets
@@ -2582,9 +2572,7 @@
 (defn- feed-href
   "The recovery page at feed position `pos`; the newest page when nil."
   [pos]
-  (if pos
-    (str "/operations/recovery?feed=" (java.net.URLEncoder/encode (str pos) "UTF-8"))
-    "/operations/recovery"))
+  (action/url ["operations" "recovery"] {:feed pos}))
 
 (defn- activity-line
   [{:keys [at kind session message verdict text outcomes state reason outcome commit url count]}]
@@ -3453,7 +3441,7 @@
   (let [w (name (or (:window ctx) (:window machine) :1h))]
     (shell
      (assoc ctx :active :operations :title "Machine")
-     [:div.ops-col (live/site 15 (str "/_fragment/operations/machine?window=" w))
+     [:div.ops-col (live/site 15 (action/url ["_fragment" "operations" "machine"] {:window w}))
       (ops-crumb "Machine")
       (c/tabs {} (for [k ["1h" "24h" "7d"]]
                    {:label k :href (str "/operations/machine?window=" k) :current? (= k w)}))
@@ -3702,17 +3690,16 @@
   spend-page
   "Where tokens and wall clock went, on its own page under Operations: the window and subject
    kept in the URL — `?days=n`, `?ws=<id>` — over the model's body. `ctx` carries the page's
-   `:spend-query`, the query string its poll asks the fragment with."
+   `:spend-query`, the query its poll asks the fragment with."
   [ctx spend & [taken]]
   (let [q (:spend-query ctx)]
     (shell
      (assoc ctx :active :operations :title "Spend")
-     [:div.ops-col (live/site 30 (str "/_fragment/operations/spend" (when (seq q) (str "?" q))))
+     [:div.ops-col (live/site 30 (action/url ["_fragment" "operations" "spend"] q))
       (ops-crumb "Spend")
       [:div.ops-head
        (for [[n label] spend-windows]
-         (c/link-button {:href (str "/operations/spend?days=" n
-                                    (when-let [w (:spend-ws ctx)] (str "&ws=" w)))}
+         (c/link-button {:href (action/url ["operations" "spend"] [[:days n] [:ws (:spend-ws ctx)]])}
                         label))]
       (h/raw (spend-fragment spend taken))])))
 
@@ -3725,14 +3712,14 @@
    (assoc ctx :active :operations :title "Session recovery")
    ;; The poll asks for the feed page the reader is on, so reading an older page
    ;; does not snap back to the newest every five seconds.
-   [:div.ops-col (live/site 5 (str "/_fragment/operations/recovery"
-                                   (when-let [pos (-> recovery :feed :from)]
-                                     (str "?feed=" (java.net.URLEncoder/encode (str pos) "UTF-8")))))
+   [:div.ops-col (live/site 5 (action/url ["_fragment" "operations" "recovery"] {:feed (-> recovery :feed :from)}))
     (ops-crumb "Session recovery")
     (h/raw (recovery-fragment recovery))]))
 
-(defn- rq-base [project run-id]
-  (str "/operations/review-queue/" (name project) "/" run-id))
+(defn- rq-post
+  "The expression posting to what `more`, path segments, names under `project`'s review queue."
+  [project more & [query]]
+  (action/request :post (action/url (into ["operations" "review-queue" (name project)] more) query)))
 
 (def ^:private rq-kind-label
   {:priority "priority" :brief "QA brief" :correct "correct" :follow-up "follow-up"
@@ -3746,7 +3733,7 @@
    summary, and — while the plan is being decided — the two answers. After the
    apply run reaches it, what happened instead of the buttons."
   [project run-id stage {:keys [n kind summary detail decision result]}]
-  (let [post (fn [v] (str "@post('" (rq-base project run-id) "/items/" n "?verdict=" v "')"))]
+  (let [post (fn [v] (rq-post project [run-id "items" n] {:verdict v}))]
     [:div {:class (str "rq-item" (when (= :skipped decision) " rq-skipped"))}
      [:div.prop-head
       [:span.meta (str "[" n "]")]
@@ -3766,8 +3753,8 @@
        ;; expanded brief snapped shut under the reader. __ifmissing keeps the
        ;; signal across patches; the text is hidden by CSS and revealed by class,
        ;; so a poll never flashes it open.
-       (let [sig (str "rqOpen" n)]
-         [:div.rq-detail {:data-signals__ifmissing (str "{" sig ": false}")}
+       (let [sig (str "rqOpen" (str/replace (str n) #"[^A-Za-z0-9_]" "_"))]
+         [:div.rq-detail {:data-signals__ifmissing (action/signals {sig false})}
           [:span.rq-toggle {"data-on:click" (str "$" sig " = !$" sig)}
            [:span {:data-show (str "!$" sig)} "show"]
            [:span {:data-show (str "$" sig)} "hide"]]
@@ -3848,8 +3835,7 @@
    queue by Priority bucket with each ticket's proposed writes, the flags, and the log
    of its recent groomings."
   [{:keys [project stage run-id tickets general flags counts nightly? decided-by log] :as q} requested?]
-  (let [run-url   (str "/operations/review-queue/" (name project) "/run")
-        idle?     (and (not requested?) (#{:none :failed :deciding :applied} stage))]
+  (let [idle?     (and (not requested?) (#{:none :failed :deciding :applied} stage))]
     [:div.rq-section
      [:div.ops-head
       [:strong (str "Review queue · " (name project))]
@@ -3858,16 +3844,16 @@
      [:div.actions.rq-levers
       (when idle?
         (c/button {:emphasis (if (#{:none :applied :failed} stage) :primary :default)
-                   "data-on:click" (str "@post('" run-url "')")}
+                   "data-on:click" (rq-post project ["run"])}
                   (if (= :none stage) "Run grooming" "Run a fresh grooming")))
       (when (and (= :deciding stage) (pos? (:undecided counts)))
-        (c/button {"data-on:click" (str "@post('" (rq-base project run-id) "/approve-all')")}
+        (c/button {"data-on:click" (rq-post project [run-id "approve-all"])}
                   (str "Approve the " (:undecided counts) " undecided")))
       (when (and (= :deciding stage) (zero? (:undecided counts)) (pos? (:approved counts)))
-        (c/button {:emphasis :primary "data-on:click" (str "@post('" (rq-base project run-id) "/apply')")}
+        (c/button {:emphasis :primary "data-on:click" (rq-post project [run-id "apply"])}
                   (str "Apply " (:approved counts) " approved")))
       (when (= :unfired stage)
-        (c/button {:emphasis :primary "data-on:click" (str "@post('" (rq-base project run-id) "/apply')")}
+        (c/button {:emphasis :primary "data-on:click" (rq-post project [run-id "apply"])}
                   "Apply again"))]
      (when (and nightly? (#{:planning :deciding} stage) (not requested?))
        [:p.meta "Nightly grooming — nido approves every undecided write and applies the plan once it is done."])
@@ -3934,8 +3920,6 @@
   [acting]
   (shell {:title "404" :acting acting} [:h1 "Not found"]))
 
-(defn- post [url] (str "@post('" url "')"))
-
 ;; ---------------------------------------------------------------------------
 ;; Drains — the index and a drain's page, written in nido.ui.components.drain, as the dashboard
 ;; routes them
@@ -3944,17 +3928,17 @@
   "The query that keeps a drains-index request under the scope the page was rendered for — the
    poll and the start, so a response never renders another scope's drains."
   [scope]
-  (if (and scope (not= "all" scope)) (str "?scope=" scope) ""))
+  {:scope (when-not (= "all" scope) scope)})
 
 (defn- drain-router
   "The dashboard's routes for the links and requests a drain's markup draws (see
    nido.ui.components.drain): a link's URL, an act's whole request."
   [action {:keys [project ws-id tab act arg scope]}]
   (case action
-    :drain-page  (str "/structure/drains/" project "/" ws-id (when tab (str "?tab=" tab)))
-    :drain-act   (post (str "/drains/" project "/" ws-id "/" act (when arg (str "/" arg)) "?tab=" tab))
+    :drain-page  (action/url ["structure" "drains" project ws-id] {:tab tab})
+    :drain-act   (action/request :post (action/url (cond-> ["drains" project ws-id act] arg (conj arg)) {:tab tab}))
     :workstream  (ws-page-href project ws-id)
-    :drain-start (post (str "/drains/start" (drains-scope-query scope)))))
+    :drain-start (action/request :post (action/url ["drains" "start"] (drains-scope-query scope)))))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map] [:? [:maybe :string]] [:? [:maybe :string]]] :string]}
   drains-fragment
@@ -3982,7 +3966,7 @@
   (shell
    (assoc ctx :active :structure :title "Drains")
    (structure-tabs (:scope ctx) :drains)
-   [:div.ops-col (live/site 5 (str "/_fragment/drains" (drains-scope-query (:scope ctx))))
+   [:div.ops-col (live/site 5 (action/url ["_fragment" "drains"] (drains-scope-query (:scope ctx))))
     [:h1 "Drains"]
     (h/raw (drains-fragment drains nil (:scope ctx)))
     (drain/start-form drain-router ctx (empty? (remove :unreadable drains)) established)]))
@@ -4000,18 +3984,16 @@
      (if-not drain
        [:p.meta "No drain here: it is no drain, or it could not be read."]
        [:div.drain-page (into {:data-signals__ifmissing (drain/signals drain)}
-                              (live/site 5 (str "/_fragment/drain/" (:project drain) "/" (:ws-id drain)
-                                                "?tab=" (name tab))))
+                              (live/site 5 (action/url ["_fragment" "drain" (:project drain) (:ws-id drain)] {:tab tab})))
         (h/raw (drain-fragment drain tab nil))]))))
 
 
 ;; ── the Establish tab ───────────────────────────────────────────────────────
 
-(defn- establish-scope-query [scope]
-  (if (and scope (not= "all" scope)) (str "?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8")) ""))
+(defn- establish-scope-query [scope] {:scope (when-not (= "all" scope) scope)})
 
 (defn- establish-act-url [{:keys [project ws-id]} act n scope]
-  (str "/establish/" project "/" ws-id "/" act "/" n (establish-scope-query scope)))
+  (action/url ["establish" project ws-id act n] (establish-scope-query scope)))
 
 (defn- outcome-block
   "A proposed or concluded outcome, as the person reads it to decide."
@@ -4041,12 +4023,12 @@
      (let [n (:seq pending)
            reject (forms/form :establish-reject ws-id n)
            r (forms/bound reject :reason)]
-       [:div.establish-decide {:data-signals__ifmissing (str "{\"" r "\": \"\"}")}
+       [:div.establish-decide {:data-signals__ifmissing (action/signals {r ""})}
         [:h3.drain-section-h (str "Proposal #" n)]
         (outcome-block (:proposal pending))
         [:div.establish-acts
          (c/button {:emphasis :primary
-                    "data-on:click" (post (establish-act-url e "confirm" n scope))}
+                    "data-on:click" (action/request :post (establish-act-url e "confirm" n scope))}
                    "Confirm")
          (c/textarea {"data-bind" r :rows "2" :placeholder "why you reject it"})
          (c/button {"data-on:click" (forms/posting reject (establish-act-url e "reject" n scope))
@@ -4055,7 +4037,7 @@
    (when conclusion
      (list (outcome-block (:proposal conclusion))
            (when (= :established state)
-             (c/link-button {:href (str "/structure/drains" (establish-scope-query scope))}
+             (c/link-button {:href (action/url ["structure" "drains"] (establish-scope-query scope))}
                             "Start a drain from it"))))])
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map] [:? [:maybe :string]] [:? [:maybe :string]]] :string]}
@@ -4089,8 +4071,8 @@
     (shell
      (assoc ctx :active :structure :title "Establish")
      (structure-tabs scope :establish)
-     [:div.ops-col (into {:data-signals__ifmissing (str "{\"" candidate "\": \"\"}")}
-                         (live/site 5 (str "/_fragment/establish" (establish-scope-query scope))))
+     [:div.ops-col (into {:data-signals__ifmissing (action/signals {candidate ""})}
+                         (live/site 5 (action/url ["_fragment" "establish"] (establish-scope-query scope))))
       [:h1 "Establish"]
       [:p.meta "Each row is a session stress-testing a candidate pattern until it is invalidated or "
        "established. Its session proposes the outcome; you confirm or reject it here."]
@@ -4101,6 +4083,6 @@
                    (c/textarea {"data-bind" candidate :rows "3"
                                 :placeholder "the way of structuring the code you want tested"}))
        [:div (c/button {:emphasis :primary
-                        "data-on:click" (forms/posting start (str "/establish/start" (establish-scope-query scope)))
+                        "data-on:click" (forms/posting start (action/url ["establish" "start"] (establish-scope-query scope)))
                         "data-attr:disabled" (str "!$" candidate " || !$" candidate ".trim()")}
                        "Start an Establish session")])])))

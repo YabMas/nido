@@ -312,7 +312,7 @@
                                [{:standing :landed :commits [sha] :generics words} (str n "@" sha)]]
                 :let [[page index] (show landing)]]
           (testing (:standing landing)
-            (is (str/includes? page (str "/approve-claim/" arg "?")) "approves what it shows")
+            (is (str/includes? page (str "/approve-claim/" (str/replace arg "@" "%40") "?")) "approves what it shows")
             (is (str/includes? page "<strong>A rule is pure.</strong>"))
             (is (str/includes? page "held by rule"))
             (is (str/includes? page "Three rules read a clock."))

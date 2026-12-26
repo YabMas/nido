@@ -3,6 +3,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.platform.project :as project]
             [nido.session.state :as state]
+            [nido.ui.person-key :as person-key]
             [nido.ui.presentation :as presentation]
             [nido.ui.server :as server]
             [org.httpkit.server :as httpkit]))
@@ -65,6 +66,21 @@
                 "a catalog's controls post, and the post arrives whole"))))
       (finally (httpkit/server-stop! stop)))))
 
+(deftest a-redirect-is-not-followed-in-the-apps-stead
+  ;; followed, an app could have the dashboard ask itself and hand its board to the app's page
+  (let [seen (atom [])
+        stop (httpkit/run-server (fn [r] (swap! seen conj (:uri r)) {:status 307 :headers {"location" "/board"} :body ""})
+                                 {:port 0 :legacy-return-value? false})
+        port (httpkit/server-port stop)]
+    (try
+      (with-world brian {"/w" {:project-name "brian" :session-name "s" :route {:host "localhost" :port port}}} #{port}
+        (fn []
+          (doseq [method [:get :post]]
+            (is (= [307 "/board" (str "http://localhost:" port "/x")]
+                   ((juxt :status #(get-in % [:headers "location"]) :asked) (presentation/forward "brian" {:method method :path "x"})))))
+          (is (= ["/x" "/x"] @seen))))
+      (finally (httpkit/server-stop! stop)))))
+
 (deftest with-no-app-the-frame-says-why
   (with-world brian {} #{}
     #(let [r (presentation/forward "brian" {:method :get :path "_catalog"})]
@@ -89,3 +105,15 @@
       (testing "any other method is refused"
         (is (= 405 (:status (server/handle-request {:request-method :delete
                                                     :uri "/presentation/app/brian/x"}))))))))
+
+(deftest an-answer-too-large-to-hold-is-refused
+  (let [stop (httpkit/run-server (fn [_] {:status 200 :body (apply str (repeat 5000 "x"))}) {:port 0 :legacy-return-value? false})
+        port (httpkit/server-port stop)]
+    (try
+      (with-world brian {"/w" {:project-name "brian" :session-name "s" :route {:host "localhost" :port port}}} #{port}
+        (fn []
+          (with-redefs [person-key/whole-limit 1000]
+            (let [r (presentation/forward "brian" {:method :get :path "x"})]
+              (is (= 502 (:status r)))
+              (is (str/includes? (:body r) "answered more than"))))))
+      (finally (httpkit/server-stop! stop)))))

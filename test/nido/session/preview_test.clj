@@ -1,6 +1,6 @@
 (ns nido.session.preview-test
-  (:require
-   [babashka.classpath :as cp]
+  (:require [org.httpkit.server :as http-kit]
+            [babashka.classpath :as cp]
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
@@ -226,12 +226,40 @@
       (is (= ["nido-ctr-1"] (distinct @ended)) "and what was started is ended")
       (is (not (fs/exists? (#'pv/pid-file k)))))))
 
+(deftest a-previews-redirect-is-not-followed-in-its-stead
+  (let [seen (atom [])
+        stop (http-kit/run-server (fn [r] (swap! seen conj (when (pv/for-a-guest? r) (:uri r))) {:status 307 :headers {"location" "/board"} :body ""}) {:port 0 :ip "127.0.0.1"})
+        port (:local-port (meta stop))
+        s    (str "s-" (random-uuid))]
+    (swap! @#'pv/previews assoc ["nido" s] {:port port :pid 1})
+    (try
+      (doseq [method [:get :post]]
+        (is (= [307 "/board" (str "http://127.0.0.1:" port "/x")]
+               ((juxt :status #(get-in % [:headers "Location"]) :asked) (pv/forward! "nido" s {:request-method method :uri "/x" :headers {}})))))
+      (is (= ["/x" "/x"] @seen))
+      (finally (swap! @#'pv/previews dissoc ["nido" s]) (stop :timeout 100)))))
+
+(deftest a-previews-answer-too-large-to-hold-is-refused
+  (let [stop (http-kit/run-server (fn [_] {:status 200 :body (apply str (repeat 300000 "x"))}) {:port 0 :ip "127.0.0.1"})
+        port (:local-port (meta stop)) s (str "s-" (random-uuid))
+        ask  #(pv/forward! "nido" s {:request-method :get :uri "/x" :headers {}})]
+    (swap! @#'pv/previews assoc ["nido" s] {:port port :pid 1})
+    (try
+      (is (= [200 300000] ((juxt :status (comp count :body)) (ask))))
+      (with-redefs [pv/answer-limit 1000]
+        (let [r (ask)]
+          (is (= 502 (:status r)))
+          (is (str/includes? (:body r) "answered more than"))
+          (is (:asked r) "its own answer's end, not a preview that does not run")))
+      (finally (swap! @#'pv/previews dissoc ["nido" s]) (stop :timeout 100)))))
+
 (deftest forwarding-starts-no-preview
   ;; the request that forwards carries no key, and starting one runs a session's code
   (with-redefs [pv/start! (fn [& _] (throw (ex-info "started" {})))]
     (let [r (pv/forward! "p" (str "s-" (random-uuid)) {:request-method :get :uri "/_catalog" :headers {}})]
       (is (= 503 (:status r)))
-      (is (str/includes? (:body r) "No preview")))))
+      (is (str/includes? (:body r) "No preview"))
+      (is (nil? (:asked r)) "told from a preview's own 503"))))
 
 ;; ── its end, and its admission ───────────────────────────────────────────────
 
@@ -250,6 +278,43 @@
                 pv/free-port              (constantly port)
                 pv/code-dir               (constantly (System/getProperty "java.io.tmpdir"))]
     (f)))
+
+(deftest a-page-that-opens-as-an-idle-preview-is-stopped-keeps-it-or-finds-none
+  ;; [a-preview-ends]
+  (with-listener
+    (fn [port]
+      (let [s (str "s-" (random-uuid)) k ["p" s] part (csession/session-part s) held (atom {:ended [] :argv []})
+            later (+ (System/currentTimeMillis) (* 60000 600)) found (atom nil)
+            join! #(pv/joined! part "P" (fn [] (reset! found [(some? (pv/running-at part "P")) (:ended @held)])))]
+        (in-a-container port held
+          (fn []
+            (testing "joined once the reaper has looked and before it stops it: kept"
+              (pv/refresh! "p" s)
+              (reset! held {:ended [] :argv []})
+              (let [open (promise) go (promise) looked (atom 0) unused? @#'pv/unused?]
+                (with-redefs [pv/unused? (fn [a now]
+                                           (let [r (unused? a now)]
+                                             ;; the first look found it unused: a page opens now, and stays
+                                             (when (and (= a k) (= 1 (swap! looked inc)))
+                                               (future (pv/joined! part "P" (fn [] (deliver open true) (deref go 5000 nil))))
+                                               (deref open 5000 nil))
+                                             r))]
+                  (#'pv/reap-idle! later))
+                (is (= 2 @looked))
+                (is (empty? (:ended @held)))
+                (deliver go true)))
+            (testing "joined while it is being stopped: it waits, and finds none"
+              (let [joiner (promise)]
+                (with-redefs [enclosure/end! (fn [_ id]
+                                               (deliver joiner (future (join!)))
+                                               (Thread/sleep 300)
+                                               (is (nil? @found) "it is not handed one about to go")
+                                               (swap! held update :ended conj id) {:ended true})]
+                  (swap! @#'pv/uses assoc k {:last 0 :open 0})
+                  (#'pv/reap-idle! later)
+                  (deref (deref joiner 5000 nil) 5000 nil))
+                (is (= ["nido-ctr-9"] (:ended @held)))
+                (is (= [false ["nido-ctr-9"]] @found))))))))))
 
 (deftest a-preview-nobody-uses-ends-by-itself
   (with-listener
@@ -327,7 +392,7 @@
   (with-a-turn {}
     (fn [verb! held _]
       (verb! lifecycle/down!)
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"is down; bring it up first" (pv/url "brian" "feat")))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"is down\. Bring it up first: nido session:up :project" (pv/url "brian" "feat")))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"is down" (pv/ensure! "brian" "feat")))
       (is (nil? (pv/refresh! "brian" "feat")) "a turn's end says nothing of it")
       (is (empty? (:argv @held)))
@@ -352,7 +417,7 @@
       (reset! up? true)
       (is (nil? (pv/refresh! "p" s)) "coming up again: it is being brought up already")
       (reset! entry {:instance-id "x" :container "c"})
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo (re-pattern (str "nido session:up :project p " s "\\)")) (pv/refresh! "p" s))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo (re-pattern (str "nido session:up :project p " s "$")) (pv/refresh! "p" s))
           "a session that still runs is told why, with a command that works")
       (pv/allow! "p" s))))
 
@@ -418,6 +483,9 @@
           (reset! answers? true)
           (#'pv/reap-idle! (System/currentTimeMillis))
           (is (= ["nido-ctr-9"] (:ended @held)) "the next pass ends it")
+          (let [{:keys [status why]} (pv/standing "p" s)]
+            (is (= :failed status) "which starts nothing that failed again")
+            (is (re-find #"did not start in time" (str why)) "and still says why"))
           (is (not (fs/exists? (#'pv/pid-file k)))))))))
 
 (deftest a-preview-the-core-refused-says-why
@@ -447,15 +515,73 @@
               (is (empty? (:ended @held)) "and it goes on waiting")
               (is (pv/waiting? (try (pv/ensure! "p" s) nil (catch clojure.lang.ExceptionInfo e e))))
               (is (= 1 (count (:argv @held))) "asked for again, it is the one that waits")
-              (let [came-up (future (pv/await-started! "p" s))]
-                (fs/delete-if-exists wait)
-                (reset! up? true)
-                (is (true? (deref came-up 5000 nil)) "admitted, it starts by itself")
-                (is (false? (pv/ensure! "p" s))))
+              (is (= {:status :waiting} (pv/standing "p" s)))
+              (fs/delete-if-exists wait)
+              (is (= {:status :starting} (pv/standing "p" s)))
+              (reset! up? true)
+              (is (= {:status :serving} (pv/standing "p" s)) "admitted, it starts by itself")
+              (is (false? (pv/ensure! "p" s)))
               (testing "stopped, it waits no more"
                 (reset! up? false)
                 (spit wait "")
                 (pv/stop! "p" s)
                 (is (= ["nido-ctr-9"] (:ended @held)))
                 (is (not (fs/exists? wait)))
-                (is (false? (pv/await-started! "p" s)))))))))))
+                (is (= {:status :stopped} (pv/standing "p" s)))))))))))
+
+(deftest how-a-preview-stands-is-its-newest-starts-whatever-an-older-one-does
+  ;; the orderings a page was once told wrongly in: a start that waited and then died, and a newer start
+  ;; that waits while the older one's wait still ends
+  (let [s (str "s-" (random-uuid)) k ["p" s] wait (#'pv/wait-file k) up? (atom false) log (str (fs/create-temp-file)) n (atom 0)
+        held (atom {:ended [] :argv [] :on-start #(spit wait "")})
+        waits! (fn [f] (is (pv/waiting? (try (f "p" s) nil (catch clojure.lang.ExceptionInfo e e)))))]
+    (with-redefs [pv/wait-told-ms 100 pv/listening? (fn [_] @up?)]
+      (in-a-container 1 held
+        (fn []
+          (with-redefs [enclosure/make (fn [owner class _] {:id (str "nido-ctr-" (swap! n inc)) :class class :owner owner})
+                        launch/start-owned! (fn [& _] (spit wait "") {:started true :pid 999999999 :start-log log})]
+            (is (= {:status :stopped} (pv/standing "p" s)))
+            (waits! pv/ensure!)
+            (testing "refreshed while it waits, the newer start is the one that is said"
+              (waits! pv/refresh!)
+              (is (= ["nido-ctr-1"] (:ended @held)))
+              (is (= {:status :waiting} (pv/standing "p" s))))
+            (testing "one that waited and then exited has failed, with what it said"
+              (spit log "Unable to resolve symbol: rail\n")
+              (swap! held update :ended conj "nido-ctr-2")
+              (is (= {:status :failed :why "The preview exited while starting: Unable to resolve symbol: rail"} (pv/standing "p" s))))
+            (testing "until the next start"
+              (waits! pv/refresh!)
+              (is (= {:status :waiting} (pv/standing "p" s)))
+              (reset! up? true)
+              (is (= {:status :serving} (pv/standing "p" s))))
+            (testing "one that came up after it waited and ended later is stopped, as any other"
+              (fs/delete-if-exists wait)
+              (#'pv/reap-idle! (System/currentTimeMillis))
+              (reset! up? false)
+              (swap! held update :ended conj (str "nido-ctr-" @n))
+              (is (= {:status :stopped} (pv/standing "p" s))))
+            (testing "one admitted after it waited that never answers did not start"
+              (waits! pv/refresh!)
+              (let [now (System/currentTimeMillis)]
+                (#'pv/reap-idle! (+ now (* 10 60000)))
+                (is (= {:status :waiting} (pv/standing "p" s)) "however long it waits")
+                (fs/delete-if-exists wait)
+                (#'pv/reap-idle! (+ now (* 11 60000)))
+                (is (= {:status :starting} (pv/standing "p" s)) "counted from when it was found admitted")
+                (#'pv/reap-idle! (+ now (* 12 60000)))
+                (is (= {:status :failed :why "The preview did not start in time"} (pv/standing "p" s)))
+                (is (= (str "nido-ctr-" @n) (last (:ended @held))) "and none of it is left")))
+            (pv/stop! "p" s)
+            (reset! up? false)
+            (is (= {:status :stopped} (pv/standing "p" s)) "stopped is not failed")
+            (testing "a start that fails at once says why; one of a session that has ended was none"
+              (with-redefs [launch/start-owned! (fn [& _] {:started false :because "no room"})]
+                (is (thrown? Exception (pv/ensure! "p" s))))
+              (is (= {:status :failed :why "The preview could not be started: no room"} (pv/standing "p" s)))
+              (pv/hold! "p" s :down)
+              (is (thrown? Exception (pv/ensure! "p" s)))
+              (is (= :ended (:status (pv/standing "p" s))))
+              (is (= {:status :ended :why (str "No preview starts: session p/" s " is down.") :run (str "session:up :project p " s)}
+                     (pv/standing "p" s)))
+              (pv/allow! "p" s))))))))

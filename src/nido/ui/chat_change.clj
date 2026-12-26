@@ -20,7 +20,7 @@
    A caller names its session in a desk — `{:project :session :chat :on-change :on-preview :open?}`: the
    conversation (`:chat`, a `nido.session.chat` chat) notes go to and whose turn is read as running,
    what to call whenever the change or how its publish went moved (`:on-change`, no arguments —
-   redraw the bar), and what to call once the preview was refreshed (`:on-preview`, optional), and
+   redraw the bar), and what to call once a refresh of the preview ended, however it did (`:on-preview`, optional), and
    whether the caller still acts on the session (`:open?`, no arguments, optional — open without
    it), asked under the worktree lock, so nothing is accepted, sealed or thrown away there once a
    close decided under it was taken. The page around the bar is the caller's own.
@@ -166,44 +166,36 @@
              (say-owed! desk))
            (finally (release-worktree! desk))))))
 
-(defonce ^:private awaited
-  ;; the [project session]s whose preview's start waits for memory and is awaited here
-  (atom #{}))
-
-(defn- preview-waits!
-  "The session's preview waits for memory: said in the conversation, once a wait, and the caller told
-   when it has started. The wait is off the worktree lock, which it must not hold."
-  [{:keys [project session on-preview] c :chat}]
-  (let [k [project session] [before] (swap-vals! awaited conj k)]
-    (when-not (contains? before k)
-      (chat/note! c "The preview waits for memory. It is shown here once other work has ended.")
-      (future (try (when (and (preview/await-started! project session) on-preview) (on-preview))
-                   (finally (swap! awaited disj k)))))
-    nil))
+(defn- start-preview!
+  "`start` the session's preview, under the worktree lock and only while the caller still acts on the
+   session, so no preview is started after a close decided under it. One that waits for memory is said in
+   the conversation, and so is one that fails, prefixed by `why`."
+  [{c :chat :as desk} start why]
+  (guard desk #(try (start)
+                    (catch Exception e
+                      (if (preview/waiting? e)
+                        (chat/note! c "The preview waits for memory. It is shown here once other work has ended.")
+                        (chat/note-error! c (str why (ex-message e))))))))
 
 (defn- refresh-preview!
-  "Bring the session's preview to what its worktree holds now and tell the caller; one that waits for
-   memory is said in the conversation, and the caller told once it has started; a refresh that
-   fails is said there too, prefixed by `why`, and the preview is left as it was. Under
-   the worktree lock, and only while the caller still acts on the session, so no preview is
-   started after a close decided under it."
-  [{:keys [project session on-preview] c :chat :as desk} why]
-  (guard desk
-         #(try (preview/refresh! project session)
-               (when on-preview (on-preview))
-               (catch Exception e
-                 (if (preview/waiting? e)
-                   (preview-waits! desk)
-                   (chat/note-error! c (str why (ex-message e))))))))
+  "Bring the session's preview to what its worktree holds now (`start-preview!`), and tell the caller
+   however that went: what it showed before is gone."
+  [{:keys [project session on-preview] :as desk} why]
+  (start-preview! desk #(preview/refresh! project session) why)
+  (when on-preview (on-preview)))
 
-(defn ^{:malli/schema [:=> [:cat :map] [:maybe :boolean]]}
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
   ensure-preview!
-  "Start the session's preview where none answers, under the worktree lock and only while the caller
-   still acts on the session; answers whether it started one. One that waits for memory is said in
-   the conversation, and the caller told once it has started. Throws when it will not start."
+  "Start the session's preview (`start-preview!`) where it is only stopped and no turn runs: a turn's end
+   starts it anyway, and one that failed fails again until a turn changed its code. Nothing where the
+   worktree lock is held: another start holds it, or a rejoin that a turn's end makes before its own
+   start, and a frame that shows none asks again."
   [{:keys [project session] :as desk}]
-  (guard desk #(try (preview/ensure! project session)
-                    (catch Exception e (if (preview/waiting? e) (preview-waits! desk) (throw e))))))
+  (when (try-acquire! desk)
+    (try (when (and (not (busy? desk)) (= :stopped (:status (preview/standing project session))))
+           (start-preview! desk #(preview/ensure! project session) "The preview did not start: "))
+         (finally (release-worktree! desk))))
+  nil)
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   after-turn!
@@ -214,7 +206,7 @@
    read the old preview as the new code. Of a session that has ended nothing is moved or started."
   [desk]
   (rejoin! desk)
-  (refresh-preview! desk "The preview was not refreshed, so it still shows the code before this turn: ")
+  (refresh-preview! desk "The preview was not refreshed: ")
   (changed! desk))
 
 (defn- after-change!

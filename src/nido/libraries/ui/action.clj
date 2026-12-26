@@ -8,7 +8,9 @@
    schema the value must satisfy, and optionally a fourth element `{:optional true}` for a value
    the request may leave out. That map is the one place a posted name is spelled.
 
-   HIDES how an action becomes a Datastar expression and how a posted body is read. The expression
+   HIDES how an action becomes a Datastar expression, how a value gets into one as data and never as
+   text of it — a string (`js-string`), the URL of a request (`url`, `request`), a seeded signal
+   (`signals`) — and how a posted body is read. The expression
    sends only the instance's own signals, an event's value travelling as one of them, and those
    the caller names beside them, so the decoder reads one subtree; and the decoder is derived from
    the same declaration, so an untrusted body is parsed by nothing else and a handler sees only
@@ -43,16 +45,51 @@
     :signal (if (keyword? k) [k] (vec k))
     :event  [event-ns (keyword (str/replace (name k) "." "_"))]))
 
-(defn- js-string [s]
-  (str "'" (str/replace (str s) #"(['\\])" "\\\\$1") "'"))
+(defn ^{:malli/schema [:=> [:cat :any] :string]}
+  js-string
+  "`s` as a JavaScript string literal reading back to it, for an expression: every character but
+   letters, digits, spaces and plain punctuation is written as its \\u escape. So no quote, backslash
+   or line end closes the literal, and Datastar, which rewrites a `$name` and an `@name(` wherever an
+   expression spells one and splits it on semicolons, finds none. Pure."
+  [s]
+  (str "'" (str/replace (str s) #"[^A-Za-z0-9 _./:?&=%,+*~#!>|-]"
+                        ;; a match is one character, which is two chars for one outside the basic plane
+                        (fn [m] (apply str (map #(format "\\u%04x" (int %)) m))))
+       "'"))
 
-(defn- url-with-query [url query]
-  (if (empty? query)
-    url
-    (str url (if (str/includes? url "?") "&" "?")
-         (str/join "&" (for [[k v] (sort-by key query)]
-                         (str (java.net.URLEncoder/encode (name k) "UTF-8") "="
-                              (java.net.URLEncoder/encode (str v) "UTF-8")))))))
+(defn- url-part
+  "`v` as one part of a URL — a path segment, or a query's name or value — every character with a
+   meaning there or in an expression percent-encoded. A keyword is its name."
+  [v]
+  (str/replace (if (keyword? v) (name v) (str v)) #"[^A-Za-z0-9_.~:,-]"
+               (fn [m] (apply str (map #(format "%%%02X" (bit-and 0xff %)) (.getBytes ^String m "UTF-8"))))))
+
+(defn- with-query [url query]
+  (let [ps (for [[k v] (if (map? query) (sort-by key query) query) :when (some? v)]
+             (str (url-part k) "=" (url-part v)))]
+    (if (empty? ps) url (str url (if (str/includes? url "?") "&" "?") (str/join "&" ps)))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :any] [:? [:maybe [:or :map [:sequential [:tuple :any :any]]]]]] :string]}
+  url
+  "The absolute path of `segments` under `query`, a map or an ordered sequence of pairs, where a nil
+   value leaves its name out. Each segment and value is one, whatever it holds. Pure."
+  ([segments] (url segments nil))
+  ([segments query] (with-query (str "/" (str/join "/" (map url-part segments))) query)))
+
+(defn ^{:malli/schema [:=> [:cat [:enum :get :post] :string [:? :string]] :string]}
+  request
+  "The expression that asks for `url` by `method`; `options`, a JavaScript object of the page's own
+   words, says how. Pure."
+  ([method url] (str "@" (name method) "(" (js-string url) ")"))
+  ([method url options] (str "@" (name method) "(" (js-string url) ", " options ")")))
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
+  signals
+  "Signals `m`, nested as they are named, as the object an element's data-signals seeds them with: JSON
+   in which Datastar finds no `$name` and no `@name(` to rewrite. Pure."
+  [m]
+  ;; outside its strings JSON holds neither character, and the escape reads back as either
+  (-> (json/generate-string m) (str/replace "$" "\\u0024") (str/replace "@" "\\u0040")))
 
 (defn ^{:malli/schema [:=> [:cat :any :any [:? :map]] :string]}
   expression
@@ -66,7 +103,7 @@
    sends the instance's signals, those `:also` names and nothing else."
   ([action router] (expression action router {}))
   ([[method action-name fields] router {:keys [scope id params query also cleanup?]}]
-   (let [url     (url-with-query (router action-name params) query)
+   (let [url     (with-query (router action-name params) query)
          prefix  (if scope (names/signal-root scope id) [])
          copies  (for [[_ [source k :as field]] fields
                        :when (= :event source)]
@@ -76,10 +113,10 @@
          options (cond-> []
                    (and scope id) (conj (str "filterSignals: {include: /^" (if (seq also) (str "(?:" sent ")") sent) "(\\.|$)/}"))
                    cleanup?       (conj "requestCancellation: 'cleanup'"))
-         request (str "@" (name method) "(" (js-string url)
-                      (when (seq options) (str ", {" (str/join ", " options) "}"))
-                      ")")]
-     (str/join "; " (concat copies [request])))))
+         asked   (if (seq options)
+                   (request method url (str "{" (str/join ", " options) "}"))
+                   (request method url))]
+     (str/join "; " (concat copies [asked])))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:maybe :string] [:? :map]]
                        [:or [:map {:closed true} [:ok :map]] [:map {:closed true} [:failure [:= :unparseable]]] [:map {:closed true} [:failure [:= :missing]] [:key :keyword]] [:map {:closed true} [:failure [:= :invalid]] [:key :keyword] [:why :some]]]]}

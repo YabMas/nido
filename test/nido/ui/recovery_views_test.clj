@@ -41,14 +41,14 @@
     (is (str/includes? html "project-defect"))
     (is (str/includes? html "https://github.com/o/r/pull/1"))
     (is (str/includes? html "Activity"))
-    (is (str/includes? html "/operations/recovery?feed=0001789000000000%7Efailure-kept%7EF0")
+    (is (str/includes? html "/operations/recovery?feed=0001789000000000~failure-kept~F0")
         "the older page is a link away")))
 
 (deftest an-older-page-keeps-its-position-across-polls
   (let [html (str (views/recovery-page {:active :operations}
                                        (assoc empty-overview :feed {:from "0001789000000000~failure-kept~F9"
                                                                     :events [] :next nil})))]
-    (is (str/includes? html "_fragment/operations/recovery?feed=0001789000000000%7Efailure-kept%7EF9")
+    (is (str/includes? html "_fragment/operations/recovery?feed=0001789000000000~failure-kept~F9")
         "the poll asks for the page being read, not the newest")
     (is (str/includes? html "href=\"/operations/recovery\"") "and there is a way back to the newest")))
 

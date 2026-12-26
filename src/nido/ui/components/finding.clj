@@ -4,7 +4,8 @@
 
    HIDES how a finding is laid out and in which order, and how the question is asked. The field and the request a row uses are its
    caller's router's, so the catalog draws the rows posting nowhere."
-  (:require [nido.ui.components.control :as c]))
+  (:require [nido.libraries.ui.action :as action]
+            [nido.ui.components.control :as c]))
 
 (def ^:private severity-words
   "What each severity reads as, the most pressing first."
@@ -22,12 +23,13 @@
   (when (seq items)
     (let [rank  (into {} (map-indexed (fn [i [k _]] [k i])) severity-words)
           words (into {} severity-words)]
-      [:section.findings {:data-signals__ifmissing (str "{\"" asking "\": \"\"}")}
+      [:section.findings {:data-signals__ifmissing (action/signals {asking ""})}
        [:h2 (str "Open findings (" (count items) ")")]
        [:p.meta (str "Findings round " round ". The work goes on once none is left open.")]
        (for [{:keys [id summary severity area]} (sort-by #(rank (:severity %) 9) items)
              :let [{:keys [by done]} (router id)
-                   asks  (str "$" asking " === '" by "'")
+                   as    (action/js-string by)
+                   asks  (str "$" asking " === " as)
                    close (str "$" asking " = ''")]]
          [:div.finding
           [:p.finding-says summary]
@@ -35,7 +37,7 @@
           [:div.finding-acts
            (c/text-input {"data-bind" by :aria-label (str "What fixed it: " summary)
                           :placeholder "What fixed it: a PR or commit (optional)"})
-           (c/button {"data-show" (str "!(" asks ")") "data-on:click" (str "$" asking " = '" by "'")
+           (c/button {"data-show" (str "!(" asks ")") "data-on:click" (str "$" asking " = " as)
                       :aria-label (str "Mark as done: " summary)}
                      "Mark as done")]
           [:div.finding-ask {"data-show" asks}

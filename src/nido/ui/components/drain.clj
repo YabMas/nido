@@ -22,6 +22,7 @@
             [nido.coordinator.view.runs :as runs-view]
             [nido.coordinator.view.workstreams :as wsv]
             [nido.ui.components.control :as c]
+            [nido.libraries.ui.action :as action]
             [nido.ui.components.state :as state]
             [nido.ui.forms :as forms]))
 
@@ -58,11 +59,6 @@
   "A page signal's name for `parts`: letters, digits and underscores only."
   [& parts]
   (str/replace (str/join "_" (map str parts)) #"[^A-Za-z0-9_]" "_"))
-
-(defn- js-str
-  "`s` as a single-quoted JavaScript string literal, for a data-* expression."
-  [s]
-  (str "'" (str/replace (str s) #"['\\\\]" "") "'"))
 
 (defn- established-by [d {:keys [ws-id commit]}]
   (cond
@@ -553,11 +549,11 @@
 (defn- instance-visible
   "The expression an instance of `status` named `id` is shown under: the status filter and the text."
   [status id]
-  (str "($drFilter === '' || $drFilter === '" (name status) "') && "
-       "($drText === '' || " (js-str (str/lower-case id)) ".includes($drText.toLowerCase()))"))
+  (str "($drFilter === '' || $drFilter === " (action/js-string (name status)) ") && "
+       "($drText === '' || " (action/js-string (str/lower-case id)) ".includes($drText.toLowerCase()))"))
 
 (defn- instance-detail [d {:keys [instance status why by element moved]}]
-  [:div.drain-site-detail {"data-show" (str "$drSel === " (js-str instance))}
+  [:div.drain-site-detail {"data-show" (str "$drSel === " (action/js-string instance))}
    [:h3.drain-section-h instance " " (state/site-state-tag status)]
    (when element [:p.meta (str "element " element)])
    (when why [:p (str "Exempt: " why)])
@@ -596,7 +592,7 @@
            [:ul.drain-sites {"data-show" (str "$" f " || $drFilter !== '' || $drText !== ''")}
             (for [{:keys [instance status] :as x} (sort-by :instance xs)]
               [:li {"data-show" (instance-visible status instance)}
-               (c/quiet-button {"data-on:click" (str "$drSel = " (js-str instance))} [:span.mono instance])
+               (c/quiet-button {"data-on:click" (str "$drSel = " (action/js-string instance))} [:span.mono instance])
                " " (state/site-state-tag status)
                (when (= :exempt status) [:span.meta (str " — " (:why x))])])]])])
      (for [x instances] (instance-detail d x))]))
@@ -694,16 +690,13 @@
    fragment the poll or an act answers, each time seeded only when missing — so a control a later
    poll brings has its signal, and no fold, confirm or typed reason is overwritten."
   [d]
-  (let [kv (fn [k v] (str "\"" k "\": " v))]
-    (str "{"
-         (str/join ", "
-                   (concat [(kv "drFilter" "\"\"") (kv "drText" "\"\"") (kv "drSel" "\"\"") (kv "drCounter" "false")]
-                           (for [g (distinct (map :generic (:instances d)))] (kv (sig "drArea" g) "false"))
-                           (for [p (:proposals d) :when (= :pending (:standing p))
-                                 x [(kv (sig "drDiff" (:seq p)) "false") (kv (forms/bound (forms/form :drain-reject (:seq p)) :reason) "\"\"")]]
-                             x)
-                           (for [s (:slices d)
-                                 x [(kv (sig "drMenu" (:ws-id s)) "false") (kv (sig "drConfirm" (:ws-id s)) "false")]]
-                             x)))
-         "}")))
+  (action/signals
+   (into (array-map "drFilter" "" "drText" "" "drSel" "" "drCounter" false)
+         (concat (for [g (distinct (map :generic (:instances d)))] [(sig "drArea" g) false])
+                 (for [p (:proposals d) :when (= :pending (:standing p))
+                       x [[(sig "drDiff" (:seq p)) false] [(forms/bound (forms/form :drain-reject (:seq p)) :reason) ""]]]
+                   x)
+                 (for [s (:slices d)
+                       x [[(sig "drMenu" (:ws-id s)) false] [(sig "drConfirm" (:ws-id s)) false]]]
+                   x)))))
 

@@ -33,17 +33,27 @@
     {:evidence "test" :reads [session-preview url refresh! ensure!] :kind "guarantee" :source "judged"})
   (Claim a-preview-is-admitted
     "No preview's process starts before admission leased it as a start of the :preview kind; one that waits says so to whoever asked for it, and starts once admitted with nothing asked again."
-    {:evidence "test" :reads [session-preview ensure! refresh! waiting? await-started!] :kind "guarantee" :source "judged"})
+    {:evidence "test" :reads [session-preview ensure! refresh! waiting? standing] :kind "guarantee" :source "judged"})
   (Claim a-preview-ends
-    "No preview outlives the chat it was opened from, its session's down or destroy, or its clutch's down; and one no request, page or person has used for half an hour is stopped, whichever dashboard started it."
+    "No preview outlives the chat it was opened from, its session's down or destroy, or its clutch's down; and one no request, page or person has used for half an hour is stopped, whichever dashboard started it. None is stopped as unused while a connection is joined to it: one that opens as it is being stopped waits, and finds none running."
     {:evidence "test" :reads [session-preview stop! hold! unless-destroyed watch! joined!] :kind "guarantee" :source "judged"})
   (Claim a-recorded-preview-is-ended-only-as-itself
     "A preview recorded by its pid is ended only while the process of that pid on this host is the one recorded, by when it started; any other is forgotten and never signalled."
     {:evidence "test" :reads [session-preview stop!] :kind "guarantee" :source "judged"})
   (Operation forward!
     "Answer a ring request as the session's running preview answers it: a 503 where none runs, a 502
-     where it does not answer, and nil in a preview's own process. Starts none."
+     where it does not answer or answers more than nido holds, and nil in a preview's own process.
+     Starts none."
     {:signature [:=> [:catn [:project :any] [:session :string] [:req :map]] [:maybe :map]]})
+  (Operation for-a-guest?
+    "Whether a request reached this preview by a dashboard's forward, and so is asked by the frame that
+     shows it, not by a person who has it open under its own name. Pure."
+    {:signature [:=> [:catn [:req :map]] :boolean]})
+  (Operation standing
+    "How the session's preview stands now: serving, starting, waiting for memory, failed and why, none
+     starting since the session has ended, or stopped. Starts none."
+    {:signature [:=> [:catn [:project :any] [:session :string]]
+                 [:map [:status [:enum :serving :starting :waiting :failed :ended :stopped]] [:why {:optional true} :string] [:run {:optional true} :string]]]})
   (Operation ensure!
     "Start the session's preview where none answers, and answer whether it started one."
     {:signature [:=> [:catn [:project :any] [:session :string]] :boolean]})
@@ -60,9 +70,6 @@
     {:signature [:=> [:catn [:part :string] [:project :string] [:f fn?]] :any]})
   (Operation waiting? "Whether what a start threw says the preview waits for memory. Pure."
     {:signature [:=> [:catn [:e :any]] :boolean]})
-  (Operation await-started!
-    "Wait for a preview that waits for memory to answer: whether it did, or ended first."
-    {:signature [:=> [:catn [:project :any] [:session :string]] :boolean]})
   (Operation watch! "Have this process, a dashboard, end the previews nobody uses."
     {:signature [:=> [:catn] :any]})
   (Operation refresh! "Restart the session's preview on its worktree as it is."

@@ -5,6 +5,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.design.explorer :as explorer]
    [nido.ui.explorer-frame :as frame]
+   [nido.ui.person-key :as person-key]
    [org.httpkit.server :as http-kit]))
 
 (defn- ask [address path again]
@@ -36,6 +37,15 @@
         (is (str/includes? (:body r) "http-equiv=\"refresh\""))
         (is (zero? @again))))))
 
+(deftest a-redirect-is-not-followed-in-the-explorers-stead
+  (let [seen (atom [])
+        stop (http-kit/run-server (fn [r] (swap! seen conj (:uri r)) {:status 302 :headers {"location" "/board"} :body ""})
+                                  {:port 0 :ip "127.0.0.1"})]
+    (try
+      (is (= 302 (:status (ask {:status :serving :host "127.0.0.1" :port (:local-port (meta stop))} "x" (atom 0)))))
+      (is (= ["/x"] @seen))
+      (finally (stop :timeout 100)))))
+
 (deftest one-that-is-not-serving-is-answered-by-where-it-is
   (let [again (atom 0)]
     (is (= [503 1] ((juxt :status :used) (ask {:status :starting} "" again))) "one waited for stays asked for")
@@ -54,3 +64,13 @@
     (is (re-find #"^sandbox .*allow-scripts" (get headers "Content-Security-Policy")))
     (is (not (re-find #"allow-same-origin" (get headers "Content-Security-Policy"))))
     (is (= "null" (get headers "Access-Control-Allow-Origin")))))
+
+(deftest an-answer-too-large-to-hold-is-said-and-not-asked-for-again
+  (let [stop (http-kit/run-server (fn [_] {:status 200 :body (apply str (repeat 5000 "x"))}) {:port 0 :ip "127.0.0.1"})]
+    (try
+      (with-redefs [person-key/whole-limit 1000]
+        (let [r (ask {:status :serving :host "127.0.0.1" :port (:local-port (meta stop))} "" (atom 0))]
+          (is (= 502 (:status r)))
+          (is (str/includes? (:body r) "answered more than"))
+          (is (not (str/includes? (:body r) "http-equiv")))))
+      (finally (stop :timeout 100)))))

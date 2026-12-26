@@ -109,7 +109,7 @@
               (is (seq (script-elements page)))
               (doseq [[attrs text] (script-elements page)]
                 (if-let [src (second (re-find #"src=\"([^\"]*)\"" attrs))]
-                  (is (re-find #"^/[^/]" src) "a script of this origin")
+                  (is (str/starts-with? (str (.resolve (java.net.URI. "http://own/x") ^String src)) "http://own/_") "a script of this origin")
                   (is (str/includes? policy (hash-of text)) "an inline script the policy names")))
               (is (not (re-find #"(?i)<[a-z][^>]*\son[a-z]+=" page)) "no handler written in an attribute"))))))))
 

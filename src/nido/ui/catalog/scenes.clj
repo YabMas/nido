@@ -14,7 +14,8 @@
 
    `:name` on a block is the published function's own name, and the catalog test holds the
    registry to covering every one of them."
-  (:require [nido.libraries.ui.block :as block]
+  (:require [nido.libraries.ui.action :as action]
+            [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
             [nido.ui.components.chat :as chat]
             [nido.ui.components.control :as c]
@@ -676,7 +677,7 @@
    posting there — the drain component asks its router for an act's whole request."
   [action params]
   (let [url (nowhere-router action params)]
-    (if (#{:drain-act :drain-start} action) (str "@post('" url "')") url)))
+    (if (#{:drain-act :drain-start} action) (action/request :post url) url)))
 
 (defn- drain-tab-scene [title note d tab & [notice]]
   {:title title :note note :render #(drain/tab d tab drain-router notice)})
@@ -876,6 +877,18 @@
                         :render #(notice/refused-act "docker exec nido-brian-cli nido ui:open" "$catalogNowhere = true")}
                        {:title "a preview" :note "No key helps here, so none is offered."
                         :render #(notice/refused-act nil "$catalogNowhere = true")}]}
+             {:name "preview-standing"
+              :note "What stands in the catalog's frame while the preview of a change does not answer. It
+                     asks again by itself, so each gives way to the next, and the last to the scenes."
+              :scenes (for [[title standing busy?]
+                            [["the first turn" {:status :stopped} true]
+                             ["not running" {:status :stopped} false]
+                             ["starting" {:status :starting} false]
+                             ["waiting for memory" {:status :waiting} false]
+                             ["did not start" {:status :failed :why "The preview exited while starting: Unable to resolve symbol: rail"} false]
+                             ["its session is down" {:status :ended :why "No preview starts: session nido/catalog-design is down." :run "session:up :project nido catalog-design"} false]
+                             ["runs and does not answer" {:status :serving} false]]]
+                        {:title title :render #(do [:p.meta.notice-text (notice/preview-standing standing busy? "docker exec nido-brian-cli nido")])})}
              {:name "ops-notice"
               :note "A notice among Operations' cards: it opens no page, so its lines say what to do."
               :scenes [{:title "a command to run"

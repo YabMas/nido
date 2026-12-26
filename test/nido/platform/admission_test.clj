@@ -878,7 +878,7 @@
   "The argv a preview is started with, the dashboard it wraps a sleep."
   []
   (let [argv (atom nil)]
-    (with-redefs-fn {#'preview/refuse-ended! (constantly nil)
+    (with-redefs-fn {#'preview/ended-why   (constantly nil)
                      #'launch/start-owned!   (fn [_ a & _] (reset! argv a) {:because "only its argv is wanted"})}
       #(try (#'preview/launch! ["p" "one"] (str (fs/cwd)) 1) (catch clojure.lang.ExceptionInfo _ nil)))
     (concat (take-while (complement #{"--"}) @argv) ["--" "sleep" "60"])))

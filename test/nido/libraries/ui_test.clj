@@ -217,7 +217,8 @@
 ;; wire
 
 (deftest the-wire-is-spelled-once
-  (is (= :script (first (wire/script))))
+  (is (= [:script {:type "module" :src "/_wire/datastar.js"}] (wire/script)))
+  (is (= "_wire/datastar.js" (:src (second (wire/script "")))) "beside the page, so a page served under a prefix asks there")
   (is (= "event: datastar-patch-elements\ndata: selector #x\ndata: elements <a>\ndata: elements </a>\n\n"
          (wire/patch-elements-event "<a>\n</a>" {:selector "#x"})))
   (is (= "event: datastar-patch-signals\ndata: signals {\"a\":1}\n\n" (wire/patch-signals-event "{\"a\":1}")))
@@ -242,3 +243,16 @@
     (is (empty? (re-seq #"href=\"/" page)) "every link is relative")
     (is (not (str/includes? page "nido-picked")) "the picker loads only when embedded")
     (is (str/includes? (catalog/catalog-page registry "" "embed=1") "nido-picked"))))
+
+(deftest a-value-is-data-in-an-expression
+  (is (= "'brian/ws-1 a'" (action/js-string "brian/ws-1 a")))
+  (doseq [v ["'" "\"" "\\" "`" "$x" "@get(" ";" "(" "\n" "é" "</script>"]]
+    (is (re-matches #"'(?:[A-Za-z /<>]|\\u[0-9a-fA-F]{4})*'" (action/js-string v)) v))
+  (is (= "''" (action/js-string nil)))
+  (is (= "/" (action/url []) (action/url [] {:scope nil})))
+  (is (= "/a/b%2Fc%27?x=1%262&y=%C3%A9" (action/url ["a" "b/c'"] [[:x "1&2"] [:z nil] [:y "é"]])))
+  (is (= "/a?x=1&y=2" (action/url [:a] {:y 2 :x 1})))
+  (is (= "@post('/a?x=%27')" (action/request :post (action/url ["a"] {:x "'"}))))
+  (is (= "@get('/a', {filterSignals: {}})" (action/request :get "/a" "{filterSignals: {}}")))
+  (is (= {"a" "$b @get('x')"} (json/parse-string (action/signals {"a" "$b @get('x')"}))) "read back as the value")
+  (is (not (re-find #"[$@]" (action/signals {"a" "$b @get('x')"})))))

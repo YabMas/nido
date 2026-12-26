@@ -164,6 +164,21 @@ diff, filter/textconv/merge drivers, credential helpers but nido's, the ssh comm
 upload-pack, the signing program, format and key (nido's own are pinned: *Who signs*), pager and editor, jj's git executable and diff formatter — since a repository's
 configuration is on the code volume every Job writes. git's system file is replaced by the image's
 entries carried in by value; its global file is the image's (`/etc/nido/gitconfig`).
+A Job can also change that configuration between nido's reading of it and the call. So a call gets a common
+directory of nido's own, in the container's temp directory: its `config` holds the settings that one
+reading found and nido knows to be data (remotes, branches, object format, line endings and the like — an
+allowlist, so aliases, URL rewrites and anything unknown are left out), and the rest are links to the
+repository's. It is removed when the call ends. Work a call left there that could not be brought into the
+repository fails the call, which names the directory it is kept in. A repository with an extension nido
+does not know is refused.
+A repository nested in the one a call is made on, a submodule for example, has a configuration of its own,
+which nothing nido passes can override. In a process that holds the clutch's credentials, `git status` and
+`git diff` therefore do not look inside one, and the kinds of git call that could start something there with
+no way to keep them out (`add`, `stash`, `commit`, `merge`, `rebase` and any nido has not read) are refused,
+naming the command to run in the session. `session:destroy` refuses a git worktree with a checked-out
+submodule: it cannot say from there whether that one holds uncommitted work.
+In such a process git and jj also run only on a repository whose refs are its own or a registered project's: a
+worktree of a repository that no project registers is refused, naming both paths. Register the project, or run the call in a session.
 
 **A Job opens Jobs through the core.** The clutch's gate answers only the core, intake, the upgrader and verb containers. A process of the
 runtime that reaches no runtime — a Job, the dashboard, the cli — asks the core over `core.sock` for
@@ -256,13 +271,21 @@ host.
   for that origin — `http://localhost:<port>`, no other port or name of it, so use the address as
   printed — and every page of the dashboard sends it with what acts (`nido.ui.person-key`). It is in no
   cookie: a browser sends a cookie to every port of `localhost`, a CI container's published one
-  included, and an earlier release's is cleared. What a session's code wrote and the dashboard
-  frames (a project's catalog, the design chat's scenes) is forwarded under a sandbox with no origin, so
-  it can read no key; its own requests go to that code alone and need none. CI publishes on no port a
+  included, and an earlier release's is cleared. CI publishes on no port a
   clutch's dashboard holds, on `127.0.0.1` or `::1`. A network split could not do this on a Mac: a
   container on OrbStack reaches the Mac's `127.0.0.1`-published port through
   `host.docker.internal`, a name the dashboard does not answer to. The dashboard reloads no code in
   place: a Surface-only landing replaces its container (`upgrade-dashboard!`).
+- **What a page reaches** follows from what it was handed, and from nothing else. The dashboard's *own*
+  pages are nido's code: they are of its origin, hold the key and act on nido. A *guest* page is a
+  project's or a session's code the dashboard only shows — fukan's explorer, a session's app, the
+  catalog's preview. The browser holds it as a page of no origin, so it can read no key. It is handed one
+  address, `/_guest/<token>/…`, made from the dashboard's key; the dashboard passes what is asked under it
+  to the one app it stands for and to nothing of its own, so no guest acts on nido. A page handed neither,
+  another site's, is answered nothing, a script included; a link you follow into the dashboard opens.
+  What this does not hold: a guest can give its own address away, and whoever has it reaches that one app
+  until the dashboard's key changes; and a program on the machine can send any header, and read the
+  addresses in a page it asks for (`nido.ui.person-key`).
 - **Images by content.** Every container nido runs — the gate, the roles, the upgrader, verb
   containers, Jobs, the census — is created from its image's content id (`sha256:<id>`, the image kept named `nido-pin:<id>`),
   fixed by the bootstrap or an upgrade, so retagging `nido:<tag>` changes nothing that runs. The
@@ -448,7 +471,8 @@ release the same way, sets the dashboard aside as `nido-<c>-dashboard-prev` (rec
 off is put back like any upgrade), starts it on the new release and keeps it only once it answers on its
 port, else puts the old one back. It is refused, nothing stopped, where that release is another tree outside
 the dashboard than the one the core runs, since its pages could expect rows that core does not serve: each
-image says what it holds there (`outside-dashboard.edn`). The core, intake and the cli are never stopped. The move is recorded on
+image says what it holds there (`outside-dashboard.edn`). Where a landing owed that move, the whole clutch's
+upgrade is owed instead from then on, and begins once its data is made. The core, intake and the cli are never stopped. The move is recorded on
 the control volume (`releases.edn` `:dashboard`), so a bring-up starts a missing dashboard on it; the next
 whole-clutch upgrade puts every role on one release again.
 

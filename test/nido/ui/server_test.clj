@@ -984,9 +984,8 @@
       (is (= "app" (:body r)))
       (is (str/starts-with? (str (get-in r [:headers "Content-Security-Policy"])) "sandbox "))
       (is (not (str/includes? (str (get-in r [:headers "Content-Security-Policy"])) "allow-same-origin")))))
-  (with-redefs [nido.session.chat/started? (constantly true)
-                nido.session.preview/forward! (fn [& _] {:status 200 :headers {"Content-Type" "text/html"} :body "scenes"})]
-    (let [r (nido.ui.catalog.chat/handle! {:request-method :get :uri "/_catalog" :query-string "embed=1"})]
+  (with-redefs [nido.session.preview/forward! (fn [& _] {:status 200 :asked "http://p:1/_catalog" :headers {"Content-Type" "text/html"} :body "scenes"})]
+    (let [r (server/handle-request {:request-method :get :uri "/_catalog/preview/_catalog" :query-string "embed=1"})]
       (is (= "scenes" (:body r)))
       (is (str/starts-with? (str (get-in r [:headers "Content-Security-Policy"])) "sandbox ")))))
 
@@ -1073,11 +1072,14 @@
           (is (str/includes? (:body r) "localStorage"))
           (is (not (str/includes? (:body r) k))))
         (is (= 403 (:status (h {:request-method :get :uri "/_enter" :query-string "key=00"})))))
-      (testing "a page a session's code wrote acts on nothing of the dashboard's, so its own requests need no key"
-        (doseq [uri ["/presentation/app/brian/scene" "/_catalog/nowhere" "/_catalog/nowhere/x"]]
-          (is (= 200 (:status (h (post uri)))) uri)
-          (is (= [204 "null"] ((juxt :status #(get-in % [:headers "Access-Control-Allow-Origin"])) (h {:request-method :options :uri uri}))) uri))
-        (doseq [uri ["/_catalog/chat/send" "/presentation" "/presentation/appx" "/_catalog/nowhereelse" "/x/presentation/app/brian"]]
+      (testing "a guest's request and a post to the catalog's dead end act on nothing of nido's, so they need no key"
+        (doseq [uri ["/presentation/app/brian/scene" "/_catalog/preview/_catalog/nowhere/x"]
+                method [:post :options]]
+          (is (= 200 (:status (h (nido.ui.person-key/guest-asked (assoc (post (nido.ui.person-key/guest-address uri)) :request-method method))))) uri))
+        (doseq [uri ["/_catalog/nowhere" "/_catalog/nowhere/x"]]
+          (is (= 200 (:status (h (post uri)))) uri))
+        (doseq [uri ["/_catalog/chat/send" "/presentation" "/presentation/appx" "/_catalog/nowhereelse" "/x/presentation/app/brian"
+                     "/presentation/app/brian/scene" "/_catalog/preview/_catalog/nowhere/x"]]
           (is (= 403 (:status (h (post uri)))) uri)
           (is (= 403 (:status (h {:request-method :options :uri uri}))) uri))))
     (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)
@@ -1085,3 +1087,46 @@
       (is (= 403 (:status (h (post "/api/answer" :headers {"x-nido-key" ""})))) "a key that cannot be read refuses every act"))
     (with-redefs [nido.platform.enclosure.container/runtime? (constantly false)]
       (is (= 200 (:status (h (post "/api/answer")))) "outside the runtime nothing is asked"))))
+
+(deftest a-preview-answers-its-frame-only-what-the-scene-page-needs
+  ;; a preview is a whole dashboard; the person may open it whole, a frame that shows it may not
+  (let [asked  (atom nil)
+        status (fn [method uri & [query]]
+                 (:status (server/handle-request {:request-method method :uri uri :query-string query :headers {"x-nido-guest" "1"}})))]
+    (is (= [200 200 204] [(status :get "/_catalog" "embed=1") (status :get "/_wire/datastar.js") (status :post "/_catalog/nowhere/x")]))
+    (with-redefs [server/handle-get  (fn [r] (reset! asked (:uri r)) {:status 200})
+                  server/handle-post (fn [r] (reset! asked (:uri r)) {:status 200})]
+      (doseq [[method uri] [[:get "/"] [:get "/_catalog"] [:get "/workstreams"] [:post "/ops/halt"] [:post "/_catalog/chat/send"]
+                            [:get "/_live"] [:get "/presentation/app/nido/x"]]]
+        (is (= 404 (status method uri)) uri))
+      (is (nil? @asked))
+      (is (= 200 (:status (server/handle-request {:request-method :get :uri "/" :headers {}}))) "opened by a person, it is whole"))))
+
+(deftest an-app-behind-a-prefix-is-asked-the-path-as-it-was-written
+  ;; an app that sends /cat to /cat/ was asked /cat again for ever: the slash was dropped on the way
+  (let [asked (atom [])
+        note  (fn [path] (swap! asked conj path) {:status 200 :headers {} :body "" :asked (str "http://app:1/" path)})]
+    (with-redefs [nido.ui.presentation/forward (fn [_ {:keys [path]}] (note path))
+                  nido.ui.structure/forward    (fn [_ path _] (note path))
+                  nido.ui.domain/forward       (fn [_ path _] (note path))]
+      (doseq [prefix ["/presentation/app/brian/" "/structure/explorer/brian/" "/domain/explorer/brian/"]
+              path   ["" "cat" "cat/" "a//b/" "a/%2F/b"]]
+        (reset! asked [])
+        (server/handle-request (nido.ui.person-key/guest-asked
+                                {:request-method :get :uri (nido.ui.person-key/guest-address (str prefix path)) :headers {}}))
+        (is (= [path] @asked) (str prefix path))))))
+
+(deftest a-frames-request-shares-no-answer-of-a-persons-poll
+  ;; in a preview's process: two asks of one fragment at once share an answer, but never a person's
+  ;; with a frame's
+  (let [started (promise) go (promise)
+        h       (server/coalesce-polls (fn [r] (if (get-in r [:headers "x-nido-guest"])
+                                                 {:status 404}
+                                                 (do (deliver started true) (deref go 5000 nil) {:status 200 :body "the board"}))))
+        ask     {:request-method :get :uri "/_fragment/needs" :headers {}}
+        person  (future (h ask))]
+    (deref started 5000 nil)
+    (let [frame (future (h (assoc-in ask [:headers "x-nido-guest"] "1")))]
+      (is (= 404 (:status (deref frame 1000 {:status :shared}))))
+      (deliver go true)
+      (is (= 200 (:status @person))))))

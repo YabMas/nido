@@ -14,11 +14,11 @@
    it serves. Every answer is held by the browser as a page of no origin."
   (Operation notice
     "A page standing in for the explorer, saying why, and asking again shortly where told to."
-    {:signature [:=> [:catn [:text :string] [:refresh? :boolean]] :map]})
+    {:signature [:=> [:catn [:text :any] [:refresh? :boolean]] :map]})
   (Operation answer
     "Forward a request to an explorer, which counts as its use, or answer the notice for where it
      is: starting, ended and so started again, or failed."
     {:signature [:=> [:catn [:handle [:maybe :map]]
                             [:ask [:map [:path :string] [:query-string [:maybe :string]] [:what :string] [:again! fn?]]]]
                  :map]
-     :delegates [explorer/address explorer/used! person-key/framed]}))
+     :delegates [explorer/address explorer/used! person-key/as-guest person-key/whole person-key/withheld?]}))

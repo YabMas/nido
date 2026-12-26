@@ -20,8 +20,7 @@
    that keep a server patch from resetting what the client owns, and how one instance renders.
    A block's markup reads its kit and nothing else, so the same props, context and router render
    the same markup."
-  (:require [cheshire.core :as json]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [malli.core :as m]
             [malli.error :as me]
             [nido.libraries.ui.action :as action]
@@ -76,7 +75,7 @@
     :else        x))
 
 (defn- seed-json [scope id signals]
-  (json/generate-string (assoc-in {} (names/signal-root scope id) signals)))
+  (action/signals (assoc-in {} (names/signal-root scope id) signals)))
 
 (defn- part-of
   "The part `el` is of instance `id`, or nil when it is none of that instance's parts."

@@ -129,9 +129,9 @@
     (with-redefs [work/finding-done! (fn [& args] (swap! called conj (vec args)) {:open #{}})]
       (let [html (str (h/html (#'views/open-findings "brian" "ws-1"
                                                      {:round 1 :seq 2 :items [{:id "f 1" :severity :blocker :summary "Save fails"}]})))]
-        (submit! html "/workstreams/brian/ws-1/findings/2/f+1/done"
+        (submit! html "/workstreams/brian/ws-1/findings/2/f%201/done"
                  {(bound-to html "What fixed it: Save fails") "#812"})
-        (submit! html "/workstreams/brian/ws-1/findings/2/f+1/done" {})
+        (submit! html "/workstreams/brian/ws-1/findings/2/f%201/done" {})
         (is (= [[:brian "ws-1" 2 "f 1" "#812"] [:brian "ws-1" 2 "f 1" nil]] @called))))))
 
 (deftest marking-a-finding-done-leaves-a-running-acts-mark
@@ -192,7 +192,7 @@
       (is (str/includes? (yes finding) (str "/workstreams/brian/ws-1/findings/2/" id "/done"))))
     (is (= 2 (count (re-seq #"@post" html))) "nothing but the two answers posts")
     (is (= 2 (count (re-seq #"can't be reopened" html))))
-    (is (str/includes? html (str "data-signals__ifmissing=\"{\"" (subs signal 1) "\": \"\"}\"")) "a redraw keeps the question")))
+    (is (str/includes? html (str "data-signals__ifmissing=\"{\"" (subs signal 1) "\":\"\"}\"")) "a redraw keeps the question")))
 
 (deftest findings-whose-ids-differ-share-no-signal
   ;; [a-finding-is-done-only-once-confirmed]

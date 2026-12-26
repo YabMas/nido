@@ -65,6 +65,13 @@
   ;; [project session] -> {:port int, and :enclosure its Job container's id or :pid its process}
   (atom {}))
 
+(defonce ^:private starts
+  ;; [project session] -> how the last start stands: {} while it runs, {:waited true} once it was left
+  ;; waiting for memory (with :admitted ms, when the watch first found it admitted), {:why str} once it
+  ;; failed; none once it came up, or its preview was stopped.
+  ;; Written only holding `previews`' monitor, as every start and stop does.
+  (atom {}))
+
 (def ^:private start-timeout-ms
   "How long a preview is given to answer once it was admitted."
   30000)
@@ -79,12 +86,15 @@
 
 (defonce ^:private uses
   ;; [project session] -> {:last ms, when it was last used, :open n, the connections joined to it now}
+  ;; Written only holding its own monitor, which `reap-idle!` holds from finding a preview unused until it
+  ;; has ended it: a use comes before the stop, which it prevents, or after it, and finds none running.
+  ;; Not `previews`' monitor, which a start holds for as long as it takes. Taken after that one, never before.
   (atom {}))
 
 (defn- used!
   "Record a use of preview `k` at `now`."
   ([k] (used! k (System/currentTimeMillis)))
-  ([k now] (swap! uses assoc-in [k :last] now) nil))
+  ([k now] (locking uses (swap! uses assoc-in [k :last] now)) nil))
 
 (def ^:private preview-memory
   "The cap of a preview's own container, in bytes: a dashboard's, which serves one person."
@@ -216,13 +226,15 @@
   (let [k [(name project) session]]
     (with-standing k #(when-not (or (= :destroy (held-by k)) (not (fs/directory? (code-dir project session)))) (f)))))
 
-(defn- refuse-ended!
-  "Throw where session `k`, its code at `dir`, has ended: a preview would outlive it."
+(defn- ended-why
+  "That session `k`, its code at `dir`, has ended, so no preview of it starts, which would outlive it:
+   `:why`, and `:run`, the verb of nido's that changes that, where one does; or nil."
   [k dir]
   (when-let [why (cond (= :destroy (held-by k)) "is being destroyed"
-                       (held-by k) (str "is down; bring it up first (nido session:up :project " (first k) " " (second k) ")")
+                       (held-by k) "is down"
                        (not (fs/directory? dir)) "has no worktree")]
-    (throw (ex-info (str "No preview starts: session " (str/join "/" k) " " why ".") {::ended true}))))
+    (cond-> {:why (str "No preview starts: session " (str/join "/" k) " " why ".")}
+      (= :down (held-by k)) (assoc :run (str "session:up :project " (first k) " " (second k))))))
 
 (defn- handle ^java.lang.ProcessHandle [pid]
   (some-> pid long java.lang.ProcessHandle/of (.orElse nil)))
@@ -323,22 +335,26 @@
   [e]
   (boolean (::waiting (ex-data e))))
 
+(defn- exited-why
+  "That the preview `running` exited while it started, with the end of what its start said (`:said`):
+   the core's reason for making no container, or its own."
+  [running]
+  (str "The preview exited while starting"
+       (when-let [t (some-> (:said running) (as-> f (try (slurp f) (catch Exception _ nil))) str/trim not-empty)]
+         (str ": " (subs t (max 0 (- (count t) 600)))))))
+
 (defn- await-up!
   "Wait until the preview `running` of `k` answers; throws where it has ended, has not answered
    within `start-timeout-ms` of its admission, or still waits for memory after `wait-told-ms`
-   (`waiting?`). `said` is the file what started its container wrote its errors to, quoted where the
-   preview ended: the core's reason for making none."
-  [k running said]
+   (`waiting?`)."
+  [k running]
   (let [began (System/currentTimeMillis) wait (wait-file k)]
     (loop [admitted began]
       (let [now (System/currentTimeMillis) held? (fs/exists? wait)]
         (cond
           (listening? running) nil
           (gone? running)
-          (throw (ex-info (str "The preview exited while starting"
-                               (when-let [t (some-> said (as-> f (try (slurp f) (catch Exception _ nil))) str/trim not-empty)]
-                                 (str ": " (subs t (max 0 (- (count t) 600))))))
-                          (select-keys running [:port])))
+          (throw (ex-info (exited-why running) (select-keys running [:port])))
           (and held? (> now (+ began wait-told-ms)))
           (throw (ex-info "The preview waits for memory, and starts by itself once other work has ended. Open it again then."
                           {::waiting true}))
@@ -371,9 +387,10 @@
 
 (defn- launch!
   "Start the process of `start!`, holding `k`'s standing: refused where the session has ended.
-   Answers [running said], recorded, its container made."
+   Answers it as recorded, its container made."
   [k dir port]
-  (refuse-ended! k dir)
+  (when-let [{:keys [why run]} (ended-why k dir)]
+    (throw (ex-info (str why (when run (str " Bring it up first: nido " run))) {::ended true})))
   (let [enc (preview-enclosure)
         own? (= :job (:class enc))
         _   (fs/create-dirs (fs/parent (pid-file k)))
@@ -393,16 +410,17 @@
                                  {:in :kept :out :kept :err :kept} :enclosure)
         _   (when-not (:started sp)
               (throw (ex-info (str "The preview could not be started: " (:because sp)) {:dir dir :port port})))
-        running (if own?
-                  {:enclosure (:id enc) :port port}
-                  (merge {:pid (:pid sp) :port port} (identity-of (:pid sp))))]
+        running (assoc (if own?
+                         {:enclosure (:id enc) :port port}
+                         (merge {:pid (:pid sp) :port port} (identity-of (:pid sp))))
+                       :said (:start-log sp))]
     (swap! previews assoc k (cond-> running own? (assoc :starter (:pid sp))))
     (used! k)
-    (spit (pid-file k) (pr-str running))
+    (spit (pid-file k) (pr-str (dissoc running :said)))
     (when own?
       (await-made! running (:pid sp))
       (swap! previews assoc k running))
-    [running (:start-log sp)]))
+    running))
 
 (defn- start!
   "Start the preview of `k` from `dir` on `port`, admitted first as a :preview a person waits on,
@@ -410,8 +428,7 @@
    address, reached by the clutch's network alone; on a host, on the loopback alone, whatever
    interface this dashboard does."
   [k dir port]
-  (let [[running said] (with-standing k #(launch! k dir port))]
-    (await-up! k running said)))
+  (await-up! k (with-standing k #(launch! k dir port))))
 
 (defn- stop-running! [k]
   (some-> (get @previews k) end!))
@@ -438,7 +455,8 @@
   (stop-running! k)
   (stop-recorded! k)
   (swap! previews dissoc k)
-  (swap! uses update k dissoc :last)
+  (swap! starts dissoc k)
+  (locking uses (swap! uses update k dissoc :last))
   (fs/delete-if-exists (wait-file k))
   (proc/release-ports! (port-owner k)))
 
@@ -450,21 +468,45 @@
     (when (and r (listening? r)) r)))
 
 (defn- started!
-  "What `start` answers, a preview of `k` it started; one that throws leaves none running, so its
+  "What `start` answers, a preview of `k` it started, `starts` saying meanwhile and after how that start
+   stands; one that throws leaves none running, so its
    port goes back to the ledger — but where it waits for memory, which starts by itself, and where its
    container could not be confirmed ended: its record then stays, marked given up, its port held,
    and the watch tries again (`reap-idle!`)."
   [k start]
-  (try (start)
+  (swap! starts assoc k {})
+  (try (let [r (start)] (swap! starts dissoc k) r)
        (catch Exception e
-         (when-not (waiting? e)
-           (try (release! k)
-                (catch Exception why
-                  (when-let [r (get @previews k)]
-                    (spit (pid-file k) (pr-str (assoc (dissoc r :starter) :given-up (System/currentTimeMillis)))))
-                  (throw (ex-info (str (ex-message e) ". " (ex-message why) " Nido goes on trying to end it.")
-                                  (or (ex-data e) {}) e)))))
-         (throw e))))
+         (let [e (if (waiting? e)
+                   e
+                   (try (release! k)
+                        e
+                        (catch Exception why
+                          (when-let [r (get @previews k)]
+                            (spit (pid-file k) (pr-str (assoc (dissoc r :starter) :given-up (System/currentTimeMillis)))))
+                          (ex-info (str (ex-message e) ". " (ex-message why) " Nido goes on trying to end it.")
+                                   (or (ex-data e) {}) e))))]
+           (if (::ended (ex-data e))
+             (swap! starts dissoc k)
+             (swap! starts assoc k (if (waiting? e) {:waited true} {:why (or (ex-message e) (str e))})))
+           (throw e)))))
+
+(defn ^{:malli/schema [:=> [:cat :any :string]
+                       [:map [:status [:enum :serving :starting :waiting :failed :ended :stopped]] [:why {:optional true} :string] [:run {:optional true} :string]]]}
+  standing
+  "How `session`'s preview stands now: it answers; its start is under way, or waits for memory; its last
+   start failed, `:why`; none starts, since the session has ended, `:why`, with the verb that brings it
+   up, `:run`, where one does; or none runs. One that was left waiting and then exited has failed. Starts none, and is no use of it."
+  [project session]
+  (let [k [(name project) session] start (get @starts k) r (get @previews k)]
+    (cond
+      (running k)                           {:status :serving}
+      (:why start)                          {:status :failed :why (:why start)}
+      (and (:waited start) (or (nil? r) (gone? r))) {:status :failed :why (exited-why r)}
+      start                                 {:status (if (fs/exists? (wait-file k)) :waiting :starting)}
+      :else (if-let [ended (ended-why k (code-dir project session))]
+              (assoc ended :status :ended)
+              {:status :stopped}))))
 
 (defn- start-if-none!
   "The preview of `session` this dashboard runs, started where none answers — one that is still
@@ -477,42 +519,70 @@
         (used! k)
         (cond
           (and r (listening? r)) r
-          (and r (not (gone? r))) (started! k #(await-up! k r nil))
+          (and r (not (gone? r))) (started! k #(await-up! k r))
           :else (started! k (fn []
                               (stop-running! k)
                               (stop-recorded! k)
                               (start! k (code-dir project session) (free-port k)))))))))
 
+(def ^:private answer-limit
+  "The most bytes of a preview's answer `forward!` holds, which it reads whole."
+  (* 32 1024 1024))
+
 (def ^:private forwarded-headers ["content-type" "accept" "datastar-request"])
+
+(def ^:private guest-header
+  "What `forward!` says of each request it passes on, and a request to the preview's own host name
+   does not: that it is a guest frame's. Whoever sends it is answered less for it, never more."
+  "x-nido-guest")
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]}
+  for-a-guest?
+  "Whether request `req` reached this process, a preview, by a dashboard's `forward!`, and so is asked
+   by the frame that shows it; one that came under the preview's own name is a person's, who has it
+   open whole. Pure."
+  [{:keys [headers]}]
+  (= "1" (get headers guest-header)))
 
 (defn ^{:malli/schema [:=> [:cat :any :string :map] [:maybe :map]]}
   forward!
   "Answer ring request `req` as `session`'s running preview answers it: its status, its content type
-   and its whole body. nil in a preview's own process, where there is nothing further to forward to
+   and its whole body, with the URL asked as `:asked`; a redirect is not followed, and comes with its
+   Location. nil in a preview's own process, where there is nothing further to forward to
    and the caller answers itself. Starts none: where none runs it is a 503 saying so, and one that
    does not answer is a 502 saying why — never the caller's own answer, which would show the
-   dashboard's code as if it were the session's."
+   dashboard's code as if it were the session's. Those two carry no `:asked`; `standing` says why. An
+   answer of more than `answer-limit` bytes is given up, and is a 502 saying so."
   [project session {:keys [request-method uri query-string headers body]}]
   (when-not (previewing?)
-    (if-let [{:keys [port] :as r} (running [(name project) session])]
-      (let [_    (used! [(name project) session])
+    ;; the use first, so that the preview found running is not stopped as idle under it
+    (if-let [{:keys [port] :as r} (do (used! [(name project) session]) (running [(name project) session]))]
+      (let [asked (str "http://" (host-of r) ":" port uri (when query-string (str "?" query-string)))
             resp @(http/request {:method  request-method
-                                 :url     (str "http://" (host-of r) ":" port uri
-                                               (when query-string (str "?" query-string)))
-                                 :headers (select-keys headers forwarded-headers)
+                                 :url     asked
+                                 :follow-redirects false
+                                 :headers (assoc (select-keys headers forwarded-headers) guest-header "1")
                                  :body    (some-> body slurp)
                                  :as      :text
+                                 :filter  (http/max-body-filter answer-limit)
                                  :timeout 15000})]
         (if-let [e (:error resp)]
+          ;; what the filter refuses comes as http-kit's AbortException, a class babashka does not name
+          (if (str/ends-with? (.getName (class e)) "AbortException")
+            {:status 502 :asked asked :headers {"Content-Type" "text/plain; charset=utf-8"}
+             :body (str "The preview answered more than " (quot answer-limit (* 1024 1024)) " MB, which nido does not pass on.")}
           {:status 502 :headers {"Content-Type" "text/plain; charset=utf-8"}
-           :body (str "The preview did not answer: " (ex-message e))}
+           :body (str "The preview did not answer: " (ex-message e))})
           {:status  (:status resp)
+           :asked   asked
            :headers (cond-> {}
+                      (get-in resp [:headers :location])
+                      (assoc "Location" (get-in resp [:headers :location]))
                       (get-in resp [:headers :content-type])
                       (assoc "Content-Type" (get-in resp [:headers :content-type])))
            :body    (:body resp)}))
       {:status 503 :headers {"Content-Type" "text/plain; charset=utf-8"}
-       :body "No preview of this session runs. One starts when a browser holding the dashboard's key opens this page, and when the agent's next turn ends."})))
+       :body "No preview of this session runs."})))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :boolean]}
   ensure!
@@ -551,18 +621,6 @@
                                                          (throw e))))
         nil))))
 
-(defn ^{:malli/schema [:=> [:cat :any :string] :boolean]}
-  await-started!
-  "Wait for `session`'s preview, which waits for memory (`waiting?`), to answer: whether it did, or
-   ended first. Holds nothing meanwhile, so it can be stopped, or started anew."
-  [project session]
-  (let [k [(name project) session] r (get @previews k)]
-    (loop []
-      (cond (or (nil? r) (not= r (get @previews k))) false
-            (listening? r) true
-            (gone? r) false
-            :else (do (Thread/sleep 1000) (recur))))))
-
 (defn ^{:malli/schema [:=> [:cat :any :string] [:maybe :string]]}
   url
   "The URL the person's browser reaches `session`'s preview on, for a page opened whole in a tab of
@@ -599,13 +657,16 @@
 (defn ^{:malli/schema [:=> [:cat :string :string fn?] :any]}
   joined!
   "What `f`, a function of nothing, answers: a connection joined to the preview `running-at` finds
-   for `part` and `project`, which keeps it in use until `f` returns."
+   for `part` and `project`, which keeps it in use until `f` returns. `f` is what asks where it runs:
+   from then on no idle preview is stopped, and one being stopped is waited for."
   [part project f]
-  (let [ks (vec (known-as part project))
-        count! (fn [d] (doseq [k ks]
-                         (swap! uses update k #(-> % (update :open (fnil + 0) d) (assoc :last (System/currentTimeMillis))))))]
-    (count! 1)
-    (try (f) (finally (count! -1)))))
+  (let [count! (fn [d ks]
+                 (locking uses
+                   (doseq [k ks]
+                     (swap! uses update k #(-> % (update :open (fnil + 0) d) (assoc :last (System/currentTimeMillis)))))))
+        ks     (vec (known-as part project))]
+    (count! 1 ks)
+    (try (f) (finally (count! -1 ks)))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string] [:maybe [:map [:host :string] [:port :int]]]]}
   running-at
@@ -635,22 +696,50 @@
   (boolean (or (:given-up (recorded k)) (held-by k)
                (try (not (fs/directory? (code-dir project session))) (catch Exception _ false)))))
 
+(defn- settle-waited!
+  "Say how a start of `k` left waiting for memory went, as `now` finds it: it came up, or was admitted
+   more than `start-timeout-ms` ago and does not answer, which ends it as any start that fails."
+  [k now]
+  (locking previews
+    (let [{:keys [waited admitted]} (get @starts k)]
+      (when (and waited (not (fs/exists? (wait-file k))))
+        (cond
+          (running k)                              (swap! starts dissoc k)
+          (some-> (get @previews k) gone?)         nil
+          (nil? admitted)                          (swap! starts assoc-in [k :admitted] now)
+          (< start-timeout-ms (- now admitted))
+          (started! k #(throw (ex-info "The preview did not start in time" {}))))))))
+
+(defn- unused?
+  "Whether nobody has used preview `k` for `idle-ms` at `now` and no connection is joined to it."
+  [k now]
+  (let [{:keys [last open]} (get @uses k)]
+    (and last (not (pos? (or open 0))) (<= idle-ms (- now last)))))
+
 (defn- reap-idle!
   "Stop every preview nobody has used for `idle-ms` at `now` and no connection is joined to, and,
    used or not, every one whose start was given up or whose session has ended (`over?`). One this
    process has not seen used — a dashboard since replaced started it — counts from now. One that
-   could not be ended keeps its record for the next pass and holds up no other."
+   could not be ended keeps its record for the next pass and holds up no other; why its start failed
+   is kept once it is ended."
   [now]
   (doseq [[project session :as k] (keys-known)]
     (try
-      (let [{:keys [last open]} (get @uses k)]
+      (settle-waited! k now)
+      (let [{:keys [last]} (get @uses k)]
         (cond
-          (over? k) (locking previews (when (over? k) (stop! project session)))
+          (over? k) (locking previews
+                      (when (over? k)
+                        (let [start (get @starts k)]
+                          (stop! project session)
+                          (when (and (:why start) (not (ended-why k (code-dir project session))))
+                            (swap! starts assoc k start)))))
           (nil? last) (used! k now)
-          (and (not (pos? (or open 0))) (<= idle-ms (- now last)))
+          (unused? k now)
           (locking previews
-            ;; a use since the reading above keeps it
-            (when (= last (get-in @uses [k :last])) (stop! project session)))))
+            (locking uses
+              ;; a use since the reading above keeps it, a connection joined since among them
+              (when (unused? k now) (stop! project session))))))
       (catch Exception e
         (binding [*out* *err*] (println (str "preview " (str/join "/" k) ": " (ex-message e))))))))
 

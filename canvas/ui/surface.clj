@@ -187,6 +187,10 @@
     "That what was just pressed did nothing, for want of the dashboard's key in this browser, and the
      command that hands it over; or, with none, that this is a preview, which only reads."
     {:signature [:=> [:catn [:command [:maybe :string]] [:dismiss :string]] :any]})
+  (Operation preview-standing
+    "How a chat's preview stands where none answers, and what moves it on, as the frame that shows it
+     reads it."
+    {:signature [:=> [:catn [:standing :map] [:busy? :boolean] [:nido :string]] :any]})
   (Operation ops-notice
     "An operational notice among Operations' cards: a title, a headline and its lines, which say what
      to do. No link of its own."
@@ -663,12 +667,12 @@
      done, that there is no vocabulary or no `main`, or why fukan did not answer, with a way to
      ask again."
     {:signature [:=> [:catn [:ctx :map] [:answer :map] [:view :string]] :any]
-     :delegates [shell readings person-key/frame-address]})
+     :delegates [shell readings person-key/guest-address]})
   (Operation structure-page
     "The Structure slice's Explore tab: fukan's explorer framed edge to edge, or why there is
      nothing to draw, beneath the slice's three tabs — Explore, Establish, Drain — and the start
      of an Explorer chat on the focused project."
-    {:signature [:=> [:catn [:ctx :map] [:explorer :map] [:view :string]] :any] :delegates [shell person-key/frame-address]})
+    {:signature [:=> [:catn [:ctx :map] [:explorer :map] [:view :string]] :any] :delegates [shell person-key/guest-address]})
   (Operation establish-fragment
     "The Establish tab's list, patched by the poll: one row per Establish workstream of the
      focused project — its candidate pattern, its state as a chip, linking to its workstream — and,
@@ -685,7 +689,7 @@
   (Operation presentation-page
     "The Presentation slice: the focused project's catalog framed edge to edge through the
      dashboard's own forward, or a notice saying why there is nothing to frame."
-    {:signature [:=> [:catn [:ctx :map] [:target :map]] :any] :delegates [shell person-key/frame-address]})
+    {:signature [:=> [:catn [:ctx :map] [:target :map]] :any] :delegates [shell person-key/guest-address]})
   (Operation development-page "Pages for working on the dashboard itself, one tile each."
     {:signature [:=> [:catn [:ctx :map]] :any] :delegates [shell]})
   (Operation not-found-page "The 404, in the chrome of a page that acts as `acting` says."
@@ -741,15 +745,14 @@
      :delegates [work/screen work/owed-revivals work/read-gates]})
   (Operation foreign-refusal
     "Why a request is not the dashboard's to answer, or nil: one under a name that is not its own,
-     or one the browser says another origin's page sent, but for what a page it frames as one of
-     no origin asks."
+     or one the browser says another origin's page sent. One under a guest's address is the guest's."
     {:signature [:=> [:catn [:req :map]] [:maybe :string]]
-     :delegates [person-key/of-a-frame? preview/own-names preview/previewing? runtime/names]})
+     :delegates [person-key/guest? preview/own-names preview/previewing? runtime/names]})
   (Operation wrap-own-pages
     "Wrap a handler so a request foreign-refusal names a reason for is refused with it before the
-     handler sees it, and logged; one under a frame's address goes on as for what it stands for."
+     handler sees it, and logged; one under a guest's address goes on as the guest's."
     {:signature [:=> [:catn [:handler :any]] :any]
-     :delegates [foreign-refusal person-key/unframed]})
+     :delegates [foreign-refusal person-key/guest-asked]})
   (Operation wrap-slow-request-log
     "Wrap a handler so a request slower than the threshold leaves one line in the daemon log.
      The dashboard's own latency is otherwise unobservable after the fact."
@@ -764,7 +767,7 @@
      hand beside handle-get; what a census measures."
     {:signature [:=> [:catn] :map] :delegates [work/newest-workstream]})
   (Operation handle-request
-    "One request, routed."
+    "One request, routed: a guest's to its own app alone."
     {:signature [:=> [:catn [:req :map]] :map]
      :delegates [derive-screen parse-findings-lines resolve-failure-msg form posted
                  work/session-recovery

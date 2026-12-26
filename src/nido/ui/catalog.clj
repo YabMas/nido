@@ -50,9 +50,11 @@
      hidden sync button posts the picks so the server renders their chips. `nidoChat.marks`
      follows the picks signal into the frame as numbered marks, and again after every frame load.
    - Messages: only the frame's own window is heard, whatever other window holds a handle on the page.
-   - Reload: the server reloads the frame by changing `catcFrame`; `nidoReloadFrame` loads it at the
-     path the page framed it at, keeping the query it last said it was at and so its block. What the
-     frame says never chooses the path: its code is not the dashboard's."
+   - Loaded: each load of the frame is a `nidoframe` event on the window, which a page may act on.
+   - Reload: the server reloads the frame by changing `catcFrame`, the address to load it at;
+     `nidoReloadFrame` loads that, keeping the query the frame last said it was at and so its block;
+     one ending in #here is loaded only where the frame is at another path.
+     What the frame says never chooses the path: its code need not be the dashboard's."
   "(function(){
   var root = document.querySelector('.catc');
   var frame = document.getElementById('catc-frame');
@@ -73,6 +75,7 @@
     if ((e.metaKey || e.ctrlKey) && (e.key === 'i' || e.key === 'I')) { e.preventDefault(); toggleOpen(); }
     if (e.key === 'Escape' && picking) setPicking(false);
   });
+  frame.addEventListener('load', function(){ window.dispatchEvent(new Event('nidoframe')); });
   window.addEventListener('message', function(e){
     if (e.source !== frame.contentWindow) return;
     var d = e.data || {};
@@ -103,8 +106,10 @@
       sendMarks();
     }
   };
-  window.nidoReloadFrame = function(){
-    var u = new URL(frame.getAttribute('src'), location.href);
+  window.nidoReloadFrame = function(to){
+    var u = new URL(to, location.href);
+    if (u.hash === '#here' && u.pathname === new URL(frame.src, location.href).pathname) return;
+    u.hash = '';
     if (at) u.search = at;
     u.searchParams.set('embed', '1');
     u.searchParams.set('t', Date.now());
@@ -139,7 +144,7 @@
         ;; the panel, inside this element, so an expression here would run before they exist and
         ;; stop Datastar on the whole page. Its columns follow the panel's own open class instead.
         [:div.catc {"data-signals" "{catcFrame: ''}"
-                    "data-effect" "$catcFrame && window.nidoReloadFrame()"}
+                    "data-effect" "$catcFrame && window.nidoReloadFrame($catcFrame)"}
          [:iframe#catc-frame.catc-frame {:src frame-src :title "Components"}]
          (block/render chat/panel (:id view)
                     {:transcript transcript

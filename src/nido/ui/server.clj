@@ -1253,6 +1253,8 @@
      :why "fukan's explorer drawing the vocabulary, forwarded; loaded inside /domain's frame"}
     {:route "/presentation/app/:project/…"
      :why "the project's own catalog app, forwarded; loaded inside /presentation's frame"}
+    {:route "/_catalog/preview/…"
+     :why "the catalog's preview, forwarded; loaded inside /_catalog's frame"}
     {:route "/_chat/…, /_catalog/chat/…"
      :why "the side chats' streams and posts, opened by a page once it has loaded"}]})
 
@@ -1277,12 +1279,15 @@
       ;; would make two dashboards differ. Its scene page reads nothing but its query string; the
       ;; chat beside it is nido.ui.catalog.chat's.
       ["_catalog"]
-      (html-response 200 (catalog-chat/page (:query-string req)
+      ;; its script and its scenes' posts are relative, so they need the page without a slash
+      (if (str/ends-with? uri "/")
+        {:status 302 :headers {"Location" (str "/_catalog" (some->> (:query-string req) (str "?")))}}
+        (html-response 200 (catalog-chat/page (:query-string req)
                                             ;; The catalog's own chat is the panel here; the
                                             ;; dashboard's would be a second one beside it.
                                             #(let [vs (view-state req)]
                                                (dissoc (rail-ctx req :development (:scope vs) (needs-screen vs))
-                                                       :side-chat))))
+                                                       :side-chat)))))
 
       ;; GET /development — pages for working on the dashboard itself, one tile each
       ["development"]
@@ -1475,22 +1480,6 @@
 
       ;; Otherwise, dispatch on structure
       (cond
-        ;; GET /structure/explorer/:project/… — the explorer the Structure slice frames. Its
-        ;; requests are relative, so its root needs the trailing slash to resolve under it.
-        (and (<= 3 (count segments)) (= ["structure" "explorer"] (subvec segments 0 2)))
-        (let [project (nth segments 2)]
-          (if (and (= 3 (count segments)) (not (str/ends-with? uri "/")))
-            {:status 302 :headers {"Location" (str uri "/" (some->> (:query-string req) (str "?")))}}
-            (structure/forward project (str/join "/" (drop 3 segments)) (:query-string req))))
-
-        ;; GET /domain/explorer/:project/… — the drawing the Domain slice frames, as the
-        ;; Structure slice's explorer is forwarded.
-        (and (<= 3 (count segments)) (= ["domain" "explorer"] (subvec segments 0 2)))
-        (let [project (nth segments 2)]
-          (if (and (= 3 (count segments)) (not (str/ends-with? uri "/")))
-            {:status 302 :headers {"Location" (str uri "/" (some->> (:query-string req) (str "?")))}}
-            (domain/forward project (str/join "/" (drop 3 segments)) (:query-string req))))
-
         ;; GET /structure/drains/:project/:ws-id?tab= — one drain's page, on the tab the URL names
         (and (= 4 (count segments)) (= ["structure" "drains"] (subvec segments 0 2)))
         (let [vs      (view-state req)
@@ -1547,11 +1536,18 @@
         :else
         (html-response 404 (views/not-found-page (acting)))))))
 
+(defn- below-prefix
+  "The rest of `uri`, a path, below its first three segments, as it was written: a slash it ends in and
+   an empty segment are the app's to read, and one it sends to itself with a slash would else be
+   asked again without it for ever."
+  [uri]
+  (str (second (re-find #"^/*(?:[^/]+/+){2}[^/]+/(.*)$" (str uri)))))
+
 (defn- presentation-forward
   "A request under /presentation/app/<project>/, whatever its method, answered by that project's
    catalog app; nil for any other. The bare prefix redirects to its slash, because a catalog's
    requests are relative and resolve under it only then."
-  [{:keys [uri request-method query-string body headers]}]
+  [{:keys [uri request-method query-string body headers] :as req}]
   (let [segs (parse-path uri)]
     (when (and (<= 3 (count segs)) (= ["presentation" "app"] (subvec segs 0 2)))
       (cond
@@ -1562,12 +1558,42 @@
         {:status 405 :headers {"Allow" "GET, POST"} :body ""}
 
         :else
-        (person-key/framed (presentation/forward (java.net.URLDecoder/decode ^String (nth segs 2) "UTF-8")
+        (person-key/passed-on req (presentation/forward (java.net.URLDecoder/decode ^String (nth segs 2) "UTF-8")
                               {:method       request-method
-                               :path         (str/join "/" (drop 3 segs))
+                               :path         (below-prefix uri)
                                :query-string query-string
                                :body         (some-> body slurp)
                                :content-type (get headers "content-type")}))))))
+
+(defn- explorer-forward
+  "A request under /structure/explorer/<project>/ or /domain/explorer/<project>/, answered by the
+   explorer that slice shows; nil for any other. Its requests are relative, so the bare prefix
+   redirects to its slash."
+  [{:keys [uri request-method query-string] :as req}]
+  (let [segs (parse-path uri)
+        ask  (when (<= 3 (count segs))
+               (case (subvec segs 0 2)
+                 ["structure" "explorer"] structure/forward
+                 ["domain" "explorer"]    domain/forward
+                 nil))]
+    (when ask
+      (cond
+        (not (#{:get :head} request-method))
+        {:status 405 :headers {"Allow" "GET"} :body ""}
+
+        (and (= 3 (count segs)) (not (str/ends-with? uri "/")))
+        {:status 302 :headers {"Location" (str uri "/" (some->> query-string (str "?")))}}
+
+        :else
+        (person-key/passed-on req (ask (nth segs 2) (below-prefix uri) query-string))))))
+
+(defn- guest-forward
+  "Request `req` passed on to the guest's app its path names; nil where it names none. All a guest's
+   request reaches (`handle-request`)."
+  [req]
+  (or (catalog-chat/preview-forward req (typed-nido))
+      (presentation-forward req)
+      (explorer-forward req)))
 
 (defn- key-cookie
   "The name of the cookie an earlier release had a browser hold the clutch's dashboard key in, which
@@ -1588,20 +1614,28 @@
   (boolean (and (string? a) (string? b)
                 (java.security.MessageDigest/isEqual (.getBytes ^String a "UTF-8") (.getBytes ^String b "UTF-8")))))
 
+(defn- dead-end?
+  "Whether `req` is a post to /_catalog/nowhere, where a catalog scene's controls post and nothing is
+   read or written."
+  [{:keys [request-method uri]}]
+  (and (= :post request-method) (= ["_catalog" "nowhere"] (take 2 (parse-path uri)))))
+
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :string]] [:maybe :map]]}
   person-key-refusal
   "The response refusing request `req` for want of the clutch's dashboard key `the-key`
    (`runtime/ui-key`), or nil where it may go on: every request that is not a read (GET, HEAD) —
    an answer, a hold, an Update, a session verb — carries the key as its x-nido-key header, which the
    dashboard's own pages send once the person's browser was handed it (`nido.ui.person-key`), and
-   which no cookie stands in for; but a framed page's (`person-key/framed-post?`), which acts on
-   nothing of the dashboard's. A read asks for none and acts on nothing, though opening a chat's stream
+   which no cookie stands in for. A guest's request (`person-key/guest?`) goes to its own app and to
+   nothing of the dashboard's, and a scene's post to the catalog's dead end does nothing: neither acts
+   on nido, and neither is asked for it. A read asks for none and acts on nothing, though opening a chat's stream
    or an explorer by GET can start its agent's container, held to its memory cap; no other GET starts one. Outside the runtime, where no control volume holds a key, nothing is asked. In
    it, a key that cannot be read refuses every such request. Pure."
   [{:keys [request-method headers] :as req} the-key]
   (when (and (not (#{:get :head} request-method))
              (container/runtime?)
-             (not (person-key/framed-post? req))
+             (not (person-key/guest? req))
+             (not (dead-end? req))
              (not (same-key? the-key (get headers "x-nido-key"))))
     {:status 403 :headers {"Content-Type" "text/plain; charset=utf-8"}
      :body (if (preview/previewing?)
@@ -1632,7 +1666,6 @@
     (let [k (when (container/runtime?) (runtime/ui-key))]
       (without-old-cookie req
                           (or (enter-route req k)
-                              (person-key/preflight req)
                               (person-key-refusal req k)
                               (handler req))))))
 
@@ -1646,7 +1679,7 @@
   "Wrap a handler so every page it answers runs the dashboard's own scripts alone (`page-policy`): the
    key its browser holds is readable to any script of it. Any other answer runs none
    (`wire/inert-headers`), and none is taken for another type than it says. One that
-   carries a policy keeps it: a framed page, which has no origin. A stream that stays open writes
+   carries a policy keeps it: a guest, which has no origin. A stream that stays open writes
    its own head (`nido.ui.live`, the chat host), and says the same."
   [handler]
   (fn [req]
@@ -1661,17 +1694,24 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   handle-request [{:keys [request-method] :as req}]
-  ;; The streams first: theirs are the responses that stay open.
-  (or (when (and (= :get request-method) (= "/_live" (:uri req)))
-        ;; through the var, so a redefined handler renders the next pass
-        (live/stream req #'handle-request))
-      (catalog-chat/handle! req)
-      (side-chat/handle! req)
-      (presentation-forward req)
-      (case request-method
-        :post (handle-post req)
-        ;; A GET is a render: its history derivations share one read of the runs.
-        (work/with-request-read #(handle-get req)))))
+  (if (or (person-key/guest? req)
+          ;; in a preview's process: its frame's request, which a dashboard passed on
+          (and (preview/for-a-guest? req) (not (catalog-chat/of-the-scenes? req))))
+    ;; no guest reaches what follows, whatever its path names
+    (or (person-key/preflight req)
+        (when (person-key/guest? req) (guest-forward req))
+        {:status 404 :headers {"Content-Type" "text/plain; charset=utf-8"} :body "nido: nothing is served here.\n"})
+    ;; The streams first: theirs are the responses that stay open.
+    (or (when (and (= :get request-method) (= "/_live" (:uri req)))
+          ;; through the var, so a redefined handler renders the next pass
+          (live/stream req #'handle-request))
+        (catalog-chat/handle! req)
+        (side-chat/handle! req)
+        (guest-forward req)
+        (case request-method
+          :post (handle-post req)
+          ;; A GET is a render: its history derivations share one read of the runs.
+          (work/with-request-read #(handle-get req))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Whose requests are answered
@@ -1701,9 +1741,9 @@
    - One that only reads, which the browser says another origin's page makes for itself, in a frame,
      as an image or by a script: some start a helper process, and a framed page can be made to be
      clicked. A link followed into the dashboard is answered.
-   A request of a page the dashboard frames as one of no origin (`person-key/framed`) says of itself
-   what another site's would; it is answered under the address its frame was given, or where it
-   reads Datastar's script (`person-key/of-a-frame?`), while its Origin names none.
+   A guest is a page of no origin (`person-key/as-guest`), so it says of itself what another site's
+   page would; what tells them apart is the address it was handed. A request under one
+   (`person-key/guest?`) whose Origin names none is the guest's, and goes to its app alone.
    A request that says nothing of these comes from no browser page, and is answered."
   [{:keys [request-method headers] :as req}]
   (let [header  (fn [k] (some-> (get headers k) str/trim not-empty str/lower-case))
@@ -1715,7 +1755,7 @@
       (and host (not ((own-names) (str/replace host #":\d*$" ""))))
       (str "the dashboard answers to localhost and 127.0.0.1, not to " host)
 
-      (and (contains? #{nil "null"} origin) (person-key/of-a-frame? req))
+      (and (contains? #{nil "null"} origin) (person-key/guest? req))
       nil
 
       (#{:get :head} request-method)
@@ -1728,14 +1768,14 @@
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   wrap-own-pages
   "Wrap a handler so a request `foreign-refusal` names a reason for is refused with it, 403, before
-   the handler sees it, and leaves one line in the daemon log. A request under an address a frame was
-   given (`person-key/frame-address`) goes on as one for the address it stands for."
+   the handler sees it, and leaves one line in the daemon log. A request under a guest's address
+   (`person-key/guest-address`) goes on as the guest's, for what that address stands for."
   [handler]
   (fn [asked]
-    (if-let [why (foreign-refusal (person-key/unframed asked))]
+    (if-let [why (foreign-refusal (person-key/guest-asked asked))]
       (do (println (str "[nido] refused " (name (:request-method asked)) " " (pr-str (:uri asked)) ": " (pr-str why)))
           {:status 403 :headers {"Content-Type" "text/plain; charset=utf-8"} :body (str "nido: " why ".\n")})
-      (handler (person-key/unframed asked)))))
+      (handler (person-key/guest-asked asked)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Slow-request log
@@ -1795,10 +1835,12 @@
 (defn- poll-key
   "What a polling fragment's response is read from, for `req` — its path, query string and focus
    cookie — when `req` is a GET of one of the fragments the board's pages poll: Needs you's, the
-   board list's, or a workstream pane's. nil for every other request. Those fragments read nothing
+   board list's, or a workstream pane's. nil for every other request, and for one a dashboard passed on
+   to this preview for a frame, which is answered less than a person's. Those fragments read nothing
    else of the request: view-state/parse reads only these three."
-  [{:keys [request-method uri query-string headers]}]
+  [{:keys [request-method uri query-string headers] :as req}]
   (when (and (= :get request-method)
+             (not (preview/for-a-guest? req))
              (let [segs (parse-path uri)]
                (or (#{["_fragment" "needs"] ["_fragment" "workstreams"]} segs)
                    (and (= 4 (count segs)) (= ["_fragment" "workstream"] (subvec segs 0 2))))))

@@ -62,7 +62,7 @@
     (is (not (str/includes? (catalog-chat/page "embed=1" #(throw (ex-info "the frame renders no chrome" {}))) "id=\"catc-frame\"")))
     (let [page (catalog-chat/page nil chrome)]
       (is (str/includes? page "id=\"catc-frame\""))
-      (is (re-find #"src=\"/_framed/[0-9a-f]{40}/_catalog\?embed=1\"" page) "with no design session the frame is this dashboard's")
+      (is (str/includes? page "src=\"/_catalog?embed=1\"") "with no design session the frame is this dashboard's own page")
       (is (str/includes? page "class=\"topbar\"") "the page around the frame sits in the dashboard's chrome")
       (is (str/includes? page "class=\"content bleed\"") "and fills its content area"))))
 
@@ -124,9 +124,11 @@
   (with-open-panel
     (fn [sent]
       (with-redefs [preview/refresh! (constantly nil)
+                    chat/started?    (constantly true)
                     change/pending   (constantly nil)]
         (turn-ended!))
       (is (= 2 (count @sent)))
+      (is (re-find #"\"/_guest/[0-9a-f]{40}/_catalog/preview/_catalog\?embed=1#\d+\"" (first @sent)) "at the preview's guest address")
       (is (str/includes? (first @sent) "datastar-patch-signals"))
       (is (str/includes? (first @sent) "catcFrame"))
       (is (not (str/includes? (first @sent) "localhost")) "the frame reloads from the dashboard's own origin")
@@ -149,37 +151,109 @@
       (fn [sent]
         (with-redefs [preview/refresh! (fn [& _] (throw (ex-info "the working copies conflict" {})))
                       change/pending   (constantly nil)
+                      chat/started?    (constantly true)
                       chat/note-error! (fn [c text] (reset! noted [(:session c) text]))]
           (turn-ended!))
-        (is (not-any? #(str/includes? % "catcFrame") @sent) "no frame is reloaded")
+        (is (re-find #"_catalog/preview/_catalog\?embed=1#\d" (str (first @sent)))
+            "the frame asks again, and is told how the preview stands: what it showed is gone")
         (is (= "catalog-design" (first @noted)) "the note goes to the catalog's conversation")
         (is (str/includes? (second @noted) "the working copies conflict"))))))
 
-(deftest the-frames-requests-are-forwarded-once-the-conversation-exists
-  (let [forwarded (atom [])]
-    (with-redefs [preview/forward! (fn [_ _ req] (swap! forwarded conj (:uri req)) {:status 200 :body "preview"})]
-      (testing "before the design conversation exists the dashboard answers itself"
-        (with-redefs [chat/started? (constantly false)]
-          (is (nil? (catalog-chat/handle! {:request-method :get :uri "/_catalog" :query-string "embed=1"})))))
-      (with-redefs [chat/started? (constantly true)]
-        (testing "the scene page and a scene's post go to the preview"
-          (is (= "preview" (:body (catalog-chat/handle! {:request-method :get :uri "/_catalog"
-                                                         :query-string "block=chat&embed=1"}))))
-          (is (= "preview" (:body (catalog-chat/handle! {:request-method :post
-                                                         :uri "/_catalog/nowhere/chat/send"})))))
-        (testing "the catalog page itself is the dashboard's"
-          (is (nil? (catalog-chat/handle! {:request-method :get :uri "/_catalog" :query-string "chat=1"}))))))
-    (is (= ["/_catalog" "/_catalog/nowhere/chat/send"] @forwarded))))
+(deftest the-frame-shows-the-dashboards-own-scenes-until-there-is-a-conversation-and-then-its-preview
+  (let [src (fn [] (second (re-find #"<iframe[^>]*src=\"([^\"]*)\"" (catalog-chat/page nil (constantly {})))))]
+    (with-redefs [chat/started? (constantly false)]
+      (is (= "/_catalog?embed=1" (src))))
+    (with-redefs [chat/started? (constantly true)]
+      (is (re-matches #"/_guest/[0-9a-f]{40}/_catalog/preview/_catalog\?embed=1" (src)) "whether one answers or not")
+      (with-redefs [preview/previewing? (constantly true)]
+        (is (= "/_catalog?embed=1" (src)) "a preview shows no preview of its own")))))
 
-(deftest a-page-that-opens-asks-for-the-preview-with-a-post
-  (is (str/includes? (catalog-chat/page nil (constantly {})) "@post(&apos;/_catalog/chat/preview&apos;)"))
-  (let [ask (fn [started? ensure!]
-              (with-redefs [chat/started? (constantly started?) preview/ensure! ensure!]
-                (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/preview"})))]
-    (is (= 204 (:status (ask false (fn [& _] (throw (ex-info "started" {})))))) "none before there is a conversation")
-    (is (= 204 (:status (ask true (constantly false)))) "one that answers is left")
-    (is (str/includes? (str (:body (ask true (constantly true)))) "catcFrame") "started, the page's frame is reloaded")
-    (is (= 502 (:status (ask true (fn [& _] (throw (ex-info "load error" {})))))))))
+(deftest the-previews-prefix-alone-is-passed-on-to-it
+  (let [forwarded (atom [])]
+    (with-redefs [chat/started? (constantly true)
+                  preview/forward! (fn [_ _ req] (swap! forwarded conj [(:request-method req) (:uri req) (:query-string req)])
+                                     {:status 200 :asked "http://p:1/" :headers {} :body "preview"})]
+      (doseq [[method uri] [[:get "/_catalog/preview/_catalog"] [:post "/_catalog/preview/_catalog/nowhere/x"] [:get "/_catalog/preview/_wire/datastar.js"]]
+              :let [r (catalog-chat/preview-forward {:request-method method :uri uri :query-string "embed=1"} "nido")]]
+        (is (= "preview" (:body r)))
+        (is (str/starts-with? (str (get-in r [:headers "Content-Security-Policy"])) "sandbox ") "a page of no origin"))
+      (is (= [[:get "/_catalog" "embed=1"] [:post "/_catalog/nowhere/x" "embed=1"] [:get "/_wire/datastar.js" "embed=1"]] @forwarded))
+      (doseq [[method uri] [[:get "/_catalog"] [:post "/_catalog/nowhere/x"] [:get "/_catalog/preview"] [:get "/_catalog/previews/x"]
+                            [:post "/_catalog/chat/preview"] [:delete "/_catalog/preview/x"]
+                            ;; the preview is a whole dashboard, and the rest of it is not its frame's
+                            [:get "/_catalog/preview/"] [:get "/_catalog/preview/workstreams"] [:post "/_catalog/preview/ops/halt"]
+                            [:post "/_catalog/preview/_catalog"] [:get "/_catalog/preview/_catalog/nowhere/x"]
+                            [:post "/_catalog/preview/_catalog/nowherex"] [:post "/_catalog/preview/_catalog/nowhere/../../ops/halt"]
+                            [:post "/_catalog/preview/_catalog/nowhere/%2e%2e/%2E./ops/halt"]]]
+        (is (nil? (catalog-chat/preview-forward {:request-method method :uri uri :query-string "embed=1"} "nido")) uri))
+      (is (nil? (catalog-chat/handle! {:request-method :get :uri "/_catalog" :query-string "embed=1"})) "the own scene page stays the dashboard's")
+      (is (nil? (catalog-chat/preview-forward {:request-method :get :uri "/_catalog/preview/_catalog" :query-string "chat=1"} "nido")))
+      (is (= 3 (count @forwarded))))))
+
+(defn- signal-of
+  "What the events `events` set the signal `k` to, or nil."
+  [k events]
+  (some #(second (re-find (re-pattern (str "\"" k "\":\"?([^\",}]*)")) (str %))) events))
+
+(deftest a-page-that-listens-again-is-told-where-its-frame-is-now
+  ;; a tab's stream closes while it is hidden: it may have been away when the conversation began or was
+  ;; started over. However the preview stands, the place is the same, so no telling can come too late.
+  (let [opening (:opening @#'catalog-chat/chat-host)
+        told    (fn [started? status]
+                  (with-redefs [chat/started? (constantly started?) preview/standing (constantly {:status status})
+                                nido.ui.chat-change/rejoin! (constantly nil) change/pending (constantly nil)]
+                    (signal-of "catcFrame" (vec (opening)))))]
+    (is (= "/_catalog?embed=1#here" (told false :stopped)))
+    (doseq [status [:serving :starting :waiting :failed :ended :stopped]]
+      (is (re-matches #"/_guest/[0-9a-f]{40}/_catalog/preview/_catalog\?embed=1#here" (told true status)) status))))
+
+(deftest a-frame-whose-preview-does-not-answer-is-told-how-it-stands-as-it-asks
+  (with-open-panel
+    (fn [sent]
+      (let [stands (atom nil) busy? (atom false) answer (atom {:status 503 :headers {} :body "none"})
+            ask    (fn [method uri] (catalog-chat/preview-forward {:request-method method :uri (str "/_catalog/preview" uri) :query-string "embed=1"} "docker exec nido-c-cli nido"))
+            reads  (fn [standing turn?] (reset! stands standing) (reset! busy? turn?) (ask :get "/_catalog"))]
+        (with-redefs [chat/started? (constantly true) chat/transcript (fn [_] {:items [] :busy? @busy?})
+                      preview/standing (fn [& _] @stands) preview/forward! (fn [& _] @answer)]
+          (doseq [[standing turn? text] [[{:status :stopped} true "The preview starts when the agent&apos;s turn ends."]
+                                         [{:status :ended :why "No preview starts: session x has no worktree."} true "The preview starts when the agent&apos;s turn ends."]
+                                         [{:status :ended :why "Session x is being destroyed."} false "Session x is being destroyed."]
+                                         [{:status :ended :why "Session x is down." :run "session:up :project nido x"} false
+                                          "Session x is down. To bring it up, on the machine the clutch runs on, run <code>docker exec nido-c-cli nido session:up :project nido x</code>"]
+                                         [{:status :stopped} false "is not running"]
+                                         [{:status :starting} false "Starting the preview"]
+                                         [{:status :waiting} false "waits for memory"]
+                                         [{:status :failed :why "load error"} false "load error"]
+                                         [{:status :serving} false "did not answer"]]
+                  :let [r (reads standing turn?)]]
+            (is (str/includes? (str (:body r)) text) (pr-str standing turn?))
+            (is (str/includes? (str (:body r)) "http-equiv=\"refresh\"") "and it asks again by itself")
+            (is (str/starts-with? (str (get-in r [:headers "Content-Security-Policy"])) "sandbox ")))
+          (doseq [[method uri] [[:post "/_catalog/nowhere/x"] [:get "/_wire/datastar.js"]]]
+            (is (= "none" (:body (ask method uri))) "a page is no answer to these"))
+          (reset! answer {:status 503 :headers {} :body "the app's own" :asked "http://127.0.0.1:1/_catalog"})
+          (is (= "the app's own" (:body (reads {:status :serving} false))) "what a preview answers itself is left"))
+        (is (= [] @sent) "nothing is pushed to any page")))))
+
+(deftest a-page-asks-for-the-preview-whenever-its-frame-has-loaded
+  (let [page (catalog-chat/page nil (constantly {}))]
+    (is (re-find #"<span[^>]*data-on:nidoframe__window=\"@post\(&apos;/_catalog/chat/preview&apos;\)\"" page))
+    (is (str/includes? page "frame.addEventListener('load', function(){ window.dispatchEvent(new Event('nidoframe'))")))
+  (let [started (atom 0) notes (atom [])
+        ask (fn [begun? status busy? ensure!]
+              (reset! started 0) (reset! notes [])
+              (with-redefs [chat/started? (constantly begun?) chat/transcript (constantly {:items [] :busy? busy?})
+                            chat/note-error! (fn [_ t] (swap! notes conj t))
+                            preview/standing (constantly {:status status}) preview/ensure! (fn [& _] (swap! started inc) (ensure!))]
+                (is (= 204 (:status (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/preview"})))))
+              @started)]
+    (is (= 0 (ask false :stopped false (constantly true))) "none before there is a conversation")
+    (is (= 1 (ask true :stopped false (constantly true))))
+    (is (= 0 (ask true :stopped true (constantly true))) "a turn's end starts it")
+    (doseq [status [:serving :starting :waiting :failed :ended]]
+      (is (= 0 (ask true status false (constantly true))) status))
+    (is (= 1 (ask true :stopped false #(throw (ex-info "load error" {})))))
+    (is (= ["The preview did not start: load error"] @notes))))
 
 (defn- settle-publish []
   (let [deadline (+ (System/currentTimeMillis) 5000)]
@@ -401,4 +475,10 @@
   (let [reset (atom 0)]
     (with-redefs [chat/reset! (fn [_] (swap! reset inc) true)]
       (is (= 204 (:status (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/reset"}))))
-      (is (= 1 @reset)))))
+      (is (= 1 @reset))))
+  (testing "a conversation started over has no preview, so every open frame goes back to the dashboard's own scenes"
+    (with-open-panel
+      (fn [sent]
+        (with-redefs [chat/reset! (constantly true) chat/started? (constantly false) preview/stop! (constantly nil)]
+          (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/reset"}))
+        (is (some #(re-find #"\{\"catcFrame\":\"/_catalog\?embed=1#" %) @sent))))))

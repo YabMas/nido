@@ -218,7 +218,7 @@
         [:meta {:charset "utf-8"}]
         [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
         [:title (str (:title group) " — " (:title registry))]
-        (wire/script)
+        (wire/script "")
         [:style (h/raw stylesheet)]
         [:style (h/raw (str "@layer catalog {\n" chrome-css "\n}"))]]
        [:body

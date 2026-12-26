@@ -136,7 +136,7 @@
 (deftest the-slice-frames-the-explorer-edge-to-edge
   (let [html (views/structure-page ctx {:status :starting} "embed=1&nest=child")]
     (is (str/includes? html "content bleed"))
-    (is (re-find #"src=\"/_framed/[0-9a-f]{40}/structure/explorer/nido/\?embed=1&amp;nest=child\"" html)
+    (is (re-find #"src=\"/_guest/[0-9a-f]{40}/structure/explorer/nido/\?embed=1&amp;nest=child\"" html)
         "at an address of the frame's own")))
 
 (deftest a-slice-with-nothing-to-draw-says-why

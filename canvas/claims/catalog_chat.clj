@@ -60,7 +60,7 @@
   {:evidence "round" :owner ui-catalog :reads [ui-catalog] :kind "guarantee" :source "judged"})
 
 (Claim preview-is-the-sessions-code
-  "Once the catalog has a design session, its frame shows that session's worktree, served by session-preview's process started from it; after each agent turn's preview refresh every open frame reloads from it, and when the process does not start, the conversation says, under the turn, that the preview was not refreshed and why."
+  "Once the catalog has a design session, its frame shows that session's worktree, served by session-preview's process started from it, while that process answers, and never the dashboard's own scenes in its place: while none answers it shows a page that says how the preview stands, worked out as the frame asks, and that asks again by itself until one does. One page is excepted: the one a conversation's first message was sent from keeps the dashboard's own scenes, which it showed until then, until that turn has ended and its preview was refreshed. A preview that is only stopped is started when a catalog page's frame has loaded, one whose last start failed not before the agent's next turn ends; after each agent turn's preview refresh every open frame reloads from it, and when the process does not start, the conversation says, under the turn, that the preview was not refreshed and why; one that waited for memory and then exited, or never answered, is said in the frame alone."
   {:evidence "round" :owner ui-catalog-chat :reads [canvas.ui.catalog-chat/page canvas.ui.catalog-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim preview-is-the-sessions-code-refresh

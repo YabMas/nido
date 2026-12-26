@@ -26,6 +26,23 @@
       [:p "It shows a session's code and only reads: nothing pressed here acts."]])
    (c/icon-button {:label "Dismiss" "data-on:click" dismiss} "✕")])
 
+(defn ^{:malli/schema [:=> [:cat :map :boolean :string] :any]}
+  preview-standing
+  "What the frame of a chat's preview reads where no preview answers: how it stands (`:status`,
+   `:why` and `:run`, `nido.session.preview/standing`) and what moves it on. `busy?` is whether a turn
+   of the chat runs, whose end starts it; `nido` is as in `failed-upgrade`."
+  [{:keys [status why run]} busy? nido]
+  (case status
+    :starting "Starting the preview of this change…"
+    :waiting  "The preview of this change waits for memory. It starts by itself once other work has ended."
+    :failed   (str "The preview of this change did not start. It is started again when the agent's "
+                   (if busy? "turn" "next turn") " ends.\n\n" why)
+    :serving  "The preview of this change did not answer. Asking again…"
+    (cond busy? "The preview starts when the agent's turn ends."
+          run   (list why " To bring it up, on the machine the clutch runs on, run " [:code (str nido " " run)])
+          why   why
+          :else "The preview of this change is not running. This page starts it, in a browser that holds the dashboard's key.")))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   ops-notice
   "An operational notice among Operations' cards: something to know that asks no move on any

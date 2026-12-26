@@ -218,7 +218,7 @@
   (testing "read: the readings, then the drawing framed under the project"
     (let [out (views/domain-page ctx {:status :read :readings shop :drawing {:status :serving}} "embed=1&plane=domain")]
       (is (str/includes? out "4 of 6 attributes spoken"))
-      (is (re-find #"src=\"/_framed/[0-9a-f]{40}/domain/explorer/nido/\?embed=1&amp;plane=domain\"" out)
+      (is (re-find #"src=\"/_guest/[0-9a-f]{40}/domain/explorer/nido/\?embed=1&amp;plane=domain\"" out)
           "at an address of the frame's own")))
   (testing "read, with no design to draw on"
     (is (str/includes? (views/domain-page ctx {:status :read :readings shop} "")
