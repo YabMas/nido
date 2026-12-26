@@ -768,7 +768,7 @@
     (doseq [l [:pr-auto :pr-squash]]
       (is (= [true false] ((juxt opens? pushes?) (said l))) (str l " with no PR recorded"))
       (is (= [false true] ((juxt opens? pushes?) (said l :pr-opened))) (str l " with one recorded")))
-    (is (str/includes? (said :push-main) "Owed now: land"))
+    (is (str/includes? (said :push-main) "Owed now: the landing granted on this slice"))
     (is (= [false false] ((juxt opens? pushes?) (said :push-main))) "a project that pushes main owes none")))
 
 (deftest a-granted-landing-directs-the-pull-request-it-owes-first

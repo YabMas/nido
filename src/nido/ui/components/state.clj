@@ -207,13 +207,19 @@
   [phase]
   (state-tag drain-phase-word phase))
 
-(defn ^{:malli/schema [:=> [:cat :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :keyword [:? [:maybe :map]]] :any]}
   slice-state-tag
   "A drain slice's board column as a chip: the person's hue while it awaits their Land, the
    working hue while it is built, reviewed, cleared or landing, ok once landed, and muted as
-   closed once it was closed without landing."
-  [column]
-  (state-tag slice-state-word column))
+   closed once it was closed without landing. A cleared slice something still holds from landing is
+   nobody's to land: `waits`, where the pipeline places it ({:at :stage :by}), is said in place of
+   the column, in the pipeline's words for that position and in the hue of whom it waits on."
+  [column & [{:keys [at stage by]}]]
+  (if (and at (= :awaiting-land column))
+    (state-tag {at [(position-label at (name at)) (if (= :person by) :you :working)
+                    (str "cleared by the coordinator" (some->> (stage-label stage) (str " — ")))]}
+               at)
+    (state-tag slice-state-word column)))
 
 (defn ^{:malli/schema [:=> [:cat :keyword] :any]}
   drain-phase-steps

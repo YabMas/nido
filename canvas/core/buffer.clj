@@ -1,7 +1,8 @@
 (ns canvas.core.buffer
   "Self-spec: `nido.core.buffer`, a module of the target coordination core (the
    nido-archetecture-review design). Its claims are in canvas.claims.core-target."
-  (:require [canvas.core.domain :as core-domain]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.core.domain :as core-domain]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.landing :as core-landing]
@@ -34,7 +35,10 @@
   (Operation brief
     "What a Dispose Job is told: its role, what it has not yet heard, and the workstream now —
      past a cleared design, what the recipe owes next, as the pipeline places it."
-    {:signature [:=> [:catn [:ws :string] [:state :map] [:items [:sequential :map]] [:owed [:? [:maybe :map]]]] :string]})
+    {:signature [:=> [:catn [:ws :string] [:state :map] [:items [:sequential :map]] [:owed [:? [:maybe :map]]]] :string]}
+    (Claim a-slices-conductor-is-told-its-recipe
+      "The brief of a drain's slice whose recipe nobody stopped says what the pipeline places it to owe next, as any activated workstream's brief does, though its ledger holds no :activated entry: a QA plan citing its batch, a walk, what a walk found, findings, the review of its batch. At its landing it is told to land under the grant that stands, and never while its QA is owed or failed, or findings or a question are open on it."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation drain-brief-reader
     "A drain's coordinator brief, asked of nido's own drain brief verb: the brief is lane-drain's,
      which the core may not require. Nil when the verb gives none, which withholds the drain's wake."

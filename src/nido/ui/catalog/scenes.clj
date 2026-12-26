@@ -160,7 +160,16 @@
     :scenes [{:title "every column"
               :render #(rail name [:building :in-review :ready-to-clear :awaiting-land :landing
                                    :landed :closed]
-                             state/slice-state-tag)}]}
+                             state/slice-state-tag)}
+             {:title "cleared, and still held from landing"
+              :note "In the pipeline's words for where it stands; the person's hue only for a question."
+              :render #(rail (fn [w] (name (:at w)))
+                             [{:at :qa-unplanned :stage :plan-qa :by :nido}
+                              {:at :qa-owed :stage :walk-qa :by :nido}
+                              {:at :qa-failed :stage :address-qa :by :nido}
+                              {:at :findings-open :stage :address-findings :by :nido}
+                              {:at :blocked :stage :answer-blocker :by :person}]
+                             (fn [w] (state/slice-state-tag :awaiting-land w)))}]}
    {:name "drain-phase-steps"
     :note "A drain's phase as the five steps its page's header shows, each done, current or ahead —
            the items the steps control draws."

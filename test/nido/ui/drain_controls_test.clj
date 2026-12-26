@@ -67,4 +67,14 @@
   (is (str/includes? (html (state/slice-state-tag :closed)) "closed"))
   (is (str/includes? (html (state/slice-state-tag :closed)) "tag-muted"))
   (is (str/includes? (html (state/slice-state-tag :in-review)) "in review"))
+  ;; [drain-words-own-table]: a cleared slice something still holds says what, never that it is yours to land
+  (doseq [[waits words hue] [[{:at :qa-unplanned :stage :plan-qa :by :nido} "QA plan owed" "tag-working"]
+                             [{:at :qa-owed :stage :walk-qa :by :nido} "QA walk owed" "tag-working"]
+                             [{:at :blocked :stage :answer-blocker :by :person} nil "tag-you"]]
+          :let [h (html (state/slice-state-tag :awaiting-land waits))]]
+    (is (str/includes? h (or words "chip")))
+    (is (str/includes? h hue))
+    (is (not (re-find #"awaiting Land|yours to land" h))))
+  (is (str/includes? (html (state/slice-state-tag :awaiting-land nil)) "yours to land"))
+  (is (str/includes? (html (state/slice-state-tag :landing {:at :qa-owed})) "landing") "only the cleared column is reworded")
   (is (str/includes? (html (state/owner-tag :person)) "tag-you")))

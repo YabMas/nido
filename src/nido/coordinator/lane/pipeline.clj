@@ -713,6 +713,11 @@
         l (ledger-of project ws-id w)]
     (reading/of l (held project ws-id w l))))
 
+(defn- unsettled-refusal
+  "The refusal of what `who` may not do yet, `act`, because `why` has not settled on it."
+  [who act why]
+  {:reason :unsettled :message (str who " may not " act " yet: " why)})
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   slice-held
   "Why drain slice `ws-id` may not be landed now, as {:reason :message}, or nil when it may, and nil
@@ -724,8 +729,7 @@
   (let [w (ws/read-ws project ws-id)]
     (when (and w (drain/slice? w))
       (or (ws/slice-unlandable project w)
-          (when-let [why (reading/unsettled (of project ws-id))]
-            {:reason :unsettled :message (str ws-id " may not land yet: " why)})))))
+          (some->> (reading/unsettled (of project ws-id)) (unsettled-refusal ws-id "land"))))))
 
 ;; ── What every surface shows ───────────────────────────────────────────────
 

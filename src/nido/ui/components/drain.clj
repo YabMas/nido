@@ -510,7 +510,7 @@
             [:td.mono [:a {:href (ws-href d (:ws-id s))} (:ws-id s)]
              [:div.meta (str "plan #" (:plan s) (when (pos? (:misfits s)) (str " · " (:misfits s) " open misfit"
                                                                               (when (< 1 (:misfits s)) "s"))))]]
-            [:td (state/slice-state-tag (:column s))]
+            [:td (state/slice-state-tag (:column s) (:waits s))]
             [:td (str/join ", " (:instances s))]
             [:td (slice-doing (:doing s))]
             [:td (when-not (#{:closed} (:column s)) (pr-line (:pr s)))]

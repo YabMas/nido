@@ -36,8 +36,9 @@
   "What runs on a drain and on each of its slices, keyed by ws-id: for each, the Activity
    view-activity's of answered over that workstream's observation in the work plane, trusted as
    given — and :lands, who lands it where the pipeline places it to land with nothing unsettled: the
-   person or nido. A workstream absent from it has nothing running and is nobody's to land."
-  [:map-of :string [:map [:engagement :keyword] [:lands {:optional true} [:enum :person :nido]]]])
+   person or nido; :waits, where the pipeline places it while something on it has not settled. A workstream absent from it has nothing running and is nobody's to land."
+  [:map-of :string [:map [:engagement :keyword] [:lands {:optional true} [:enum :person :nido]]
+                       [:waits {:optional true} [:map [:at :keyword] [:stage [:maybe :keyword]] [:by :keyword]]]]])
 
 (def Landings
   "Where each drain's waiting claim stands for approving, keyed by ws-id: what lane-drain's
@@ -198,6 +199,7 @@
                                                                  :message (str ws-id " landed a phase and waits for its next to open")}
                           (and sw (not landed?) (not closed?)) (ws/slice-unlandable project sw))
             :lands      (:lands (get observed ws-id))
+            :waits      (:waits (get observed ws-id))
             :cleared?   (drain/cleared? w ws-id)
             :moved-off  (vec (remove (set held) (:instances p)))
             :misfits    (count (filter #(and (= ws-id (:slice %)) (not (:answer %))) (drain/misfits w)))

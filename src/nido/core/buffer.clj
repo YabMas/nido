@@ -946,13 +946,23 @@
 (defn- recipe-running? [state]
   (= :activated (:kind (last (filter #(#{:activated :deactivated} (:kind %)) (:ledger state))))))
 
+(defn- slice-recipe?
+  "Whether `state` is a drain slice's its drain's recipe runs on: its ledger index holds a :slice
+   birth, and nobody took nido's recipe off it or put the standard one on. A slice owes no
+   :activated entry — its drain's recipe runs on it from its start."
+  [state]
+  (let [kinds (map :kind (:ledger state))]
+    (boolean (and (some #{:slice} kinds) (not-any? #{:activated :deactivated} kinds)))))
+
 (defn- owed-wanted?
   "Whether a conductor job on `state` is told what the recipe owes, read off the pipeline: the
    recipe runs and the design is cleared — before clearance `code-held` already says it, from the
-   index alone — or its ledger records a landing, which can have been refused whether or not the
+   index alone — or it is a drain's slice, whose recipe runs from its start and holds no design
+   (`slice-recipe?`), or its ledger records a landing, which can have been refused whether or not the
    recipe runs: a refused landing is placed off the ledger alone (`recipe-lines`)."
   [state]
   (boolean (or (and (recipe-running? state) (not (d/code-held state)))
+               (slice-recipe? state)
                (some #(= :landing (:kind %)) (:ledger state)))))
 
 (def ^:private nido-verb d/nido-cli)
@@ -1064,9 +1074,16 @@
                   (quoted words) "\n  Landing it again is theirs, with Land."))
            " Direct no unit, save a unit's rebase onto a moved main said under Rebase, which is not this landing's."))))
 
+(def ^:private slice-landing-failed
+  "What a slice's conductor is told beside whose its next landing is, while a grant whose landing
+   failed is still held."
+  (str " A landing of it failed under the grant still held: where a refusal named something to clear, direct the unit "
+       "to clear that, and no landing."))
+
 (defn- owed-direction
   "What the conductor is told the recipe owes now, from `owed` — `bb nido:owed`'s answer
-   ({:at :stage :mode :person :held-by :project :ws-id}). The stage is the pipeline's; only the
+   ({:at :stage :mode :person :held-by :project :ws-id}), and :slice? on a drain's slice, whose QA
+   plan cites its batch and whose records hold no design. The stage is the pipeline's; only the
    wording of how a unit does it is said here. A refused landing is never told here: `recipe-lines` tells it, whatever the recipe's
    state (`refusal-direction`). `granted?` says the core holds the person's :merge grant, which the
    pipeline cannot see: under it a candidate or a published change is the unit's to land, told in
@@ -1075,7 +1092,7 @@
    `pushes?` that it lands one already opened (`landing-pushes?`).
    `left` names the units directed nothing now (`left-alone`): with no other unit open, what is owed
    is named and directed to nobody."
-  [{:keys [at stage mode person held-by project ws-id]} granted? pr-owed? pushes? left]
+  [{:keys [at stage mode person held-by project ws-id slice?]} granted? pr-owed? pushes? left]
   (let [at   (some-> at name)
         landing? (boolean (and granted? (#{"release-candidate" "published" "land-granted"} at)))
         directs? (boolean (and stage (or landing? (not (or person (= :release mode))))))
@@ -1102,9 +1119,20 @@
             "have been cut off: tell the unit to check first whether main already holds the change."
             (landing-step pr-owed? pushes?))
 
+       (= "slice-landing" at)
+       (str "  Owed now: the landing granted on this slice — at " at ", and the grant still stands. Unless a job of its unit "
+            "is active, or its change was handed over to land already — then wait to hear how that ends — direct the unit "
+            "whose working copy holds the change to run `" nido-verb " nido:workstream:pr:land` in that working copy and to "
+            "report what it printed." (landing-step pr-owed? pushes?))
+
+       (= "slice-autonomous" at)
+       (str "  Owed: nothing of you — at " at ": nothing is left but its landing, which nido grants. Direct no unit to land "
+            "until you hear it granted." (when granted? slice-landing-failed))
+
        person
        (str "  Owed: " (name person) " — at " at ", and it is the person's to do. Direct no unit to do it; "
-            "a unit's rebase onto a moved main said under Rebase is still directed.")
+            "a unit's rebase onto a moved main said under Rebase is still directed."
+            (when (and granted? (= "slice-cleared" at)) slice-landing-failed))
 
        (= :release mode)
        (str "  Owed: nothing — at " at ": the workstream is a release candidate, and the person lands it with Land.")
@@ -1130,12 +1158,17 @@
 
        (= :plan-qa stage)
        (str "  Owed now: the QA plan — at " at ". The implementation review converged, and no QA plan with steps "
-            "is recorded for the governing design. Direct the unit holding the change to record one with `" nido-verb
+            "is recorded for " (if slice? "the slice's batch" "the governing design") ". Direct the unit holding the change to record one with `" nido-verb
             " nido:workstream:entry:add :project " (some-> project name) " :ws-id " ws-id " :kind :qa-plan :file <edn>`: "
-            "a :qa-plan citing the design ({:design {:seq N}}), in ~/Code/nido/docs/reference/qa-brief.md's sections — "
+            "a :qa-plan citing "
+            (if slice?
+              "the slice's batch ({:batch {:plan P}}, P the plan on the drain its brief names)"
+              "the design ({:design {:seq N}})")
+            ", in ~/Code/nido/docs/reference/qa-brief.md's sections — "
             ":surface :product with :roles ({:id :kind :needs} — the plan's id for each role, the project's name for it, "
             "and the state its account must be in) and :steps ({:id :role :action :expected :claims}, :role naming the "
-            "declared role the step is performed as, :claims the ids of the design's claims the step exercises), "
+            "declared role the step is performed as, :claims the ids of the "
+            (if slice? "batch's instances" "design's claims") " the step exercises), "
             "or :surface :none with the :reason nothing a user sees "
             "changes. Declare every role the plan's steps are performed as, with the state each needs, and give "
             "every step its role; name roles as the project's docs/reference/qa-roles.md (in its worktree) does, "
@@ -1166,10 +1199,24 @@
             "new walk are owed after. It is no release candidate; direct no landing.")
 
        ;; One stage, two positions, two directions: what each owes is settled by a different record.
+       ;; Its drain's recipe is told it by the unit's brief, which nothing here adds to.
+       (and slice? (= :implement stage))
+       (str "  Owed now: the batch its brief names — at " at ". What the unit does and records for it is its brief's to say.")
+
+       (= :review-slice stage)
+       (str "  Owed now: the implementation review of the slice's batch — at " at ". Direct the unit holding the change to run `"
+            nido-verb " nido:review:loop` in its working copy and to report the status it ends at. It may not land, "
+            "nor is its QA walked, until that review passes.")
+
        (and (= :address-findings stage) (= "review-owed" at))
        (str "  Owed now: what the implementation review left owed — at " at ". Direct the unit holding the change to "
-            "settle what its :review names — add each missing claim to the design, account for or privatize each "
-            "public function, amend or argue each disputed claim — then to run `" nido-verb " nido:review:loop` again. "
+            "settle what its :review names — "
+            (if slice?
+              (str "recording what its drain's recipe does not cover as a misfit (`" nido-verb " nido:drain:misfit`), "
+                   "which the drain's coordinator answers, and writing no design of its own")
+              (str "add each missing claim to the design, account for or privatize each "
+                   "public function, amend or argue each disputed claim"))
+            " — then to run `" nido-verb " nido:review:loop` again. "
             "It is no release candidate; direct no landing.")
 
        (= :address-findings stage)
@@ -1206,6 +1253,16 @@
         kinds    (set (map :kind l))
         recorded (filter kinds [:intent :design :design-cleared])
         lines    (cond
+          (slice-recipe? state)
+          ["Recipe: its drain's, running on this slice; unit jobs may change code, to make its batch hold."
+           (cond
+             queued (str queued)
+             owed
+             (owed-direction (assoc owed :slice? true) (contains? (:grants state) :merge) (landing-owes-pr? state)
+                             (landing-pushes? state) left)
+             :else
+             "  What the recipe owes could not be read now: direct no landing until it can.")]
+
           (not (recipe-running? state))
           ["Recipe: not running on this workstream; unit jobs may change code."]
 

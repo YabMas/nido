@@ -157,7 +157,7 @@
   {:evidence "round" :owner ui-components-control :reads [canvas.ui.surface/tabs canvas.ui.surface/stat canvas.ui.surface/steps canvas.ui.surface/chart] :kind "guarantee" :source "judged"})
 
 (Claim new-controls-and-marks-are-house-components-state-words
-  "ui-components-state says a drain's phase steps — the words of Claim, Chartered, Recipe approved, Draining, Exhausted and Closed, each done, current or ahead, as drain-phase-steps hands them to the steps control — an instance's status — exempt and residue each in a mark and word of its own — a slice's board column — :closed among them, worded “closed” in a muted mark — and the next move's owner."
+  "ui-components-state says a drain's phase steps — the words of Claim, Chartered, Recipe approved, Draining, Exhausted and Closed, each done, current or ahead, as drain-phase-steps hands them to the steps control — an instance's status — exempt and residue each in a mark and word of its own — a slice's board column — :closed among them, worded “closed” in a muted mark, and a cleared slice that something still holds from landing worded by the pipeline's own words for where it stands, never as the person's to land — and the next move's owner."
   {:evidence "round" :owner ui-components-state :reads [drain-phase-steps canvas.ui.surface/site-state-tag canvas.ui.surface/slice-state-tag canvas.ui.surface/owner-tag] :kind "guarantee" :source "judged"})
 
 (Claim new-controls-and-marks-are-house-components-pages

@@ -407,8 +407,8 @@
     (doseq [at reading/positions]
       (is (= (or (= :shipped at) (contains? landings at)) (nil? (reading/unsettled {:at at})))
           (str at)))
-    (doseq [at landings, qa [{:state :failed} {:state :owed :surface :product} {:state :owed}]]
-      (is (re-find #"QA" (str (reading/unsettled {:at at :qa qa}))) (str at " " qa)))
+    (doseq [at [:qa-failed :qa-owed :qa-unplanned]]
+      (is (re-find #"QA" (str (reading/unsettled {:at at}))) (str at)))
     (doseq [at landings, qa [{:state :off} {:state :not-applicable} {:state :passed}]]
       (is (nil? (reading/unsettled {:at at :qa qa})))))
   (testing "a refused landing waits on its review alone"

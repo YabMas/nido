@@ -236,9 +236,14 @@
          "granted on this slice — by the person, or by nido on an autonomous drain — and then your "
          "conductor directs it."))))
 
-(defn- slice-line [project w {:keys [ws-id plan]}]
-  (let [at (try (:at (pipeline/of project ws-id)) (catch Throwable _ :unplaceable))]
+(defn- slice-line
+  "How the brief says where a slice stands: its position, and — once its review passed and what it
+   rests on has landed — what still holds its landing (`pipeline/slice-held`)."
+  [project w {:keys [ws-id plan]}]
+  (let [at   (try (:at (pipeline/of project ws-id)) (catch Throwable _ :unplaceable))
+        held (try (pipeline/slice-held project ws-id) (catch Throwable _ nil))]
     (str ws-id " (plan " plan ") — " (name (or at :unplaceable))
+         (when (= :unsettled (:reason held)) (str ", held: " (:message held)))
          (when (source-drain/landed? project ws-id) ", landed")
          (when-let [r (last (drain/standing-returns w ws-id))]
            (str ", returned by you at #" (:seq r) ": " (:note r))))))
@@ -1104,6 +1109,14 @@
   [n]
   (str "slice:returned:" n))
 
+(defn- idle?
+  "Whether core state `st` of a slice has nothing running, unheard or asked: every job ended, its
+   conductor's inbox empty and no ask of it open."
+  [st]
+  (and (every? #(contains? #{:completed :failed :cancelled} (:status %)) (vals (:jobs st)))
+       (empty? (:inbox st))
+       (not-any? #(= :open (:status %)) (vals (:operator-asks st)))))
+
 (defn- handed-back
   "Each of drain `w`'s slices waiting on nothing but its coordinator's clearance, as {:slice :review
    :jobs}: its review passed and no clearance given (`drain/slice-position`), every job the core
@@ -1124,9 +1137,7 @@
         :when (and sw (or (nil? back) (contains? (:notices st) (return-key back)))
                    (nil? (ws/closure sw)) (not (source-drain/landed? project ws-id))
                    (or back (seq own))
-                   (every? #(contains? #{:completed :failed :cancelled} (:status %)) jobs)
-                   (empty? (:inbox st))
-                   (not-any? #(= :open (:status %)) (vals (:operator-asks st)))
+                   (idle? st)
                    (if back (not= :slice-landing at) (= :slice-reviewed at)))]
     {:slice ws-id :jobs (count own) :returned back :reviewed? (= :slice-reviewed at)
      :review (:seq (last (filter #(= :review (:kind %)) (:entries sw))))}))
@@ -1221,6 +1232,21 @@
                  ": " (name (:as answer)) "."
                  (when (= :escalated (:as answer))
                    " The person is asked; go on with whatever of your batch does not wait on their answer."))})))
+
+(defn- held-events
+  "What the conductor of slice `ws-id` is woken with while its review passed, something else on it
+   holds its landing (`pipeline/slice-held`) that is not the person's to answer, and nothing of it is
+   running to settle that: at most one, keyed by where the slice is placed and its newest review, so
+   it is told once of each thing it comes to wait on. What to do about it is the core's brief to say."
+  [core project {:keys [ws-id]}]
+  (when (idle? ((:state core) project ws-id))
+    (let [placed                   (pipeline/of project ws-id)
+          {:keys [reason message]} (pipeline/slice-held project ws-id)]
+      (when (and (= :unsettled reason) (not= :person (pipeline/owed-by placed)))
+        [{:key  (str "slice:held:" (name (:at placed)) ":"
+                     (:seq (last (filter #(= :review (:kind %)) (:entries (ws/read-ws project ws-id))))))
+          :text (str message ". Nothing of it is running to settle that: direct what is said to be owed under "
+                     "Recipe below. A landing granted already still stands, and goes on once this has settled.")}]))))
 
 (defn- return-text
   "What a slice's conductor is told of return `n` of drain `drain-id`: the coordinator's `note`, said to
@@ -1363,7 +1389,8 @@
    coordinator is woken for it, and nido's acts on a drain given up stop, on the same pass — the
    grants nido gave to land its slices withdrawn before that (`withdraw-landings!`), so a pass cut
    off between the two is made again. Post too, to the conductor of each slice neither landed nor
-   closed, each event of its drain it is woken for (`slice-events`), once by the same means, and
+   closed, each event of its drain it is woken for (`slice-events`) and what holds its landing while
+   nothing of it runs (`held-events`), once by the same means, and
    each standing return of it (`return-events`) once it may hear it (`post-return!`). Answers what
    each close and post answered."
   [project core]
@@ -1398,11 +1425,10 @@
       (for [w ds
             :when (and (nil? (ws/closure w)) (core-open? core project (:id w)))
             {:keys [ws-id] :as s} (drain/slices w)
-            :let [es (seq (concat (slice-events w s) (return-events w s)))]
-            :when (and es
-                       (has-coordinator? core project ws-id)
+            :when (and (has-coordinator? core project ws-id)
                        (not (source-drain/landed? project ws-id))
                        (nil? (some-> (ws/read-ws project ws-id) ws/closure)))
+            :let [es (concat (slice-events w s) (return-events w s) (held-events core project s))]
             :let [done (posted ((:state core) project ws-id))]
             e es
             :when (not (done (:key e)))

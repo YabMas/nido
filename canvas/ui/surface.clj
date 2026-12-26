@@ -224,8 +224,9 @@
   (Operation slice-state-tag
     "A drain slice's board column as a chip: the person's hue while it awaits their Land, the
      working hue while it is built, reviewed, cleared or landing, ok once landed, and muted as
-     closed once it was closed without landing."
-    {:signature [:=> [:catn [:state :keyword]] :any]})
+     closed once it was closed without landing. A cleared slice still held from landing is worded by
+     where the pipeline places it, `waits`, in place of the column."
+    {:signature [:=> [:catn [:column :keyword] [:waits [:? [:maybe :map]]]] :any]})
   (Operation establish-state-tag
     "An Establish workstream's state as a chip: the person's hue while a proposed outcome awaits
      them, the working hue while it stress-tests, ok once established, muted once invalidated or

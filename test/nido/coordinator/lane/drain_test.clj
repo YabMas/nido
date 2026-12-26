@@ -19,6 +19,7 @@
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work :as work]
+   [nido.core.buffer :as buffer]
    [nido.core.client :as client]
    [nido.platform.core :as core]
    [nido.test.phases :as phases]
@@ -30,6 +31,7 @@
    [nido.session.change :as change]
    [tasks.nido-envision :as envision]
    [tasks.nido-land :as land]
+   [tasks.nido-owed :as owed]
    [tasks.nido-workstream :as task]))
 
 (def ^:private due-all
@@ -1407,6 +1409,133 @@
                   (is (= {:granted? true :grant-by "nido"} (select-keys (grants-of d s) [:granted? :grant-by]))
                       "and lands it with no press of Land"))
               (is (= :granted (:granted (lane/land! *core* p s)))))))))))
+
+;; ── a slice held from landing is told what it owes ─────────────────────────────
+
+(defn- conductor-told
+  "What a conductor turn of workstream `ws-id` is told now, as the daemon makes it: from its state in the
+   core, and what `nido:owed` answers for it."
+  [ws-id]
+  (let [spec (buffer/conductor-spec-fn {:src "/src" :socket "/sock" :bb-bin "bb" :nido-dir "/nido" :ws-dir (constantly "/ws")
+                                        :owed (fn [_] (assoc (owed/owed p ws-id) :project p :ws-id ws-id))
+                                        :drain-brief (constantly "the drain")})]
+    (:instructions (spec (client/ws-key p ws-id) "j" (#'ws/core-state p ws-id) []))))
+
+(defn- held-notices [s] (filterv #(str/starts-with? (:id %) "slice:held:") (wakes s)))
+
+(defn- in-mode! [d autonomous?] (when autonomous? (lane/set-mode! p d :autonomous)))
+
+(defn- slice-plan! [s plan] (slice-append! s :qa-plan (merge {:batch {:plan (plan-of s)}} (dissoc plan :design))))
+
+(def ^:private nothing-visible {:surface :none :reason "Only the owner of a call moved."})
+
+(defn- lands!
+  "Slice `s` of drain `d`, everything on it settled, asked to land as its drain's mode has it: by nido's
+   pass, or by the person's one press. What its landing grant says."
+  [d s autonomous?]
+  (if autonomous? (lane/advance! p *core*) (lane/land! *core* p s))
+  (select-keys (grants-of d s) [:granted? :grant-by :under-way?]))
+
+(deftest a-cleared-slice-with-no-qa-plan-is-told-it-owes-one
+  ;; [a-held-slice-is-told-what-it-owes]
+  (doseq [autonomous? [false true]]
+    (testing (if autonomous? "autonomous" "supervised")
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[d c] (coordinated-drain)
+                  s     (cleared-slice d c)]
+              (in-mode! d autonomous?)
+              (dotimes [_ 3] (lane/advance! p *core*) (lane/wakes! p *core*))
+              (is (= 1 (count (held-notices s))) "its own conductor is woken, once")
+              (is (re-find #"no QA plan" (:text (first (held-notices s)))))
+              (let [told (conductor-told s)]
+                (is (re-find #"Owed now: the QA plan — at qa-unplanned" told))
+                (is (re-find #"\{:batch \{:plan P\}\}" told) "citing its batch, since it holds no design")
+                (is (re-find #":surface :none with the :reason" told) "with the way to say nothing visible changed")
+                (is (not (re-find #"Recipe: not running" told))))
+              (is (re-find (re-pattern (str s " \\(plan \\d+\\) — qa-unplanned, held: .*no QA plan"))
+                           (lane/coordinator-brief p d))
+                  "and the drain's coordinator reads what it waits for")
+              (is (empty? (:requests (grants-of d s))) "nothing was granted meanwhile"))))))))
+
+(deftest a-slice-changing-nothing-visible-says-so-and-lands
+  ;; [a-held-slice-is-told-what-it-owes]
+  (doseq [autonomous? [false true]]
+    (testing (if autonomous? "autonomous" "supervised")
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[d c] (coordinated-drain)
+                  s     (cleared-slice d c)]
+              (in-mode! d autonomous?)
+              (slice-plan! s nothing-visible)
+              (is (= :not-applicable (:state (:qa (pipeline/of p s)))))
+              (is (= (if autonomous? :slice-autonomous :slice-cleared) (:at (pipeline/of p s))))
+              (is (= {:granted? true :grant-by (if autonomous? "nido" "person") :under-way? true} (lands! d s autonomous?)))
+              (is (empty? (ws/entries-of p s :blocker)) "and the person was asked nothing"))))))))
+
+(deftest a-grant-given-before-its-slice-settled-stands-and-is-spent-once-it-has
+  ;; [a-held-slice-is-told-what-it-owes]: a grant from a release that did not ask
+  (doseq [autonomous? [false true]]
+    (testing (if autonomous? "autonomous" "supervised")
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[d c] (coordinated-drain)
+                  s     (cleared-slice d c)
+                  by    (if autonomous? "nido" "person")
+                  held  (fn [] (select-keys (grants-of d s) [:granted? :grant-by :under-way?]))]
+              (in-mode! d autonomous?)
+              (slice-cmd! s "given-before" {:command :give-grant :grant :merge :by by})
+              (dotimes [_ 3] (lane/advance! p *core*) (lane/wakes! p *core*))
+              (is (= :qa-unplanned (:at (pipeline/of p s))))
+              (is (= {:granted? true :grant-by by :under-way? true} (held)) "the grant is not lost")
+              (is (= 0 (count (:requests (grants-of d s)))) "nor asked for again")
+              (is (= 1 (count (held-notices s))) "and the slice is told once")
+              (let [told (conductor-told s)]
+                (is (re-find #"Owed now: the QA plan" told))
+                (is (not (re-find #"Owed now: the landing" told)) "never to land meanwhile"))
+              (slice-plan! s nothing-visible)
+              (is (= :slice-landing (:at (pipeline/of p s))))
+              (is (re-find #"Owed now: the landing granted on this slice" (conductor-told s))
+                  "settled, it goes on under the same grant")
+              (is (nil? (pipeline/slice-held p s))))))))))
+
+(deftest a-walk-that-fails-or-cannot-be-done-ends-as-a-wait-somebody-hears-of
+  ;; [a-held-slice-is-told-what-it-owes]
+  (doseq [autonomous? [false true], [outcome] [[:fail] [:blocked]]]
+    (testing (str (if autonomous? "autonomous " "supervised ") outcome)
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[d c] (coordinated-drain)
+                  s     (cleared-slice d c)]
+              (in-mode! d autonomous?)
+              (let [q (slice-plan! s (qt/product-plan 1))]
+                (is (re-find #"Owed now: the QA walk — at qa-owed" (conductor-told s)))
+                (slice-append! s :qa-walk (qt/walk q [["open" :pass] ["check" outcome]])))
+              (lane/wakes! p *core*)
+              (is (= [true] (mapv #(boolean (re-find #"QA failed" (:text %))) (held-notices s))) "the agent hears of it")
+              (is (re-find #"Owed now: what the QA walk found — at qa-failed" (conductor-told s)))
+              (testing "and a role nobody can play is the person's question"
+                (slice-append! s :blocker {:summary "No teacher account." :after "The walk goes on." :needs "Which account plays the teacher?"})
+                (is (= :person (pipeline/owed-by (pipeline/of p s))))
+                (is (= :answer-blocker (get-in (pipeline/of p s) [:next :stage])))
+                (is (re-find #"it is the person's to do" (conductor-told s)))))))))))
+
+(deftest a-slice-with-work-under-way-is-woken-for-nothing-it-waits-on
+  (with-tmp
+    (fn []
+      (with-redefs [project/qa (constantly :browser)]
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)]
+          (swap! (:states *core*) assoc-in [s :jobs "j1"] {:id "j1" :unit "u" :status :running})
+          (lane/wakes! p *core*)
+          (is (empty? (held-notices s)))
+          (swap! (:states *core*) assoc-in [s :jobs "j1" :status] :completed)
+          (lane/wakes! p *core*)
+          (is (= 1 (count (held-notices s))) "until it stops with that left"))))))
 
 (deftest nido-grants-nothing-a-slice-the-land-checks-refuse-or-the-coordinator-did-not-clear
   (with-tmp

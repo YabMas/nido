@@ -131,7 +131,11 @@
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:core :map]] :any]})
   (Operation wakes!
     "Post to each drain the core holds open the wake for each event its coordinator has not been woken for — a notice to its conductor whose id is the event's key, so each is posted once — and close in the core each drain whose ledger is closed while the core holds it open. Post likewise, to the conductor of each slice neither landed nor closed, each move of an instance onto or off its batch since it started and each answer to a misfit it recorded, and each standing return of it. First of all, withdraw each landing nido granted a slice of a drain given up, and write on its ledger each close the core alone holds. Answers what each post and close answered."
-    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]}
+    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]
+     :delegates [pipeline/slice-held]}
+    (Claim a-held-slice-is-told-what-it-owes
+      "wakes! posts to the conductor of a slice whose review passed and whose rested-on plans landed, while nothing of it is running or waiting, what lane-pipeline's slice-held says holds its landing as :unsettled — QA not planned, not walked or failed, findings open — once per place it stands at and review it passed. It posts none for what only the person can settle, which the person is asked, and none that lets the slice land: under a landing granted before, the grant is neither spent nor asked for again."
+      {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-returned-slice-hears-the-coordinators-words
       "wakes! posts each standing return of a slice neither landed nor closed to the slice's conductor, once, as a notice carrying the coordinator's note and saying it is the coordinator's word, never the person's, that it grants nothing and that any earlier clearance is withdrawn. The notice needs no session or turn of the slice running. A return a newer clearance withdrew before it was posted is not posted."
       {:evidence "test" :kind "guarantee" :source "judged"})

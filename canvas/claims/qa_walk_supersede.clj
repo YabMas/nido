@@ -33,7 +33,7 @@
   {:evidence "round" :owner reading/qa* :reads [reading/qa*] :kind "guarantee" :source "judged"})
 
 (Claim newest-walk-decides-placement
-  "While a workstream's QA reading is :failed or :owed it is placed as [qa-gates-the-candidate] says, at no position whose next action is :land — a drain slice included, whose recipe's landing positions its QA holds as any workstream's — save a slice whose landing is already under way (:slice-landing), whose granted landing is being spent."
+  "While a workstream's QA reading is :failed or :owed it is placed as [qa-gates-the-candidate] says, at no position whose next action is :land — a drain slice included, whose recipe's landing positions its QA holds as any workstream's, :slice-landing among them: a landing granted before its QA settled waits there under its grant."
   {:evidence "round" :owner position/reading-pipeline :reads [position/of position/next-action] :kind "guarantee" :source "judged"})
 
 (Claim report-is-derived

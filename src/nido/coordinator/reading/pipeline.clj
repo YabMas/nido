@@ -526,13 +526,14 @@
     blocker-seq                    :blocked
     findings-open?                 :findings-open
     ;; A slice its recipe would place to land, whose QA holds the landing — owed or failed — is
-    ;; placed by that QA instead, as any workstream is [newest-walk-decides-placement]. A slice
-    ;; whose landing is already under way stays there: the grant was given and is being spent.
+    ;; placed by that QA instead, as any workstream is [newest-walk-decides-placement] — one whose
+    ;; landing is granted included: the grant stands, no landing would be let through, and what is
+    ;; owed is told, so the landing goes on under that grant once the QA has settled.
     ;; As [qa-gates-the-candidate] places any workstream: a review in the trail that no longer
     ;; passes — a build recorded since, as after a failed walk's fix — is owed again before QA,
     ;; whatever the drain's clearance says, on the slice's own recipe (:slice-implemented, next
     ;; :review-slice); one that ended owing the agent is the agent's.
-    (and qa-holds? (#{:slice-reviewed :slice-cleared :slice-autonomous} class-position))
+    (and qa-holds? (#{:slice-reviewed :slice-cleared :slice-autonomous :slice-landing} class-position))
     (cond
       (= :failed qa-state)                                    :qa-failed
       (and review-owes-agent? (contains? trail-ks :review))   :review-owed
@@ -813,26 +814,19 @@
    nothing is left but its landing: its review passed, its QA passed or is not owed, and neither
    findings nor a question stand open. THE one rule of when a workstream may be landed: whatever
    offers, gives or runs a landing asks it here and holds no condition of its own beside it. A closed
-   workstream has nothing unsettled.
-
-   The QA is read beside the position, since a slice stays at :slice-landing while its landing is
-   under way whatever its QA has come to say since."
-  [{:keys [at qa refusal] :as position}]
-  (let [held (case (:state qa)
-               :failed :qa-failed
-               :owed   (if (= :product (:surface qa)) :qa-owed :qa-unplanned)
-               nil)]
-    (cond
-      (= :shipped at)                                    nil
-      (unsettled-words at)                               (unsettled-words at)
-      held                                               (unsettled-words held)
-      (= :land (:stage (next-action at nil)))            nil
-      ;; A refused landing nobody's Land is held for is placed with :land next only once its
-      ;; review passed; the pipeline's own answer says so beside the refusal.
-      (and (= :landing-refused at)
-           (or (:review-passed? refusal)
-               (= :land (get-in position [:next :stage])))) nil
-      :else                                              "its review has not passed")))
+   workstream has nothing unsettled. QA its project does not ask for, or a plan saying nothing a
+   user sees changes, holds nothing: it reads :off or :not-applicable, and no position waits on it."
+  [{:keys [at refusal] :as position}]
+  (cond
+    (= :shipped at)                          nil
+    (unsettled-words at)                     (unsettled-words at)
+    (= :land (:stage (next-action at nil)))  nil
+    ;; A refused landing nobody's Land is held for is placed with :land next only once its
+    ;; review passed; the pipeline's own answer says so beside the refusal.
+    (and (= :landing-refused at)
+         (or (:review-passed? refusal)
+             (= :land (get-in position [:next :stage])))) nil
+    :else                                    "its review has not passed"))
 
 (defn- owed-stages
   "The stages `reading` — `goals/amendment`'s — still owes, given whether its newest design is
