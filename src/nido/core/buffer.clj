@@ -142,9 +142,10 @@
        :command {:command :raise-conductor-stop :ask (str "conductor stopped " pos)
                  :content (stop-content max-failures)}}])
    ;; A trigger's unit starts on its instructions once its session is up; admission refuses
-   ;; it while anything else holds the unit, and the next commit offers it again.
+   ;; it while anything else holds the unit, and the next commit offers it again, as a command
+   ;; of its own: a refusal the writer keeps answers only the state it was offered over.
    (for [{:keys [unit job spec]} (d/first-jobs-owed state)]
-     {:key (str "buffer/first/" ws "/" unit)
+     {:key (str "buffer/first/" ws "/" unit "/" pos)
       :command {:command :start-job :job job :unit unit :spec spec}})
    (when (and (not (false? wakes?)) (wake-owed? state max-failures))
      (remove :withheld? [(wake opts ws state pos)]))))
@@ -501,7 +502,13 @@
    A Job that `ended?` (fn [ws job]) says has ended since `states` was read is passed over: no lease
    is taken for it and no command issued. What it requests is counted all the same, since it may
    have been admitted first and its unit hold that still; the next pass, over the state
-   it ended in, counts what is really held."
+   it ended in, counts what is really held.
+
+   An admission and an expiry are keyed by the position of the stream state they were decided on.
+   The writer decides over what is committed by then and keeps a refusal under its key, so one
+   refused for what a commit not yet read did is repeated only until the stream moves, and is then
+   a new command. Issued twice, the second is refused: a Job admitted no longer waits, and one
+   expired has ended."
   [states now hold! & [ended?]]
   (let [;; A barred Job waits unadmitted, holding no lease.
         waiting (remove #(barred? states now %) (dispatch-order states))
@@ -510,7 +517,7 @@
      (loop [[[ws t] & more] waiting, held (held-of states), out [], cpu-refused? false]
        (if-not t
          out
-         (let [state (:state (states ws))
+         (let [{:keys [state pos]} (states ws)
                all   (get-in t [:machine :requests])
                start (machine-start state t)
                parent (parent-lease-key states ws t)
@@ -547,7 +554,7 @@
                leased?
                (recur more
                       (count-in held)
-                      (conj out (checked state now {:ws ws :key (str "dispatch/admit/" ws "/" k)
+                      (conj out (checked state now {:ws ws :key (str "dispatch/admit/" ws "/" k "@" pos)
                                                     :command {:command :admit-job :job (:id t)}}))
                       cpu-refused?)
                :else
@@ -556,11 +563,11 @@
                                   (checked state now {:ws ws :key (str "dispatch/starve/" ws "/" k)
                                                       :command {:command :starve-job :job (:id t)}})))
                       (or cpu-refused? (boolean (and counted? (:cpu start) (not behind?))))))))))
-     (for [[ws {:keys [state]}] states
+     (for [[ws {:keys [state pos]}] states
            t (vals (:jobs state))
            :let [clock (some-> (:machine t) (job/expired now))]
            :when clock]
-       (checked state now {:ws ws :key (str "dispatch/expire/" ws "/" (:id t) "/" (name clock))
+       (checked state now {:ws ws :key (str "dispatch/expire/" ws "/" (:id t) "/" (name clock) "@" pos)
                            :command {:command :expire-job :job (:id t) :clock clock}})))))
 
 ;; ── the queues, as the dispatcher counts them ───────────────────────────────

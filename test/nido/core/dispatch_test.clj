@@ -1002,7 +1002,7 @@
       (is (= [(str "work:p/a/" j "/1")] @keys-held)
           "asked for under the key it was first admitted by, where the gate keeps its place")
       (is (some #(and (= :admit-job (get-in % [:command :command]))
-                      (clojure.string/ends-with? (:key %) "/g1"))
+                      (str/includes? (:key %) "/g1@"))
                 out)
           "its admission is a new command, never answered by the one that admitted it before"))
     (let [s3 (step! s2 {:command :admit-job :job j :now 5000})]

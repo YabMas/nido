@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.core.api :as api]
+            [nido.core.buffer :as buffer]
             [nido.core.domain :as d]
             [nido.core.feed :as feed]
             [nido.core.store :as store]
@@ -436,3 +437,96 @@
       (run! answer (mapv #(writer/submit! w {:key % :ws k :command {:command :record-chat-conversation :conversation %}})
                          ids))
       (is (apply < (map (:chat-conversations (store/state s k)) ids))))))
+
+;; ── a rule's command refused over a state it had not read ────────────────────
+
+(defn- ruled
+  "Over store `s` and writer `w` on stream `ws`: {:cmd! submits a command under a key of its own,
+   asserting it committed; :send! submits a rule's envelope as it is; :states what the rules are
+   handed, {ws {:state :pos}}}."
+  [s w ws]
+  {:cmd!   (fn [c] (let [o (answer (writer/submit! w {:key (str (random-uuid)) :ws ws :command c}))]
+                     (is (:events o) (pr-str c o))
+                     o))
+   :send!  (fn [envelope] (answer (writer/submit! w envelope)))
+   :states (fn [] {ws {:state (store/state s ws) :pos (store/stamp s ws)}})})
+
+(defn- dispatched
+  "The one command of kind `kind` the dispatcher issues at `now` over `states`, or nil."
+  [states now kind]
+  (let [found (filter #(= kind (get-in % [:command :command]))
+                      (remove nil? (#'buffer/dispatch states now (constantly true))))]
+    (is (<= (count found) 1))
+    (first found)))
+
+(deftest an-admission-refused-under-a-rebase-it-had-not-read-is-asked-for-again
+  (with-writer [w s db {}]
+    (let [ws "p/w"
+          {:keys [cmd! send! states]} (ruled s w ws)
+          now  #(System/currentTimeMillis)
+          note (fn [commit at] {:command :note-main-moved :project "p" :commit commit :observed-at at :holding []})
+          job  #(get-in (store/state s ws) [:jobs "t"])]
+      (run! cmd! (concat [{:command :create-workstream :identity {:project :p :created-at "2026-12-25"}}
+                          (note "c0" 1)]
+                         (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/w")
+                         [{:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}]))
+      (let [read-before (states)]
+        (cmd! (note "c1" 10))
+        (let [[rebase] (buffer/rebases {:now (now) :rebase-argv vector} (states))]
+          (is (:events (send! rebase)))
+          (let [asked (dispatched read-before (now) :admit-job)]
+            (is (= :unit-is-rebasing (get-in (send! asked) [:refused :reason])))
+            (is (= (send! asked) (send! (dispatched read-before (now) :admit-job)))
+                "over the same state it is the same command, answered as it was"))
+          (is (nil? (dispatched (states) (now) :admit-job)) "none is asked for while the rebase runs")
+          (cmd! {:command :record-outcome :job (get-in rebase [:command :job]) :attempt 1 :outcome :completed
+                 :output {:outcome :rebased :onto "c1" :from "c0"}})
+          (is (:events (send! (dispatched (states) (now) :admit-job))))
+          (is (= :running (get-in (job) [:machine :state])))
+          (testing "asked for again over the state before its admission, it is not admitted twice"
+            (is (= :job-not-waiting
+                   (get-in (send! (assoc (dispatched read-before (now) :admit-job) :key "again")) [:refused :reason])))
+            (is (= 1 (count (get-in (job) [:machine :admissions]))))))))))
+
+(deftest a-budget-whose-expiry-an-ask-overtook-still-runs-out
+  (let [clock (atom 1000)]
+    (with-writer [w s db {:clock #(deref clock)}]
+      (let [ws "p/w"
+            {:keys [cmd! send! states]} (ruled s w ws)
+            at!    (fn [t c] (reset! clock t) (cmd! c))
+            expiry #(dispatched %1 %2 :expire-job)]
+        (run! (partial at! 1000)
+              (concat [{:command :create-workstream :identity {:project :p :created-at "2026-12-25"}}]
+                      (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g" :limits {:budget-ms 1000}} "/w")
+                      [{:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}]))
+        (let [job "t"]
+          (at! 1000 {:command :admit-job :job job})
+          (let [read-before (states)]
+            (at! 1990 {:command :record-outcome :job job :attempt 1 :outcome :asked
+                       :call {:id "c" :question "Go?" :explored "x" :options [{:option "A" :consequence "x"}]}})
+            (reset! clock 2000)
+            (is (= :clock-not-run-out (get-in (send! (expiry read-before 2000)) [:refused :reason]))))
+          (at! 3000 {:command :answer-call :job job :answer "A"})
+          (at! 3000 {:command :resume-job :job job})
+          (at! 3000 {:command :admit-job :job job})
+          (reset! clock 3010)
+          (is (:events (send! (expiry (states) 3010))) "its last ten milliseconds spent, it expires")
+          (is (= :aborted (get-in (store/state s ws) [:jobs job :machine :state]))))))))
+
+(deftest a-first-job-refused-under-a-hold-it-had-not-read-starts-once-released
+  (with-writer [w s db {}]
+    (let [ws "p/w"
+          {:keys [cmd! send! states]} (ruled s w ws)
+          first-job (fn [states]
+                      (let [{:keys [state pos]} (states ws)]
+                        (first (filter #(= "u first" (get-in % [:command :job]))
+                                       (buffer/decisions {:max-failures 3 :wakes? false} ws state pos)))))]
+      (run! cmd! (cons {:command :create-workstream :identity {:project :p :created-at "2026-12-25"}}
+                       (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"
+                                        :first-job {:spec {:executor :fake :instructions "i"}}} "/w")))
+      (let [read-before (states)]
+        (cmd! {:command :hold-unit :unit "u"})
+        (is (= :unit-held (get-in (send! (first-job read-before)) [:refused :reason])))
+        (cmd! {:command :release-unit :unit "u"})
+        (is (:events (send! (first-job (states)))))
+        (is (contains? (:jobs (store/state s ws)) "u first"))))))

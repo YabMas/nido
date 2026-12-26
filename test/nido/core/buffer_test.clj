@@ -358,7 +358,7 @@
     (let [s (state-after-from s [{:command :record-provision-outcome :unit "u" :attempt "a" :want :up :outcome :done
                                   :cwd "/w"}])
           starts (filter #(= :start-job (get-in % [:command :command])) (b/decisions opts "ws" s 2))]
-      (is (= [{:key "buffer/first/ws/u" :ws "ws"
+      (is (= [{:key "buffer/first/ws/u/2" :ws "ws"
                :command {:command :start-job :job "u first" :unit "u"
                          :spec {:executor :claude :instructions "/triage-bug BR-1"}}}]
              starts))
@@ -379,7 +379,7 @@
   ;; [first-turn-waits-for-the-rebase]: a trigger's unit whose project's main moved before its
   ;; first job started does not start that job on the old main.
   (let [first-turn {:spec {:executor :claude :instructions "/triage-bug BR-1"}}
-        firsts (fn [s pos] (filter #(= "buffer/first/ws/u" (:key %)) (b/decisions opts "ws" s pos)))
+        firsts (fn [s pos] (filter #(= (str "buffer/first/ws/u/" pos) (:key %)) (b/decisions opts "ws" s pos)))
         s (state-after [{:command :create-workstream
                          :identity {:project :nido :external-refs [] :created-at "2026-12-04T00:00:00Z"}}
                         {:command :open-unit :unit "u" :project "p" :goal "g" :first-job first-turn}
@@ -397,7 +397,7 @@
           (testing "released once the rebase is recorded"
             (let [s (state-after-from s [{:command :record-rebase :unit "u" :onto "c1" :at "2026-12-04T01:00:00Z"}])]
               (is (empty? (d/rebases-owed s)))
-              (is (= [{:key "buffer/first/ws/u" :ws "ws"
+              (is (= [{:key "buffer/first/ws/u/4" :ws "ws"
                        :command {:command :start-job :job "u first" :unit "u"
                                  :spec {:executor :claude :instructions "/triage-bug BR-1"}}}]
                      (firsts s 4))))))))
