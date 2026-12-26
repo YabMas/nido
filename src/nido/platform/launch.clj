@@ -39,9 +39,10 @@
   (:import (java.io File)
            (java.lang ProcessBuilder$Redirect)
            (java.net URLDecoder URLEncoder)
-           (java.nio.channels FileChannel)
+           (java.nio.channels Channels FileChannel)
            (java.nio.charset StandardCharsets)
-           (java.nio.file OpenOption StandardOpenOption)
+           (java.nio.file Files LinkOption NoSuchFileException OpenOption StandardOpenOption)
+           (java.nio.file.attribute FileAttribute)
            (java.util Base64)
            (java.util.concurrent TimeUnit)))
 
@@ -642,13 +643,196 @@
         :else          {:refused (str "no Enclosure is bound in this process, and it was started in none: "
                                       "a bounded call runs only inside its caller's Enclosure")}))))
 
+;; What a bounded call writes is read through a pipe of the launcher's own. The one ProcessBuilder
+;; makes is closed by the JDK the moment the program exits, unless a reader is blocked on it right
+;; then: what a process it left behind writes later is lost, and one still holding the output reads
+;; as an output that ended. A JVM can make no other pipe, so these are named ones, made by `mkfifo`
+;; some at a time, each used by one call and its name deleted once that call has it open. Where none
+;; is to be had — a full disk, no `mkfifo`, this process on its way out — a call reads through
+;; ProcessBuilder's all the same: what frees a full disk is started by such calls too.
+
+(defonce ^:private !pipes
+  ;; {:dir this process's directory of named pipes, :unused the Files made and not yet taken, :next
+  ;; how many are made when those run out, :failed {:at :why} when and why the last batch could not be
+  ;; made, :failing? the last pipe asked for was not to be had,
+  ;; :hooked? they are deleted as this process exits,
+  ;; :exiting? this process has begun to delete them as it exits, and makes no more}. A few at first: most processes make a call or two.
+  (atom {:dir nil :unused () :next 4}))
+
+(def ^:private mkfifo "mkfifo")
+
+(def ^:private no-links (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
+
+(defn- delete-pipes!
+  "Delete directory `dir` with the named pipes in it, and nothing else that may be there."
+  [^File dir]
+  (doseq [^File f (.listFiles dir) :when (parse-uuid (.getName f))] (.delete f))
+  (.delete dir))
+
+(defn- drop-abandoned!
+  "Delete the directories of pipes beside `mine` that a process killed outright left: this user's, of
+   a pid that runs no more, and untouched for a day, since a pid of a container sharing the directory
+   names nothing here. One still used after all is only made again by its process."
+  [^File mine]
+  (let [owner (Files/getOwner (.toPath mine) no-links)
+        old   (- (System/currentTimeMillis) (* 24 60 60 1000))]
+    (doseq [nm    (.list (.getParentFile mine))
+            :let  [[_ pid] (re-matches #"nido-pipes-(\d{1,18})-\d+" nm)
+                   dir     (io/file (.getParentFile mine) nm)]
+            :when (and pid
+                       (not (.isPresent (java.lang.ProcessHandle/of (parse-long pid))))
+                       (Files/isDirectory (.toPath dir) no-links)
+                       (= owner (Files/getOwner (.toPath dir) no-links))
+                       (< 0 (.lastModified dir) old))]
+      (delete-pipes! dir))))
+
+(defn- delete-unused-at-exit!
+  "Delete the pipes no call has taken, and have no more made, as this process exits. One a call has
+   taken keeps its name: the program it is for opens it by that name as it starts. The directory goes
+   with the last of them (`hand-over!`)."
+  []
+  (locking !pipes
+    (let [[{:keys [^File dir unused]}] (swap-vals! !pipes assoc :unused () :exiting? true)]
+      (run! #(.delete ^File %) unused)
+      (some-> dir .delete))))
+
+(defn- at-exit!
+  "Run `f` as this process exits. Throws in one already exiting."
+  [f]
+  (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable f)))
+
+(defn- pipe-dir!
+  "This process's directory of named pipes, made where there is none — the machine's own cleaning of
+   temporary files may have taken it — and deleted as this process exits. Throws in one already
+   exiting."
+  ^File []
+  (let [{:keys [^File dir]} @!pipes]
+    (if (and dir (.isDirectory dir))
+      dir
+      (do
+        ;; once a process, and not once for each try at a directory that cannot be made
+        (when-not (:hooked? @!pipes)
+          (try (at-exit! delete-unused-at-exit!)
+               (swap! !pipes assoc :hooked? true)
+               (catch IllegalStateException e
+                 (swap! !pipes assoc :exiting? true)
+                 (throw e))))
+        (let [made (.toFile (Files/createTempDirectory
+                             (.toPath (io/file (System/getProperty "java.io.tmpdir")))
+                             (str "nido-pipes-" (.pid (java.lang.ProcessHandle/current)) "-")
+                             (make-array FileAttribute 0)))]
+          (swap! !pipes assoc :dir made)
+          (when-not dir (try (drop-abandoned! made) (catch Exception _ nil)))
+          made)))))
+
+(declare uninterrupted!)
+
+(defn- make-pipes!
+  "Make named pipes only this user may open and keep them as the unused ones. Throws when they cannot
+   be made."
+  []
+  (let [dir   (pipe-dir!)
+        n     (:next @!pipes)
+        files (vec (repeatedly n #(io/file dir (str (random-uuid)))))
+        p     (.start (doto (ProcessBuilder. ^java.util.List (into [mkfifo "-m" "600"] (map str) files))
+                        (.directory (start-dir))
+                        (.redirectErrorStream true)
+                        (.redirectOutput (ProcessBuilder$Redirect/to (io/file "/dev/null")))))]
+    (when-not (.waitFor p 5 TimeUnit/SECONDS) (.destroyForcibly p))
+    (when-not (and (not (.isAlive p)) (zero? (.exitValue p)))
+      (run! #(.delete ^File %) files)
+      (throw (ex-info "the pipes a call's output is read through could not be made" {:dir (str dir)})))
+    (swap! !pipes assoc :unused (seq files) :next (min 64 (* 2 n)))))
+
+(def ^:private pipes-retry-ms
+  "How long after a batch of pipes could not be made another is tried: calls started meanwhile do not
+   wait, one after the other, for a `mkfifo` that hangs."
+  10000)
+
+(defn- next-pipe!
+  "A named pipe no call has used, taken: no other call is given it. Nil once this process deletes them
+   as it exits. Throws when none can be made, and, without trying, for `pipes-retry-ms` after that."
+  ^File []
+  (locking !pipes
+    (when-not (:exiting? @!pipes)
+      (when (empty? (:unused @!pipes))
+        (let [now #(quot (System/nanoTime) 1000000)
+              {:keys [at why]} (:failed @!pipes)]
+          (when (and at (< (- (now) at) pipes-retry-ms)) (throw (ex-info why {})))
+          (try (uninterrupted! make-pipes!)
+               (swap! !pipes dissoc :failed)
+               (catch Exception e
+                 (swap! !pipes assoc :failed {:at (now) :why (or (ex-message e) (str e))})
+                 (throw e)))))
+      (let [f (first (:unused @!pipes))]
+        (swap! !pipes update :unused rest)
+        f))))
+
+(defn- delete-name!
+  "Delete the name of a pipe a call took, and with the last one the directory, once this process exits."
+  [^File f]
+  (.delete f)
+  (when (:exiting? @!pipes) (.delete (.getParentFile f))))
+
+(defn- open-ends
+  "Both ends of named pipe `f` as this process holds them until its program is started: :read, and
+   :hold, open for reading and writing, which keeps :read's opening from waiting for a writer and its
+   first read from finding none."
+  [^File f]
+  (let [open #(FileChannel/open (.toPath f) (into-array OpenOption %))
+        hold (open [StandardOpenOption/READ StandardOpenOption/WRITE])]
+    (try {:file f :hold hold :read (open [StandardOpenOption/READ])}
+         (catch Throwable t (.close ^FileChannel hold) (throw t)))))
+
+(defn- open-pipe!
+  "A pipe for one stream of a call (`open-ends`). One whose name is gone is passed over, with the
+   others made with it. Nil once this process deletes them as it exits. Throws, leaving none open, when
+   there is none to be had."
+  []
+  (loop [again? true]
+    (when-let [f (next-pipe!)]
+      (let [ends (try (open-ends f)
+                      (catch NoSuchFileException e
+                        (when-not again? (throw e))
+                        (locking !pipes (swap! !pipes assoc :unused ())))
+                      (catch Throwable t (delete-name! f) (throw t)))]
+        (if (:read ends) ends (recur false))))))
+
+(defn- pipe-or-none!
+  "A pipe for one stream of a call, or nil when none is to be had and the call reads through
+   ProcessBuilder's. Says so once, until one is to be had again."
+  []
+  (try
+    (when-let [pipe (open-pipe!)]
+      (when (:failing? @!pipes) (swap! !pipes dissoc :failing?))
+      pipe)
+    (catch Exception e
+      (let [[was now] (swap-vals! !pipes #(cond-> % (not (:exiting? %)) (assoc :failing? true)))]
+        (when (and (:failing? now) (not (:failing? was)))
+          (binding [*out* *err*]
+            (println (str "nido launcher: no pipe of its own for a call's output (" (or (ex-message e) (str e))
+                          "): what a call leaves running may go unread until there is")))))
+      nil)))
+
+(defn- hand-over!
+  "Let go of `pipe` but for its reading end: what the program was started with is then all that writes
+   to it, so its output ends when the last process holding that does."
+  [{:keys [^FileChannel hold ^File file]}]
+  (.close hold)
+  (delete-name! file))
+
 (defn- run-call
   "A bounded call of `argv` under `opts`, as `call!` describes it, placed as `placed` says — its
    `placement`, or {} for the host probe."
   [argv {:keys [timeout-ms dir env clear-env? in out err out-file on-line on-start]} placed]
   (if-not (and (int? timeout-ms) (pos? timeout-ms))
     {:not-started true :message "a bounded call runs only under a positive :timeout-ms deadline"}
-    (let [argv (mapv str argv)
+    (let [argv  (mapv str argv)
+          pipes (atom {})
+          pipe! (fn [stream] (when-let [pipe (pipe-or-none!)]
+                               (swap! pipes assoc stream pipe)
+                               (ProcessBuilder$Redirect/to (:file pipe))))
+          close! #(doseq [{:keys [read]} (vals @pipes)] (.close ^FileChannel read))
           p (try
               (let [wrapped (when-let [enc (:enclosure placed)] (enclosure/wrap enc argv))
                     env     (merge env
@@ -667,23 +851,29 @@
                 (cond (nil? in)        (.redirectInput pb (ProcessBuilder$Redirect/from (io/file "/dev/null")))
                       (= :inherit in)  (.redirectInput pb ProcessBuilder$Redirect/INHERIT))
                 (cond out-file         (.redirectOutput pb (ProcessBuilder$Redirect/to (io/file (str out-file))))
-                      (= :inherit out) (.redirectOutput pb ProcessBuilder$Redirect/INHERIT))
+                      (= :inherit out) (.redirectOutput pb ProcessBuilder$Redirect/INHERIT)
+                      :else            (.redirectOutput pb (or (pipe! :out) ProcessBuilder$Redirect/PIPE)))
                 (case err
                   :inherit (.redirectError pb ProcessBuilder$Redirect/INHERIT)
                   :out     (.redirectErrorStream pb true)
-                  nil)
+                  (.redirectError pb (or (pipe! :err) ProcessBuilder$Redirect/PIPE)))
                 (.start pb))
-              (catch Exception e {:not-started (or (ex-message e) (str e))}))]
+              (catch Exception e {:not-started (or (ex-message e) (str e))})
+              (finally (run! hand-over! (vals @pipes))))]
       (if-let [why (:not-started p)]
-        {:not-started true :message why}
+        (do (close!) {:not-started true :message why})
         (try
         (let [^Process p p
               _    (when on-start (on-start (.toHandle p)))
               stop (promise)
-              o    (future (cond (or out-file (= :inherit out)) ""
-                                 on-line (stream-lines! (.getInputStream p) on-line stop)
-                                 :else   (slurp (.getInputStream p) :encoding "UTF-8")))
-              e    (future (if (#{:inherit :out} err) "" (slurp (.getErrorStream p) :encoding "UTF-8")))
+              ;; the JDK's own stream where it has no pipe, empty where the stream is sent elsewhere
+              in-of (fn [stream jdks] (if-let [read (:read (get @pipes stream))]
+                                        (Channels/newInputStream ^FileChannel read)
+                                        jdks))
+              out  (in-of :out (.getInputStream p))
+              er   (in-of :err (.getErrorStream p))
+              o    (future (if on-line (stream-lines! out on-line stop) (slurp out :encoding "UTF-8")))
+              e    (future (slurp er :encoding "UTF-8"))
               deadline (+ (System/currentTimeMillis) (long timeout-ms))]
           (when (string? in)
             (future (try (with-open [w (io/writer (.getOutputStream p) :encoding "UTF-8")] (.write w ^String in))
@@ -697,10 +887,6 @@
                            (kill-tree! (.toHandle p))
                            (end-group! (.pid p))
                            (doseq [^java.lang.ProcessHandle d @known] (.destroyForcibly d)))
-                ;; a reader still blocked once the deadline has passed is let go: nothing it reads
-                ;; is answered
-                close! #(doseq [s [(.getInputStream p) (.getErrorStream p)]]
-                          (try (.close ^java.io.Closeable s) (catch Exception _ nil)))
                 left #(max 0 (- deadline (System/currentTimeMillis)))]
             (loop [n 0]
               (when (zero? (mod n 5)) (try (note!) (catch Exception _ nil)))
@@ -711,7 +897,7 @@
                 (let [out (deref o (left) ::pending)
                       er  (deref e (left) ::pending)]
                   (if (or (= ::pending out) (= ::pending er))
-                    (do (end-all!) (close!) {:timed-out true})
+                    (do (end-all!) {:timed-out true})
                     {:exit (.exitValue p) :out out :err er}))
 
                 (realized? stop)
@@ -722,13 +908,16 @@
                 (> (System/currentTimeMillis) deadline)
                 (do (end-all!)
                     (.waitFor p 5 TimeUnit/SECONDS)
-                    (close!)
                     {:timed-out true})
 
                 :else (recur (inc n))))))
-          ;; a call that took the terminal's foreground gives it back to this process's group,
-          ;; however it ended
-          (finally (when (= :inherit in) (take-terminal-back!))))))))
+          ;; its pipes are closed however it ended — a reader still blocked is let go, since nothing
+          ;; it reads is answered — and a call that took the terminal's foreground gives it back to
+          ;; this process's group
+          (finally (close!)
+                   (doseq [s [(.getInputStream ^Process p) (.getErrorStream ^Process p)]]
+                     (try (.close ^java.io.Closeable s) (catch Exception _ nil)))
+                   (when (= :inherit in) (take-terminal-back!))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :string] :map] :CallResult]}
   call!

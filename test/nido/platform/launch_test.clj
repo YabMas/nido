@@ -575,6 +575,319 @@
     (is (:timed-out r) "a descendant left holding its output keeps it past its deadline: timed out")
     (is (< (- (System/currentTimeMillis) t0) 10000) "answered at its deadline, not when the descendant ends")))
 
+(defn- end-tree!
+  "End the process `pid` names and everything under it."
+  [pid]
+  (some-> (java.lang.ProcessHandle/of pid) (.orElse nil)
+          (as-> h (do (run! #(.destroyForcibly ^java.lang.ProcessHandle %) (iterator-seq (.iterator (.descendants h))))
+                      (.destroyForcibly h)))))
+
+(defn- read-late
+  "`opts` with every reader of the call's output started only once its program has exited, a moment on:
+   what a busy machine does to a program that exits at once."
+  [opts]
+  (assoc opts :on-start (fn [^java.lang.ProcessHandle h] (.get (.onExit h)) (Thread/sleep 200))))
+
+(deftest a-call-reads-its-output-however-late-it-starts-to
+  (testing "what the program wrote, and what it left running writes after it"
+    (is (= {:exit 3 :out "now\nlater\n" :err "bad\nworse\n"}
+           (launch/call! ["sh" "-c" "echo now; echo bad >&2; (sleep 1; echo later; echo worse >&2) & exit 3"]
+                         (read-late {:timeout-ms 20000}))))
+    (is (= {:exit 0 :out "now\nbad\nlater\n" :err ""}
+           (launch/call! ["sh" "-c" "echo now; echo bad >&2; (sleep 1; echo later) &"] (read-late {:timeout-ms 20000 :err :out}))))
+    (let [lines (atom [])]
+      (is (= 0 (:exit (launch/call! ["sh" "-c" "echo now; (sleep 1; echo later) &"]
+                                    (read-late {:timeout-ms 20000 :on-line #(do (swap! lines conj %) nil)})))))
+      (is (= ["now" "later"] @lines))))
+  (testing "one it left holding its output holds the call to its deadline, and is ended there"
+    (doseq [[opts cmd] [[{} "sleep 30 &"] [{} "sleep 30 >/dev/null &"] [{:err :out} "sleep 30 &"]
+                        [{:on-line (constantly nil)} "sleep 30 &"] [{:in :inherit} "sleep 30 &"]
+                        [{:out-file (str *root* "/late.out")} "sleep 30 &"]]
+            :let [marker (str *root* "/late-pid")]]
+      (is (= {:timed-out true} (launch/call! ["sh" "-c" (str cmd " echo $! > " marker)] (read-late (assoc opts :timeout-ms 700))))
+          (pr-str opts cmd))
+      (Thread/sleep 300)
+      (is (not (some-> (java.lang.ProcessHandle/of (parse-long (str/trim (slurp marker)))) (.orElse nil) .isAlive))))))
+
+(deftest a-line-that-stops-a-call-ends-what-it-started
+  (let [t0 (System/currentTimeMillis)
+        r  (launch/call! ["sh" "-c" "sleep 30 & echo one; echo two; wait"] {:timeout-ms 20000 :on-line {"one" :stop}})]
+    (is (int? (:exit r)))
+    (is (< (- (System/currentTimeMillis) t0) 15000))))
+
+(deftest a-call-writes-and-reads-more-than-a-pipe-holds
+  (let [in (apply str (repeat 40000 "0123456789"))]
+    (is (= {:exit 0 :out in :err in} (launch/call! ["sh" "-c" "tee /dev/stderr"] {:timeout-ms 60000 :in in})))))
+
+(deftest calls-made-side-by-side-each-read-to-their-own-end
+  ;; A writing end that reached a sibling started at the same moment would hold the short call open
+  ;; for as long as that sibling runs.
+  (let [go    (promise)
+        long  (doall (for [_ (range 12)] (future @go (launch/call! ["sleep" "20"] {:timeout-ms 15000}))))
+        short (doall (for [i (range 36)] (future @go (launch/call! ["sh" "-c" (str "echo " i "; echo e" i " >&2")] {:timeout-ms 12000}))))]
+    (deliver go true)
+    (is (= (for [i (range 36)] {:exit 0 :out (str i "\n") :err (str "e" i "\n")}) (map deref short)))
+    (is (not-any? realized? long) "while its siblings still ran")
+    (is (every? :timed-out (map deref long)))))
+
+(defn- open-files
+  "How many files this process holds open, once that is `n` or fewer or ten seconds have passed."
+  [n]
+  (let [until (+ (System/currentTimeMillis) 10000)]
+    (loop []
+      (let [c (count (.list (io/file "/dev/fd")))]
+        (if (or (<= c n) (> (System/currentTimeMillis) until)) c (do (Thread/sleep 50) (recur)))))))
+
+(deftest a-call-leaves-no-file-open-however-it-ends
+  (let [start  #(launch/call! ["sh" "-c" %1] (merge {:timeout-ms 20000} %2))
+        ends   {"its end"            #(start "echo a; echo b >&2" {})
+                "its end, fed"       #(start "cat" {:in "x"})
+                "its deadline"       #(start "sleep 30 & echo a" {:timeout-ms 200})
+                "a line that stops"  #(start "echo a; sleep 30" {:on-line (constantly :stop)})
+                "no such program"    #(launch/call! ["no-such-program-of-nido"] {:timeout-ms 1000})
+                "no such directory"  #(start "echo a" {:dir "/no/such/directory"})
+                "an interrupt"       #(let [started (promise)
+                                            f (future (start "echo a; exec sleep 3" {:on-start (fn [h] (deliver started h))}))]
+                                        @started
+                                        (Thread/sleep 100)
+                                        (future-cancel f))}]
+    (doseq [end (vals ends)] (end))
+    (doseq [[how end] ends
+            :let [before (do (Thread/sleep 500) (count (.list (io/file "/dev/fd"))))]]
+      (dotimes [_ 6] (end))
+      (is (<= (open-files before) before) how))
+    (let [{:keys [dir unused]} @@#'launch/!pipes]
+      (is (= (set unused) (set (.listFiles ^java.io.File dir))) "nor the name of a pipe a call took"))))
+
+(defn- with-no-pipes-yet
+  "Run `f` as a process that has made no pipe, with `tmp` its directory of temporary files."
+  [tmp f]
+  (let [pipes @#'launch/!pipes was @pipes prop (System/getProperty "java.io.tmpdir")]
+    (try
+      ;; its shutdown hook is this process's one
+      (reset! pipes {:dir (io/file *root* "gone") :unused () :next 4 :hooked? true})
+      (System/setProperty "java.io.tmpdir" (str tmp))
+      (f)
+      (finally (System/setProperty "java.io.tmpdir" prop)
+               (some-> (:dir @pipes) (#'launch/delete-pipes!))
+               (reset! pipes was)))))
+
+(defn- said
+  "What `f` answers, with the lines it had printed to stderr of a pipe that was not to be had."
+  [f]
+  (let [err (java.io.StringWriter.)
+        r   (binding [*err* err] (f))]
+    [r (filterv #(str/includes? % "no pipe of its own") (str/split-lines (str err)))]))
+
+(deftest a-call-that-can-have-no-pipe-of-its-own-runs-all-the-same-and-that-is-said-once
+  (let [locked   (doto (io/file *root* "locked") .mkdirs (fs/set-posix-file-permissions "r-x------"))
+        call     #(launch/call! ["sh" "-c" "echo out; echo err >&2; exit 3"] {:timeout-ms 20000})
+        answered {:exit 3 :out "out\n" :err "err\n"}
+        no-pipes (fn [how]
+                   (let [[rs lines] (said #(vec (repeatedly 3 call)))]
+                     (is (= [answered answered answered] rs) how)
+                     (is (= 1 (count lines)) (str how ": " lines)))
+                   (is (= [{:timed-out true} []]
+                          (said #(launch/call! ["sleep" "30"] {:timeout-ms 200}))) (str how ", at its deadline"))
+                   (let [lines (atom [])]
+                     (is (= [0 []] (said #(:exit (launch/call! ["sh" "-c" "echo a; echo b"]
+                                                               {:timeout-ms 20000 :err :out :on-line (fn [l] (swap! lines conj l) nil)})))))
+                     (is (= ["a" "b"] @lines) how)))]
+    (with-no-pipes-yet locked
+      (fn []
+        (no-pipes "its directory of temporary files not writable")
+        (System/setProperty "java.io.tmpdir" *root*)
+        (is (= [answered []] (said call)))
+        (is (= "gone" (.getName ^java.io.File (:dir @@#'launch/!pipes))) "none is tried again at once")
+        (with-redefs [launch/pipes-retry-ms 0] (is (= [answered []] (said call)) "but a while on one is made"))
+        (let [^java.io.File dir (:dir @@#'launch/!pipes)]
+          (is (seq (.listFiles dir)) "is what a call reads through")
+          (fs/set-posix-file-permissions dir "r-x------")
+          (swap! @#'launch/!pipes assoc :unused ())
+          (no-pipes "its directory of pipes not writable, after they had been to be had")
+          (fs/set-posix-file-permissions dir "rwx------"))))
+    (with-no-pipes-yet (io/file *root* "no-such") #(no-pipes "its directory of temporary files gone"))
+    (with-no-pipes-yet *root*
+      #(with-redefs [launch/mkfifo "nido-no-such-mkfifo"] (no-pipes "no mkfifo")))))
+
+(deftest however-often-its-directory-cannot-be-made-a-process-is-to-delete-its-pipes-once
+  (with-no-pipes-yet (io/file *root* "no-such")
+    (fn []
+      (let [hooks (atom 0) call #(:exit (launch/call! ["true"] {:timeout-ms 20000}))]
+        (reset! @#'launch/!pipes {:dir nil :unused () :next 4})
+        (with-redefs [launch/at-exit! (fn [_] (swap! hooks inc)) launch/pipes-retry-ms 0]
+          (is (= [0 0 0] (first (said #(vec (repeatedly 3 call))))))
+          (is (= 1 @hooks) "tried three times, none made")
+          (System/setProperty "java.io.tmpdir" *root*)
+          (is (= 0 (first (said call))))
+          (is (.isDirectory ^java.io.File (:dir @@#'launch/!pipes)))
+          (is (= 1 @hooks) "nor once more when it can be made"))))))
+
+(deftest calls-side-by-side-wait-once-for-a-mkfifo-that-hangs
+  (let [hangs (str (io/file *root* "mkfifo"))]
+    (spit hangs "#!/bin/sh\nexec sleep 60\n")
+    (fs/set-posix-file-permissions hangs "rwx------")
+    (with-no-pipes-yet *root*
+      #(with-redefs [launch/mkfifo hangs]
+         (let [t0 (System/currentTimeMillis)
+               [rs lines] (said (fn [] (mapv deref (doall (for [i (range 6)]
+                                                            (future (launch/call! ["echo" (str i)] {:timeout-ms 20000})))))))
+               took (- (System/currentTimeMillis) t0)]
+           (is (= (for [i (range 6)] {:exit 0 :out (str i "\n") :err ""}) rs))
+           (is (= 1 (count lines)) (pr-str lines))
+           (is (< 4000 took 9500) (str "the one wait, not one for each call: " took " ms")))))))
+
+(deftest a-call-made-as-its-process-exits-runs-once-its-pipes-are-deleted
+  (let [tmp  (doto (io/file *root* "tmp") .mkdirs)
+        code (pr-str
+              '(do (require '[nido.platform.launch :as launch])
+                   (let [call #(#'launch/run-call ["sh" "-c" "echo out; echo err >&2; exit 3"] {:timeout-ms 20000} {})]
+                     (call)
+                     (let [^java.io.File dir (:dir @@#'launch/!pipes)]
+                       (println "made" (.isDirectory dir))
+                       (.addShutdownHook (Runtime/getRuntime)
+                                         (Thread. (fn []
+                                                    (loop [n 0] (when (and (.exists dir) (< n 200)) (Thread/sleep 50) (recur (inc n))))
+                                                    (println "gone" (not (.exists dir)))
+                                                    (prn (call))
+                                                    (flush)))))
+                     (System/exit 0))))
+        r    (p/sh {:continue true} "bb" (str "-Djava.io.tmpdir=" tmp) "-cp" (str (fs/absolutize "src")) "-e" code)]
+    (is (= ["made true" "gone true" (pr-str {:exit 3 :out "out\n" :err "err\n"})] (str/split-lines (:out r))) (:err r))
+    (is (= "" (:err r)) "with nothing to say of it")
+    (is (empty? (.list tmp)) "nor anything left")))
+
+;; The launcher's own shutdown hook runs to its end at one step of a call under way: the step starts
+;; the exit and waits until the hook has said so, and the process stays until the call is answered.
+(deftest a-call-under-way-as-its-process-exits-is-started-all-the-same
+  (doseq [[when-run step] [["once its :out is taken and before its program is started"
+                            '(alter-var-root #'launch/open-pipe! (fn [f] (fn [] (let [pipe (f)] (exit!) pipe))))]
+                           ["as it asks for a pipe"
+                            '(alter-var-root #'launch/next-pipe! (fn [f] (fn [] (exit!) (f))))]]]
+    (let [tmp  (doto (io/file *root* (str "tmp-" (random-uuid))) .mkdirs)
+          code (str "(require '[nido.platform.launch :as launch])"
+                    (pr-str
+                     '(def pipes @#'launch/!pipes)
+                     '(def deleted (promise))
+                     '(def answered (promise))
+                     '(def exiting (atom false))
+                     '(defn exit! []
+                        (when (compare-and-set! exiting false true)
+                          (.start (Thread. (fn [] (System/exit 0))))
+                          (when-not (deref deleted 20000 nil) (println "the hook did not run"))
+                          (locking pipes nil)))
+                     '(defn call [] (#'launch/run-call ["sh" "-c" "echo out; echo err >&2; exit 3"] {:timeout-ms 20000} {}))
+                     '(call)
+                     '(add-watch pipes :exiting (fn [_ _ _ now] (when (:exiting? now) (deliver deleted true))))
+                     '(.addShutdownHook (Runtime/getRuntime) (Thread. (fn [] (deref answered 40000 nil))))
+                     step
+                     '(prn (call))
+                     '(flush)
+                     ;; nil, which bb does not print where it gets that far before the exit
+                     '(do (deliver answered true) nil)))
+          r    (p/sh {:continue true} "bb" (str "-Djava.io.tmpdir=" tmp) "-cp" (str (fs/absolutize "src")) "-e" code)]
+      (is (= (pr-str {:exit 3 :out "out\n" :err "err\n"}) (str/trim (:out r))) (str when-run ": " (:err r)))
+      (is (= "" (:err r)) (str when-run ", with nothing to say of it"))
+      (is (empty? (.list tmp)) (str when-run ", nor anything left")))))
+
+(deftest the-pipes-a-process-killed-outright-left-are-deleted-by-the-next
+  (let [day    (* 24 60 60 1000)
+        gone   (let [p (.start (ProcessBuilder. ["true"]))] (.waitFor p) (.pid p))
+        dir!   (fn [nm age & files]
+                 (let [d (doto (io/file *root* nm) .mkdirs)]
+                   (doseq [f files] (spit (io/file d f) ""))
+                   (.setLastModified d (- (System/currentTimeMillis) age))
+                   nm))
+        pipe   (str (random-uuid))
+        stays  [(dir! (str "nido-pipes-" gone "-1") (- day 60000) pipe)
+                (dir! (str "nido-pipes-" (.pid (java.lang.ProcessHandle/current)) "-2") (* 2 day) pipe)
+                (dir! (str "nido-pipes-" gone "-3") (* 2 day) pipe "not-ours")
+                (dir! (str "nido-pipes-" gone "-x") (* 2 day) pipe)
+                (dir! "another" (* 2 day) pipe)]
+        aimed  (dir! "aimed-at" (* 2 day) pipe)
+        link   (str "nido-pipes-" gone "-4")]
+    (fs/create-sym-link (io/file *root* link) (io/file *root* aimed))
+    (dir! (str "nido-pipes-" gone "-5") (* 2 day) pipe)
+    (let [mine (doto (io/file *root* (str "nido-pipes-" (.pid (java.lang.ProcessHandle/current)) "-6")) .mkdirs)]
+      (#'launch/drop-abandoned! mine)
+      (is (= (into #{link aimed (.getName mine)} stays) (set (.list (io/file *root*))))))
+    (is (= [[pipe] ["not-ours"] [pipe]] (map #(vec (.list (io/file *root* %))) [(stays 0) (stays 2) aimed])))))
+
+(deftest a-bounded-call-is-held-by-what-holds-its-output-not-by-what-it-left-running
+  ;; A process it leaves with its output elsewhere — a daemon, a `cmd >log 2>&1 &` — holds nothing
+  ;; the call reads, and the call answers as its program exits.
+  (let [marker (str *root* "/quiet-pid")
+        t0     (System/currentTimeMillis)
+        r      (launch/call! ["sh" "-c" (str "sleep 30 >/dev/null 2>&1 </dev/null & echo $! > " marker "; echo done")]
+                             {:timeout-ms 5000})
+        pid    (parse-long (str/trim (slurp marker)))]
+    (try
+      (is (= 0 (:exit r)) "answered as its program exited")
+      (is (= "done" (str/trim (:out r))))
+      (is (< (- (System/currentTimeMillis) t0) 4000) "not held to its deadline")
+      (is (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive)
+          "what it left running is left running")
+      (finally (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .destroyForcibly)))))
+
+(deftest a-bounded-call-is-not-held-by-a-pipe-of-what-it-left-running
+  ;; A pipeline it leaves behind holds pipes of its own, never the call's: answered as its program
+  ;; exits, whether the call reads its output or inherits it (the admission wrapper's way).
+  (doseq [opts [{} {:out :inherit :err :inherit}]]
+    (let [marker (str *root* "/pipeline-pgid")
+          t0     (System/currentTimeMillis)
+          r      (launch/call! ["sh" "-c" (str "(sleep 20 | cat >/dev/null) >/dev/null 2>&1 & echo $! > " marker)]
+                               (assoc opts :timeout-ms 4000))]
+      (try
+        (is (= 0 (:exit r)) (str "answered as its program exited " (pr-str opts)))
+        (is (< (- (System/currentTimeMillis) t0) 3000) (str "not held to its deadline " (pr-str opts)))
+        (finally (end-tree! (parse-long (str/trim (slurp marker)))))))))
+
+(deftest a-bounded-call-that-reads-no-pipe-is-held-by-nothing-it-left
+  (let [marker (str *root* "/inherit-pid")
+        t0     (System/currentTimeMillis)
+        r      (launch/call! ["sh" "-c" (str "sleep 20 & echo $! > " marker)]
+                             {:timeout-ms 4000 :out-file (str *root* "/inherit.out") :err :out})
+        pid    (parse-long (str/trim (slurp marker)))]
+    (try
+      (is (= 0 (:exit r)))
+      (is (< (- (System/currentTimeMillis) t0) 3000) "its output went to a file: nothing it left holds the call")
+      (finally (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .destroyForcibly)))))
+
+(deftest a-bounded-call-whose-streams-are-all-inherited-is-held-by-nothing-it-left
+  ;; The admission wrapper's call (tasks.nido-admission/run-holding!): stdin, stdout and stderr
+  ;; this process's own. Nothing the call reads is a pipe, so a straggler — an MCP server outliving
+  ;; claude in its group — never holds it, even one still writing to the shared stdout.
+  (let [marker (str *root* "/all-inherit-pid")
+        t0     (System/currentTimeMillis)
+        r      (launch/call! ["sh" "-c" (str "sleep 20 & echo $! > " marker)]
+                             {:timeout-ms 4000 :in :inherit :out :inherit :err :inherit})
+        pid    (parse-long (str/trim (slurp marker)))]
+    (try
+      (is (= 0 (:exit r)))
+      (is (< (- (System/currentTimeMillis) t0) 3000) "answered as its program exited")
+      (finally (end-tree! pid)))))
+
+(deftest a-bounded-call-is-held-by-what-holds-its-stderr-pipe-alone
+  ;; Its stdout sent elsewhere, its stderr still the call's pipe: held, and ended at the deadline.
+  (let [marker (str *root* "/stderr-pid")
+        r      (launch/call! ["sh" "-c" (str "sleep 20 >/dev/null & echo $! > " marker)] {:timeout-ms 1500})
+        pid    (parse-long (str/trim (slurp marker)))]
+    (is (:timed-out r) "a descendant holding the call's stderr pipe holds the call")
+    (Thread/sleep 300)
+    (is (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive)) "and is ended with its group")))
+
+(deftest a-bounded-call-read-line-by-line-reads-a-pipe
+  ;; :on-line reads stdout as a pipe: a descendant holding it holds the call.
+  (let [lines (atom [])
+        r     (launch/call! ["sh" "-c" "sleep 20 & echo hi"] {:timeout-ms 1500 :on-line #(do (swap! lines conj %) nil)})]
+    (is (:timed-out r))
+    (is (= ["hi"] @lines))))
+
+(deftest a-bounded-call-is-held-by-a-descendant-holding-its-output-on-every-run
+  ;; A program that exits at once, its descendant holding the output.
+  (dotimes [_ 20]
+    (is (:timed-out (launch/call! ["sh" "-c" "sleep 30 & true"] {:timeout-ms 300})))))
+
 (deftest a-macos-job-runs-niced-never-in-the-background-policy
   (let [was (System/getProperty "os.name")
         d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)]

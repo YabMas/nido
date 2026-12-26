@@ -182,7 +182,13 @@
   (Operation call!
     "Run a short command to its end or its deadline, inside the caller's Enclosure: the one the calling process was started inside, else the one its composition root bound, into which the call is wrapped; refused where there is neither, unless the caller is the desk on a machine that holds no clutch."
     {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]
-     :delegates [enclosure/wrap]})
+     :delegates [enclosure/wrap]}
+    (Claim a-call-is-started-as-its-process-exits
+      "A bounded call under way or made while its process exits is started all the same: deleting the launcher's named pipes at exit never removes the name of a pipe a call has taken but not yet started its program on, and no pipe or directory of pipes is made once that deletion has run."
+      {:evidence "round" :kind "guarantee" :source "judged"})
+    (Claim pipes-are-to-be-deleted-at-exit-once
+      "A process arranges for its named pipes to be deleted as it exits at most once, however many times the directory they lie in could not be made."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation probe-call!
     "Run a short command to its end or its deadline in no Enclosure — the host probe's alone, which decides how any Enclosure is made, so precedes the first; handed to platform-enclosure as its bounded call, and called by nothing else."
     {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]})
