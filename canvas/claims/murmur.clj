@@ -96,6 +96,14 @@
   "A client whose view disagrees with a subscription's digest of the subscribed set resyncs."
   {:evidence "round" :owner lib/murmur-client :reads [lib/digest lib/apply-message] :kind "guarantee" :source "judged"})
 
+(Claim subscription-messages-are-of-the-declared-kind
+  "Every message murmur-serve queues for a subscriber is of the declared Message kind, whichever of its types."
+  {:evidence "test" :owner lib/murmur-serve :reads [lib/subscribe! lib/publish! lib/cut-off-all!] :kind "guarantee" :source "judged"})
+
+(Claim subscription-messages-are-of-the-declared-kind-client-refuses-none
+  "apply-message answers :malformed for no message of the declared Message kind, whichever of its types."
+  {:evidence "test" :owner lib/apply-message :reads [lib/apply-message] :kind "guarantee" :source "judged"})
+
 (Claim client-is-portable
   "The client namespace is .cljc, defines no records, protocols or deftypes, requires nothing babashka does not bundle, and holds the one canonical serialization the server's digest is computed by; a test runs it under babashka over messages a JVM engine produced and checks the view and digest equal the server's."
   {:evidence "round" :owner lib/murmur-client :reads [lib/murmur-client] :kind "guarantee" :source "judged"})

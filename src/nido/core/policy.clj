@@ -86,6 +86,10 @@
                  ;; parsed ledger entries held in memory, by their estimated size; the rest are read
                  ;; back from the disk
                  :parse-bytes (* 64 1024 1024)}
+   ;; A client that follows what the core derives (`nido.core.follower`), its rows found not to be the
+   ;; core's: how long before the whole is sent again, longer each time until none was for forget-ms.
+   :follower    {:whole-again {:base-ms second-ms :max-ms minute-ms :max-doublings 6}
+                 :forget-ms   (* 30 minute-ms)}
    ;; The writer (`nido.core.writer`).
    :writer      {:max-batch 64}})                  ; commands decided in one batch
 

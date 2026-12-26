@@ -97,15 +97,16 @@
    [:map {:closed true} [:unopened :string]]])
 
 (Kind View
-  "A subscriber's view of a derived relation: the position it reflects and its rows by row key."
-  [:map {:closed true} [:pos :int] [:rows [:map-of :any :map]]])
+  "A subscriber's view of a derived relation: the position it reflects, its rows by row key and, once
+   a snapshot brought them, their digest."
+  [:map {:closed true} [:pos :int] [:rows [:map-of :any :map]] [:digest {:optional true} :string]])
 
 (Kind Message
-  "One subscription message, tagged by :type: a :snapshot of the subscribed rows at a position, a
+  "One subscription message, tagged by :type: a :snapshot of the subscribed rows at a position with their digest, a
    :delta of one step stamped with that step's position, a :progress marker, a :digest of the
    subscribed set at a position, or a :cut-off naming the position to resume from."
   [:multi {:dispatch :type}
-   [:snapshot [:map {:closed true} [:type [:= :snapshot]] [:pos :int] [:rows [:map-of :any :map]]]]
+   [:snapshot [:map {:closed true} [:type [:= :snapshot]] [:pos :int] [:rows [:map-of :any :map]] [:digest :string]]]
    [:delta [:map {:closed true} [:type [:= :delta]] [:pos :int] [:delta Delta]]]
    [:progress [:map {:closed true} [:type [:= :progress]] [:pos :int]]]
    [:digest [:map {:closed true} [:type [:= :digest]] [:pos :int] [:digest :string]]]
@@ -113,10 +114,10 @@
 
 (Kind ApplyResult
   "What applying a message answers, one arm per outcome: :ok carries the updated View; :resync
-   says why the view must be fetched again and from where — :now after a digest disagreed, the
-   resume position after a cut-off; :malformed carries why the message is not a Message."
+   says why the view must be fetched again and from where — :now after a digest disagreed, with the
+   :view a snapshot's rows as read make where it was the snapshot's own, the resume position after a cut-off; :malformed carries why the message is not a Message."
   [:or [:map {:closed true} [:ok View]]
-   [:map {:closed true} [:resync [:= :digest-mismatch]] [:from [:= :now]]]
+   [:map {:closed true} [:resync [:= :digest-mismatch]] [:from [:= :now]] [:view {:optional true} View]]
    [:map {:closed true} [:resync [:= :cut-off]] [:from :int]]
    [:map {:closed true} [:malformed :string]]])
 
@@ -515,8 +516,9 @@
      bound on concurrent snapshot builds."
     {:signature [:=> [:catn [:engine :any] [:opts [:? :map]]] :map]})
   (Operation publish!
-    "Step the server's engine and publish every position it applied to every subscriber."
-    {:signature [:=> [:catn [:server :map]] :map]})
+    "Step the server's engine, by the engine step's own options, and publish every position it applied
+     to every subscriber."
+    {:signature [:=> [:catn [:server :map] [:opts [:? :map]]] :map]})
   (Operation take!
     "A subscription's next message, waiting a bounded time for one."
     {:signature [:=> [:catn [:sub :map] [:timeout-ms :int]] [:maybe :map]]})
@@ -536,12 +538,16 @@
   (Operation apply-message
     "A subscriber's view with one subscription message applied. The message arrives untrusted and
      is read against Message here: a snapshot replaces the view, a delta updates it, progress
-     advances its position, a digest is checked, answering resync when it disagrees, and a cut-off
-     answers resync from its resume position."
+     advances its position, a digest is checked, a snapshot's against the rows as they were read,
+     answering resync when it disagrees, and a cut-off answers resync from its resume position."
     {:signature [:=> [:catn [:view View] [:msg :any]] ApplyResult]})
   (Operation digest
-    "The SHA-256 of a set of rows in the canonical serialization."
+    "The digest of a set of rows: the sum of their SHA-256s in the canonical serialization."
     {:signature [:=> [:catn [:rows :map]] :string]})
+  (Operation digest-moved
+    "A set's digest once some rows left it and others arrived, computed from those rows alone."
+    {:signature [:=> [:catn [:d :string]
+                      [:gone [:sequential [:tuple :any :map]]] [:came [:sequential [:tuple :any :map]]]] :string]})
   (Operation canonical
     "A value's canonical serialization — map entries and set members in the order of their own
      serializations — so values equal however they were built serialize equal; the log keys its

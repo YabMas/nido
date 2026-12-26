@@ -981,6 +981,8 @@
       (is (not (re-find #"not kept" (line))))
       (say! {:state :running :parses-not-kept 4})
       (is (re-find #"4 parsed entries not kept on disk" (line)))
+      (say! {:state :running :followers-wrong {:n 2 :rel :board :why "not the core's" :at 1}})
+      (is (re-find #"rows a screen held were wrong and sent again 2x, last of :board: not the core's" (line)))
       (say! {:state :running :pid 6})
       (is (re-find #"not started since the core did" (line)) "another core's word is not this one's")
       (finally (babashka.fs/delete-tree root)))))

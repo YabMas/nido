@@ -1,0 +1,276 @@
+(ns nido.core.following-test
+  "Following a derived relation over the core's read socket, beside a real writer and the readings'
+   engine: a follower holds what the engine does, whatever ends in between, and is in nobody's way."
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.java.shell :as sh]
+            [clojure.test :refer [deftest is testing]]
+            [nido.core.api :as api]
+            [nido.core.code-key :as code-key]
+            [nido.core.derivation :as derivation]
+            [nido.core.follower :as follower]
+            [nido.core.policy :as policy]
+            [nido.core.read :as read]
+            [nido.core.store :as store]
+            [nido.core.streams :as streams]
+            [nido.core.writer :as writer]
+            [nido.libraries.murmur.client :as murmur]
+            [nido.libraries.murmur.serve :as serve])
+  (:import (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)))
+
+(def ^:private code (delay (code-key/of-tree (System/getProperty "user.dir"))))
+
+(defn- eventually [f]
+  (let [until (+ (System/currentTimeMillis) 20000)]
+    (loop [] (or (f) (when (< (System/currentTimeMillis) until) (Thread/sleep 10) (recur))))))
+
+(defn- with-core
+  "Call `(f {:sock :store :submit! :start! :stop! :derivation})` over a new home, its reads served on
+   `sock`: `start!` and `stop!` the derivation."
+  [f]
+  (with-redefs [policy/table (-> policy/table
+                                 (update :derivation merge {:status-ms 20 :retry {:base-ms 50 :max-ms 200 :max-doublings 2}})
+                                 (assoc-in [:read :wait-ms] 500))
+                follower/retry-ms 20
+                serve/defaults {:retain 1024 :digest-every 4 :queue 8 :max-builds 4}]
+    (let [home (str (Files/createTempDirectory "nido-following-" (make-array FileAttribute 0)))
+          sock (str "/tmp/nido-following-" (System/nanoTime) ".sock")
+          s (store/open (str (io/file home "core" "core.db")))
+          current (atom nil) n (atom 0)
+          rd (read/serve! {:store s :socket sock
+                           :follow (fn [rel where from]
+                                     (if-let [d @current]
+                                       (derivation/subscribe! d rel where from)
+                                       {:failed {:rel rel :rule :unavailable :why "no engine runs"}}))})
+          w (writer/start s {:publish (fn [cs] (some-> @current (derivation/changed! cs)))})
+          stop! #(when-let [x @current] (reset! current nil) (derivation/stop! x))]
+      (try
+        (f {:sock sock :store s :derivation current :stop! stop!
+            :submit! (fn [ws command]
+                       (let [o (deref (writer/submit! w {:key (str "k" (swap! n inc)) :ws ws :command command}) 10000 ::no-answer)]
+                         (when-not (:events o) (throw (ex-info "a command was not admitted" {:command command :outcome o})))))
+            :start! #(reset! current (derivation/start {:home home :code (fn [] @code) :commits (:commit-times w)}))})
+        (finally (stop!) ((:close rd)) (writer/stop! w) (store/close s))))))
+
+(defn- open! [submit! & wss]
+  (doseq [ws wss]
+    (submit! ws {:command :create-workstream :identity {:project (keyword (first (.split ^String ws "/"))) :created-at "2026-12-26"}})
+    (submit! ws {:command :open-unit :unit "u" :project "nido" :goal "g"})))
+
+(defn- notices! [submit! ws n]
+  (dotimes [i n] (submit! ws {:command :post-notice :notice (str "n" (random-uuid)) :text (apply str i (repeat 4000 "x"))})))
+
+(defn- rows-now [{:keys [derivation]} rel where] (some-> @derivation (derivation/read-rel rel where) :ok))
+
+(defn- holds-the-engine-s?
+  "Whether follower `x` holds, as current, the engine's rows at the log's end."
+  [{:keys [store] :as c} x rel where]
+  (let [{:keys [pos rows current?]} (follower/held x)]
+    (and current? (= pos (store/position store)) (= rows (rows-now c rel where)))))
+
+(deftest a-follower-holds-what-the-engine-does-and-after-a-restart
+  (with-core
+    (fn [{:keys [sock submit! start! stop!] :as c}]
+      (open! submit! "nido/ws-a" "brian/ws-z")
+      (let [slices [[:ws-state {:ws "nido/ws-a"}] [:ws-state {}] [:board {}]]
+            xs (mapv (fn [[rel where]] (follower/follow! {:socket (constantly sock) :rel rel :where where})) slices)
+            all-hold? #(every? true? (map (fn [x [rel where]] (holds-the-engine-s? c x rel where)) xs slices))]
+        (try
+          (is (eventually #(= "no engine runs" (:why (follower/held (first xs))))) "a follower waits for an engine")
+          (start!)
+          (is (eventually all-hold?) "the whole")
+          (is (seq (:rows (follower/held (peek xs)))))
+          (open! submit! "nido/ws-b")
+          (notices! submit! "nido/ws-a" 6)
+          (submit! "nido/ws-b" {:command :retract-unit-goal :unit "u"})
+          (submit! "nido/ws-b" {:command :close-workstream})
+          (is (eventually all-hold?) "each change")
+          (stop!)
+          (is (eventually #(not-any? (comp :current? follower/held) xs)) "none is said to be current with no engine")
+          (is (seq (:rows (follower/held (first xs)))) "what it held stands")
+          (submit! "nido/ws-b" {:command :reopen-workstream})
+          (start!)
+          (is (eventually all-hold?) "what was committed meanwhile, from another engine")
+          (finally (run! follower/stop! xs)))))))
+
+(defn- read-until
+  "Apply the messages of `conn` to `view` until `done?` holds of the view or it is cut off:
+   [view cut-off?]."
+  [conn view done?]
+  (loop [view view]
+    (if (done? view)
+      [view false]
+      (let [m (deref (future (api/next-message conn)) 20000 ::none)
+            {:keys [ok resync] :as r} (murmur/apply-message view m)]
+        (cond ok (recur ok)
+              (= :cut-off resync) [view true]
+              :else (throw (ex-info "not what a subscriber is sent" {:message m :answer r})))))))
+
+(deftest a-subscriber-that-stops-reading-holds-up-nobody
+  (with-core
+    (fn [{:keys [sock store submit! start! derivation] :as c}]
+      (open! submit! "nido/ws-a")
+      (start!)
+      (let [where {:ws "nido/ws-a"}
+            x (follower/follow! {:socket (constantly sock) :rel :ws-state :where where})
+            _ (is (eventually #(holds-the-engine-s? c x :ws-state where)))
+            slow (api/connect sock)]
+        (try
+          (api/follow slow :ws-state where nil)
+          (let [{life :following :keys [resumed?]} (api/next-message slow)]
+            (is (and life (false? resumed?)))
+            (notices! submit! "nido/ws-a" 60)
+            (is (eventually #(holds-the-engine-s? c x :ws-state where)) "another holds every change, and the engine is at the log's end")
+            (let [conn (api/connect sock)]
+              (try (is (map? (:state (api/request conn {:op :state :ws "nido/ws-a"}))) "a read is answered")
+                   (finally (api/disconnect conn))))
+            (let [[{:keys [pos rows] :as view} cut-off?] (read-until slow {:pos 0 :rows {}} (constantly false))]
+              (is cut-off? "it is told it was cut off, after all it was sent")
+              (is (< 0 pos (store/position store)))
+              (is (seq rows))
+              (testing "it goes on from there"
+                (let [again (api/connect sock)]
+                  (try
+                    (api/follow again :ws-state where {:life life :pos pos})
+                    (is (= {:following life :resumed? true} (api/next-message again)))
+                    ;; what it is sent at once may be more than its queue takes
+                    (let [[view] (read-until again view #(= (store/position store) (:pos %)))]
+                      (is (< pos (:pos view)))
+                      (when (= (store/position store) (:pos view))
+                        (is (= (rows-now c :ws-state where) (:rows view)))))
+                    (finally (api/disconnect again)))))
+              (testing "with a view of another engine it is sent the whole"
+                (let [again (api/connect sock)]
+                  (try
+                    (api/follow again :ws-state where {:life "another" :pos pos})
+                    (is (= {:following life :resumed? false} (api/next-message again)))
+                    (is (= :snapshot (:type (api/next-message again))))
+                    (finally (api/disconnect again)))))))
+          (is (some? @(:life @derivation)))
+          (finally (follower/stop! x) (api/disconnect slow)))))))
+
+(deftest what-is-first-sent-holds-what-was-committed-before-it-was-asked
+  (with-core
+    (fn [{:keys [sock store submit! start! derivation]}]
+      (open! submit! "nido/ws-a")
+      (start!)
+      (is (eventually #(some? @(:life @derivation))))
+      (let [asks (fn [rel where] (let [conn (api/connect sock)]
+                                   (try (api/follow conn rel where nil)
+                                        (let [a (api/next-message conn)] (if (:following a) (api/next-message conn) a))
+                                        (finally (api/disconnect conn)))))
+            _ (is (eventually #(= :snapshot (:type (asks :ws-state {:ws "nido/ws-a"})))))
+            held (promise) let-go (promise)
+            holder (future (locking (:lock (:engine @(:life @derivation))) (deliver held true) @let-go))]
+        @held
+        (try
+          (submit! "nido/ws-a" {:command :post-notice :notice "n" :text "later"})
+          (let [asked (future (asks :ws-state {:ws "nido/ws-a"}))
+                conn (api/connect sock)]
+            (try (is (= {:position (store/position store)} (api/request conn {:op :position})))
+                 (is (map? (:state (api/request conn {:op :state :ws "nido/ws-a"}))) "a read waits for none of it")
+                 (finally (api/disconnect conn)))
+            (is (= :behind (:error (deref asked 20000 nil))) "one the engine does not get to in time is told so"))
+          (finally (deliver let-go true) @holder))
+        (is (= (store/position store) (:pos (asks :ws-state {:ws "nido/ws-a"}))))
+        (testing "and what is not served starts nothing"
+          (is (= :not-kept (:error (asks :no-such {}))))
+          (is (= :not-read (:error (asks :ws-state {:ws streams/operator-stream}))))
+          (is (= :follow-needs-a-relation-and-a-slice (:error (asks "ws-state" {})))))))))
+
+(defrecord Held [a])
+
+(def ^:private odd-rows
+  "Rows whose values are equal however they are built, print in more than one way, or are changed by the
+   way over a socket — each as the engine keeps it, which is as it reads back."
+  (update-vals
+  {["sorted"]  {:v (sorted-map :b 1 :a (sorted-set 3 1 2))}
+   ["hash"]    {:v (zipmap (map #(keyword (str "k" %)) (range 40)) (range))}
+   ["set"]     {:v (into #{} (map str) (range 40))}
+   ["list"]    {:v (list 1 (map inc [1 2]) '())}
+   ["vector"]  {:v [1 [2 3] []]}
+   ["numbers"] {:v [1 1N (int 1) (biginteger 7) 12345678901234567890N 3/4 1.25M 1.10M 0.1 1.5 (float 1.1) 1e21 1e-5 2e23 9007199254740993 ##Inf -0.0]}
+   ["scalars"] {:v [nil true false \a \newline 'sym 'ns/sym :k :ns/k #uuid "00000000-0000-0000-0000-000000000001"
+                    #inst "2026-12-26T11:00:00.123-00:00"]}
+   ["text"]    {:v ["é ü 漢字 😀" "a\nb\r\tc" "\"quoted\" \\ back" "\u2028 \u0000"]}
+   ["keyed" 1 :x [2]] {:v {[1 2] {nil "nil"} #{:a} 1 "s" 2}}}
+  murmur/read-back))
+
+(deftest a-row-digests-alike-here-and-in-babashka-past-the-socket
+  (testing "a value that does not read back as itself never becomes a row"
+    (doseq [v [(->Held 1) (java.time.Instant/now) ##NaN]] (is (nil? (murmur/read-back {:v v})) (pr-str v))))
+  (let [sock (str "/tmp/nido-following-" (System/nanoTime) ".sock")
+        changed (into {} (map (fn [[k row]] [k {:v [(:v row) 1.0]}])) odd-rows)
+        msgs (java.util.concurrent.LinkedBlockingQueue.
+              ^java.util.Collection
+              [{:type :snapshot :pos 1 :rows odd-rows :digest (murmur/digest odd-rows)}
+               {:type :delta :pos 2 :delta (into {} (map (fn [[k row]] [k {:op :changed :change [row (changed k)]}])) odd-rows)}
+               {:type :digest :pos 2 :digest (murmur/digest changed)}
+               {:type :progress :pos 3}])
+        srv (api/serve! {:socket sock
+                         :open-session (fn [] {:close (fn [])
+                                               :follow (fn [_ _ _]
+                                                         {:ok {:life "1" :resumed? false :close (fn [])
+                                                               :next (fn [ms] (.poll msgs (long ms) java.util.concurrent.TimeUnit/MILLISECONDS))}})})})
+        script (pr-str '(let [x (nido.core.follower/follow! {:socket (constantly (first *command-line-args*)) :rel :r :where {}})
+                              told #(let [{:keys [pos wrong]} (nido.core.follower/held x)] (or wrong (= 3 pos)))]
+                          (loop [n 0] (when (and (< n 2000) (not (told))) (Thread/sleep 10) (recur (inc n))))
+                          (let [{:keys [pos rows wrong]} (nido.core.follower/held x)]
+                            (prn {:bb (System/getProperty "babashka.version") :pos pos :wrong wrong
+                                  :digests (into {} (map (fn [[k row]] [k (nido.libraries.murmur.client/digest {k row})])) rows)}))))]
+    (try
+      (let [{:keys [out err]} (sh/sh "bb" "-cp" (str (io/file (System/getProperty "user.dir") "src"))
+                                     "-e" (str "(require 'nido.core.follower) " script) sock)
+            said (edn/read-string out)]
+        (is (:bb said) err)
+        (is (= {:pos 3 :wrong nil} (select-keys said [:pos :wrong])) "the digest agrees with what it carried itself")
+        (doseq [[k row] changed]
+          (is (= (murmur/digest {k row}) (get-in said [:digests k])) (str "of the row " (pr-str k)))))
+      (finally (api/close! srv)))))
+
+(deftest rows-found-wrong-are-counted-by-the-core
+  (with-core
+    (fn [{:keys [sock submit! start! derivation] :as c}]
+      (open! submit! "nido/ws-a")
+      (start!)
+      (let [where {:ws "nido/ws-a"}
+            x (follower/follow! {:socket (constantly sock) :rel :ws-state :where where})]
+        (try
+          (is (eventually #(holds-the-engine-s? c x :ws-state where)))
+          (swap! (:state x) assoc :digest (murmur/digest {}))
+          (notices! submit! "nido/ws-a" 5)
+          (is (eventually #(:wrong (follower/held x))))
+          (is (eventually #(holds-the-engine-s? c x :ws-state where)) "and are the core's again")
+          (is (= {:n 1 :rel :ws-state} (select-keys (:followers-wrong @(:status @derivation)) [:n :rel])))
+          (finally (follower/stop! x)))))))
+
+(deftest a-new-workstream-reaches-a-follower-as-the-rows-it-adds
+  (with-core
+    (fn [{:keys [sock store submit! start! derivation] :as c}]
+      (open! submit! "nido/ws-a")
+      (start!)
+      (let [conn (api/connect sock)
+            kinds (atom [])]
+        (try
+          (is (eventually #(= 1 (count (rows-now c :board {})))))
+          (api/follow conn :board {} nil)
+          (is (:following (api/next-message conn)))
+          ;; read before it is, by its key and among all
+          (is (eventually #(= {} (rows-now c :board {:ws "brian/ws-new"}))))
+          (open! submit! "brian/ws-new" "nido/ws-b")
+          (submit! "brian/ws-new" {:command :close-workstream :stop? true})
+          (rows-now c :board {:ws "brian/ws-new"})
+          (submit! "brian/ws-new" {:command :reopen-workstream})
+          (open! submit! "nido/ws-c")
+          (let [end (store/position store)
+                view (loop [view {:pos 0 :rows {}}]
+                       (if (= end (:pos view))
+                         view
+                         (let [m (deref (future (api/next-message conn)) 20000 ::none)]
+                           (swap! kinds conj (:type m))
+                           (if-let [ok (:ok (murmur/apply-message view m))] (recur ok) m))))]
+            (is (= (rows-now c :board {}) (:rows view)))
+            (is (<= 4 (count (:rows view))))
+            (is (= [:snapshot] (filterv #{:snapshot} @kinds)) "the whole once, when it asked"))
+          (finally (api/disconnect conn)))))))

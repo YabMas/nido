@@ -16,7 +16,7 @@
    HIDES how many reads run at once, and how a read sees what a command wrote: the writer
    publishes before it answers, and a read naming that position waits for it under a deadline."
   (Operation serve!
-    "Serve a store's reads and feed on a socket; answers how to publish a commit's changes to its
-     subscribers and how to stop."
+    "Serve a store's reads and feed on a socket, and hand whoever follows a derived relation to what
+     keeps it; answers how to publish a commit's changes to its subscribers and how to stop."
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [store/position feed/create feed/publish! feed/session api/serve! api/close!]}))

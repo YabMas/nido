@@ -910,7 +910,12 @@
       (System/exit 3))
     (let [parts (atom nil)
           ;; every read and the feed, on the read socket, from what the writer publishes
-          rd ((req 'nido.core.read/serve!) {:store s :socket (:read-socket ps)})
+          rd ((req 'nido.core.read/serve!)
+              {:store s :socket (:read-socket ps)
+               :follow (fn [rel where from]
+                         (if-let [d (:derivation @parts)]
+                           ((req 'nido.core.derivation/subscribe!) d rel where from)
+                           {:failed {:rel rel :rule :unavailable :why "no engine runs"}}))})
           reaped (atom {})
           publish (fn [cs]
                     (swap! reaped into (map (juxt :ws :state)) cs)

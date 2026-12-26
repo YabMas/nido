@@ -185,8 +185,8 @@
                                    (swap! builds conj {:cpu (- (cpu-ns) c) :wall (- (System/nanoTime) t)
                                                        :thread (.getName (Thread/currentThread))})
                                    r))
-                     step-var (fn [eng]
-                                (let [c (cpu-ns) r (orig-step eng)]
+                     step-var (fn [& args]
+                                (let [c (cpu-ns) r (apply orig-step args)]
                                   (swap! steps conj (- (cpu-ns) c))
                                   r))
                      digest-var (fn [rows]

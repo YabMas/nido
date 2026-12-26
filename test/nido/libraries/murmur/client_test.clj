@@ -16,7 +16,25 @@
   (is (some? (System/getProperty "babashka.version")) "this suite runs under babashka")
   (let [view (apply-all {:pos 0 :rows {}} (:messages fixture))]
     (is (= (:view fixture) view))
-    (is (= (:digest fixture) (client/digest (:rows view))) "the digest the server computed")))
+    (is (= (:digest view) (client/digest (:rows view))) "the digest carried here is its rows'")))
+
+(deftest a-digest-moved-is-the-digest-of-the-rows-moved-to
+  (let [rows {["a"] {:s 1} ["b"] {:s #{2 3}} ["c"] {:s nil}}]
+    (is (re-matches #"[0-9a-f]{64}" (client/digest rows)))
+    (is (= (apply str (repeat 64 "0")) (client/digest {})))
+    (is (= (client/digest (-> rows (dissoc ["a"]) (assoc ["b"] {:s 4} ["d"] {:s 5})))
+           (client/digest-moved (client/digest rows)
+                                [[["a"] {:s 1}] [["b"] {:s #{3 2}}]]
+                                [[["b"] {:s 4}] [["d"] {:s 5}]])))
+    (is (= (client/digest {}) (client/digest-moved (client/digest rows) (seq rows) [])))
+    (is (not= (client/digest {["a"] {:s 1}}) (client/digest {["b"] {:s 1}})) "a row's key is in it")))
+
+(deftest a-snapshot-that-is-not-what-was-sent-is-asked-for-again
+  (let [sent {["a"] {:n 1} ["b"] {:n 2}} digest (client/digest sent)
+        apply (fn [rows] (client/apply-message {:pos 0 :rows {}} {:type :snapshot :pos 3 :rows rows :digest digest}))
+        read (assoc sent ["b"] {:n 3})]
+    (is (= {:ok {:pos 3 :rows sent :digest digest}} (apply sent)))
+    (is (= {:resync :digest-mismatch :from :now :view {:pos 3 :rows read :digest (client/digest read)}} (apply read)))))
 
 (deftest messages-the-client-refuses-or-resyncs-on
   (let [v {:pos 3 :rows {["a"] {:s "a"}}}]

@@ -17,7 +17,7 @@
   (Operation start
     "Start deriving over the log under a nido home, on a thread of its own, answering at once."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [murmur/cold-start murmur/step! murmur/sweep! murmur/flush! murmur/guard murmur/tick!
+     :delegates [murmur/cold-start murmur/server murmur/publish! murmur/cut-off-all! murmur/sweep! murmur/flush! murmur/guard murmur/tick!
                  murmur/soften! murmur/service murmur/declare-readers! murmur/parsed murmur/empty!
                  murmur/close-service! clutch/rehoming clutch/resolve-home-refs
                  latency/window latency/add! latency/turn! latency/summary]})
@@ -32,6 +32,18 @@
     (Claim a-read-is-given-what-a-step-is
       "Whichever thread reads a relation through core-derivation, a row the read must compute, its stream having left memory or its group being stale, is computed with the same blobs and the same parses of ledger entries the engine's own steps are given."
       {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation subscribe!
+    "Subscribe to a slice of a relation every step keeps: the whole as of everything committed when
+     asked, or only what came after a view of the same engine, then each change; or a failure, as while
+     no engine runs."
+    {:signature [:=> [:catn [:derivation :map] [:rel :keyword] [:where :map] [:from [:maybe :map]]] :map]
+     :delegates [murmur/subscribe! murmur/take! murmur/unsubscribe!]}
+    (Claim a-subscriber-never-delays-a-step
+      "However many subscribe to core-derivation and however slowly each reads, no step waits for one to take what it was sent: a subscriber with no room left is cut off, and is then sent what it missed, or the whole, when it subscribes again."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-subscriber-starts-with-what-was-committed
+      "What a subscriber to core-derivation is first told of holds everything committed before it asked, or it is told that the engine is behind; and it goes on from a view it held only of the very engine that made that view, so no row made under another release's definitions is taken for one of this release's."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation stop!
     "End a derivation's thread and wait for it, writing nothing first."
     {:signature [:=> [:catn [:derivation :map]] :nil]})
@@ -39,7 +51,7 @@
     "What the derivation under a nido home last said of itself, or nil."
     {:signature [:=> [:catn [:home :string]] [:maybe :map]]})
   (Claim derivation-never-in-the-way
-    "core-derivation never delays a commit, nor a read the core serves: what the writer does for it is to raise a number and wake its thread, with no lock, no wait and no I/O, whatever the derivation is doing; it reads the log on a connection of its own, and no read of the core consults it."
+    "core-derivation never delays a commit, nor a read the core serves: what the writer does for it is to raise a number and wake its thread, with no lock, no wait and no I/O, whatever the derivation is doing; it reads the log on a connection of its own, and no read of the core consults it but a subscription to what it derives, which no command, commit or other read waits for, and which is cut off when it falls behind rather than held for."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-starts-after-the-core-serves
     "The core starts core-derivation only once its sockets are bound and it has recorded the release it serves, on a thread nothing waits for, so an upgrade neither waits for the derivation nor fails by it, and a derivation that cannot start leaves the core serving."

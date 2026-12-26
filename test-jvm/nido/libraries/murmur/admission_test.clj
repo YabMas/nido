@@ -225,7 +225,7 @@
 (defn- view-of [view sub]
   (loop [view view] (if-let [m (serve/take! sub 0)]
                       (let [r (client/apply-message view m)] (assert (:ok r) (pr-str r m)) (recur (:ok r)))
-                      view)))
+                      (dissoc view :digest))))
 
 (deftest a-subscriber-is-told-of-the-rows-an-admission-adds
   (let [lg (log/in-memory admitting)
@@ -282,7 +282,7 @@
         (is (= [0] @reads) "one build for the two, holding the slot")
         (doseq [[view sub] (map vector v0 subs)
                 :let [snap (serve/take! sub 0)]]
-          (is (= {:type :snapshot :pos 1 :rows at-1} snap))
+          (is (= {:type :snapshot :pos 1 :rows at-1 :digest (client/digest at-1)} snap))
           (is (= {:pos 2 :rows (:ok (engine/read-rel e :st {}))}
                  (view-of (:ok (client/apply-message view snap)) sub))))))))
 

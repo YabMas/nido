@@ -327,7 +327,10 @@
                              rs (.executeQuery st "SELECT COALESCE(MAX(pos), 0) FROM murmur_tx")]
                    (.next rs)
                    (.getLong rs 1))))
+     ;; under the lock too: a read on another thread ends before the connection it reads goes, and one
+     ;; that comes after is told by SQLite that it is closed
      :close  (fn []
+              (locking lock
                (try
                  (when (and bulk? (not read-only?))
                    (exec! conn "PRAGMA synchronous = FULL")
@@ -336,7 +339,7 @@
                                rs (.executeQuery st "PRAGMA wal_checkpoint(TRUNCATE)")]
                      (when (and (.next rs) (= 1 (.getInt rs 1)))
                        (throw (ex-info "a bulk load could not be made durable: a reader held the log" {})))))
-                 (finally (.close conn))))}))
+                 (finally (.close conn)))))}))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The log

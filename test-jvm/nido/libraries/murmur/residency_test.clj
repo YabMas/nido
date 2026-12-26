@@ -1153,6 +1153,7 @@
 
 (deftest a-subscriber-from-before-the-catch-up-sees-every-position-after-it
   (let [drain (fn [sub] (loop [acc []] (if-let [m (serve/take! sub 0)] (recur (conj acc m)) acc)))
+        seen #(dissoc % :digest)
         view (fn [v msgs] (reduce (fn [v m] (let [r (client/apply-message v m)] (or (:ok r) (reduced r)))) v msgs))
         v2 (residency (assoc-in decl [:derived :board :fn] `board-row-v2))]
     (doseq [[how settle-by] {"the publish itself" (fn [_])
@@ -1166,14 +1167,14 @@
           (settle-by e)
           (log/append! lg [(fact "p/ws-1" 121 :ev {:kind :a :n 3})])
           (serve/publish! s)
-          (is (= {:pos 121 :rows (:ok (engine/read-rel e :st {}))} (view at-cut (drain sub)))))))
+          (is (= {:pos 121 :rows (:ok (engine/read-rel e :st {}))} (seen (view at-cut (drain sub))))))))
     (testing "and one of a moved relation starts at the position its rows are of"
       (let [{e :engine lg :log} (behind-the-log v2)
             s (serve/server e {:digest-every 1})
             sub (serve/subscribe! s :board {})]
         (log/append! lg [(fact "p/ws-1" 121 :ev {:kind :a :n 3})])
         (serve/publish! s)
-        (is (= {:pos 121 :rows (:ok (engine/read-rel e :board {}))} (view {:pos 0 :rows {}} (drain sub))))))))
+        (is (= {:pos 121 :rows (:ok (engine/read-rel e :board {}))} (seen (view {:pos 0 :rows {}} (drain sub)))))))))
 
 (defn picks-none [_] false)
 (defn picks-all [_] true)

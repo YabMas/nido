@@ -7,7 +7,10 @@
    snapshot, taken without the writer's lock — and is handed each commit's changes to publish to
    its feed. The writer publishes before it answers a command, so a read naming `:at-least` the
    position a command was answered with finds it held. At most `:concurrent` reads are answered
-   at once, so a burst of large replies cannot take the writer's memory with it."
+   at once, so a burst of large replies cannot take the writer's memory with it.
+
+   What is derived of the log it does not read: a client that follows a derived relation is handed to
+   whoever keeps it (`:follow`), and no other read waits for that."
   (:require [nido.core.api :as api]
             [nido.core.feed :as feed]
             [nido.core.policy :as policy]
@@ -16,10 +19,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} serve!
   "Serve the reads of `:store` — the writer's store, or one opened read-only — on `:socket`.
-   Options :wait-ms and :concurrent default to the policy's [:read …]. Answers
+   Options :wait-ms and :concurrent default to the policy's [:read …]; :follow, (fn [rel where from]),
+   subscribes to a derived relation (`nido.core.derivation/subscribe!`). Answers
    {:publish (fn [changes]) :close (fn [])}: `publish` offers a commit's changes, [{:ws :pos
    :state}], to the read side's subscribers — the writer's `:publish` calls it."
-  [{:keys [store socket wait-ms concurrent] :or {wait-ms (policy/of [:read :wait-ms])
+  [{:keys [store socket follow wait-ms concurrent] :or {wait-ms (policy/of [:read :wait-ms])
                                                  concurrent (policy/of [:read :concurrent])}}]
   (let [f (feed/create)
         gate (Semaphore. (int concurrent) true)
@@ -30,7 +34,7 @@
                           (>= (System/currentTimeMillis) end) false
                           :else (do (Thread/sleep 5) (recur))))))
         srv (api/serve! {:socket socket
-                         :open-session #(feed/session f store)
+                         :open-session #(cond-> (feed/session f store) follow (assoc :follow follow))
                          :position #(store/position store)
                          :await await
                          :admit (fn [answer] (.acquire gate) (try (answer) (finally (.release gate))))})]

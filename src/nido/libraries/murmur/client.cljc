@@ -7,12 +7,14 @@
    disagree about bytes. Plain maps only: no records, protocols, deftypes or Java collections, and
    nothing babashka does not bundle.
 
-   A view is `{:pos p :rows {row-key row}}`; a fresh subscriber starts from `{:pos 0 :rows {}}`."
+   A view is `{:pos p :rows {row-key row} :digest d}`, `d` its rows' digest, kept as they change; a
+   fresh subscriber starts from `{:pos 0 :rows {}}`."
   (:require [clojure.edn :as edn]))
 
 (def View
-  "A subscriber's view of a derived relation: the position it reflects and its rows by row key."
-  [:map {:closed true} [:pos :int] [:rows [:map-of :any :map]]])
+  "A subscriber's view of a derived relation: the position it reflects, its rows by row key and
+   their digest, which it lacks until a snapshot brought it one."
+  [:map {:closed true} [:pos :int] [:rows [:map-of :any :map]] [:digest {:optional true} :string]])
 
 (def DeltaEntry
   "What one row key's row did in a step: :added with the row after, :removed with the row
@@ -25,7 +27,7 @@
 (def Message
   "One subscription message, tagged by :type."
   [:multi {:dispatch :type}
-   [:snapshot [:map {:closed true} [:type [:= :snapshot]] [:pos :int] [:rows [:map-of :any :map]]]]
+   [:snapshot [:map {:closed true} [:type [:= :snapshot]] [:pos :int] [:rows [:map-of :any :map]] [:digest :string]]]
    [:delta [:map {:closed true} [:type [:= :delta]] [:pos :int] [:delta [:map-of :any DeltaEntry]]]]
    [:progress [:map {:closed true} [:type [:= :progress]] [:pos :int]]]
    [:digest [:map {:closed true} [:type [:= :digest]] [:pos :int] [:digest :string]]]
@@ -35,7 +37,7 @@
   "What applying a message answers: the updated view, a resync and where from, or why the
    message is malformed."
   [:or [:map {:closed true} [:ok View]]
-   [:map {:closed true} [:resync [:= :digest-mismatch]] [:from [:= :now]]]
+   [:map {:closed true} [:resync [:= :digest-mismatch]] [:from [:= :now]] [:view {:optional true} View]]
    [:map {:closed true} [:resync [:= :cut-off]] [:from :int]]
    [:map {:closed true} [:malformed :string]]])
 
@@ -196,17 +198,34 @@
         y))
     (catch #?(:clj Exception :cljs :default) _ nil)))
 
-(defn- hex [bs]
-  (apply str (map #(let [s (Integer/toHexString (bit-and (int %) 0xff))]
-                     (if (= 1 (count s)) (str "0" s) s))
-                  bs)))
+(defn- row-number
+  "The SHA-256 of row `row` under its key `k`, in the canonical serialization, as a number."
+  [k row]
+  #?(:clj (BigInteger. 1 (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                                  (.getBytes ^String (canonical [k row]) "UTF-8")))))
+
+(def ^:private modulus #?(:clj (.shiftLeft BigInteger/ONE 256)))
+
+(defn- of-number [n]
+  #?(:clj (let [s (.toString (.mod ^BigInteger n modulus) 16)]
+            (str (apply str (repeat (- 64 (count s)) "0")) s))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   digest
-  "The SHA-256 of a set of rows — row key to row — in the canonical serialization, as lowercase hex."
+  "The digest of a set of rows, row key to row: the sum of their SHA-256s, each of a row under its key,
+   as 64 hex digits. A sum, so a change of the rows moves it by the rows that changed alone
+   (`digest-moved`)."
   [rows]
-  #?(:clj (hex (.digest (java.security.MessageDigest/getInstance "SHA-256")
-                        (.getBytes ^String (canonical rows) "UTF-8")))))
+  #?(:clj (of-number (reduce-kv (fn [^BigInteger n k row] (.add n (row-number k row))) BigInteger/ZERO rows))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential [:tuple :any :map]] [:sequential [:tuple :any :map]]] :string]}
+  digest-moved
+  "The digest of the rows `d` is of once those of `gone` left them and those of `came` arrived, each a
+   row with its key."
+  [d gone came]
+  #?(:clj (let [plus  (fn [^BigInteger n [k row]] (.add n (row-number k row)))
+                minus (fn [^BigInteger n [k row]] (.subtract n (row-number k row)))]
+            (of-number (reduce minus (reduce plus (BigInteger. ^String d 16) came) gone)))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Reading a message
@@ -235,10 +254,11 @@
     "a message is a map"
     (let [ks (set (keys msg))]
       (case (:type msg)
-        :snapshot (cond (not= ks #{:type :pos :rows}) "a :snapshot carries exactly :type, :pos and :rows"
+        :snapshot (cond (not= ks #{:type :pos :rows :digest}) "a :snapshot carries exactly :type, :pos, :rows and :digest"
                         (not (int-at? msg :pos)) "a :snapshot's :pos is an integer"
                         (not (and (map? (:rows msg)) (every? map? (vals (:rows msg)))))
-                        "a :snapshot's :rows map row keys to rows")
+                        "a :snapshot's :rows map row keys to rows"
+                        (not (string? (:digest msg))) "a :snapshot's :digest is a string")
         :delta    (cond (not= ks #{:type :pos :delta}) "a :delta carries exactly :type, :pos and :delta"
                         (not (int-at? msg :pos)) "a :delta's :pos is an integer"
                         (not (map? (:delta msg))) "a :delta's :delta maps row keys to entries"
@@ -251,6 +271,17 @@
         :cut-off  (cond (not= ks #{:type :resume-from}) "a :cut-off carries exactly :type and :resume-from"
                         (not (int-at? msg :resume-from)) "a :cut-off's :resume-from is an integer")
         (str "no message has :type " (pr-str (:type msg)))))))
+
+(defn- moved-digest
+  "The digest of `rows` once `delta` is applied, by the rows held and not by those it says were there:
+   so a change this view never took leaves it apart from the server's from then on."
+  [{:keys [rows digest]} delta]
+  (when digest
+    (digest-moved digest
+                  (keep (fn [[k _]] (find rows k)) delta)
+                  (keep (fn [[k {:keys [op after change]}]]
+                          (case op :added [k after] :changed [k (second change)] :removed nil))
+                        delta))))
 
 (defn- apply-entries [rows delta]
   (reduce-kv (fn [rows k {:keys [op after change]}]
@@ -265,18 +296,24 @@
   "A subscriber's view with one subscription message applied. The message arrives untrusted and is
    read here first: a snapshot replaces the view; a delta newer than the view updates it (one at
    or before the view's position was already applied and changes nothing); progress advances the
-   position; a digest is checked against the view's rows, answering a resync from :now when they
-   disagree; a cut-off answers a resync from its resume position."
+   position; the digest a snapshot or a :digest message carries is checked against the view's own,
+   answering a resync from :now when they disagree, a snapshot's with the :view its rows make; a cut-off
+   answers a resync from its resume position."
   [view msg]
   (if-let [why (message-problem msg)]
     {:malformed why}
     (case (:type msg)
-      :snapshot {:ok {:pos (:pos msg) :rows (:rows msg)}}
+      ;; its digest is of the rows as sent, which what was read of them need not equal
+      :snapshot (let [d (digest (:rows msg))
+                      view {:pos (:pos msg) :rows (:rows msg) :digest d}]
+                  (if (= d (:digest msg)) {:ok view} {:resync :digest-mismatch :from :now :view view}))
       :delta    (if (<= (:pos msg) (:pos view))
                   {:ok view}
-                  {:ok {:pos (:pos msg) :rows (apply-entries (:rows view) (:delta msg))}})
+                  {:ok (let [d (moved-digest view (:delta msg))]
+                         (cond-> {:pos (:pos msg) :rows (apply-entries (:rows view) (:delta msg))}
+                           d (assoc :digest d)))})
       :progress {:ok (update view :pos max (:pos msg))}
-      :digest   (if (= (:digest msg) (digest (:rows view)))
+      :digest   (if (= (:digest msg) (or (:digest view) (digest (:rows view))))
                   {:ok view}
                   {:resync :digest-mismatch :from :now})
       :cut-off  {:resync :cut-off :from (:resume-from msg)})))

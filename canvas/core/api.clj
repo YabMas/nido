@@ -31,6 +31,10 @@
   (Operation subscribe
     "Turn a connection into a feed subscription from a position."
     {:signature [:=> [:catn [:conn :map] [:from :int]] :nil]})
+  (Operation follow
+    "Turn a connection into a subscription to a slice of a derived relation, going on from a view held
+     where it still can."
+    {:signature [:=> [:catn [:conn :map] [:rel :keyword] [:where :map] [:from [:maybe :map]]] :nil]})
   (Operation next-message
     "The next message of a subscription stream, or nil once it ended."
     {:signature [:=> [:catn [:conn :map]] :any]})

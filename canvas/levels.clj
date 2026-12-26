@@ -118,6 +118,7 @@
             [canvas.core.job :as core-job]
             [canvas.core.facts :as core-facts]
             [canvas.core.fold :as core-fold]
+            [canvas.core.follower :as core-follower]
             [canvas.core.landing :as core-landing]
             [canvas.core.latency :as core-latency]
             [canvas.core.path :as core-path]
@@ -324,6 +325,7 @@
             core-code-key/core-code-key
             core-readings/core-readings
             core-derivation/core-derivation
+            core-follower/core-follower
             core-derived/core-derived
             core-domain/core-domain
             core-mains/core-mains

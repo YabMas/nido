@@ -10,7 +10,7 @@
   (:import (java.io File)
            (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)
-           (java.sql DriverManager)))
+           (java.sql DriverManager SQLException)))
 
 (def checked (:ok (vocab/vocabulary (assoc-in fns/decl [:base :doc] {:key [:id] :attrs {:id :int :body :blob}}))))
 
@@ -154,6 +154,25 @@
                (loop [acc #{}] (if (.next rs) (recur (conj acc (.getString rs 1))) acc))))))
     (testing "a blob store keeps bytes as files named by their digest"
       (is (.isDirectory (File. (str dir "/blobs")))))))
+
+(deftest a-log-is-read-by-many-threads-and-closed-under-them
+  (let [path (str (tmp-dir) "/log.db") lg (log/open path checked)
+        n 200]
+    (doseq [i (range n)] (log/append! lg [{:op :assert :rel :entry :key ["a" i] :row {:kind :note}}]))
+    (log/close! lg)
+    (let [lg (log/open path checked {:read-only true})
+          reads (promise)
+          until-closed (fn [read] (future (loop [i 0]
+                                            (let [r (try (read) (catch SQLException _ ::closed))]
+                                              (when (= 20 i) (deliver reads true))
+                                              (if (= ::closed r) :closed (if (= n r) (recur (inc i)) r))))))
+          asking (doall (concat (repeatedly 28 #(until-closed (get-in lg [:storage :last])))
+                                (repeatedly 2 #(until-closed (fn [] (count (log/read-from lg 0)))))))]
+      (is (deref reads 20000 false))
+      (Thread/sleep 100)
+      (log/close! lg)
+      (is (= #{:closed} (set (map #(deref % 20000 :none) asking)))
+          "each read answers whole, and one after the close is SQLite's own refusal"))))
 
 (deftest a-path-attribute-holds-a-string
   (let [v (:ok (vocab/vocabulary {:base {:spec {:key [:id] :attrs {:id :int :cwd :path}}}}))
