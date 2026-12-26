@@ -64,30 +64,34 @@
   {:evidence "round" :owner postgres/run-in-enclosure! :reads [postgres/run-in-enclosure!] :kind "guarantee" :source "judged"})
 
 (Claim bypass-is-closed-undeclared-launch-refused
-  "Every operation that reaches platform-launch's process-starting primitive is declared either a launcher or a tool call (git, jj, systemctl and the like), so a new launch path fails the landing until it is declared: the seam's every entry — a public function of it reaching the primitive through its private ones, by a call or by a value it reads — is declared one or the other by its SpawnSeam; no method of the seam and no form of it outside its functions reaches the primitive but through an entry; and any other operation reaches the primitive only through an entry, which classifies it, since starting a process anywhere else is refused [one-spawn-seam]."
+  "Every operation that reaches platform-launch's process-starting primitive is declared either a launcher or a tool call (git, jj, systemctl and the like), so a new launch path fails the landing until it is declared: the seam's every entry — a public function of it reaching the primitive through its private ones, by a call or by a value it reads — is declared one or the other by its SpawnSeam; no method of the seam and no form of it outside its functions reaches the primitive but through an entry; and any other operation reaches the primitive only through an entry, which classifies it, since starting a process anywhere else is refused [one-spawn-seam], and so is naming there a private function of the seam: a law refuses the function or method that does, and a test the var named anywhere in another namespace's source, save those of the seam's that start nothing."
   {:evidence "law" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "computed"})
 
 (defrelation :host-admission-undeclared-launch-breached
   "The claim `?c`, bypass-is-closed-undeclared-launch-refused, and something breaks it: a spawn
-   seam's entry its seam declares neither a launcher nor a tool call, or a form or a method of the
-   seam's that reaches the spawn through no entry — what the SpawnSeam laws :launch/entry-undeclared and
-   :launch/spawn-held-by-form find, read again here so a rule answers the claim."
+   seam's entry its seam declares neither a launcher nor a tool call, a form or a method of the
+   seam's that reaches the spawn through no entry, or a function or method outside the seam that calls
+   a private function of it that does — what the SpawnSeam laws :launch/entry-undeclared,
+   :launch/spawn-held-by-form and :launch/spawn-past-entries find, read again here so a rule answers
+   the claim."
   [?c]
   [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")
    (spawn-entry-undeclared ?_f)]
   [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")
-   (spawn-held-by-form ?_ns ?_what)])
+   (spawn-held-by-form ?_ns ?_what)]
+  [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")
+   (spawn-past-entries ?_ns ?_what)])
 
 (defrelation :host-admission-undeclared-launch-fails
   "bypass-is-closed-undeclared-launch-refused fails: a spawn seam's entry is undeclared, or a
-   form or a method of the seam's reaches the spawn through no entry."
+   form or a method of the seam's, or one outside it, reaches the spawn through no entry."
   (:sub :fabric-computed-fails)
   [?c ?c]
   [(host-admission-undeclared-launch-breached ?c)])
 
 (defrelation :host-admission-undeclared-launch-holds
   "bypass-is-closed-undeclared-launch-refused holds: every spawn seam's entry is declared, and
-   no form or method of the seam's reaches the spawn but through an entry."
+   no form or method of the seam's, or outside it, reaches the spawn but through an entry."
   (:sub :fabric-computed-holds)
   [?c ?c]
   [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")

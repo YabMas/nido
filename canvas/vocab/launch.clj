@@ -20,7 +20,10 @@
    own forms and methods do no function classifies: a table of the seam's, or a registration it makes
    as it loads, hands the private function itself to whoever reads it, and a method runs for whoever
    calls its multimethod. So neither may start a process itself, nor hold or call a private function
-   that reaches the spawn. They use an entry instead, which is declared."
+   that reaches the spawn. They use an entry instead, which is declared. The same holds of everything
+   outside the seam: a private function is within reach there too, through its var, and whoever calls
+   one starts a process past every entry. What a form of another namespace that is no function's
+   names there is not extracted, so no law sees it: a test reads the sources for that."
   (:require [fukan.canvas.core.structure :refer [defstructure defrelation]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.code.region :refer [NsPrefix]]))
@@ -80,6 +83,14 @@
    (named ?nse ?ns) (named ?nse ?what)
    (not-join [?ns] (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns])])
 
+(defrelation :spawn-past-entries
+  "In the namespace named ?ns, outside the seam, the function or method named ?what calls, or names in
+   its body, a private function of the seam's that reaches the spawn."
+  [?ns ?what]
+  [(spawn-seam-reaches ?f) [?f :val/private true] (spawn-seam-fn ?f ?seam) (calls ?x ?f)
+   (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?x) [(not= ?nse ?seam)]
+   (named ?nse ?ns) (named ?x ?what)])
+
 (defrelation :spawn-entry-declared
   "Function ?f realizes an Operation a spawn seam declares a launcher or a tool call."
   [?f]
@@ -124,6 +135,11 @@
      :key :launch/spawn-held-by-form
      :offenders [?ns ?what]
      :where [(spawn-held-by-form ?ns ?what)]})
+  (law "no function or method outside a spawn seam calls a private function of its that reaches the spawn"
+    {:scope :global
+     :key :launch/spawn-past-entries
+     :offenders [?ns ?what]
+     :where [(spawn-past-entries ?ns ?what)]})
   (law "no Operation is declared both a launcher and a tool call"
     {:scope :global
      :key :launch/entry-declared-twice
