@@ -116,3 +116,28 @@
             {:without-data true}]
            (run ":without-data" "true")))
     (is (= ["" {}] (run ":without-data" "false")))))
+
+(deftest the-releases-are-said-to-be-unread-where-the-core-says-nothing
+  (with-redefs [client/runtime! (fn [& _] (Thread/sleep 60000))
+                nido-core/listing-ms 50]
+    (let [out (deref (future (with-out-str (#'nido-core/role-releases!))) 5000 "held")]
+      (is (re-find #"roles: .*unread — the core did not answer within" out)))))
+
+(deftest an-upgrade-the-core-never-answered-is-followed-where-it-began
+  (let [dir (str (fs/create-temp-dir {:prefix "nido-silent-upgrade"}))]
+    (try
+      (doseq [began? [false true]]
+        (with-redefs [container/delegated? (constantly true)
+                      nido-container/upgrade-dir (constantly dir)
+                      client/runtime! (fn [_ {:keys [id]} & _]
+                                        (when began?
+                                          (spit (str (fs/path dir (str id ".log"))) "core upgraded: release b is live\n")
+                                          (spit (str (fs/path dir (str id ".exit"))) "0"))
+                                        {:silent true :unavailable {:socket "s" :message "the core did not say"}})]
+          (let [code (atom nil)
+                out  (with-out-str (reset! code (nido-container/follow-upgrade {})))]
+            (if began?
+              (is (= [0 "core upgraded: release b is live\n"] [@code out]))
+              (do (is (= 1 @code))
+                  (is (= "core upgrade FAILED — the core did not say\n" out) "never that nothing was stopped"))))))
+      (finally (fs/delete-tree dir)))))

@@ -663,13 +663,27 @@
       (str "exit " (:exit r) (when-let [ls (seq (take-last 4 (remove str/blank? lines)))]
                                (str " · " (str/join " / " (map str/trim ls)))))))
 
+(defn- own-step-failed?
+  "Whether what a release's image build printed, `lines`, says that a step of the release's own failed,
+   which it would at the next try too: a Dockerfile that does not parse, or the last step, which reaches
+   no network and records what the release says of itself. Every other step also fetches, and one ended by
+   a signal or for want of disk says nothing of the release, so those are not told from an outage. Pure."
+  [lines]
+  (boolean
+   (and (not-any? #(re-find #"(?i)no space left on device" %) lines)
+        (some #(or (re-find #"(?i)dockerfile parse error|unknown instruction:" %)
+                   (when-let [[_ code] (re-find #"^The command '.*record-release-facts!.*' returned a non-zero code: (\d+)" %)]
+                     (< (parse-long code) 128)))
+              lines))))
+
 (defn ^{:malli/schema [:=> [:cat :string :map :boolean] :map]}
   landing-result
   "What the upgrade landing `landed` asked for came to, as the landing reads it back
    (`tasks.nido-land/restart-daemon!`), of the upgrade's verdict `r`: the dashboard alone moved, the
    whole clutch upgraded, or :failed, saying why and what was restored or was not, with :held? where the
-   upgrade was refused for what says nothing of the landing and may be gone at the next try, and
-   :unprepared? where what it goes on from is what is missing. Pure."
+   upgrade was refused for what says nothing of the landing and may be gone at the next try,
+   :unprepared? where what it goes on from is what is missing, and :wider? where the dashboard alone may
+   not be moved onto it. Pure."
   [landed r dashboard-only?]
   (cond-> (if (:live r)
             (if dashboard-only? {:dashboard-moved landed} {:upgraded landed})
@@ -677,17 +691,35 @@
                           (when (contains? r :unrestored) (str " — previous " (or (:unrestored r) "none") " not restored"))
                           (when (:mixed r) (str " — the core stays on " (:mixed r) ", intake, the dashboard and the cli are on " (:others r))))})
     (:again? r) (assoc :held? true)
-    (:unprepared? r) (assoc :unprepared? true)))
+    (:unprepared? r) (assoc :unprepared? true)
+    (:wider? r) (assoc :wider? true)))
 
-(defn ^{:malli/schema [:=> [:cat :string] :boolean]}
+(def ^:private silent-ms
+  "How long a maker, which says so every ten seconds, is silent before anyone asks whether it runs."
+  120000)
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :boolean]}
   making-lost?
-  "Whether upgrade `id` was being made and its maker is gone without a word: what it touches every ten
-   seconds while it runs (<id>.alive, `upgrade-run`) is two minutes old and no exit is written. The
-   upgrader removes that file: what it leaves cut off is put back, and its verdict given, by the core."
-  [id]
-  (let [f (upgrade-file id "alive")]
-    (boolean (and (fs/exists? f) (not (fs/exists? (upgrade-file id "exit")))
-                  (< (.toMillis (fs/last-modified-time f)) (- (System/currentTimeMillis) 120000))))))
+  "Whether upgrade `id`, followed since `since` (epoch ms), was being made and its maker is gone without a
+   word: it wrote no exit, what it touches every ten seconds while it runs (<id>.alive, `upgrade-run`) is
+   `silent-ms` old — or was never written, nor a line of its log, in as long — and the runtime says that
+   its container does not run, asked through the core where this process reaches no runtime
+   (`runtime/maker-running`). The age alone says nothing: a machine that slept wakes with an old file and
+   a maker that goes on. Nor does an answer that could not be had. The upgrader removes that file: what it leaves cut
+   off is put back, and its verdict given, by the core."
+  [id since]
+  (let [f      (upgrade-file id "alive")
+        silent (- (System/currentTimeMillis) silent-ms)]
+    (boolean (and (not (fs/exists? (upgrade-file id "exit")))
+                  (if (fs/exists? f)
+                    (< (.toMillis (fs/last-modified-time f)) silent)
+                    (and (< since silent) (not (fs/exists? (upgrade-file id "log")))))
+                  (false? (:running (if (container/delegated?)
+                                      (client/runtime! :maker {:id id})
+                                      (runtime/maker-running launch/call! id))))
+                  ;; it may have said its last between the two looks
+                  (not (fs/exists? (upgrade-file id "exit")))
+                  (or (fs/exists? f) (not (fs/exists? (upgrade-file id "log"))))))))
 
 (defn- made
   "What the readings of the release image `image` (its release name `release`) go on from, made for
@@ -713,6 +745,17 @@
   (let [part (str (upgrade-file id "exit") ".part")]
     (spit part (if live? "0" "1"))
     (fs/move part (upgrade-file id "exit") {:replace-existing true :atomic-move true})))
+
+(defn- swap-failed
+  "What an upgrade whose putting of one release in place of another threw `e` came to, its words after
+   `said`: refused, and to be tried again, where it never began (`release/while-swapping`), else that what
+   serves is not known. Pure."
+  [e said]
+  (if (::release/not-begun (ex-data e))
+    {:refused (ex-message e) :again? true}
+    {:unrestored "unknown" :why (str said (ex-message e))}))
+
+(defn- exit! "End this process with `code`." [code] (System/exit code))
 
 (defn- made-again!
   "Where upgrade `r` stopped nothing for want of the board's data, deleted since it was made, have it made
@@ -761,15 +804,16 @@
                                                                         (spit log (str % "\n") :append true) (println %))})))]
                 (spit log (str (pr-str r) "\n") :append true)
                 (record-verdict! id nil (not (or (:failed r) (:unserved r))))
-                (System/exit (if (or (:failed r) (:unserved r)) 1 0))))
+                (exit! (if (or (:failed r) (:unserved r)) 1 0))))
         say (fn [line] (fs/create-dirs (upgrade-dir)) (spit log (str line "\n") :append true) (println line) (flush))
         landed (some-> (:landed o) str not-empty)
         make?  (some? (:make o))
+        alive! #(try (fs/create-dirs (upgrade-dir)) (spit (upgrade-file id "alive") "") (catch Exception _ nil))
         _   (if make?
-              (doto (Thread. ^Runnable (fn [] (loop [] (try (fs/create-dirs (upgrade-dir)) (spit (upgrade-file id "alive") "")
-                                                            (catch Exception _ nil))
-                                         (Thread/sleep 10000) (recur))))
-                (.setDaemon true) (.start))
+              ;; before its log's first line: a log with no such file is an upgrader's (`making-lost?`)
+              (do (alive!)
+                  (doto (Thread. ^Runnable (fn [] (loop [] (Thread/sleep 10000) (alive!) (recur))))
+                    (.setDaemon true) (.start)))
               (fs/delete-if-exists (upgrade-file id "alive")))
         dashboard-only (= "dashboard" (some-> (:only o) name))
         ;; the image the core runs as this begins: what is made now is an upgrade from that one
@@ -794,10 +838,15 @@
                                  (str (fs/create-temp-dir {:prefix "nido-export"})))
                                id)))
         drop-export! #(when export (try (fs/delete-tree export) (catch Exception _ nil)))
-        refuse! (fn [why]
+        ;; `again?`: for what says nothing of the release — the network, the machine — and may be gone at
+        ;; the next try of a landing's (`landing-result`)
+        refuse! (fn [why & [again?]]
                   (drop-export!)
-                  (decide! {:refused (str why ", so nothing is upgraded") :dashboard-only dashboard-only})
-                  (System/exit 1))
+                  (decide! (cond-> {:refused (str why ", so nothing is upgraded") :dashboard-only dashboard-only}
+                             again? (assoc :again? true)))
+                  (exit! 1))
+        _ (when (and make? (nil? from))
+            (refuse! "the image the core runs could not be read" true))
         ;; the commit the release is built from: one nido's main holds, as fetched from the URL
         ;; this image carries into the control volume's store — nothing a Job can write. Without a
         ;; landing or :commit it is what the clutch follows (`runtime/release-target`): main's tip
@@ -805,11 +854,16 @@
         followed (atom nil)
         target (when export
                  (say (str "fetching nido's main and its release tags from " (runtime/origin-url) " into " runtime/origin-store))
-                 (when-let [why (runtime/fetch-origin! launch/call!)] (refuse! why))
+                 (when-let [why (runtime/fetch-origin! launch/call!)] (refuse! why true))
                  (when (and landed (runtime/follows-releases? (clutch/current)))
                    (refuse! "only the mothership lands: this clutch follows nido's release tags, never main"))
                  (let [tip (runtime/origin-commit launch/call! nil)
-                       c   (cond landed (when (runtime/origin-commit launch/call! landed) (runtime/landing-onto launch/call! landed))
+                       c   (cond landed (let [{:keys [commit unread]} (runtime/origin-reading launch/call! landed)
+                                              unread (or unread (when commit (runtime/landing-unread launch/call! landed dashboard-only)))]
+                                          (when unread (refuse! unread true))
+                                          (when commit
+                                            (or (runtime/landing-onto launch/call! landed)
+                                                (refuse! "whether the dashboard runs a release past the landing could not be read" true))))
                                  (:commit o) (runtime/origin-commit launch/call! (str (:commit o)))
                                  :else (let [t (runtime/release-target launch/call! (runtime/follows-releases? (clutch/current)))]
                                          (when-let [why (:refused t)] (refuse! why))
@@ -819,7 +873,8 @@
                                         landed (str "nido's main does not hold the landing " landed)
                                         :else (str "nido's main does not hold " (:commit o)
                                                    " (an unlanded tree: build it with nido:runtime:image:build"
-                                                   " and upgrade onto its :image sha256:<id>)"))))))
+                                                   " and upgrade onto its :image sha256:<id>)"))
+                                  (nil? tip)))))
         release-tag (when target (runtime/tag-naming launch/call! target))
         _ (when target
             (say (str "exporting " (subs target 0 12) " ("
@@ -827,7 +882,7 @@
                       (when (and landed (not (str/starts-with? target landed))) (str ", holding the landing " landed))
                       (when (and release-tag (not= release-tag @followed)) (str ", released as " release-tag))
                       ")"))
-            (when-let [why (runtime/export-origin! launch/call! target export)] (refuse! why)))
+            (when-let [why (runtime/export-origin! launch/call! target export)] (refuse! why true)))
         image (or (some-> (:image o) str)
                   (let [_ (say (str "building the release image of " (subs target 0 12)))
                         lines (atom [])
@@ -842,15 +897,16 @@
                                        (or pin tag)) @lines)
                         _ (reset! release-name (some #(second (re-find #"^built nido:(\S+)" %)) @lines))]
                     (when-not (and (= 0 (:exit r)) built)
-                      (decide! {:refused (str "the release image did not build: " (build-refusal r @lines))
-                                :dashboard-only dashboard-only})
-                      (System/exit 1))
+                      (decide! (cond-> {:refused (str "the release image did not build: " (build-refusal r @lines))
+                                        :dashboard-only dashboard-only}
+                                 (not (own-step-failed? @lines)) (assoc :again? true)))
+                      (exit! 1))
                     built))
         release-named (or @release-name (some-> (:release o) str))
         ps  (release/paths)
         _   (when make?
               (let [pinned (or (runtime/pin-image launch/call! image)
-                               (do (decide! {:refused (str "there is no image " image " to upgrade onto")}) (System/exit 1)))
+                               (do (decide! {:refused (str "there is no image " image " to upgrade onto")}) (exit! 1)))
                     _ (say (str "preparing the board's data for release " (or release-named (runtime/tag-of pinned))
                                 " · the current release goes on until it is ready"))
                     {:keys [ready failed again? stood?]} (made id pinned release-named (if landed :unit :person) say)]
@@ -861,7 +917,7 @@
                                                 (:rev (try (edn/read-string (slurp (:release-file ps))) (catch Exception _ nil)))))
                   (do (say "the services run it already: no data is made for it")
                       (record-verdict! id {:already landed} true)
-                      (System/exit 0))
+                      (exit! 0))
                   failed
                   (decide! (cond-> {:refused (str "the board's data could not be prepared: " failed)} again? (assoc :again? true)))
                   (:prepare o)
@@ -875,7 +931,7 @@
                     (if (:started r)
                       (say "the board's data is ready · starting the upgrade")
                       (decide! {:refused (:refused r) :again? true}))))
-                (System/exit (if (or @decided failed) 1 0))))
+                (exit! (if (or @decided failed) 1 0))))
         readings (when-let [g (some-> (:readings o) str not-empty)]
                    ;; one that stands among the running release's stores is that release's too
                    (let [shared? (fs/exists? (fs/path (:core ps) "readings" (str g ".whole")))]
@@ -886,7 +942,7 @@
             (assoc (try (release/while-swapping
                          ps #(runtime/upgrade-dashboard! launch/call! {:id id :image image :release release-named
                                                                        :dashboard-serves dashboard-serves :log say}))
-                        (catch Exception e {:unrestored "unknown" :why (str "the dashboard's move failed: " (ex-message e))}))
+                        (catch Exception e (swap-failed e "the dashboard's move failed: ")))
                    :dashboard-only true)
             (try (release/while-swapping
                   ps #(runtime/upgrade! launch/call! (cond-> {:id id :image image :release release-named
@@ -894,14 +950,31 @@
                                                               :log say :before-cli decide!}
                                                        from (assoc :from from)
                                                        readings (assoc :readings readings))))
-                 (catch Exception e {:unrestored "unknown" :why (str "the upgrade failed: " (ex-message e))})))
+                 (catch Exception e (swap-failed e "the upgrade failed: "))))
         ;; deleted between its making and now, nothing stopped: made once more. A landing's is the core's to
         ;; have made again, which counts how often it was
         again (made-again! r {:id id :image image :release release-named :from from} {:landed landed :remade (:remade o)} say)]
-    (when (:started again) (System/exit 0))
+    (when (:started again) (exit! 0))
     (decide! r)
     (when-let [c (:cli r)] (say (str "cli: " c)))
-    (System/exit (if (:live r) 0 1))))
+    (exit! (if (:live r) 0 1))))
+
+(defn- follow-log
+  "Print what upgrade `id`, made first where `made?`, says until its verdict, within `wait-ms`: the exit code."
+  [id wait-ms made?]
+  (let [log (upgrade-file id "log") ex (upgrade-file id "exit")
+        since (System/currentTimeMillis)
+        end (+ since wait-ms)]
+    (loop [printed 0]
+      (let [text (if (fs/exists? log) (slurp log) "")
+            done (fs/exists? ex)]
+        (when (> (count text) printed) (print (subs text printed)) (flush))
+        (cond
+          done (do (spit (upgrade-file id "seen") "") (parse-long (str/trim (slurp ex))))
+          (> (System/currentTimeMillis) end) (do (println (str "core upgrade FAILED — no verdict within " (quot wait-ms 60000) " minutes; read " log)) 1)
+          (and made? (making-lost? id since)) (do (println "core upgrade REFUSED — what it goes onto was being made, and its maker ended without a word"
+                                         "— nothing was stopped; run it again") 1)
+          :else (do (Thread/sleep 500) (recur (count text))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :int]}
   follow-upgrade
@@ -920,28 +993,24 @@
         arg (cond-> {:id id} image (assoc :image (str image)) commit (assoc :commit (str commit))
               only (assoc :only (name only))
               without-data (assoc :without-data true))
-        ;; what the maker may take before the upgrade begins, and the upgrade
-        wait-ms (cond-> runtime/upgrade-wait-ms (not (or only without-data)) (+ runtime/make-wait-ms))
+        made?   (not (or only without-data))
+        ;; what the maker may take before the upgrade begins, and the upgrade; both once more where the
+        ;; data was deleted between the two (`made-again!`)
+        wait-ms (if made? (* 2 (+ runtime/upgrade-wait-ms runtime/make-wait-ms)) runtime/upgrade-wait-ms)
         why (runtime/upgrade-refusal arg)
         r   (cond why {:refused why}
                   (container/delegated?) (client/runtime! :upgrade arg)
                   :else (runtime/start-upgrade! launch/call! arg))]
-    (if-not (:started r)
+    (cond
+      (:started r) (follow-log id wait-ms made?)
+      ;; the core never said: what it started meanwhile, if anything, says so in its log
+      (:silent r) (if (fs/exists? (upgrade-file id "log"))
+                    (follow-log id wait-ms made?)
+                    (do (println (str "core upgrade FAILED — " (get-in r [:unavailable :message]))) 1))
+      :else
       (do (println (str "core upgrade REFUSED — " (or (:refused r) (some->> (:error r) (str (:message r) " ")) (get-in r [:unavailable :message]) (pr-str r))
                         " — nothing was stopped"))
-          1)
-      (let [log (upgrade-file id "log") ex (upgrade-file id "exit")
-            end (+ (System/currentTimeMillis) wait-ms)]
-        (loop [printed 0]
-          (let [text (if (fs/exists? log) (slurp log) "")
-                done (fs/exists? ex)]
-            (when (> (count text) printed) (print (subs text printed)) (flush))
-            (cond
-              done (do (spit (upgrade-file id "seen") "") (parse-long (str/trim (slurp ex))))
-              (> (System/currentTimeMillis) end) (do (println (str "core upgrade FAILED — no verdict within " (quot wait-ms 60000) " minutes; read " log)) 1)
-              (making-lost? id) (do (println "core upgrade REFUSED — what it goes onto was being made, and its maker ended without a word"
-                                             "— nothing was stopped; run it again") 1)
-              :else (do (Thread/sleep 500) (recur (count text))))))))))
+          1))))
 
 ;; ── the clutch's credentials, carried in from the host ──────────────────────
 

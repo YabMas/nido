@@ -2311,7 +2311,8 @@
    core, intake, dashboard and cli; never the gates — onto the image made so. Follows what it says,
    printing it, until it is done. {:prepared landed :onto :image :release :groups :stood?},
    {:dashboard-moved landed}, {:upgraded landed}, {:already landed} where it runs already,
-   {:failed why :way-out}, with :unprepared? where nothing made for it stands, with
+   {:failed why :way-out}, with :unprepared? where nothing made for it stands, with :wider? where the
+   dashboard alone may not be moved onto it, with
    :held? where nothing was tried, or what was tried was cut off before its verdict and
    before its own limit (`runtime/upgrade-limit-ms`, `runtime/make-limit-ms`), so nothing is known of how it goes, and with :another? too where it was not because another upgrade
    of the clutch runs."
@@ -2324,7 +2325,7 @@
       ;; nothing was tried: another upgrade runs, or the core did not answer — so it stays owed
       (cond-> {:held?   true
                :another? (boolean (:running r))
-               :failed  (str "the core did not start putting the landing in: "
+               :failed  (str (if (:silent r) "whether the landing is being put in is not known: " "the core did not start putting the landing in: ")
                              (or (:refused r) (:error r) (get-in r [:unavailable :message]) (pr-str r)))
                :way-out upgrade-by-hand}
         (:unprepared? r) (assoc :unprepared? true))
@@ -2347,8 +2348,9 @@
                                      :held?   (if v (boolean (:held? v))
                                                   (or (boolean prepare?) (< (- (System/currentTimeMillis) started) limit)))
                                      :way-out "nido core:status from the cli says what serves; fix the cause, then nido core:upgrade there"}
-                              (:unprepared? v) (assoc :unprepared? true)))))
-              (nido-container/making-lost? id)
+                              (:unprepared? v) (assoc :unprepared? true)
+                              (:wider? v) (assoc :wider? true)))))
+              (and prepare? (nido-container/making-lost? id started))
               {:failed "its maker ended without a word" :held? true :way-out upgrade-by-hand}
               (> (System/currentTimeMillis) end)
               (cond-> {:failed (str "no verdict within " (quot wait 60000) " minutes; read " log)
@@ -2389,10 +2391,10 @@
    mothership's dashboard alone onto a release built from a clean export of `landed`, keeping it only
    once it serves and otherwise putting back the one it ran; the core, intake and the cli keep running
    on their release. Where that release differs from the running core's outside the dashboard, the
-   upgrader refuses the move and names the difference, whatever the landing's paths said. Where the
+   upgrader refuses the move and names the difference, whatever the landing's paths said (:wider?). Where the
    dashboard runs a release that holds `landed` already, nothing is moved. Holds the clutch's upgrade
    lock while it asks, as `restart-daemon!` does. {:dashboard-moved <commit>}, {:already <commit>},
-   {:skipped :way-out} or {:failed :way-out}."
+   {:skipped :way-out} or {:failed :way-out}, with :wider? where the tree is why."
   [landed]
   (or (not-upgradable)
       (lock-refusal (release/with-upgrade-lock (release/paths) #(through-core! landed {:surface-only? true})))))
@@ -2944,17 +2946,23 @@
 
 (defn- tell-upgrade!
   "Tell every stream of `states` with a landing an upgrade onto `commit` stands for how it went:
-   `told`, {:paid? true}, or what `not-paid` says of it."
+   `told`, {:paid? true}, {:wider? true}, or what `not-paid` says of it. Whether each took it."
   [states commit told]
   (let [paying (landing/stands-for states commit)]
-    (doseq [[k st] states
-            :let [commits (filterv paying (map :commit (:unpaid-landings st)))]
-            :when (seq commits)]
+    (reduce
+     (fn [took? [k commits]]
       (let [a (client/command! k (str "landing-upgrade/" (random-uuid))
                                (assoc told :command :answer-upgrade :commits commits))]
-        (when (or (client/unavailable? a) (:refused a) (:error a))
-          (println (str "land · the core did not take how the upgrade went on " k ": "
-                        (pr-str (or (:refused a) (:error a) :unavailable)))))))))
+        (if (or (client/unavailable? a) (:refused a) (:error a))
+          (do (println (str "land · the core did not take how the upgrade went on " k ": "
+                            (pr-str (or (:refused a) (:error a) :unavailable))))
+              false)
+          took?)))
+     true
+     (for [[k st] states
+           :let [commits (filterv paying (map :commit (:unpaid-landings st)))]
+           :when (seq commits)]
+       [k commits]))))
 
 (defn- say-pays!
   "Name the landings of `states` the upgrade `owed` stands for: what a kept output is read by for one
@@ -2971,10 +2979,13 @@
    core did not answer, an earlier one was put back first — each is told that and
    why, as one more try of the upgrade owed: it stays owed and is tried again after a growing wait,
    until the core has counted as many as it allows. Another upgrade under way is no such try: each is
-   told only that, and the core looks again once it has ended. Nothing is told where what it goes on from
+   told only that, and the core looks again once it has ended. A dashboard alone that may not be moved
+   onto it, for what the tree holds elsewhere, fails nothing: the core is told to put the whole clutch onto it
+   instead, whose data it has made first. Nothing is told where what it goes on from
    was deleted meanwhile: the core has it made again. Where none has it, the landings owed are named and
    nothing is moved: it is made outside the lane first. Returns an
-   exit code: 0 when the upgrade it was run for paid, or none was owed. A landing newer than that one
+   exit code: 0 when the upgrade it was run for paid, or none was owed; `release/stays-owed-exit` for
+   either of the last two, which the core counts as no try. A landing newer than that one
    stays owed all the same, until the data of its own release is made."
   []
   (let [states (owing-streams)
@@ -2987,13 +2998,21 @@
             _ (step "putting " (if dashboard-only "the dashboard alone" "the services") " onto " (short-id commit))
             r (if dashboard-only (move-dashboard! commit) (restart-daemon! commit))
             paid? (boolean (or (:upgraded r) (:dashboard-moved r) (:already r)))]
-        (when-not (:stays-owed? r)
-          (tell-upgrade! states commit (if paid? {:paid? true} (not-paid owed r))))
-        (report-restart! r))
+        (cond
+          (:stays-owed? r) (do (report-restart! r) release/stays-owed-exit)
+          (:wider? r)      (do (step "the dashboard was not moved alone: " (:failed r))
+                               (if (tell-upgrade! states commit {:wider? true})
+                                 (do (step "all of the clutch goes onto " (short-id commit)
+                                           " instead, once the board's data for it is made")
+                                     release/stays-owed-exit)
+                                 1))
+          :else (do (tell-upgrade! states commit (if paid? {:paid? true} (not-paid owed r)))
+                    (report-restart! r))))
 
       (landing/upgrade-owed states)
       (do (say-pays! states (landing/upgrade-owed states))
-          (step "the board's data of no landing owed is ready · nothing was moved · the core has it made, and then upgrades") 1)
+          (step "the board's data of no landing owed is ready · nothing was moved · the core has it made, and then upgrades")
+          release/stays-owed-exit)
 
       failed
       (do (step "the upgrade onto " (short-id (:commit failed)) " failed, and is tried again only with a newer landing\n  "

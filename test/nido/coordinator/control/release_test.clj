@@ -187,6 +187,34 @@
               (is (= {:refused "an upgrade of this clutch is already running"} (control-release/update!)))
               (is (= 1 (count @asked))))))))))
 
+(deftest an-update-the-core-never-answered-keeps-what-it-began
+  (let [s (source! 1)
+        kept (atom nil)]
+    (with-release s "abcdef123456"
+      (fn []
+        (with-redefs [container/delegated? (constantly true)
+                      client/runtime!
+                      (fn [_ {:keys [id]} & _]
+                        (let [log (str (fs/path (#'control-release/upgrades-dir) (str id ".log")))]
+                          (fs/create-dirs (fs/parent log))
+                          (spit log "building the release image\n")
+                          (reset! kept log))
+                        {:silent true :unavailable {:socket "s" :message "the core did not say"}})]
+          (let [r (control-release/update!)] (is (= {:log @kept} r)))
+          (is (= "building the release image\n" (slurp @kept)) "never written over as refused"))
+        (with-redefs [container/delegated? (constantly true)
+                      client/runtime! (fn [_ {:keys [id]} & _]
+                                        (reset! kept (str (fs/path (#'control-release/upgrades-dir) (str id ".log"))))
+                                        {:silent true :unavailable {:socket "s" :message "the core did not say"}})]
+          (fs/delete-if-exists @kept)
+          (is (= {:refused "the core did not say"} (control-release/update!)))
+          (is (= [:unknown "the core did not say"] ((juxt :outcome :why) (control-release/last-update)))
+              "never that nothing was stopped")
+          (doseq [[line outcome] [["core upgrade REFUSED — it did not serve — restored a" :restored]
+                                  ["core upgraded: release b is live, with the intake host and the dashboard" :upgraded]]]
+            (spit @kept (str line "\n") :append true)
+            (is (= outcome (:outcome (control-release/last-update))) "what began after all says what became of it")))))))
+
 (def ^:private follower [:clutch {:name "b" :home "/b" :band [3 4] :mothership? false}])
 
 (defn- tag! [{:keys [origin]} commit tag]

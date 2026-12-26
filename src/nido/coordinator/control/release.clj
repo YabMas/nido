@@ -141,6 +141,7 @@
       (vec (sort-by (juxt #(.toMillis (fs/last-modified-time %)) #(str (fs/file-name %))) (remove #(str/starts-with? (fs/file-name %) "recover-") (fs/glob dir "*.log"))))
       [])))
 
+(def ^:private untold-line #"^core upgrade UNKNOWN — (.*)$")
 (def ^:private upgraded-line #"^core upgraded: release (\S+) is live")
 (def ^:private refused-line #"^core upgrade REFUSED — (.*) — nothing was stopped$")
 (def ^:private restored-line #"^core upgrade REFUSED — (.*) — restored (\S+)$")
@@ -180,7 +181,8 @@
               (if-let [[_ why prev] (or (find unrestored-line) (find move-unrestored-line))]
                 {:outcome :unrestored :log log :release (when-not (= "none" prev) prev) :why why :checkout-back true}
                 {:outcome :unknown :log log
-                 :why (str "the upgrade exited " exit " without a verdict line")})))))))))
+                 ;; the asker's own line last: an upgrade that began after all says more
+                 :why (or (second (find untold-line)) (str "the upgrade exited " exit " without a verdict line"))})))))))))
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :UpdateOutcome]]}
   last-update
@@ -211,12 +213,12 @@
                   "-" (subs (str (random-uuid)) 0 6))
         log  (str (fs/path (upgrades-dir) (str id ".log")))
         ;; kept as this upgrade's own outcome, so the page that asked says why
-        refuse! (fn [why]
+        keep!   (fn [line]
                   (try (fs/create-dirs (upgrades-dir))
-                       (spit log (str "core upgrade REFUSED — " why " — nothing was stopped\n"))
+                       (spit log (str line "\n") :append true)
                        (spit (str (fs/path (upgrades-dir) (str id ".exit"))) "1")
-                       (catch Exception _ nil))
-                  {:refused why})]
+                       (catch Exception _ nil)))
+        refuse! (fn [why] (keep! (str "core upgrade REFUSED — " why " — nothing was stopped")) {:refused why})]
     (if (= :running (:outcome (last-update)))
       {:refused "an upgrade of this clutch is already running"}
       (try
@@ -224,8 +226,16 @@
               r   (if (container/delegated?)
                     (client/runtime! :upgrade arg)
                     (runtime/start-upgrade! launch/call! arg))]
-          (if (:started r)
-            {:log log}
+          (cond
+            (:started r) {:log log}
+            ;; a core that never said may have started it all the same, or may yet: its log says so,
+            ;; and nothing says here that nothing was stopped
+            (:silent r) (if (fs/exists? log)
+                          {:log log}
+                          (let [why (get-in r [:unavailable :message])]
+                            (keep! (str "core upgrade UNKNOWN — " why))
+                            {:refused why}))
+            :else
             (refuse! (str "the upgrade did not start: "
                           (or (:refused r) (get-in r [:unavailable :message]) (:message r) (pr-str r))))))
         (catch Exception e

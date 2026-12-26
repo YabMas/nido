@@ -13,6 +13,23 @@
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]))
 
+(def ^:private operator-ms
+  "How long the core has to say its clutch's operator is recorded before the store's own record is
+   read instead. A core may take the connection and say nothing, and the recovery that replaces such a
+   core asks this before its first command."
+  10000)
+
+(defn- operator-recorded
+  "The core's word on the operator `owner` (`client/owner-recorded`), or :unreachable where it gave
+   none within `operator-ms`: asked on a thread of its own, which holds no process open."
+  [owner]
+  (let [said (promise)
+        ask  (bound-fn [] (deliver said (try (client/owner-recorded owner) (catch Throwable t t))))]
+    (doto (Thread. ^Runnable ask) (.setDaemon true) (.setName "nido-operator-recorded") (.start))
+    (let [a (deref said operator-ms {:recorded :unreachable
+                                     :cause (str "the core did not say within " (quot operator-ms 1000) "s")})]
+      (if (instance? Throwable a) (throw a) a))))
+
 (defn- operator-in-store
   "Whether its clutch's operator `owner` is durable in the core store when no core answers — a
    verb run while the core is stopped (its start, an upgrade, a split): read in this process from
@@ -47,10 +64,10 @@
   []
   {:recorder {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
               :owner   (fn [owner]
-                         (let [a (client/owner-recorded owner)]
-                           (if (and (= :unreachable (:recorded a)) (= :operator (:kind owner)))
-                             (operator-in-store owner a)
-                             a)))}
+                         (if (= :operator (:kind owner))
+                           (let [a (operator-recorded owner)]
+                             (if (= :unreachable (:recorded a)) (operator-in-store owner a) a))
+                           (client/owner-recorded owner)))}
    :operator operator-enclosure})
 
 (defn ^{:malli/schema [:=> [:cat] :nil]}

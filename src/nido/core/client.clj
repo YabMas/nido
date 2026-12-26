@@ -595,18 +595,41 @@
   (when-let [s (not-empty (System/getenv "NIDO_CTL_SOCKET"))]
     (when (.exists (java.io.File. s)) s)))
 
+(def ^:private upgrade-ask-ms
+  "How long the core has to say whether it started an upgrade: past what starting its container may
+   take. A core may take the connection and say nothing, its process stuck, and that is the core an
+   upgrade is asked for to replace."
+  300000)
+
+(defn- ask-upgrade
+  "`ask-at` of an upgrade's start, `Unavailable` with :silent true where the core took the question and
+   said nothing within `upgrade-ask-ms`: one may have been started all the same. The asking is left on
+   a thread of its own, which holds no process open and ends when that core does."
+  [s req]
+  (let [said (promise)]
+    (doto (Thread. ^Runnable (fn [] (deliver said (ask-at s req))))
+      (.setDaemon true) (.setName "nido-upgrade-asked") (.start))
+    (deref said upgrade-ask-ms
+           {:silent true
+            :unavailable {:socket s
+                          :message (str "the core took the question and did not say within " (quot upgrade-ask-ms 1000)
+                                        "s whether it started the upgrade; where it stays silent, restart its container"
+                                        " (docker restart nido-<clutch>-core, on the runtime's host) and ask again")}})))
+
 (defn ^{:malli/schema [:=> [:cat :keyword :any [:? [:maybe [:map-of :string :string]]]] :any]} runtime!
   "Ask the core to make runtime command `verb` on `arg` for this process, which reaches no runtime
    itself (`nido.platform.enclosure.container/delegated?`), `env` the values of the variables a
    Job's container is given by name: its answer, or `Unavailable` when no core answers. Asked on the
    core's control socket where this process mounts it (`ctl-socket`), else on its socket with the
    token the core handed this process's container (NIDO_JOB_TOKEN), which is all the core answers
-   there. Always the daemon's: no in-process core starts containers."
+   there. An upgrade's start alone is asked for a bounded time (`ask-upgrade`): the core it is to
+   replace may be the one that answers nothing. Always the daemon's: no in-process core starts containers."
   [verb arg & [env]]
   (let [ctl (ctl-socket)
         s   (or ctl (socket))
         tok (when-not ctl (not-empty (System/getenv "NIDO_JOB_TOKEN")))]
-    (or (ask-at s (cond-> {:op :runtime :verb verb :arg arg}
-                    (seq env) (assoc :env env)
-                    tok (assoc :token tok)))
+    (or ((if (#{:upgrade :land-upgrade} verb) ask-upgrade ask-at)
+         s (cond-> {:op :runtime :verb verb :arg arg}
+             (seq env) (assoc :env env)
+             tok (assoc :token tok)))
         (unavailable s))))

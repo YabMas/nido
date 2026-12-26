@@ -91,15 +91,22 @@
   (try (int? (:position (api/answer-of (:read-socket (release/paths)))))
        (catch Exception _ false)))
 
+(def ^:private listing-ms
+  "How long the core has to list the clutch's containers: this is what a person runs when a core is
+   stuck, one that takes the question and answers nothing included."
+  15000)
+
 (defn- role-releases!
   "Print the release each of the clutch's core, intake and dashboard containers runs (its
    nido.release label, as the core lists the clutch's containers — `nido.platform.runtime/containers`,
    asked on core.sock, since the cli reaches no runtime), saying so plainly when the dashboard runs
    another release than the core: a Surface-only landing moved it alone, and the next upgrade of
-   the whole clutch puts every role on one release. A listing the core does not answer says so."
+   the whole clutch puts every role on one release. A listing the core does not answer, or not within `listing-ms`, says so."
   []
   (let [ns (runtime/names (str (System/getenv "NIDO_CLUTCH")))
-        r  (try (client/runtime! :containers {}) (catch Exception e {:refused (ex-message e)}))
+        r  (deref (future (try (client/runtime! :containers {}) (catch Exception e {:refused (ex-message e)})))
+                  listing-ms
+                  {:refused (str "the core did not answer within " (quot listing-ms 1000) "s")})
         by (into {} (map (juxt :name #(get-in % [:labels "nido.release"]))) (:containers r))
         [c i d] (map #(get by (get ns %)) [:core :intake :dashboard])]
     (if-not (:containers r)

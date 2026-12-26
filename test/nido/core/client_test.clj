@@ -30,6 +30,20 @@
        (is (= :unreachable (:core (ex-data e))) "a caller that needs the value gets an error")
        (is (re-find #"not running at /nonexistent/nido-core.sock" (ex-message e)))))))
 
+(deftest an-upgrade-asked-of-a-core-that-says-nothing-is-answered
+  ;; the core an upgrade is asked for to replace may be the one that takes every question and answers none
+  (let [path (str "/tmp/nido-mute-" (subs (str (random-uuid)) 0 8) ".sock")
+        srv  (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
+               (.bind (java.net.UnixDomainSocketAddress/of ^String path)))]
+    (try
+      (with-redefs [client/ctl-socket (constantly path) client/upgrade-ask-ms 100]
+        (doseq [verb [:upgrade :land-upgrade]
+                :let [r (deref (future (client/runtime! verb {:id "u1"})) 5000 :held)]]
+          (is (:silent r) (str verb " " (pr-str r)))
+          (is (client/unavailable? r))
+          (is (re-find #"did not say within" (str (get-in r [:unavailable :message]))))))
+      (finally (.close srv) (.delete (java.io.File. path))))))
+
 (defn- as-a-persons-process
   "Call `f` as a process given no in-process core would, its daemon's socket nowhere: a request
    that reached for the daemon answers `Unavailable`."
