@@ -1512,12 +1512,13 @@
 
 (def GateReading
   "What reading every project's gates came to: the gates read, and, by project name, why a project's
-   were not read, or not all of them. A project whose asks the core did not answer has none in
-   :gates; one whose red scheduled triggers alone are not known has its other gates there and is
-   named beside them. So an unread project is never mistaken for one with nothing to ask."
+   were not read (:unavailable), which then has none in :gates, or why whether its scheduled
+   triggers are red is not known (:red-unknown), which has every other gate there. So an unread
+   project is never mistaken for one with nothing to ask, nor a read one for an unread."
   [:map
    [:gates [:vector :map]]
-   [:unavailable [:map-of :string :string]]])
+   [:unavailable [:map-of :string :string]]
+   [:red-unknown {:optional true} [:map-of :string :string]]])
 
 (declare held-ledger-gates)
 
@@ -1583,7 +1584,7 @@
    be read. Last of each project's, one :system-error card per red scheduled trigger
    (`red-schedule-gate`), derived from `schedules/red` on every read and kept nowhere between
    reads — so once a later run of it completes, its card is gone. While those are not known, the
-   project's other gates stand and :unavailable names it with why."
+   project's other gates stand and :red-unknown names it with why."
   []
   (reduce (fn [acc [pname _entry]]
             (try (let [gates (project-gates pname)
@@ -1593,7 +1594,7 @@
                                                   (catch Throwable t
                                                     {:unknown (or (ex-message t) (str t))}))]
                    (cond-> (update acc :gates into (concat gates (map red-schedule-gate red)))
-                     unknown (assoc-in [:unavailable (name pname)] unknown)))
+                     unknown (assoc-in [:red-unknown (name pname)] unknown)))
                  (catch Throwable t
                    (assoc-in acc [:unavailable (name pname)] (or (ex-message t) (str t))))))
           {:gates [] :unavailable {}}

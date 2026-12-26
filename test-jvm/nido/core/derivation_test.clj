@@ -234,6 +234,28 @@
         (is (eventually #(and (caught-up? c) (empty? (disagreeing store @derivation))) 60000)
             "once a collection leaves less than the soft budget it goes on")))))
 
+(deftest it-tells-how-far-behind-it-is-while-it-steps-nothing
+  (testing "halted for memory"
+    (with-core {:guard-ms 600000}
+      (fn [{:keys [home submit! start!]}]
+        (with-redefs [guard/tick! (constantly :halted)]
+          (start!)
+          (is (eventually #(= :halted (:state (derivation/status home)))))
+          (is (= 0 (:lag (derivation/status home))))
+          (commits! submit! "a" 1)
+          (is (eventually #(= 7 (:lag (derivation/status home)))))
+          (is (= :halted (:state (derivation/status home))))))))
+  (testing "waiting to start again after a failure"
+    (with-core {:retry {:base-ms 600000 :max-ms 600000 :max-doublings 1}}
+      (fn [{:keys [home submit! start!]}]
+        (with-redefs [engine/step! (fn [& _] {:failed {:pos 1 :rel :ws-state :rule :threw :why "on purpose"} :applied []})]
+          (binding [*err* (java.io.StringWriter.)]
+            (start!)
+            (is (eventually #(= :failed (:state (derivation/status home)))))
+            (commits! submit! "a" 1)
+            (is (eventually #(= 7 (:lag (derivation/status home)))))
+            (is (= 1 (get-in (derivation/status home) [:failure :in-a-row])))))))))
+
 (deftest an-idle-derivation-does-nothing
   (with-core {:flush-ms 50 :guard-ms 20}
     (fn [{:keys [home submit! start!] :as c}]

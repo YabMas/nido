@@ -44,10 +44,24 @@
 (defn- gate-kind? [kind] (not= :chat kind))
 
 (defn- unread-reason
-  "Why `project`'s gates could not be read, or nil when they were: what a gate kind's count of it
-   is marked by."
+  "Why `project`'s gates could not be read, or nil when they were."
   [tally project]
   (get-in tally [:unavailable project]))
+
+(defn- red-unknown-notice
+  "What is not known of `project`, whose gates were read, where that is whether its scheduled
+   triggers failed: a red one is a system error, so that kind alone may be missing some."
+  [tally project]
+  (when-let [why (get-in tally [:red-unknown project])]
+    (str "whether a scheduled trigger failed is not known (" why ")")))
+
+(defn- uncounted-reason
+  "Why the tally's items of kind `kind` for `project` may not be all of them, or nil when they
+   are: what its count is marked by. Chats are nido's own to count, so theirs always are."
+  [tally project kind]
+  (when (gate-kind? kind)
+    (or (unread-reason tally project)
+        (when (= :system-error kind) (red-unknown-notice tally project)))))
 
 (defn- kinds-count
   "How many items of `kinds` the tally holds for `project`."
@@ -55,20 +69,19 @@
   (reduce + 0 (map #(count (tally-items tally project %)) kinds)))
 
 (defn- count-badge
-  "A count in the top bar's badge style, under `id`. `unread` — why its project's gates could not
-   be read, when they could not — marks it as not fully read rather than the zero style, so an
-   unread project never shows as nothing needing you."
+  "A count in the top bar's badge style, under `id`. `unread` — why it may not be all of them
+   (`uncounted-reason`) — marks it as not fully read rather than the zero style, so an unread
+   project never shows as nothing needing you."
   [id n unread]
   (if unread
     [:span {:id id :class "rail-badge unread" :title (str "not fully read: " unread)} (str n "?")]
     [:span {:id id :class (str "rail-badge" (when (zero? n) " zero"))} n]))
 
 (defn- kind-badge
-  "The top bar's count of kind `kind` for the focused project. A gate kind of a project whose gates
-   could not be read is counted as not fully read."
+  "The top bar's count of kind `kind` for the focused project, marked where it may not be all."
   [{:keys [tally scope]} kind]
   (count-badge (str "rail-needs-" (name kind)) (count (tally-items tally scope kind))
-               (when (gate-kind? kind) (unread-reason tally scope))))
+               (uncounted-reason tally scope kind)))
 
 (defn- kind-links
   "The top bar's needs kinds: one icon per kind, in needs-kinds' order, each beside the focused
@@ -84,11 +97,11 @@
 
 (defn- switcher-mark
   "What a drop-down entry says of its project: the needs-you dot and its count summed over the
-   kinds while it has any item, nothing when it has none — and, for a project whose gates could
-   not be read, its count marked as not fully read."
+   kinds while it has any item, nothing when it has none — and, where one kind's count may not be
+   all, the sum marked as not fully read."
   [tally project]
   (let [n      (kinds-count tally project state/needs-kinds)
-        unread (unread-reason tally project)]
+        unread (some #(uncounted-reason tally project %) state/needs-kinds)]
     [:span {:id (str "switcher-needs-" project) :class "switcher-needs"}
      (when (pos? n) (state/needs-mark (str n " need you")))
      (cond
@@ -782,19 +795,21 @@
    count of it, then its items. Every section of a project whose gates could not be read names the
    project as not loaded — a list asked for one kind alone included, so no list of it reads as
    nothing for the person — and a gate kind's count is marked not fully read rather than reading
-   as empty."
+   as empty. Of a project read but for whether its scheduled triggers failed, the system errors
+   alone say so, beside those that were read."
   [{:keys [tally scope] :as screen} kind]
   (let [items  (tally-items tally scope kind)
-        unread (unread-reason tally scope)]
+        unread (unread-reason tally scope)
+        notice (cond unread                 (str "not loaded — its gates could not be read (" unread ")")
+                     (= :system-error kind) (red-unknown-notice tally scope))]
     [:section.needs-kind {:id (str "needs-" (name kind))}
      [:h3.inbox-head (state/kind-mark kind) " " (state/needs-kind-heading kind) " "
-      (count-badge (str "needs-" (name kind) "-count") (count items) (when (gate-kind? kind) unread))]
+      (count-badge (str "needs-" (name kind) "-count") (count items) (uncounted-reason tally scope kind))]
      (cond
-       (or (seq items) unread)
+       (or (seq items) notice)
        (list
-        (when unread
-          [:div.gate-err {:data-unavailable scope}
-           (str "⚠ " scope ": not loaded — its gates could not be read (" unread ")")])
+        (when notice
+          [:div.gate-err {(if unread :data-unavailable :data-red-unknown) scope} (str "⚠ " scope ": " notice)])
         (for [item items] (needs-item screen kind item)))
        :else [:p.empty "Nothing here."])]))
 

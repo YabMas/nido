@@ -99,7 +99,12 @@
                 nido.ui.server/read-rail-daemon (fn [] {:state :up})]
     (let [resp (server/handle-request {:request-method :get :uri "/"})]
       (is (= 200 (:status resp)))
-      (is (str/includes? (:body resp) "brian: not loaded")))))
+      (is (str/includes? (:body resp) "brian: not loaded")))
+    (with-redefs [nido.coordinator.work/read-gates (fn [] {:gates [] :unavailable {} :red-unknown {"brian" "not recorded yet"}})]
+      (doseq [uri ["/" "/_fragment/needs"]
+              :let [body (:body (server/handle-request {:request-method :get :uri uri}))]]
+        (is (not (str/includes? (str body) "not loaded")))
+        (is (str/includes? (str body) "whether a scheduled trigger failed is not known"))))))
 
 (deftest needs-fragment-route-is-sse-and-patches-rail
   (with-redefs [nido.coordinator.work/read-gates (fn [] {:gates [] :unavailable {}})

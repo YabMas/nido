@@ -22,6 +22,7 @@
             [canvas.ui.presentation :as presentation]
             [canvas.ui.structure :as structure]
             [canvas.ui.domain :as domain]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind ViewState
@@ -490,7 +491,10 @@
      sidebar of the focused project's slices."
     {:signature [:=> [:catn [:ctx :map] [:body :any]] :any] :delegates [assembled-stylesheet lib/script]})
   (Operation needs-fragment "The home column: what needs the person in the focused project, one section per kind — or the one kind the request names — each headed by its mark and count."
-    {:signature [:=> [:catn [:ctx :map]] :any]})
+    {:signature [:=> [:catn [:ctx :map]] :any]}
+    (Claim unknown-red-is-no-unread-project
+      "Where the focused project's gates were read and only whether its scheduled triggers are red is not known, Needs you lists the gates that were read, says among the system errors, with why, that whether a scheduled trigger failed is not known, and never that the project is not loaded or that its gates could not be read."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation gate-action-confirm-fragment "The immediate confirmation a gate action swaps in."
     {:signature [:=> [:catn [:action-id :any] [:project :project/id] [:ws-id :workstream/id]
                             [:pane-id :string] [:page? [:? :boolean]]] :any]})

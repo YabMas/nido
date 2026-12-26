@@ -64,19 +64,20 @@
 (defn- tally-of
   "A tally as the server counts one (`nido.ui.server/tally`): `gates` under their :needs, the
    `unseen` chat anchors under :chat, by project."
-  [gates & {:keys [unseen unavailable]}]
+  [gates & {:keys [unseen unavailable red-unknown]}]
   (let [add (fn [acc p k x] (update-in acc [p k] (fnil conj []) x))]
     {:by-project  (as-> {} acc
                     (reduce #(add %1 (str (:project %2)) (case (:needs %2) (:landing :system-error) (:needs %2) :ask) %2) acc gates)
                     (reduce #(add %1 (:project %2) :chat %2) acc unseen))
-     :unavailable (or unavailable {})}))
+     :unavailable (or unavailable {})
+     :red-unknown (or red-unknown {})}))
 
 (defn- needs-screen
   "A Needs-you screen focused on `scope` (brian unless named) over `gates`."
-  [gates & {:keys [scope unseen unavailable] :as more :or {scope "brian"}}]
+  [gates & {:keys [scope unseen unavailable red-unknown] :as more :or {scope "brian"}}]
   (merge {:selection nil :scope scope
-          :tally (tally-of gates :unseen unseen :unavailable unavailable)}
-         (dissoc more :unseen :unavailable)))
+          :tally (tally-of gates :unseen unseen :unavailable unavailable :red-unknown red-unknown)}
+         (dissoc more :unseen :unavailable :red-unknown)))
 
 (deftest needs-fragment-lists-cards
   (let [html (views/needs-fragment (needs-screen [sample-gate]))]
@@ -138,6 +139,19 @@
     (is (not (str/includes? (section html :ask) "Nothing here."))
         "an unread project is never shown as nothing waiting"))
   (is (str/includes? (views/needs-fragment (needs-screen [])) "Nothing here.")))
+
+(deftest a-project-read-but-for-its-red-triggers-is-not-called-unread
+  (let [why    {"brian" "not recorded yet"}
+        html   (views/needs-fragment (needs-screen [sample-gate] :red-unknown why))
+        errors (section html :system-error)
+        badges (views/rail-status-fragment {:scope "brian" :projects ["brian"] :tally (tally-of [sample-gate] :red-unknown why)})]
+    (is (not (str/includes? html "not loaded")))
+    (is (not (str/includes? html "could not be read")))
+    (is (str/includes? errors "brian: whether a scheduled trigger failed is not known (not recorded yet)"))
+    (is (not (str/includes? errors "Nothing here.")))
+    (is (= 1 (count (re-seq #"is not known" (str/replace html #"title=\"[^\"]*\"" "")))) "said once, where such a failure would be listed")
+    (is (= ["0?"] (map second (re-seq #"rail-badge unread[^>]*>([^<]*)<" badges))) "that kind's count alone is marked")
+    (is (re-find #"switcher-count unread[^>]*>1\?<" badges))))
 
 (deftest the-badge-says-a-project-was-not-read
   (let [unread (views/rail-status-fragment {:scope "brian" :tally (tally-of [] :unavailable {"brian" "no core"})})

@@ -40,12 +40,13 @@
 
 (Kind GateReading
   "What reading every project's gates came to: the gates read, and, by project name, why a project's
-   were not read, or not all of them. A project whose asks the core did not answer has none in
-   :gates; one whose red scheduled triggers alone are not known has its other gates there and is
-   named beside them. So an unread project is never mistaken for one with nothing to ask."
+   were not read (:unavailable), which then has none in :gates, or why whether its scheduled
+   triggers are red is not known (:red-unknown), which has every other gate there. So an unread
+   project is never mistaken for one with nothing to ask, nor a read one for an unread."
   [:map
    [:gates [:vector :map]]
-   [:unavailable [:map-of :string :string]]])
+   [:unavailable [:map-of :string :string]]
+   [:red-unknown {:optional true} [:map-of :string :string]]])
 
 (Kind Screen
   "The whole rendered state of a surface, from view-state alone. Pure: the same view-state always
@@ -243,7 +244,7 @@
      :delegates [classify-origin workstream/record-of-state board/entry board/core-gate start-failures/recoveries
                  start-failures/running-release start-failures/held schedules/red]}
     (Claim unknown-red-is-said-beside-the-gates
-      "read-gates names a project in :unavailable, with why, while whether its scheduled triggers are red is not known, and still answers every other gate it read of that project."
+      "While whether a project's scheduled triggers are red is not known, read-gates names it in :red-unknown, with why, and not in :unavailable, and still answers every other gate it read of that project."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation all-gates
     "The gates read-gates reads: every project's the core answered for."

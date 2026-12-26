@@ -1307,10 +1307,11 @@
                                               :nido  {:unknown "not recorded yet"}
                                               :fukan (throw (ex-info "its runs were not answered" {}))
                                               {:red []}))]
-      (let [{:keys [gates unavailable]} (work/read-gates)]
+      (let [{:keys [gates unavailable red-unknown]} (work/read-gates)]
         (is (= [["nido" "ws-1"] ["fukan" "ws-1"] ["brian" "ws-1"]] (map (juxt :project :ws-id) gates)))
-        (is (= {"nido" "not recorded yet" "fukan" "its runs were not answered"} unavailable)
-            "named beside them, so it never reads as fully read")))))
+        (is (= {"nido" "not recorded yet" "fukan" "its runs were not answered"} red-unknown)
+            "named beside them, so it never reads as fully read")
+        (is (= {} unavailable) "nor as not read at all")))))
 
 (deftest shared-rows-memo-does-not-outlive-its-render
   ;; Scoped, never global: the rows project the ledger on disk and nothing here

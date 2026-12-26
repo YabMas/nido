@@ -135,23 +135,24 @@
   "What needs the person, counted once for a request, by project and kind: every project's gates
    (`gates`, as read-gates answered them) under their :needs, and the workstream anchors
    side-chat's `unseen` names under :chat. `{:by-project {<project> {<kind> [<item> …]}}
-   :unavailable {<project> <why>}}` — a project whose gates could not be read stays named in
-   :unavailable rather than counted as having none. Every count, home section and drop-down mark
+   :unavailable {<project> <why>} :red-unknown {<project> <why>}}` — a project whose gates could
+   not be read stays named in :unavailable rather than counted as having none, and one read but
+   for whether its scheduled triggers are red in :red-unknown. Every count, home section and drop-down mark
    a page shows is read from this one value, so no two of them can disagree."
-  [gates unseen unavailable]
+  [{:keys [gates unavailable red-unknown]} unseen]
   (let [add (fn [acc project kind item] (update-in acc [(name project) kind] (fnil conj []) item))]
     {:by-project  (as-> {} acc
                     (reduce (fn [acc g] (add acc (:project g) (gate-kind g) g)) acc gates)
                     (reduce (fn [acc a] (add acc (:project a) :chat a))
                             acc (sort-by (juxt :project :ws-id) unseen)))
-     :unavailable (or unavailable {})}))
+     :unavailable (or unavailable {})
+     :red-unknown (or red-unknown {})}))
 
 (defn- read-tally
   "The tally of a request that reads no screen: the gates read-gates answers and side-chat's
    unseen, now."
   []
-  (let [{:keys [gates unavailable]} (work/read-gates)]
-    (tally gates (side-chat/unseen) unavailable)))
+  (tally (work/read-gates) (side-chat/unseen)))
 
 (defn- finding-key
   "Where a Mark as done that was refused, or whose conductor was not told, keeps its reason: a key
@@ -181,7 +182,7 @@
    what Needs you and every page's rail badge render."
   ([view-state] (derive-screen view-state {}))
   ([view-state {:keys [board?] :or {board? true}}]
-  (let [{:keys [gates unavailable]} (work/read-gates)
+  (let [{:keys [gates unavailable] :as reading} (work/read-gates)
         groups (if board? (work/all-grouped) [])
         pending (dev/pending-resolve-keys)
         screen (work/screen view-state
@@ -206,7 +207,7 @@
     (-> screen
         ;; The workstreams whose rows carry the side chat's mark: a chat pinned there has news.
         (assoc :chats-unseen unseen)
-        (assoc :tally (tally all-gates unseen unavailable))
+        (assoc :tally (tally (assoc reading :gates all-gates) unseen))
         (assoc :kind (:kind view-state))
         (assoc :selection
                (when sel

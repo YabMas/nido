@@ -150,34 +150,40 @@
      :allocated-bytes (when (instance? com.sun.management.ThreadMXBean mx)
                         (.getThreadAllocatedBytes ^com.sun.management.ThreadMXBean mx id))}))
 
+(defn- lag
+  "How far what the derivation tells of its position is behind the last commit it was told of."
+  [{:keys [status ^AtomicLong committed]}]
+  (max 0 (- (.get committed) (long (or (:position @status) 0)))))
+
 (defn- write-status!
   "Write what the derivation is doing to its file, whole or not at all. A status that cannot be
    written stops nothing."
-  [{:keys [home status steps commits ^AtomicLong committed turned-at] :as d}]
-  (try
-    (let [at (now-ms)
-          {:keys [position] :as s} @status
-          f (io/file home "core" "derivation.edn")
-          tmp (io/file home "core" "derivation.edn.tmp")]
-      (spit tmp (pr-str (merge s
-                               {:at at
-                                :pid (.pid (java.lang.ProcessHandle/current))
-                                :lag (max 0 (- (.get committed) (long (or position 0))))
-                                :heap-after-collection-mb (guard/after-collection-mb)
-                                :store-bytes (reduce + (map #(.length ^java.io.File %) (store-files home)))
-                                :step-ms (latency/summary steps)
-                                :commit-ms (some-> commits latency/summary)}
-                               (thread-figures (Thread/currentThread)))))
-      (Files/move (.toPath tmp) (.toPath f)
-                  (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))
-      ;; the times it tells are of the last one or two of these
-      (when (<= (+ @turned-at (policy/of [:derivation :times-ms])) at)
-        (reset! turned-at at)
-        (latency/turn! steps)
-        (some-> commits latency/turn!)))
-    (catch Throwable t (log! "its status could not be written:" (ex-message t))))
-  (reset! (:written-at d) (now-ms))
-  (reset! (:told d) @(:status d)))
+  [{:keys [home status steps commits turned-at] :as d}]
+  ;; what is told is taken before the writing: what changes meanwhile is still to be told
+  (let [s @status behind (lag d)]
+    (try
+      (let [at (now-ms)
+            f (io/file home "core" "derivation.edn")
+            tmp (io/file home "core" "derivation.edn.tmp")]
+        (spit tmp (pr-str (merge s
+                                 {:at at
+                                  :pid (.pid (java.lang.ProcessHandle/current))
+                                  :lag behind
+                                  :heap-after-collection-mb (guard/after-collection-mb)
+                                  :store-bytes (reduce + (map #(.length ^java.io.File %) (store-files home)))
+                                  :step-ms (latency/summary steps)
+                                  :commit-ms (some-> commits latency/summary)}
+                                 (thread-figures (Thread/currentThread)))))
+        (Files/move (.toPath tmp) (.toPath f)
+                    (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))
+        ;; the times it tells are of the last one or two of these
+        (when (<= (+ @turned-at (policy/of [:derivation :times-ms])) at)
+          (reset! turned-at at)
+          (latency/turn! steps)
+          (some-> commits latency/turn!)))
+      (catch Throwable t (log! "its status could not be written:" (ex-message t))))
+    (reset! (:written-at d) (now-ms))
+    (reset! (:told d) [s behind])))
 
 (defn- tell!
   "Take `m` into what the derivation says of itself; it is written when due (`told-when-due!`)."
@@ -185,10 +191,11 @@
   (swap! status merge m))
 
 (defn- told-when-due!
-  "Write the status if something happened since it was written and the last writing is old enough;
-   answers how long until it is due, or nil when there is nothing to tell."
+  "Write the status if something happened since it was written, a commit it has yet to step
+   included, and the last writing is old enough; answers how long until it is due, or nil when
+   there is nothing to tell."
   [{:keys [status told written-at] :as d}]
-  (when (not= @status @told)
+  (when (not= [@status (lag d)] @told)
     (let [left (- (+ @written-at (policy/of [:derivation :status-ms])) (now-ms))]
       (if (pos? left) left (do (write-status! d) nil)))))
 
@@ -230,8 +237,8 @@
           (swap! (:status d) update :halts (fnil inc 0)))
         (if halted?
           (do (tell! d {:state :halted :guard (dissoc (peek @(:log g)) :at)})
-              (told-when-due! d)
-              (park! d (policy/of [:derivation :guard-ms]))
+              (let [told-in (told-when-due! d) look (policy/of [:derivation :guard-ms])]
+                (park! d (if told-in (min told-in look) look)))
               (recur flushed unflushed-since))
           (let [n (batch! d e)
                 full? (>= n (policy/of [:derivation :batch]))
@@ -299,8 +306,11 @@
           (tell! d {:state :failed :failure {:at (now-ms) :why (or (ex-message t) (str (class t))) :in-a-row n}})
           (write-status! d)
           (loop []
+            ;; it steps nothing while it waits, and still tells how far behind that leaves it
             (let [left (- until (now-ms))]
-              (when (and (pos? left) (not @stopping)) (park! d left) (recur))))))
+              (when (and (pos? left) (not @stopping))
+                (park! d (if-let [told-in (told-when-due! d)] (min told-in left) left))
+                (recur))))))
       (recur))))
 
 ;; ── interface ────────────────────────────────────────────────────────────────
