@@ -140,6 +140,25 @@
         (let [t (:tally r)]
           (is (= (:total t) (+ (:planned t) (:in-slice t) (:live t) (:unbatched t) (:exempt t)))))))))
 
+(deftest instances-keep-their-status-until-a-new-recipe-is-read
+  ;; [coverage-sites-by-area]
+  (with-tmp
+    (fn []
+      (let [{:keys [d c]} (drain-with ["a.x" "a.y" "b.w" "b.z"]
+                                      [{:instance "g@gen.q" :why "the design does not ask the claim of it"}])
+            read #(select-keys (view/drain p d) [:instances :residue :tally])]
+        (slice! d c ["a.x"])
+        (drain/plan-slice! p d {:instances ["g@a.y"] :rests-on [] :census c})
+        (let [before (read)]
+          (is (= {:exempt 1 :live 0 :in-slice 1 :planned 1 :unbatched 2 :total 5} (:tally before)))
+          (is (= ["g@a.y" "g@b.w" "g@b.z"] (map :instance (:residue before))))
+          (let [v2 (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe a-recipe}))]
+            (is (nil? (:census (view/drain p d))) "nothing is read under the new recipe yet")
+            (is (= before (read)) "a new recipe finishes no instance and forgets none")
+            (drain/record-census! p d {:recipe v2 :remaining 1 :due ["g@b.w"]})
+            (is (= {:exempt 0 :live 2 :in-slice 0 :planned 0 :unbatched 1 :total 3} (:tally (read)))
+                "its first reading says what is live")))))))
+
 (deftest moved-out-instances-name-why-the-drain-has-not-exited
   ;; S6: the next move names the instances moved out of every batch that are still due
   (with-tmp

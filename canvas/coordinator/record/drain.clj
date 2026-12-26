@@ -180,7 +180,9 @@
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:move :any]] :any]})
   (Operation unbatched
     "The due instances of the drain's newest census no started batch holds — its residue, derived — a batch whose slice closed without landing holding none."
-    {:signature [:=> [:catn [:project :project/id] [:w :any]] [:vector :string]]})
+    {:signature [:function
+                 [:=> [:catn [:project :project/id] [:w :any]] [:vector :string]]
+                 [:=> [:catn [:project :project/id] [:w :any] [:census [:maybe :map]]] [:vector :string]]]})
   (Operation moved-out-due
     "The instances moved out of every batch that the newest census still reads due: why a drain whose batches all landed has not exited."
     {:signature [:=> [:catn [:w :any]] [:vector :string]]})

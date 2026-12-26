@@ -992,27 +992,30 @@
                (append! {:format :slice-returned :slice slice-ws-id :note (str/trim (str note))
                          :by :coordinator}))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :any] [:vector :string]]}
+(defn ^{:malli/schema [:function [:=> [:cat :project/id :any] [:vector :string]]
+                       [:=> [:cat :project/id :any [:maybe :map]] [:vector :string]]]}
   unbatched
   "The due instances of drain `w`'s newest census no started batch holds — its residue, derived:
    a new match among them — less those a slice closed without landing held, which a batch given up
    on holds no more — closed by the core or on its ledger (`ws/shut?`), since a Drop closes it in
    the core before its ledger says so. One closed between phases is not given up on: its batch holds
-   what it held, from the merge of its phase on, which the ledger records before that close."
-  [project w]
-  (let [merged?   (fn [sw] (= :merged (:kind (last (filter #(#{:merged :reopened :phase-gate} (:kind %))
-                                                           (:entries sw))))))
-        given-up? (fn [slice]
-                    (when-let [sw (ws/read-ws project slice)]
-                      (and (ws/shut? project slice)
-                           (not (ws/between-phases? sw))
-                           (not (ws/stands-landed? project slice))
-                           ;; the core closed it as its phase's landing: the ledger's close is to come
-                           (not (and (nil? (ws/closure sw)) (merged? sw))))))
-        held      (into #{} (mapcat #(batch-held w %))
-                        (filter #(and (= :started (:state %)) (not (given-up? (:slice %))))
-                                (plans w)))]
-    (filterv (complement held) (:due (newest-census w)))))
+   what it held, from the merge of its phase on, which the ledger records before that close.
+   Of `census` where one is given: a reading taken under an earlier recipe still says what is due."
+  ([project w] (unbatched project w (newest-census w)))
+  ([project w census]
+   (let [merged?   (fn [sw] (= :merged (:kind (last (filter #(#{:merged :reopened :phase-gate} (:kind %))
+                                                            (:entries sw))))))
+         given-up? (fn [slice]
+                     (when-let [sw (ws/read-ws project slice)]
+                       (and (ws/shut? project slice)
+                            (not (ws/between-phases? sw))
+                            (not (ws/stands-landed? project slice))
+                            ;; the core closed it as its phase's landing: the ledger's close is to come
+                            (not (and (nil? (ws/closure sw)) (merged? sw))))))
+         held      (into #{} (mapcat #(batch-held w %))
+                         (filter #(and (= :started (:state %)) (not (given-up? (:slice %))))
+                                 (plans w)))]
+     (filterv (complement held) (:due census)))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
   moved-out-due

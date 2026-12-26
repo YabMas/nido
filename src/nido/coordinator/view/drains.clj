@@ -257,7 +257,7 @@
   [:exempt :live :in-slice :planned :unbatched])
 
 (defn- instances
-  "Every instance the drain knows — the newest reading's due and exempt ones and every one of
+  "Every instance the drain knows — the newest reading `census`'s due and exempt ones and every one of
    `planned`, what each plan was written over, wherever a move sent it since — each once, with its generic and element, the first status that holds, and what names it: :exempt
    (the design does not ask the claim of it), :live (the reading no longer reads it due), :in-slice (a slice
    in flight holds it), :planned (an open plan names it), else :unbatched — residue, wherever a move
@@ -502,7 +502,10 @@
                             (drain/proposals w))
             claim     (waiting-claim w landing)
             escs      (escalations project w slices)
-            inst-list (instances census plans planned slices moved)
+            ;; the newest reading under any recipe: a recipe approved since is method, and until it
+            ;; is read under, the last reading still says what is due
+            newest    (last all)
+            inst-list (instances newest plans planned slices moved)
             value     {:project     (name project)
                        :ws-id       drain-id
                        :charter     (select-keys (drain/charter w) [:exit :established-by :at])
@@ -537,7 +540,7 @@
                        :tally       (tally inst-list)
                        :misfits     (mapv #(select-keys % [:seq :slice :instance :note :answer]) (drain/misfits w))
                        :residue     (mapv #(cond-> {:instance %} (moved %) (assoc :moved (moved %)))
-                                          (drain/unbatched project w))
+                                          (drain/unbatched project w newest))
                        :moved-out   (drain/moved-out-due w)
                        :escalations escs
                        :claim       claim
