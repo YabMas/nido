@@ -395,8 +395,24 @@
   {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim full-upgrade-due-when-drained-or-late
-  "A full upgrade is due once no queued change is preparing, ready, landing or pushing, or once the oldest landing it stands for is older than the upgrade bound core-policy states."
-  {:evidence "round" :owner landing/upgrade-due :reads [landing/upgrade-due] :kind "guarantee" :source "judged"})
+  "A full upgrade is due only onto a landed commit whose release has the data its readings go on from: onto the newest once no queued change is preparing, ready, landing or pushing, and, whatever the queue holds, onto the newest that has it once the oldest landing it stands for is older than the upgrade bound core-policy states. The bound is on the wait for a quiet queue, never on the data: while no landed commit's release has any, none is due, however old the oldest landing is."
+  {:evidence "test" :owner landing/core-landing :reads [landing/upgrade-due landing/upgrade-ready] :kind "guarantee" :source "judged"})
+
+(Claim an-owed-upgrade-makes-no-data-in-the-lane
+  "The Job that pays the upgrade the landings owe, which holds the merge lane, makes no data: it moves the services only onto a commit whose release's data it finds standing under the clutch's upgrade lock. Where it stands no longer, or was made for another commit than they go onto now, it moves nothing and tells no landing paid or failed, so the upgrade stays owed, and the core has the data made outside the lane before another is due. Data made twice in a row for one landing and deleted each time before its upgrade began is not made a third time: the upgrade failed."
+  {:evidence "test" :owner land/nido-land :reads [land/upgrade-cmd land/restart-daemon!] :kind "guarantee" :source "judged"})
+
+(Claim busy-day-puts-no-upgrade-off
+  "However often changes land, and whatever each makes the readings go on from, a full upgrade onto a landed commit whose data is made is due within the upgrade bound core-policy states and one making of that data, as long as the data can be made: a landing that joins while data is being made does not start the making over."
+  {:evidence "test" :owner landing/core-landing :reads [landing/upgrade-due landing/preparation-due] :kind "guarantee" :source "judged"})
+
+(Claim upgrade-whose-data-cannot-be-made-failed
+  "Where the data the owed upgrade's release goes on from could not be made, that upgrade failed as one that did not serve does: the running release goes on, and no upgrade is started until a newer landing joins it."
+  {:evidence "test" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
+
+(Claim dashboard-moved-alone-reads-the-rows-it-expects
+  "The dashboard is moved alone for landings only onto a tree in which every namespace outside the Surface band is the one the core serving it runs, since a Surface-only landing changes none and any other landing unpaid beside it makes the upgrade a full one, and the upgrade verb refuses any other tree: what defines a relation and shapes its rows lies outside Surface, so the rows it expects are of the form that core serves."
+  {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-move-due-at-once
   "An owed upgrade of the dashboard alone is due at once."
@@ -519,7 +535,7 @@
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim figures-from-the-records
-  "figures is computed from typed :landing and :merged entries and the core's Job records, reading no printed output."
+  "figures is computed from typed :landing and :merged entries, the core's Job records and when the core says an upgrade paid for a landing, reading no printed output."
   {:evidence "round" :owner view/figures :reads [view/figures] :kind "guarantee" :source "judged"})
 
 (Claim baseline-is-kept
@@ -534,6 +550,10 @@
   "figures answers the median over pushed landings of the time each step took."
   {:evidence "round" :owner view/figures :reads [view/figures] :kind "guarantee" :source "judged"})
 
+(Claim figures-credit-the-upgrade-that-paid
+  "figures counts in a pushed landing's :after-suite the minutes of the upgrade that paid for that landing, and never those of another, an upgrade onto an older landed commit that left it unpaid among them. A landing it cannot tell the paying upgrade of is left out of :after-suite: one no upgrade paid for in the window, one started by hand, and one whose workstream queued another since."
+  {:evidence "test" :owner view/figures :reads [view/figures] :kind "guarantee" :source "judged"})
+
 (Claim figures-give-the-p90
   "figures answers the p90 over pushed landings of the time each step took."
   {:evidence "round" :owner view/figures :reads [view/figures] :kind "guarantee" :source "judged"})
@@ -543,7 +563,7 @@
   {:evidence "round" :owner view/figures :reads [view/figures] :kind "guarantee" :source "judged"})
 
 (Claim figures-read-any-past-window
-  "figures answers for any past window from the entries recorded in that window."
+  "figures answers for any past window from the entries recorded in that window, and for the upgrades that paid for its landings from what the core still holds of them."
   {:evidence "round" :owner view/figures :reads [view/figures] :kind "guarantee" :source "judged"})
 
 ;; ── what the change establishes ──────────────────────────────────────────────

@@ -562,7 +562,10 @@
     "The clutch's nido release: which release runs, the main commit it contains, origin's main as
      last fetched and when, how far behind it is, how the newest update went, and — while the
      release is behind and no update runs — the action that starts one."
-    {:signature [:=> [:catn [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]] [:taken [:? [:maybe Taken]]]] :string]})
+    {:signature [:=> [:catn [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]] [:taken [:? [:maybe Taken]]]] :string]}
+    (Claim the-page-says-when-a-checkout-was-not-put-back
+      "For every update outcome that carries :checkout-back, the release page says when the update's checkout was not put back."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation release-page
     "The nido release page: release-fragment, refreshed by a poll."
     {:signature [:=> [:catn [:ctx :map] [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]] [:taken [:? [:maybe Taken]]]] :any]

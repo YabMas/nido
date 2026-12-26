@@ -239,11 +239,12 @@
    `landing/owed` answers, the opening of one Job on the command executor, running the argv
    `:landing-argv` (fn [ws unit step]) names — a verb of the release the core runs, never of the
    worktree it lands. Each is admitted by the domain against the state it was read from, and keyed
-   by that state's position, so the same state seen twice opens it once. Without `:landing-argv`
-   nothing is landed here."
-  [{:keys [now landing-argv]} states]
+   by that state's position, so the same state seen twice opens it once. `:upgrade-ready?`
+   (fn [commit]) says whether the release of a landed commit has what it goes on from (default: it
+   has). Without `:landing-argv` nothing is landed here."
+  [{:keys [now landing-argv upgrade-ready?] :or {upgrade-ready? (constantly true)}} states]
   (when landing-argv
-    (for [{:keys [ws unit step]} (landing/owed (plain states) now)
+    (for [{:keys [ws unit step]} (landing/owed (plain states) now upgrade-ready?)
           :let [{:keys [state pos]} (states ws)
                 job (str (name step) " landing " unit " " pos)
                 c   (checked state now
@@ -1743,6 +1744,8 @@
      :withheld-retry-ms  how soon wakes are decided again after one was withheld
                     (each defaulting to the policy's [:conductor …])
      :landing-argv  (fn [ws unit step]) -> the argv of a landing step's Job (`landings`)
+     :upgrade-ready? (fn [commit]) -> whether the release of a landed commit has what it goes on from
+                    (`landings`)
      :rebase-argv   (fn [ws unit onto]) -> the command line of nido's rebase step, which brings `unit`
                     onto commit `onto` (`rebases`); absent, the core makes no rebase
      :read-ws       (fn [ws]) -> {:state :pos}, workstream `ws` as committed, or nil where no commit made
@@ -1762,8 +1765,9 @@
    leaves. A start hands it, in
    one message, every workstream not closed, and every closed one that holds a job not ended, whose
    sessions are still to be destroyed or whose landings no upgrade has paid."
-  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine landing-argv rebase-argv read-ws]
+  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine landing-argv upgrade-ready? rebase-argv read-ws]
     :or {read-ws           (constantly nil)
+         upgrade-ready? (constantly true)
          max-failures      (policy/of [:conductor :max-failures])
          wake-cap          (policy/of [:conductor :wake-cap])
          withheld-retry-ms (policy/of [:conductor :withheld-retry-ms])}}]
@@ -1775,7 +1779,7 @@
         log! (fn [ws e] (binding [*out* *err*] (println "nido.core.buffer:" ws (.getMessage ^Throwable e))))
         ;; Every landing step owed now; one a later commit of the backlog ends is refused by the writer.
         open-landings! (fn [now]
-                         (doseq [envelope (try (doall (landings {:now now :landing-argv landing-argv} @states))
+                         (doseq [envelope (try (doall (landings {:now now :landing-argv landing-argv :upgrade-ready? upgrade-ready?} @states))
                                                (catch Throwable e (log! "landings" e) nil))]
                            (submit envelope)))
         ;; Every rebase the core owes now [rebase-rules-run-on-every-commit]; one a later commit of

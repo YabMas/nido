@@ -146,6 +146,9 @@
   (is (= {:outcome :restored :log "/u/x.log" :release "r1" :why "r2 did not bind — in time" :checkout-back true}
          (outcome-of ["update · upgrading from /c" "core upgrade REFUSED — r2 did not bind — in time — restored r1"
                       "update · checkout put back · reverted its rebase op" "update exited · 1"] 1 false)))
+  (is (= {:outcome :kept :log "/u/x.log" :release "r1" :why "the board's data could not be prepared: a — b" :checkout-back true}
+         (outcome-of ["update · upgrading from /c" "core upgrade REFUSED — the board's data could not be prepared: a — b — r1 goes on"
+                      "update · checkout put back · reverted its rebase op" "update exited · 1"] 1 false)))
   (is (= {:outcome :unrestored :log "/u/x.log" :release "r1" :why "x; dashboard did not serve" :checkout-back false}
          (outcome-of ["update · upgrading from /c" "core upgrade FAILED — x; dashboard did not serve — previous r1 not restored"
                       "update · checkout NOT put back · reverting its rebase op failed: e" "update exited · 1"] 1 false)))
@@ -157,13 +160,15 @@
 
 (defn- landing-upgrade-of
   "What landing-upgrade answers for `landed` where `runs`, each [started-at & lines], are the kept
-   upgrade runs and the services run the releases `core` and `dashboard`."
+   upgrade runs, one that only makes its data marked :prepare, and the services run the releases `core` and `dashboard`."
   [{:keys [core dashboard]} & runs]
   (let [home (str (fs/create-temp-dir {:prefix "upg-home"}))
-        dir  (fs/path (:core (paths home)) "landing-upgrades")]
-    (fs/create-dirs dir)
-    (doseq [[at & lines] runs]
-      (spit (str (fs/path dir (str at "-aaaaaaaaaaaa.log"))) (str (str/join "\n" lines) "\n")))
+        file (fn [prepare? at]
+               (let [dir (fs/path (:core (paths home)) (if prepare? "landing-prepares" "landing-upgrades"))]
+                 (fs/create-dirs dir)
+                 (str (fs/path dir (str at "-aaaaaaaaaaaa.log")))))]
+    (doseq [[at & lines] runs :let [prepare? (= :prepare (first lines))]]
+      (spit (file prepare? at) (str (str/join "\n" (cond-> lines prepare? rest)) "\n")))
     (with-redefs [release/paths             (constantly (paths home))
                   release/current-release   (constantly core)
                   release/dashboard-release (constantly dashboard)
@@ -191,6 +196,10 @@
     (is (nil? (went [200 "land · pays eeeeeeeeeeeeeeee" not-upgraded "upgrade exited · 1"])) "one that pays others, though it started later")
     (is (nil? (went [200 not-upgraded "upgrade exited · 1"])) "one that names nothing it pays")
     (is (= "300-aaaaaaaaaaaa.log" (:log (went bad [300 pays not-upgraded "upgrade exited · 1"]))) "the newest speaks")
+    (testing "one whose data could not be made speaks for the landings it failed, and one that made it says nothing"
+      (let [failed [300 :prepare pays "land · core not upgraded · the board's data could not be prepared: x" "upgrade exited · 1"]]
+        (is (= "core not upgraded · the board's data could not be prepared: x" (:words (went failed)) (:words (went bad failed)))))
+      (is (nil? (went [300 :prepare "land · the board's data for ffffffffffff is ready" "upgrade exited · 0"]))))
     (testing "one that skipped the upgrade put the services nowhere, though it exited zero"
       (is (= "core not upgraded · no checkout" (words "land · core not upgraded · no checkout" "upgrade exited · 0"))))
     (testing "one that says no reason is said by its last line"
@@ -211,6 +220,26 @@
     (is (false? (said? "the dashboard alone · " "/r/old" "/r/past")) "but is all this upgrade was to move")
     (is (true? (said? "" "/r/none" "/r/odd")) "no base recorded, or one jj does not know, is not said to hold it")
     (is (true? (said? "" nil nil)))))
+
+(deftest how-each-service-stands-to-a-landing-is-asked-by-ancestry
+  (let [at (fn [core dashboard & [in]]
+                 (with-redefs [release/paths             (constantly {})
+                               release/current-release   (constantly core)
+                               release/dashboard-release (constantly dashboard)
+                               release/release-base      {"/r/old" "a0" "/r/past" "d2" "/r/odd" "e3" "/r/on" landed}
+                               jj/jj!                    (fn [dir & args]
+                                                           (cond (not= "/checkout" dir)              {:exit 1 :out "" :err "not here"}
+                                                                 (some #{(str landed " & ::" landed)} args) {:exit 0 :out landed :err ""}
+                                                                 (some #{(str landed " & ::d2")} args) {:exit 0 :out landed :err ""}
+                                                                 (some #{(str landed " & ::a0")} args) {:exit 0 :out "" :err ""}
+                                                                 :else                               {:exit 1 :out "" :err "no such revision"}))]
+                   (try (control-release/services-at landed [:core :dashboard] (or in (constantly "/checkout")))
+                        (catch Exception e (ex-message e)))))]
+    (is (= {:core "d2" :dashboard landed} (at "/r/past" "/r/on")) "a base past the landing holds it, though it is another commit")
+    (is (= {:core nil :dashboard "d2"} (at "/r/old" "/r/past")) "each on its own")
+    (is (= {:core nil :dashboard nil} (at nil "/r/none")) "no release, or one that records no base")
+    (is (= "no such revision" (at "/r/odd" "/r/old")) "what cannot be read is said, never answered")
+    (is (= "the release records no checkout" (at "/r/past" "/r/past" (constantly nil))))))
 
 (deftest an-update-is-started-as-a-kept-run-and-refused-while-one-runs
   (let [home (str (fs/create-temp-dir {:prefix "upd-home"}))

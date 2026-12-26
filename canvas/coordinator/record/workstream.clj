@@ -162,6 +162,11 @@
      beside it."
     {:signature [:=> [:catn [:project :project/id] [:opts [:? :map]]] [:vector Workstream]]
      :delegates [replica/project entry/prime!]})
+  (Operation landings-paid
+    "When an upgrade paid for the landing each workstream of a project queued last, by workstream and
+     commit: none for one no upgrade has paid for."
+    {:signature [:=> [:catn [:project :project/id]] [:map-of [:tuple :workstream/id :string] :int]]
+     :delegates [replica/project]})
   (Operation project-work
     "Every workstream of a project the core holds, in id order, read in one request: each its
      record, its units' sessions and its turns, each turn's id, unit and status — the work a

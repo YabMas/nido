@@ -29,6 +29,7 @@
 
 (defn- reading-ledgers [rows f]
   (with-redefs [cws/project-records (fn [& _] (for [[id es] ledgers] {:id id :entries es}))
+                cws/landings-paid   (constantly {["ws-1" "c1"] (* 58 minute) ["ws-2" "c2"] (* 58 minute)})
                 entry/parsed-of     (fn [w kind] (filter #(= kind (:kind %)) (ledgers (:id w))))
                 accounting/rows     (fn [from to]
                                       (cond-> rows
@@ -78,6 +79,15 @@
     (is (= kept discarded))
     (is (= [1 0] (map count [records unlisted])) "no other reader is shown it")))
 
+(deftest the-core-says-when-an-upgrade-paid-for-a-landing
+  ;; [figures-credit-the-upgrade-that-paid]
+  (let [paid (fn [st] (with-redefs [replica/project (fn [& _] {:states {"nido/ws-2" (merge {:identity {:project :nido :created-at (at 0)} :ledger []} st)}
+                                                               :contents {}})]
+                        (cws/landings-paid "nido")))]
+    (is (= {["ws-2" "c2"] 7} (paid {:joined-push "c2" :joined-at 5 :joined-paid-at 7})
+           (paid {:joined-push "c2" :joined-at 5 :joined-paid-at 7 :discarded? true})))
+    (is (= {} (paid {:joined-push "c2" :joined-at 5}) (paid {})) "none has yet")))
+
 (deftest an-upgrade-after-the-window-is-in-none-of-its-figures
   ;; [figures-read-any-past-window]
   (let [upgrade {:ws "operator:c" :ended-at (* 60 minute)
@@ -102,18 +112,18 @@
 (deftest a-landing-recorded-late-is-credited-the-upgrade-that-paid-for-it
   ;; [figures-give-the-median]
   (let [upgrade (fn [end ms] {:ended-at (* end minute) :ms (* ms minute)})
-        after   (fn [upgrades ms] (some-> (#'sut/after-suite-ms upgrades {:at-ms (* 60 minute) :ms (merge {:record minute} ms)})
-                                          (quot minute)))
+        after   (fn [upgrades ms & [paid-at]]
+                  (some-> (#'sut/after-suite-ms upgrades (cond-> {:at-ms (* 60 minute) :ms (merge {:record minute} ms)}
+                                                           paid-at (assoc :paid-at (* paid-at minute))))
+                          (quot minute)))
         paying  (upgrade 30 4)
         later   (upgrade 90 9)]
     (is (= 5 (after [paying later] {:since-taken (* 40 minute) :since-paid (* 31 minute)}))
         "the upgrade that ran before the entry was written, not an unrelated later one")
     (is (nil? (after [later] {:since-taken (* 40 minute) :since-paid (* 31 minute)}))
         "one that went through before the window is no later one's")
-    (is (= 10 (after [paying later] {:since-taken (* 40 minute)})) "an earlier one that did not pay is not its own")
-    (is (= 10 (after [(upgrade 61 5) later] {:since-taken minute}))
-        "nor one already running as main took the push")
-    (is (= 10 (after [paying later] {})) "one that says neither is followed by its upgrade")))
+    (is (= 10 (after [(upgrade 70 5) later] {} 89)) "one paid for after its entry was written has the upgrade then under way")
+    (is (nil? (after [(upgrade 70 5)] {})) "one that went through after it, onto an older landing, left it owed")))
 
 (deftest the-median-of-an-odd-number-is-its-middle-value
   (is (= {:median 5.0 :p90 9.0} (#'sut/spread [(* 9 minute) (* 2 minute) (* 5 minute)])))
@@ -121,7 +131,7 @@
 
 (deftest figures-answer-what-the-baseline-states
   (reading-ledgers
-   {:rows [{:ws "operator:c" :ended-at (* 60 minute) :row {:type :core-upgrade :outcome :succeeded :running-ms minute}}]}
+   {:rows [{:ws "operator:c" :ended-at (* 60 minute) :row {:type :core-upgrade :outcome :succeeded :running-ms (* 4 minute)}}]}
    (fn []
      (let [f (sut/figures "nido" 0 (* 90 minute)) b (sut/baseline)]
        (is (set/subset? (set (keys b)) (set (keys f))))

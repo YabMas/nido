@@ -12,6 +12,11 @@
             [nido.core.policy :as policy]
             [nido.core.reconcile :as reconcile]))
 
+(defn- steps-owed
+  "What `l/owed` answers where no upgrade waits for anything."
+  [states now]
+  (l/owed states now (constantly true)))
+
 (def cap (policy/of [:landing :max-interruptions]))
 
 (defn- interrupted [& [cause]]
@@ -85,18 +90,18 @@
   (is (= ["b" "a"] (map :ws (l/queue {"a" (st {:place 9}) "b" (st {:place 2}) "c" (st)}))))
   (testing "preparations side by side, up to the bound, in order"
     (is (= [["a" :prepare] ["b" :prepare] ["c" :prepare]]
-           (map (juxt :ws :step) (l/owed (into {} (for [[w p] [["d" 4] ["a" 1] ["c" 3] ["b" 2]]] [w (st {:place p})])) 0)))))
+           (map (juxt :ws :step) (steps-owed (into {} (for [[w p] [["d" 4] ["a" 1] ["c" 3] ["b" 2]]] [w (st {:place p})])) 0)))))
   (testing "work behind a change that cannot go on still lands"
     (let [states {"a" (st {:place 1 :step :needs-work}) "b" (st {:place 2 :step :asks-person})
                   "c" (st {:place 3 :retry-at 50}) "d" (st {:place 4 :step :ready}) "e" (st {:place 5 :step :ready})}]
-      (is (= [{:ws "d" :unit "u" :step :land}] (l/owed states 10)) "one landing, the earliest ready")
+      (is (= [{:ws "d" :unit "u" :step :land}] (steps-owed states 10)) "one landing, the earliest ready")
       (is (= 50 (l/next-due states 10)))
-      (is (some #{{:ws "c" :unit "u" :step :prepare}} (l/owed states 50)) "its backoff over, it is prepared")))
+      (is (some #{{:ws "c" :unit "u" :step :prepare}} (steps-owed states 50)) "its backoff over, it is prepared")))
   (testing "a change still being prepared keeps no ready one behind it waiting"
     (is (= [{:ws "b" :unit "u" :step :land}]
-           (l/owed {"a" (st {:place 1 :step :preparing}) "b" (st {:place 2 :step :ready})} 0))))
+           (steps-owed {"a" (st {:place 1 :step :preparing}) "b" (st {:place 2 :step :ready})} 0))))
   (testing "nothing starts on a unit somebody holds"
-    (let [none #(is (= [] (l/owed {"a" %} 0)))]
+    (let [none #(is (= [] (steps-owed {"a" %} 0)))]
       (none (assoc-in (st {}) [:units "u" :held?] true))
       (none (assoc-in (st {}) [:units "u" :unknowns] #{"k"}))
       (none (assoc-in (st {}) [:units "u" :session :status] :none))
@@ -113,27 +118,46 @@
 (deftest one-landing-in-the-lane-at-a-time
   (let [lane {"j" {:id "j" :unit nil :status :running
                    :machine {:state :starved :requests [{:resource "merge-lane" :amount 1}]}}}]
-    (is (= [] (l/owed {"a" (st {:step :ready}) "b" (st nil {:jobs lane})} 0)) "a Job waiting for it counts")
-    (is (= 1 (count (l/owed {"a" (st {:step :ready})
+    (is (= [] (steps-owed {"a" (st {:step :ready}) "b" (st nil {:jobs lane})} 0)) "a Job waiting for it counts")
+    (is (= 1 (count (steps-owed {"a" (st {:step :ready})
                              "b" (st nil {:jobs (assoc-in lane ["j" :machine :state] :succeeded)})} 0))))))
 
 (deftest the-upgrade-is-combined-and-waits-for-a-quiet-queue
-  (let [a {:commit "a" :at 10 :dashboard-only true} b {:commit "b" :at 20 :dashboard-only false}
-        owed (fn [& ls] (l/upgrade-owed {"x" {:unpaid-landings (vec ls)}}))
-        bound (policy/of [:landing :upgrade-after-ms])]
+  (let [a {:commit "a" :at 10 :place 1 :dashboard-only true} b {:commit "b" :at 20 :place 2 :dashboard-only false}
+        c {:commit "c" :at 25 :place 3 :dashboard-only false}
+        owing (fn [& ls] {"x" {:unpaid-landings (vec ls)}})
+        owed (fn [& ls] (l/upgrade-owed (apply owing ls)))
+        due  (fn [ls step now ready?] (:commit (l/upgrade-due (assoc (apply owing ls) "q" (st {:step step})) now ready?)))
+        made (fn [ls now ready?] (:commit (l/preparation-due (apply owing ls) now ready?)))
+        bound (policy/of [:landing :upgrade-after-ms])
+        always (constantly true) never (constantly false)]
     (is (= {:commit "b" :since 10 :dashboard-only false} (owed b a)) "the newest commit, waiting since the oldest")
-    (is (= :dashboard (l/upgrade-due (owed a) [{:step :landing}] 11)) "the dashboard's move is due at once")
+    (is (= "a" (due [a] :landing 11 never)) "the dashboard's move is due at once, and goes on from nothing")
     (doseq [s [:preparing :ready :landing :pushing]]
-      (is (nil? (l/upgrade-due (owed a b) [{:step s}] 30)) s))
-    (is (= :full (l/upgrade-due (owed a b) [{:step :waiting} {:step :needs-work}] 30)))
-    (is (= :full (l/upgrade-due (owed a b) [{:step :landing}] (+ 10 bound))) "a busy queue does not keep it waiting")
+      (is (nil? (due [a b] s 30 always)) s))
+    (is (= "b" (due [a b] :waiting 30 always)))
+    (is (= "b" (due [a b] :landing (+ 10 bound) always)) "a busy queue does not keep it waiting")
+    (testing "a full one goes only to a release that has what it goes on from"
+      (is (nil? (due [a b] :waiting 30 never)))
+      (is (nil? (due [a b] :waiting (+ 10 bound) never)) "however long it waited")
+      (is (nil? (due [b c] :waiting 30 #{"b"})) "with a quiet queue it waits for the newest")
+      (is (= "b" (due [b c] :landing (+ 20 bound) #{"b"})) "past the bound the newest that has it goes")
+      (is (= #{"a" "b"} (l/stands-for (owing a b c) "b")) "paying what main took up to it, and no more")
+      (is (nil? (due [(assoc b :failed? true) c] :landing (+ 20 bound) #{"b"})) "but not one that failed"))
+    (testing "which is made as soon as the upgrade is owed"
+      (is (= "b" (made [a b] 30 never)))
+      (is (nil? (made [a b] 30 always)))
+      (is (nil? (made [a] 30 never)) "the dashboard's move needs none")
+      (is (= "c" (made [b c] 30 #{"b"})))
+      (is (= "b" (made [a b] (+ 10 bound) never)) "past the bound too")
+      (is (nil? (made [b c] (+ 20 bound) #{"b"})) "but not while an upgrade is due"))
     (is (nil? (owed (assoc b :failed? true))) "one that failed is not tried again")
-    (is (= "c" (:commit (owed (assoc b :failed? true) {:commit "c" :at 30 :dashboard-only true}))) "until a newer landing joins it")
+    (is (= "c" (:commit (owed (assoc b :failed? true) {:commit "c" :at 30 :place 3 :dashboard-only true}))) "until a newer landing joins it")
     (is (nil? (owed (assoc b :place 9 :failed? true) (assoc a :place 5 :at 40)))
         "an older landing recorded after the failure is no newer one")
     (is (= "c" (:commit (owed (assoc b :place 9 :failed? true) (assoc a :place 5 :at 40) {:commit "c" :at 50 :place 12}))))
-    (is (= [] (l/owed {"q" (st {:step :ready}) "x" {:unpaid-landings [a]}} 30)) "no landing starts while one is due")
-    (is (= 1 (count (l/owed {"q" (st {:step :ready}) "x" {:unpaid-landings [b]}} 30))))))
+    (is (= [] (steps-owed {"q" (st {:step :ready}) "x" {:unpaid-landings [a]}} 30)) "no landing starts while one is due")
+    (is (= 1 (count (steps-owed {"q" (st {:step :ready}) "x" {:unpaid-landings [b]}} 30))))))
 
 ;; ── through the core ─────────────────────────────────────────────────────────
 
@@ -366,7 +390,7 @@
           (is (= [:waiting 1 pushing] ((juxt :step :interrupted :pushing) q)))
           (is (empty? (get-in s [:units "u" :unknowns])) "the next attempt reads what it did for itself")
           (is (empty? (heard s)) "nobody is woken")
-          (is (= [{:ws "p/ws" :unit "u" :step :prepare}] (l/owed {"p/ws" s} (:retry-at q)))))))))
+          (is (= [{:ws "p/ws" :unit "u" :step :prepare}] (steps-owed {"p/ws" s} (:retry-at q)))))))))
 
 (deftest at-the-cap-the-person-is-asked-once
   (let [cs (concat begun [land] (interrupt-times cap))
@@ -634,7 +658,7 @@
   (let [queued (concat begun [first-turn moved land])
         {s :state} (play queued)]
     (is (= :queued-unit-is-behind-main (:reason (nth (d/step s (assoc (admit "t") :now 100000)) 2))))
-    (is (= [:prepare] (map :step (l/owed {"p/w" s} 100000))) "each would wait for the other for good")
+    (is (= [:prepare] (map :step (steps-owed {"p/w" s} 100000))) "each would wait for the other for good")
     (is (l/moves-on? s))
     (let [{s :state r :refused} (play (concat queued [(start "p1" :prepare) (admit "p1") (prepared "p1") (exit "p1")
                                                       (start "l1" :land) (admit "l1") push (end "l1" (landed "c"))]))]
@@ -644,7 +668,7 @@
       (is (:closed? s))))
   (testing "a turn that began is waited for"
     (let [{s :state} (play (concat begun [first-turn (admit "t") moved land]))]
-      (is (empty? (l/owed {"p/w" s} 100000))))))
+      (is (empty? (steps-owed {"p/w" s} 100000))))))
 
 (deftest a-turn-that-waits-for-its-landing-keeps-it-from-no-lane
   ;; [owed-step-ignores-a-waiting-turn]: the turn's unit limits request the merge lane too
@@ -655,7 +679,7 @@
     (is (every? nil? r))
     (is (some #(= "merge-lane" (:resource %)) (get-in s [:jobs "t" :machine :requests])))
     (is (l/waits-for-the-landing? s (get-in s [:jobs "t"])))
-    (is (= [{:ws "p/w" :unit "u" :step :land}] (l/owed {"p/w" without} 100000) (l/owed {"p/w" s} 100000)))
+    (is (= [{:ws "p/w" :unit "u" :step :land}] (steps-owed {"p/w" without} 100000) (steps-owed {"p/w" s} 100000)))
     (testing "and the dispatcher gives the lane to the landing, though the turn was opened first"
       (let [s (first (d/step s (assoc (start "l1" :land) :now 100000 :position 20 :stream "p/w")))]
         (is (= [[:admit-job "l1"]]
@@ -1014,3 +1038,52 @@
     (is (= [{:commit "c2" :since 100 :dashboard-only false}]
            (started {"p/a" (unpaid full) "p/c" (assoc (unpaid surface) :closed? true)} 300 false))
         "joined, a closed workstream's landing included")))
+
+(defn- busy-day
+  "Main taking a landing every `every` minutes, each making what readings go on from another, over
+   `minutes` minutes of a queue never quiet, one making taking `takes`: every upgrade, {:at :commit
+   :had?}, in minutes, and whether changes could land throughout but while one was due."
+  [every takes minutes]
+  (let [ms #(* 60000 %)
+        unpaid (atom []) making (atom nil) ready (atom nil) upgrades (atom []) lands (atom #{})
+        busy {:units {"u" {:status :open :session {:status :ready}}} :queued-landing (assoc waiting :unit "u" :step :ready)}
+        states #(hash-map "p/a" {:unpaid-landings @unpaid} "p/b" busy)
+        ready? #(= % @ready)]
+    (doseq [now (range minutes)]
+      (when (zero? (mod now every)) (swap! unpaid conj {:commit (str "c" now) :at (ms now) :place now :dashboard-only false}))
+      (when-let [{:keys [commit until]} @making] (when (<= until now) (reset! ready commit) (reset! making nil)))
+      (swap! lands conj [(boolean (l/upgrade-due (states) (ms now) ready?)) (count (filter #(= :land (:step %)) (l/owed (states) (ms now) ready?)))])
+      (reconcile/pay-upgrade!
+       {:states states :now (constantly (ms now)) :running? (constantly false)
+        :start! (fn [{:keys [commit]}]
+                  (swap! upgrades conj {:at now :commit commit :had? (ready? commit)})
+                  (let [paid (l/stands-for (states) commit)] (swap! unpaid (fn [ls] (vec (remove (comp paid :commit) ls))))))
+        :prepare {:ready? ready? :running? (fn [_] (some? @making))
+                  :start! (fn [{:keys [commit]}] (reset! making {:commit commit :until (+ now takes)}))}}))
+    {:upgrades @upgrades :lands @lands}))
+
+(deftest a-busy-day-never-puts-an-upgrade-off-nor-has-it-go-without-its-data
+  (let [bound (quot (policy/of [:landing :upgrade-after-ms]) 60000) every 10]
+    (doseq [takes [1 6 12 25 50]
+            :let [{:keys [upgrades lands]} (busy-day every takes 480)
+                  gaps (map - (map :at upgrades) (cons 0 (map :at upgrades)))]]
+      (testing (str "one making takes " takes " minutes")
+        (is (seq upgrades))
+        (is (every? :had? upgrades) "each goes to a release whose data is ready")
+        (is (<= (:at (first upgrades)) (+ bound takes 1)) "within the bound and one making")
+        (is (every? #(<= % (+ bound every takes takes 1)) gaps) "and so all day, each counted from the first landing it pays")
+        (is (= #{[false 1] [true 0]} lands) "changes land but while one is due")))))
+
+(deftest what-is-being-made-is-let-finish-whatever-lands
+  (let [owing (fn [& cs] {"p/a" {:unpaid-landings (vec (map-indexed (fn [i c] {:commit c :at 100 :place i :dashboard-only false}) cs))}})
+        run   (fn [states {:keys [ready making?]}]
+                (let [a (atom [])]
+                  (reconcile/pay-upgrade! {:states (constantly states) :now (constantly 200)
+                                           :running? (constantly false) :start! #(swap! a conj [:upgrade (:commit %)])
+                                           :prepare {:ready? (set ready) :running? (constantly making?)
+                                                     :start! #(swap! a conj [:prepare (:commit %)])}})
+                  @a))]
+    (is (= [[:prepare "c1"]] (run (owing "c1") {})) "made first, and nothing upgraded")
+    (is (= [] (run (owing "c1" "c2") {:making? true})))
+    (is (= [[:prepare "c2"]] (run (owing "c1" "c2") {:ready ["c1"]})) "then the newest's, the queue being quiet")
+    (is (= [[:upgrade "c2"]] (run (owing "c1" "c2") {:ready ["c2"]})))))

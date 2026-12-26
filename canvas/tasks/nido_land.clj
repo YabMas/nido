@@ -8,8 +8,10 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [canvas.vocab.claim :refer [Claim]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.control.release :as control-release]
             [canvas.coordinator.daemon.lifecycle :as daemon]
             [canvas.design.footprint :as footprint]
+            [canvas.tasks.nido-core :as nido-core]
             [canvas.tasks.nido-envision :as nido-envision]
             [canvas.coordinator.view.landings :as landings]
             [canvas.core.landing :as core-landing]
@@ -76,16 +78,20 @@
      clutch's upgrade lock from before its rebase through the upgrade it runs, which runs under the
      hold handed down to it, and rebasing nothing while another process holds it: rebase the
      checkout the mothership's projects registry names as the nido project's :directory onto
-     origin's main, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
+     the landed commit it is given, or, where a service already runs a release past that, onto the
+     commit that one was made on, then upgrade the mothership's core to a release of the commit it
+     went onto and of nothing else the checkout holds (`nido:core:upgrade`, run as a child
      given the mothership's child-env, the mothership found among clutches, or the legacy home's
      before adoption), which
      restarts the other two once the new release serves and points the dashboard's own release
      link at that release with current, so all three end on one release. A rebase that fails,
-     conflicts or leaves the checkout without the landing is undone and upgrades nothing.
-     {:upgraded <commit>} | {:skipped :way-out} | {:failed :way-out}."
+     conflicts or leaves the checkout without the landing is undone and upgrades nothing. Where
+     the services run a release that holds the landing already, or the store made for the landing stands
+     no longer, it moves nothing.
+     {:upgraded <commit>} | {:already <commit>} | {:skipped :way-out} | {:failed :way-out}."
     {:signature [:=> [:catn [:landed :string]] :map]
-     :delegates [clutch/current clutch/clutches clutch/child-env jj/rebase-onto-main!
-                 release/with-upgrade-lock]})
+     :delegates [clutch/current clutch/clutches clutch/child-env jj/rebase-onto-main! nido-core/upgrade-ms
+                 release/with-upgrade-lock release/readings-prepared release/readings-prepared! control-release/services-at]})
   (Operation land
     "bb nido:land: prepare the revision given, else the worktree's tip read once, then land it
      through the gate in a :landing Job, print how it ended, record it on the worktree's
@@ -107,11 +113,12 @@
     "bb entry point of the upgrade the landings owe: as a :core-upgrade Job holding the merge lane,
      read the upgrade owed, put the services onto it — all three, or the dashboard alone — and
      submit how it went. A run that only settles an unanswered push by hand is a :landing-settle
-     Job, holding the same lane."
+     Job, holding the same lane. One that only makes what the owed upgrade's release goes on from
+     is a :readings-prepare Job, which holds none."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [restart-daemon! release/with-upgrade-lock]}
+     :delegates [restart-daemon! control-release/services-at release/with-upgrade-lock nido-core/prepare-readings-of! release/readings-made release/readings-prepared! release/readings-prepared? release/readings-ms nido-core/upgrade-ms]}
     (Claim an-upgrade-names-what-it-pays
-      "Where an upgrade is owed, upgrade-cmd prints one line `land · pays <commit> …` naming every landed commit some stream still leaves unpaid, once it has read them holding the merge lane and before it moves any service; the line says `the dashboard alone` where that is all it moves. Where none is owed it prints no such line."
+      "Where an upgrade is owed, upgrade-cmd prints one line `land · pays <commit> …` naming every landed commit some stream still leaves unpaid that this upgrade stands for, once it has read them holding the merge lane and before it moves any service; the line says `the dashboard alone` where that is all it moves. A run that only makes what the owed upgrade's release goes on from prints that line where it could not, and only there. Where none is owed it prints no such line. A run that only settles pushes by hand (:settle) pays nothing and prints no such line, whether or not an upgrade is owed."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation figures-cmd
     "bb entry point printing a project's landing figures over a window."

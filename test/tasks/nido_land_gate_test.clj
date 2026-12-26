@@ -23,6 +23,7 @@
             [nido.platform.launch]
             [nido.test.repos :as repos]
             [nido.platform.test-slot :as test-slot]
+            [tasks.nido-core :as nido-core]
             [tasks.nido-land :as land]))
 
 ;; ── a real repository with a real origin ─────────────────────────────────────
@@ -58,9 +59,12 @@
   "The copies handed out during the running test, removed after it."
   (atom []))
 
+(def ^:private said-of "The real one, which the fixture below replaces." nido.core.release/readings-prepared)
+
 (use-fixtures :each
   (fn [t]
-    (try (t)
+    ;; every landing's data was made, but where a test says otherwise
+    (try (with-redefs [nido.core.release/readings-prepared (fn [_ c] {:groups "g" :onto c})] (t))
          (finally
            (doseq [d @made] (fs/delete-tree d))
            (reset! made [])))))
@@ -1366,6 +1370,32 @@
       (with-out-str (reset! code (#'land/pay-owed!))))
     {:sent @sent :ran @ran :code @code}))
 
+(deftest data-that-could-not-be-made-is-said-of-the-landings-it-fails
+  (let [run (fn [answer & [tree]]
+              (let [sent (atom [])
+                    out (with-out-str
+                          (with-redefs [land/owing-streams (constantly {"nido/a" {:unpaid-landings [{:commit "c1" :at 1 :place 1 :dashboard-only false}]}})
+                                        land/mothership-checkout (constantly "/root")
+                                        land/not-upgradable (constantly nil)
+                                        land/standing (fn [_ c _] {:onto c})
+                                        jj/repo? (constantly true)
+                                        jj/jj! (constantly {:exit 0 :out ""})
+                                        jj/materialize-files! (or tree (fn [& _] (str (fs/create-temp-dir))))
+                                        nido.core.release/paths (constantly {})
+                                        nido.core.release/readings-prepared! (constantly nil)
+                                        nido.core.release/make-readings! (constantly answer)
+                                        nido.core.client/command! (fn [_ _ c] (swap! sent conj (:paid? c)) {:events []})]
+                            (#'land/prepare-owed!)))]
+                [@sent (filterv #(re-find #"pays|not upgraded" %) (str/split-lines out))]))]
+    (is (= [[false] ["land · pays c1" "land · core not upgraded · the board's data could not be prepared: it broke"]]
+           (run {:failed "it broke"})))
+    (testing "nor could it be where the landed tree could not be had"
+      (doseq [[why tree] {"the tree of c1 could not be read" (constantly nil)
+                          "no jj here" (fn [& _] (throw (ex-info "no jj here" {})))}]
+        (is (= [[false] ["land · pays c1" (str "land · core not upgraded · the board's data could not be prepared: " why)]]
+               (run {:ready "g"} tree)))))
+    (is (= [[] []] (run {:ready "g"})) "and nothing where it was made")))
+
 (deftest the-upgrade-pays-what-every-stream-owes-at-once
   (let [one {:commit "c1" :at 1 :dashboard-only true} two {:commit "c2" :at 2 :dashboard-only false}]
     (is (= {:sent [["nido/a" ["c1"] true] ["nido/b" ["c2"] true]] :ran [[:all "c2"]] :code 0}
@@ -1382,16 +1412,238 @@
         (is (= ["land · pays c1 c2" "MOVED"]
                (lines {"nido/a" {:unpaid-landings [(assoc one :failed? true)]} "nido/b" {:unpaid-landings [two]}})))
         (is (= ["land · pays the dashboard alone · c1" "MOVED"] (lines {"nido/a" {:unpaid-landings [one]}})))
-        (is (= [] (lines {"nido/a" {}})))))
+        (is (= [] (lines {"nido/a" {}})))
+        (with-redefs [nido.core.release/readings-prepared? (fn [_ c] (= "c1" c))]
+          (is (= ["land · pays c1" "MOVED"]
+                 (lines {"nido/a" {:unpaid-landings [(assoc one :place 1 :dashboard-only false) (assoc two :place 2)]}}))
+              "and not what it leaves unpaid"))
+        (with-redefs [nido.core.release/readings-prepared? (constantly false)]
+          (is (= ["land · pays c1 c2"]
+                 (lines {"nido/a" {:unpaid-landings [(assoc one :place 1) (assoc two :place 2)]}}))
+              "and all that is owed where the data of none stands, though nothing is moved"))))
     (is (= [[:dashboard "c1"]] (:ran (pay {"nido/a" {:unpaid-landings [one]}} {:dashboard-moved "c1"}))))
     (testing "a failure is told, and only a newer landing has it tried again"
       (is (= [["nido/a" ["c1"] false]] (:sent (pay {"nido/a" {:unpaid-landings [one]}} {:failed "x" :way-out "w"})))))
-    (testing "another process holding the upgrade lock leaves it owed"
-      (is (= [] (:sent (pay {"nido/a" {:unpaid-landings [one]}} {:failed "x" :way-out "w" :held? true})))))
+    (testing "one that says it stays owed is told of no landing"
+      (is (= [] (:sent (pay {"nido/a" {:unpaid-landings [one]}} {:failed "x" :way-out "w" :stays-owed? true})))))
+    (testing "where the data of none is made, nothing is moved in the lane, and nobody is told anything"
+      (with-redefs [nido.core.release/readings-prepared? (constantly false)]
+        (is (= {:sent [] :ran [] :code 1} (pay {"nido/a" {:unpaid-landings [two]}} {:upgraded "c2"})))))
+    (testing "only up to the newest whose release has what it goes on from, and only that much is paid"
+      (with-redefs [nido.core.release/readings-prepared? (fn [_ c] (= "c2" c))]
+        (is (= {:sent [["nido/a" ["c1" "c2"] true]] :ran [[:all "c2"]] :code 0}
+               (pay {"nido/a" {:unpaid-landings [(assoc one :place 1) (assoc two :place 2) {:commit "c3" :at 3 :place 3 :dashboard-only false}]}}
+                    {:upgraded "c2"})))))
     (testing "nothing owed runs nothing"
       (is (= {:sent [] :ran [] :code 0} (pay {"nido/a" {}} nil))))
     (testing "a failed upgrade no newer landing has retried is no success, though none is owed"
       (is (= {:sent [] :ran [] :code 1} (pay {"nido/a" {:unpaid-landings [(assoc one :failed? true)]}} nil))))))
+
+(deftest an-upgrade-onto-a-landing-the-services-hold-already-moves-nothing
+  ;; A landed and its data was made, B landed after it, and a person updated onto B by hand
+  (let [run (fn [dashboard-only {:keys [base dashboard-base known made-of] :or {made-of "A"}}]
+              (let [sent (atom []) moved (atom []) fetched (atom 0) held? (atom false)]
+                (with-redefs [land/owing-streams (constantly {"nido/a" {:unpaid-landings [{:commit "A" :at 1 :place 1 :dashboard-only dashboard-only}]}
+                                                              "nido/b" {:unpaid-landings [{:commit "B" :at 2 :place 2 :dashboard-only false}]}})
+                              nido.core.landing/upgrade-ready (constantly {:commit "A" :since 1 :dashboard-only dashboard-only})
+                              land/mothership-checkout (constantly "/root")
+                              land/not-upgradable (constantly nil)
+                              nido.core.release/paths (constantly {})
+                              nido.core.release/with-upgrade-lock (fn [_ f] (reset! held? true) (try (f) (finally (reset! held? false))))
+                              nido.core.release/current-release (constantly "/r")
+                              nido.core.release/dashboard-release (constantly "/d")
+                              nido.core.release/release-base {"/r" base "/d" (or dashboard-base base)}
+                              nido.core.release/readings-prepared (constantly {:groups "g" :onto made-of})
+                              jj/fetch-origin! (fn [_ & _] (swap! fetched inc) {:exit 0 :out "" :err ""})
+                              jj/jj! (fn [_ & args]
+                                       (assert @held? "asked holding the upgrade lock")
+                                       (cond (< @fetched known)       {:exit 1 :out "" :err "no such revision"}
+                                             (some #{"A & ::B" "A & ::A"} args) {:exit 0 :out "A" :err ""}
+                                             :else                    {:exit 0 :out "" :err ""}))
+                              jj/rebase-onto-main! (fn [_ _ onto] (swap! moved conj [:rebase onto]) {:op "o"})
+                              nido.platform.launch/sh! (fn [_ & argv] (swap! moved conj (vec (drop 3 argv))) {:exit 0 :out "" :err ""})
+                              nido.core.client/command! (fn [k _ c] (swap! sent conj [k (:commits c) (:paid? c)]) {:events []})]
+                  (let [code (atom nil) out (with-out-str (reset! code (#'land/pay-owed!)))]
+                    {:sent @sent :moved @moved :code @code :said (last (str/split-lines out)) :fetched @fetched}))))
+        paid [["nido/a" ["A"] true]]]
+    (doseq [alone [false true]]
+      (is (= {:sent paid :moved [] :code 0 :fetched 0 :said "land · the services already run A or newer · nothing was moved"}
+             (run alone {:base "B" :known 0}))
+          "nothing goes back to A, A is paid and B stays owed")
+      (is (= [paid [] 1] ((juxt :sent :moved :fetched) (run alone {:base "B" :known 1})))
+          "a base the checkout does not know yet is fetched")
+      (testing "where it cannot be read, nothing is moved and the upgrade failed"
+        (let [r (run alone {:base "B" :known 9})]
+          (is (= [[["nido/a" ["A"] false]] [] 1] ((juxt :sent :moved :code) r))))))
+    (testing "one past it and the other not: both go onto what the first is on, which is taken back nowhere"
+      (doseq [[core dashboard] [["B" "older"] ["older" "B"]]]
+        (is (= [paid [[:rebase "B"] ["nido:core:upgrade" ":readings" "g" ":made-of" "B"]]]
+               ((juxt :sent :moved) (run false {:base core :dashboard-base dashboard :known 0 :made-of "B"})))))
+      (is (= [paid [[:rebase "A"] ["nido:core:upgrade" ":only" "dashboard" ":made-of" "A"]]]
+             ((juxt :sent :moved) (run true {:base "B" :dashboard-base "older" :known 0}))) "the dashboard's own move asks of the dashboard alone"))
+    (is (= [paid [[:rebase "A"] ["nido:core:upgrade" ":readings" "g" ":made-of" "A"]]] ((juxt :sent :moved) (run false {:base "A" :dashboard-base "older" :known 0})))
+        "one on it is not taken back")
+    (is (= [paid [[:rebase "A"] ["nido:core:upgrade" ":readings" "g" ":made-of" "A"]]] ((juxt :sent :moved) (run false {:base "older" :known 0}))))
+    (is (= [paid [[:rebase "A"] ["nido:core:upgrade" ":only" "dashboard" ":made-of" "A"]]] ((juxt :sent :moved) (run true {:base "older" :known 0}))))))
+
+;; F's push was cut off, S, which touches the dashboard alone, landed after it and moved the dashboard, and
+;; F was recorded only then: a full upgrade is owed onto the older of the two.
+(deftest an-owed-upgrade-whose-data-went-is-made-again-once
+  (let [core  (str (fs/create-temp-dir {:prefix "owed-"}))
+        ps    {:core core}
+        stood (atom #{}) said (atom []) did (atom []) n (atom 0) base (atom {"/c" "older" "/d" "S"}) held? (atom false)
+        run   (fn [f]
+                (reset! said []) (reset! did [])
+                (with-redefs [land/owing-streams (constantly {"nido/a" {:unpaid-landings [{:commit "F" :at 9 :place 1 :dashboard-only false}]}})
+                              land/mothership-checkout (constantly "/root")
+                              land/not-upgradable (constantly nil)
+                              nido.core.release/paths (constantly ps)
+                              nido.core.release/readings-prepared said-of
+                              nido.core.release/readings-stand? (fn [_ g] (contains? @stood g))
+                              nido.core.release/with-upgrade-lock (fn [_ f] (reset! held? true) (try (f) (finally (reset! held? false))))
+                              nido.core.release/current-release (constantly "/c")
+                              nido.core.release/dashboard-release (constantly "/d")
+                              nido.core.release/release-base (fn [r] (@base r))
+                              nido-core/prepare-readings-of! (fn [_ c _] (assert (not @held?))
+                                                               (let [g (str "g" (swap! n inc))]
+                                                                 (swap! did conj [:made c]) (reset! stood #{g}) {:ready g}))
+                              jj/jj! (fn [_ & args] {:exit 0 :err "" :out (if (some #{"F & ::S" "F & ::F"} args) "F" "")})
+                              jj/rebase-onto-main! (fn [_ _ onto] (swap! did conj [:rebase onto]) {:op "o"})
+                              nido.platform.launch/sh! (fn [_ & argv] (swap! did conj (vec (drop 3 argv))) (reset! base {"/c" "S" "/d" "S"}) {:exit 0 :out "" :err ""})
+                              nido.core.client/command! (fn [_ _ c] (swap! said conj (:paid? c)) {:events []})]
+                  (let [code (atom nil)] (with-out-str (reset! code (f))) [@code @did @said])))
+        prepare #(run (fn [] (#'land/prepare-owed!))) pay #(run (fn [] (#'land/pay-owed!)))
+        ;; deleted between what the Job read as owed and the lock it then took
+        pay-gone #(run (fn [] (with-redefs [nido.core.release/with-upgrade-lock (fn [_ f] (reset! stood #{}) (f))] (#'land/pay-owed!))))]
+    (try
+      (is (= [0 [[:made "S"]] []] (prepare)) "of the commit the dashboard is on, not of the older one owed")
+      (is (= [1 [] []] (pay-gone)) "nothing is moved or told, the lock and the lane are let go")
+      (is (= [1 [] []] (pay)) "nor by another try, while it does not stand")
+      (is (= [0 [[:made "S"]] []] (prepare)))
+      (let [kept @stood]
+        (is (= [1 [] []] (pay-gone)))
+        (is (= [1 [] [false]] (prepare)) "made twice and gone each time, it is not made a third time: the upgrade failed")
+        (reset! stood kept))
+      (is (= [0 [[:rebase "S"] ["nido:core:upgrade" ":readings" "g2" ":made-of" "S"]] [true]] (pay)) "where the second one stands, both services end on S")
+      (is (= [0 [] [true]] (pay)) "and hold it from then on")
+      (testing "data made for another commit than they go onto now is made again"
+        (reset! base {"/c" "older" "/d" "older"})
+        (is (= [1 [] []] (pay)))
+        (is (= [0 [[:made "F"]] []] (prepare)))
+        (is (= [0 [[:rebase "F"] ["nido:core:upgrade" ":readings" "g3" ":made-of" "F"]] [true]] (pay))))
+      (finally (fs/delete-tree core)))))
+
+;; `nido:land:upgrade :prepare true` run by hand as often as one likes.
+(deftest preparing-again-while-the-data-stands-fails-no-landing
+  (let [core  (str (fs/create-temp-dir {:prefix "again-"}))
+        ps    {:core core}
+        store (fs/path core "readings-next" "g1.db") mark (fs/path core "readings-next" "g1.db.whole")
+        told  (atom [])
+        ;; as `make-readings!` answers: it says where the store stood and it made none
+        make! (fn [& _] (let [stood? (fs/exists? mark)]
+                          (fs/create-dirs (fs/parent store)) (spit (str store) "") (spit (str mark) "")
+                          (cond-> {:ready "g1.db"} stood? (assoc :stood? true))))
+        prepare (fn [& [meanwhile!]]
+                  (with-redefs [land/owing-streams (constantly {"nido/a" {:unpaid-landings [{:commit "A" :at 1 :place 1 :dashboard-only false}]}})
+                                land/mothership-checkout (constantly "/root")
+                                land/not-upgradable (constantly nil)
+                                land/standing (constantly {:onto "A"})
+                                nido.core.release/paths (constantly ps)
+                                nido.core.release/readings-prepared said-of
+                                nido-core/prepare-readings-of! (fn [& _] (when meanwhile! (meanwhile!)) (make!))
+                                nido.core.client/command! (fn [_ _ c] (swap! told conj (:paid? c)) {:events []})]
+                    (let [code (atom nil)] (with-out-str (reset! code (#'land/prepare-owed!))) @code)))
+        delete! #(run! fs/delete [store mark])]
+    (try
+      (is (= [0 0 0] (vec (repeatedly 3 prepare))) "it stands all the while")
+      (delete!)
+      (is (= [0 0 0] (vec (repeatedly 3 prepare))) "and so after it was made a second time")
+      (is (= [] @told))
+      (delete!)
+      (is (= 1 (prepare)) "only the second deletion fails the upgrade")
+      (is (= [false] @told))
+      (testing "two at once, one of which waited for the other's making, made it once"
+        (fs/delete-tree (fs/path core "readings-next"))
+        (reset! told [])
+        (is (= 0 (prepare prepare)))
+        (is (= 1 (nido.core.release/readings-made ps "A")))
+        (delete!)
+        (is (= 0 (prepare prepare)) "so the first deletion has it made again")
+        (delete!)
+        (is (= [1 [false]] [(prepare) @told])))
+      (testing "one that began before another's second making was said fails nothing"
+        (fs/delete-tree (fs/path core "readings-next"))
+        (reset! told [])
+        (prepare) (delete!)
+        (let [made nido.core.release/readings-made]
+          (is (= 0 (with-redefs [land/standing (fn [& _] {:onto "A"})
+                                 nido.core.release/readings-made
+                                 (fn [ps c] (if (fs/exists? mark)
+                                              (made ps c)
+                                              (do (make!)
+                                                  (nido.core.release/readings-prepared! (assoc ps :readings "g1.db" :onto "A") c)
+                                                  (made ps c))))]
+                     (prepare)))))
+        (is (= [] @told)))
+      (finally (fs/delete-tree core)))))
+
+;; What a person's own update does to the preparation: the landing is in what the services run already.
+(deftest a-landing-the-services-hold-already-has-no-data-made-and-is-paid
+  (let [core (str (fs/create-temp-dir {:prefix "held-"}))
+        ps   {:core core}
+        run  (fn [{:keys [stands making made]}]
+               (let [did (atom []) answers (atom stands)
+                     go  (fn [f] (let [code (atom nil)] (with-out-str (reset! code (f))) @code))]
+                 (fs/delete-tree (fs/path core "readings-next"))
+                 (with-redefs [land/owing-streams (constantly {"nido/a" {:unpaid-landings [{:commit "A" :at 1 :place 1 :dashboard-only false}]}})
+                               land/mothership-checkout (constantly "/root")
+                               land/not-upgradable (constantly nil)
+                               ;; the last answer stands from then on
+                               land/standing (fn [& _] (let [[a & more] @answers] (when more (reset! answers more)) a))
+                               nido.core.release/paths (constantly ps)
+                               nido.core.release/readings-prepared said-of
+                               nido.core.release/readings-prepared? (fn [ps c] (some? (said-of ps c)))
+                               nido.core.release/with-upgrade-lock (fn [_ f] (f))
+                               nido-core/prepare-readings-of! (fn [_ c _] (swap! did conj [:made c]) making)
+                               jj/rebase-onto-main! (fn [& _] (swap! did conj :rebased) {:op "o"})
+                               nido.core.client/command! (fn [_ _ c] (swap! did conj [:told (:commits c) (:paid? c)]) {:events []})]
+                   (dotimes [_ (or made 0)] (nido.core.release/readings-prepared! (assoc ps :readings "gone" :onto "A") "A"))
+                   (let [prepared (go #'land/prepare-owed!)]
+                     [prepared (go #'land/pay-owed!) @did]))))
+        paid [:told ["A"] true]]
+    (try
+      (is (= [0 0 [paid]] (run {:stands [{:already "A"}] :making {:failed "it broke"}})) "nothing is made, so nothing can fail")
+      (is (= [0 0 [paid]] (run {:stands [{:already "A"}] :made 2})) "however often its data was made before")
+      (is (= [0 0 [[:made "A"] paid]] (run {:stands [{:onto "A"} {:already "A"}] :making {:failed "it broke"}}))
+          "nor does a making that failed while the services were put onto it")
+      (is (= [1 [[:told ["A"] false]]]
+             ((juxt first #(vec (take 1 (last %)))) (run {:stands [{:failed "no origin" :way-out "w"}]})))
+          "what could not be read fails the upgrade, and nothing is made")
+      (finally (fs/delete-tree core)))))
+
+(deftest what-the-owed-upgrade-goes-on-from-is-made-out-of-the-landed-tree
+  (let [tree (str (fs/create-temp-dir))
+        run  (fn [owed answer]
+               (let [did (atom [])]
+                 (with-redefs [land/owing-streams (constantly {"nido/a" {:unpaid-landings owed}})
+                               land/mothership-checkout (constantly "/root")
+                               land/not-upgradable (constantly nil)
+                               land/standing (fn [_ c _] {:onto c})
+                               nido.platform.jj/repo? (constantly true)
+                               nido.platform.jj/jj! (constantly {:exit 0 :out ""})
+                               nido.platform.jj/materialize-files! (fn [_ rev & _] (swap! did conj [:tree rev]) (str (fs/create-dirs tree)))
+                               nido.core.release/paths (constantly {})
+                               nido.core.release/make-readings! (fn [dir _] (swap! did conj [:made (= tree dir)]) answer)
+                               nido.core.client/command! (fn [_ _ c] (swap! did conj [:told (:commits c) (:paid? c)]) {:events []})
+                               nido.core.release/readings-prepared! (fn [ps c] (swap! did conj [:prepared c (:readings ps)]) nil)]
+                   (let [code (atom nil)]
+                     (with-out-str (reset! code (#'land/upgrade-here! :prepare)))
+                     [@code @did (fs/exists? tree)]))))
+        full {:commit "c1" :at 1 :dashboard-only false}]
+    (is (= [0 [[:tree "c1"] [:made true] [:prepared "c1" "g"]] false] (run [full] {:ready "g"})) "and the tree is gone")
+    (is (= [1 [[:tree "c1"] [:made true] [:told ["c1"] false]] false] (run [full] {:failed "it broke"}))
+        "where it could not be made the upgrade failed, and waits for a newer landing")
+    (is (= [0 []] (take 2 (run [(assoc full :dashboard-only true)] {:ready "g"}))))))
 
 (deftest a-run-that-only-settles-is-a-job-of-its-own-type
   ;; [figures-give-the-median]: the row a Job leaves names its type, and an upgrade's figures read it
@@ -1403,14 +1655,15 @@
                      (apply land/upgrade-cmd args))
                    @seen))]
     (is (= [:core-upgrade ["nido:land:upgrade"]] (opened)))
-    (is (= [:landing-settle ["nido:land:upgrade" ":settle" "true"]] (opened ":settle" "true"))))
+    (is (= [:landing-settle ["nido:land:upgrade" ":settle" "true"]] (opened ":settle" "true")))
+    (is (= [:readings-prepare ["nido:land:upgrade" ":prepare" "true"]] (opened ":prepare" "true"))))
   (testing "and exits on what it was run for alone"
-    (let [run (fn [settle? settled paid]
+    (let [run (fn [which settled paid]
                 (with-redefs [land/settle-hand-pushes! (constantly settled) land/pay-owed! (constantly paid)]
-                  (#'land/upgrade-here! settle?)))]
-      (is (= 1 (run true 1 0)))
-      (is (= 0 (run false 1 0)) "an upgrade that went through, whatever push stays unanswered")
-      (is (= 1 (run false 0 1))))))
+                  (#'land/upgrade-here! which)))]
+      (is (= 1 (run :settle 1 0)))
+      (is (= 0 (run :upgrade 1 0)) "an upgrade that went through, whatever push stays unanswered")
+      (is (= 1 (run :upgrade 0 1))))))
 
 (deftest the-upgrade-reads-every-stream-the-core-does
   (let [held {"nido/a" {} "other/b" {:unpaid-landings [{:commit "c1" :at 1}]} "operator:clutch" {}}]
@@ -1423,7 +1676,7 @@
 (defn- restart [{:keys [checkout rebase-exit conflicts? holds? upgrade-exit]
                  :or {checkout "/root" rebase-exit 0 holds? true upgrade-exit 0}}]
   (let [calls    (atom [])
-        upgraded (atom nil)]
+        upgraded (atom nil) given (atom nil)]
     (with-redefs [land/mothership-checkout (fn [] checkout)
                   nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
                   jj/jj! (fn [_ & args]
@@ -1441,7 +1694,7 @@
                                            (and mark (zero? rebase-exit) (some #(str/includes? % mark) args)) "op2"
                                            (some #{"-n"} args) "op3"
                                            :else "")})
-                             (some #{"(main@origin..@) & conflicts()"} args)
+                             (some #{"(tip..@) & conflicts()"} args)
                              {:exit 0 :out (if conflicts? "abc" "") :err ""}
                              (some #(str/ends-with? (str %) "& ::@") args)
                              {:exit 0 :out (if holds? "tip" "") :err ""}
@@ -1451,23 +1704,48 @@
                              :else {:exit 0 :out "op1" :err ""}))
                   land/resolve-rev (fn [_ _] (when holds? "tip"))
                   nido.platform.launch/sh! (fn [opts & argv]
-                         (reset! upgraded [(:dir opts) (last argv)])
+                         (reset! upgraded [(:dir opts) (nth argv 3)]) (reset! given (:timeout-ms opts))
                          {:exit upgrade-exit :out "" :err "refused"})]
-      {:result (#'land/restart-daemon! "tip") :calls @calls :upgraded @upgraded})))
+      {:result (#'land/restart-daemon! "tip") :calls @calls :upgraded @upgraded :timeout-ms @given})))
 
 (deftest a-landing-rebases-the-checkout-and-upgrades-the-core
   (let [{:keys [result calls upgraded]} (restart {})]
-    (is (some #(= ["rebase" "-b" "@" "-d" "main@origin"] (take 5 %)) calls)
-        "the services load the root checkout, so it moves onto the landing at once")
+    (is (some #(= ["rebase" "-s" "roots((main@origin | tip)..@)" "-d" "tip"] (take 5 %)) calls)
+        "the services load the root checkout, so it moves onto the landing, whatever main took since")
     (is (= ["/root" "nido:core:upgrade"] upgraded) "the upgrade runs from that checkout")
     (is (= {:upgraded "tip"} result))))
+
+(deftest a-landing-s-upgrade-makes-no-data-and-moves-nothing-without-it
+  (doseq [[what prepared forgot] [["deleted since" nil []]
+                                  ["none was made, as there was nothing to upgrade then" {:groups nil :onto nil} [nil]]]
+          :let [forgotten (atom [])]]
+    (with-redefs [nido.core.release/readings-prepared (constantly prepared)
+                  nido.core.release/readings-prepared! (fn [_ c] (swap! forgotten conj c) nil)]
+      (let [{:keys [result calls upgraded]} (restart {})]
+        (is (= [true "the board's data for it does not stand, so nothing was moved"] ((juxt :stays-owed? :failed) result)) what)
+        (is (= forgot @forgotten) "what was said of it is not relied on again")
+        (is (= [nil []] [upgraded (filterv #(= "rebase" (first %)) calls)]))))))
+
+(deftest the-upgrade-the-landings-owe-is-given-its-time
+  (doseq [factor [1 10]]
+    (with-redefs [policy/table (update-in policy/table [:landing :readings-budget-ms] * factor)]
+      (let [job-ms (fn [& args]
+                     (let [seen (atom nil)]
+                       (with-redefs [nido.coordinator.record.records/awaiting-core-restart (fn [f] (f))
+                                     nido.boot.jobs/command-runner (fn [_] (fn [_ opts] (reset! seen (:timeout-ms opts)) {:exit 0}))]
+                         (apply land/upgrade-cmd args))
+                       @seen))
+            {:keys [timeout-ms]} (restart {})]
+        (is (<= (nido-core/upgrade-ms) timeout-ms) "the verb")
+        (is (<= (+ timeout-ms (policy/of [:rebase :budget-ms])) (job-ms)) "and the Job, which rebases before it")
+        (is (<= (* 2 (policy/of [:landing :readings-budget-ms])) (job-ms ":prepare" "true")) "both tries")))))
 
 (deftest the-upgrade-is-the-motherships-alone
   (let [env (atom nil)]
     (with-redefs [land/mothership-checkout (constantly "/root")
                   nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
                   jj/jj! (fn [_ & args] {:exit 0 :err ""
-                                          :out (if (some #(or (= "(main@origin..@) & conflicts()" %)
+                                          :out (if (some #(or (= "(tip..@) & conflicts()" %)
                                                               (str/starts-with? (str %) "heads((::@ ~ ::")) args)
                                                  "" "op1")})
                   land/resolve-rev (fn [_ _] "tip")
@@ -1634,7 +1912,7 @@
 (deftest a-surface-only-landing-moves-the-dashboard-alone
   (let [{:keys [result events]} (move {})]
     (is (= {:dashboard-moved "tip"} result))
-    (is (= [:rebase [:run "/root" ["bb" "--config" "/root/bb.edn" "nido:core:upgrade" ":only" "dashboard"]]] events)
+    (is (= [:rebase [:run "/root" ["bb" "--config" "/root/bb.edn" "nido:core:upgrade" ":only" "dashboard" ":made-of" "tip"]]] events)
         "the checkout is rebased, then the dashboard alone is moved from it; no core upgrade runs")))
 
 (deftest a-dashboard-move-that-fails-is-the-landings-failure-with-no-core-upgrade

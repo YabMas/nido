@@ -7,7 +7,10 @@
    under clojure, the intake host under bb against that release's bb.edn — and the dashboard runs
    under bb against the bb.edn of the release its own link `core/dashboard` points at: the same
    one, but after a Surface-only landing, which moves the dashboard alone [services-run-a-release]."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.core.code-key :as code-key]
+            [canvas.design.footprint :as footprint]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.release :as release]
             [canvas.coordinator.control.release :as control-release]
@@ -23,9 +26,10 @@
 (Module nido-core
   "Bb task entry points for the core's, the intake host's and the dashboard's supervised services."
   (Operation release-name
-    "The name a release of a checkout is installed under: the time, its working-copy commit and,
-     when the checkout knows main@origin, the newest commit of that main its working copy contains."
-    {:signature [:=> [:catn [:dir :string]] :string]})
+    "The name a release of a checkout is installed under: the time, the commit it is made of,
+     the working copy's where none is given, and, when the checkout knows main@origin, the newest
+     commit of that main it contains."
+    {:signature [:=> [:catn [:dir :string] [:commit [:? [:maybe :string]]]] :string]})
   (Operation service-spec
     "The core's supervised service: run a release under the nido home's `core/current`, given as
      its run argument the checkout the install ran in — the nido-dir whose verbs and skills it
@@ -58,7 +62,8 @@
                  lifecycle/install! lifecycle/definition lifecycle/with-service service-path]})
   (Operation upgrade
     "`bb nido:core:upgrade`: one gated restart of all three services onto a release of this
-     checkout, through release/upgrade!, the release recording the checkout's base and the release
+     checkout as it stood when the verb was called, or of the commit the verb that runs it names,
+     through release/upgrade!, the release recording its base and the release
      tag origin's tags name that base by, when one does, adopting the live sessions the previous release ran so
      they outlive the restart. Before anything changes it reads the intake host's and the
      dashboard's installed definitions, and the core's. Every service is installed with
@@ -74,31 +79,46 @@
      otherwise the verb exits 1. It prints one verdict line: `core
      upgraded: release <rev> is live…` for {:live}, `core upgrade REFUSED — <why> — restored
      <previous>` for {:restored}, and `core upgrade FAILED — <why> — previous <previous> not
-     restored` for {:unrestored}; a failure before the core is stopped prints one of those two,
-     by whether the release current still names serves.
+     restored` for {:unrestored}; a failure before the core is stopped prints that last one, or, while
+     the release current names serves, `core upgrade REFUSED — <why> — <running> goes on`.
      `:only dashboard` moves the dashboard alone instead, under the same lock, through
-     release/move-dashboard!: a release of this checkout installed, the dashboard's link pointed at
+     release/move-dashboard!: a release of that same tree installed, the dashboard's link pointed at
      it and the dashboard alone reinstalled from bb-service-spec, kept once it answers on its port
      within the bounded wait, else put back on the release it ran; the core, the intake host,
      current and previous are left as they are. It prints one `dashboard moved: …`, `dashboard move
      REFUSED — …` or `dashboard move FAILED — …` line and exits 0 only for the first."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/upgrade! release/move-dashboard! release/with-upgrade-lock release/gate release/gate-probes
+     :delegates [code-key/sources code-key/pins footprint/surface-prefixes prepare-readings-of! release/make-readings! release/readings-stand? release/upgrade! release/move-dashboard! release/with-upgrade-lock release/gate release/gate-probes
                  lifecycle/install! lifecycle/definition lifecycle/put-definition! lifecycle/with-service
-                 service-path]})
+                 service-path]}
+    (Claim an-upgrade-goes-on-from-a-store-it-saw-stand
+      "Holding the clutch's upgrade lock, an upgrade looks whether the store made for its release, or found standing, before the lock was taken stands still, and goes on from it under that same hold. Where it stands no longer it stops nothing, lets the lock go and begins again with the making, once, and is then refused."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim dashboard-moved-by-hand-only-onto-the-cores-own
+      "The dashboard is moved alone only onto a release of a tree that, outside the Surface band, holds the source of every namespace and the pins the release current names holds. Any other is refused before anything is installed or moved, naming a namespace that differs, or saying that a pinned dependency does."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation prepare-readings-of!
+    "Make what the readings of a release of a commit go on from, out of the tree a checkout holds at that
+     commit, whatever the checkout itself is at: the store's name, or why it could not be made."
+    {:signature [:=> [:catn [:checkout :string] [:commit :string] [:say! fn?]] :map]
+     :delegates [jj/materialize-files! release/make-readings!]})
+  (Operation upgrade-ms
+    "How long upgrade may take that is told what its readings go on from, every step of it to its own
+     bound: what whoever runs it as a child gives it."
+    {:signature [:=> [:catn] :int]})
   (Operation update
     "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
      release records — onto what the clutch follows (control-release's target: origin's main on the
-     mothership, the newest release tag elsewhere) and upgrade the clutch from it: under the upgrade
-     lock, fetch origin there, refuse while no target resolves or the checkout's own changes above
-     origin's main touch a part a release copies, rebase its working copy onto the target, then run
-     nido:core:upgrade in it;
+     mothership, the newest release tag elsewhere) and upgrade the clutch from it: fetch origin there,
+     refuse while no target resolves or the checkout's own changes above origin's main touch a part a
+     release copies, make what the target's release goes on from, then, under the upgrade lock, refuse
+     for such changes made since, rebase its working copy onto the target and run nido:core:upgrade in it, for a release of the target alone;
      when that upgrade exits non-zero, revert the rebase's own operation, so the checkout holds
      again what it held before. Prints one `update · ` line per
      step, whether the checkout was put back among them, and exits non-zero on any refusal or a
      restored upgrade."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/current-release release/with-upgrade-lock jj/rebase-onto-main! jj/fetch-origin! jj/jj! release/release-source
+     :delegates [upgrade-ms prepare-readings-of! release/readings-stand? release/current-release release/with-upgrade-lock jj/rebase-onto-main! jj/fetch-origin! jj/jj! release/release-source
                  control-release/target]})
   (Operation adopt-live-sessions!
     "Move every process a live session claims, with its descendants, out of the clutch's services

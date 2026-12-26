@@ -16,13 +16,14 @@
             [nido.core.writer :as writer]
             [nido.coordinator.reading.entry :as entry]
             [nido.coordinator.report :as report]
+            [nido.libraries.murmur.blob :as blob]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.guard :as guard]
             [nido.libraries.murmur.parse :as parse]
             [nido.platform.clutch :as clutch])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)
-           (java.sql SQLException)))
+           (java.sql DriverManager SQLException)))
 
 (def ^:private code (delay (code-key/of-tree (System/getProperty "user.dir"))))
 
@@ -199,7 +200,7 @@
             (is (= [] (disagreeing store @derivation)))))))))
 
 (deftest a-store-that-cannot-be-read-is-made-again
-  (with-core {}
+  (with-core {:flush-ms 50}
     (fn [{:keys [home store submit! start! stop! derivation] :as c}]
       (commits! submit! "a" 3)
       (start!)
@@ -213,7 +214,7 @@
         (is (eventually #(and (caught-up? c) (some? @(:life @derivation))))))
       (is (= 0 (:from (derivation/status home))) "from the log's start")
       (is (= [] (disagreeing store @derivation)))
-      (is (not (.exists (io/file home "core" "readings" "groups-0.db"))) "a store of another format is gone"))))
+      (is (eventually #(not (.exists (io/file home "core" "readings" "groups-0.db")))) "a store of another format is gone"))))
 
 (deftest a-store-holding-a-group-that-does-not-read-back-is-made-again
   (with-core {:flush-ms 50}
@@ -605,6 +606,447 @@
             (is (= [] (disagreeing store @derivation))))
           (is (empty? (filter (conj old "groups-1-0123456789abcdef.db") (stores home "groups-"))) "the old stores are gone")
           (is (= #{"groups-mine.db"} (stores home "groups-mine")) "and nothing else"))))))
+
+(defn- killed-at
+  "Call `f` with every step past position `n` failing, as a kill there would end them: nothing is done
+   about the store afterwards."
+  [n f]
+  (let [step! engine/step!]
+    (with-redefs [engine/step! (fn [e & more]
+                                 (if (< n (get-in (engine/value e) [:state :pos])) (throw (ex-info "killed here" {::derivation/machine? true})) (apply step! e more)))]
+      (f))))
+
+(deftest a-release-s-store-is-made-beside-the-core-that-runs-another
+  (with-core {:batch 5 :flush-positions 10 :flush-ms 20}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (let [prepare! #(derivation/prepare! {:home home :code (constantly %)})
+            next-files (fn [] (into #{} (map #(.getName ^java.io.File %)) (.listFiles (io/file home "core" "readings-next"))))
+            whole (fn [] (into #{} (keep #(second (re-matches #"(.*)\.whole" %))) (next-files)))
+            other #(assoc @domain-edited 'nido.core.fold (str "another fold " %))]
+        (commits! submit! "a" 6)
+        (start!)
+        (is (eventually #(caught-up? c)))
+        (is (eventually #(some (partial derivation/stands? home) (stores home "groups-"))) "the running release's own is whole")
+        (is (= :stands (:prepared (prepare! @code))) "and stands already")
+        (let [old (stores home "groups-")]
+          (testing "none is begun where the disk has no room for it"
+            (let [before (next-files)
+                  refused (with-redefs [derivation/free-bytes (constantly (policy/of [:derivation :spare-bytes]))]
+                            (try (prepare! @domain-edited) (catch Exception e e)))]
+              (is (re-find #"^not enough free space: \d+ MB free, \d+ MB needed$" (str (ex-message refused))))
+              (is (derivation/of-the-machine? refused))
+              (is (= before (next-files)))))
+          (testing "one stopped halfway leaves nothing that looks whole, and the next goes on from it"
+            (is (thrown-with-msg? Exception #"killed here" (killed-at 20 #(prepare! @domain-edited))))
+            (is (seq (next-files)))
+            (is (empty? (whole)))
+            (let [from (atom nil) step! engine/step!]
+              (with-redefs [engine/step! (fn [e & more]
+                                           (swap! from #(or % (get-in (engine/value e) [:state :pos])))
+                                           (apply step! e more))]
+                (is (= :made (:prepared (prepare! @domain-edited)))))
+              (is (pos? @from) "not from the log's start"))
+            (is (= 1 (count (whole)))))
+          (testing "the core that runs is left as it was"
+            (is (= old (stores home "groups-")))
+            (commits! submit! "b" 2)
+            (is (eventually #(caught-up? c)))
+            (is (= [] (disagreeing store @derivation))))
+          (testing "a newer release starts over only where its definitions are others"
+            (let [{:keys [prepared groups]} (prepare! @domain-edited)]
+              (is (= :stands prepared))
+              (is (derivation/stands? home groups))
+              (is (thrown? Exception (killed-at 20 #(prepare! (other 1)))))
+              (is (= #{groups} (whole)) "the last one made whole stays while the newer one's is made")
+              (let [one (:groups (prepare! (other 1)))]
+                (is (= #{one} (whole)) "and goes once that one is whole")
+                (prepare! @domain-edited)
+                (is (= #{groups} (whole))))))
+          (testing "while an upgrade is under way none is deleted, and the core deletes all but the last once it is over"
+            (stop!)
+            (let [upgrading (atom true) when-settled #(when-not @upgrading (%) true)
+                  last-made (:groups (derivation/prepare! {:home home :code (constantly (other 3)) :when-settled when-settled}))]
+              (is (= 2 (count (whole))))
+              (reset! derivation (derivation/start {:home home :code (constantly @code) :when-settled when-settled}))
+              (commits! submit! "u" 1)
+              (is (eventually #(all-kept? c)))
+              (is (= 2 (count (whole))))
+              (reset! upgrading false)
+              (commits! submit! "v" 1)
+              (is (eventually #(= #{last-made} (whole))))
+              (prepare! @domain-edited)))
+          (stop!)
+          (testing "the release goes on from it, and the one before keeps its own while the upgrade runs"
+            (io/delete-file (io/file home "core" "derivation.edn") true)
+            (let [upgrading (atom true)]
+              (reset! derivation (derivation/start {:home home :code (constantly @domain-edited) :when-settled #(when-not @upgrading (%) true)}))
+              (is (eventually #(caught-up? c)))
+              (is (pos? (:from (derivation/status home))) "the log not folded again")
+              (is (= [] (disagreeing store @derivation)))
+              (commits! submit! "c" 1)
+              (is (eventually #(caught-up? c)))
+              (is (every? (stores home "groups-") old))
+              (reset! upgrading false)
+              (commits! submit! "d" 1)
+              (is (eventually #(not-any? old (stores home "groups-"))) "and deleted once it is over"))))))))
+
+(deftest an-upgrade-whose-store-stands-waits-for-no-making-and-loses-it-to-none
+  (with-core {:batch 5 :flush-positions 10 :flush-ms 20}
+    (fn [{:keys [home submit!]}]
+      (let [ps {:home home :core (str home "/core")}
+            code #(assoc @domain-edited 'nido.core.fold (str "another fold " %))
+            prepare! (fn [n]
+                       (derivation/prepare! {:home home :code (constantly (code n)) :when-settled #(#'release/when-settled ps %)}))
+            step! engine/step! begun (promise) go-on (promise)]
+        (commits! submit! "a" 6)
+        (let [one (:groups (prepare! 1))]
+          (let [making (future (with-redefs [engine/step! (fn [e & more] (deliver begun true) @go-on (apply step! e more))] (prepare! 2)))]
+            (try
+              (is (deref begun 60000 nil))
+              (is (= {:prepared :stands :groups one} (deref (future (prepare! 1)) 30000 :waited)) "answered while another is made")
+              (let [held (release/with-upgrade-lock
+                          ps (fn []
+                               (let [looked (release/readings-stand? ps one)]
+                                 ;; the other release's making ends here, and deletes nothing an upgrade may go on from
+                                 (deliver go-on true)
+                                 [looked (:prepared (deref making 60000 nil)) (derivation/stands? home one)])))]
+                (is (= [true :made true] held)))
+              (finally (deliver go-on true) (deref making 60000 nil))))
+          (testing "a deletion decided on before the upgrade began ends before its look"
+            (let [drop! @#'derivation/drop-stores! deleting (promise) finish (promise)
+                  making (future (with-redefs [derivation/drop-stores! (fn [& args] (deliver deleting true) @finish (apply drop! args))] (prepare! 3)))]
+              (try
+                (is (deref deleting 60000 nil))
+                (let [looked (future (release/with-upgrade-lock ps #(derivation/stands? home one)))]
+                  (is (= :waits (deref looked 300 :waits)))
+                  (deliver finish true)
+                  (is (false? (deref looked 60000 nil))))
+                (finally (deliver finish true) (deref making 60000 nil))))))))))
+
+(deftest a-store-left-half-made-gives-way-and-is-removed
+  (with-core {:batch 5 :flush-positions 10 :flush-ms 20}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (let [left (fn [] (seq (.listFiles (io/file home "core" "readings-next"))))]
+        (commits! submit! "a" 6)
+        (testing "a release that was put back before it was through the log left its own half made"
+          (binding [*err* (java.io.StringWriter.)]
+            (killed-at 20 (fn [] (start!) (is (eventually #(= :failed (:state (derivation/status home))))) (stop!))))
+          (is (seq (stores home "groups-")))
+          (is (= :made (:prepared (derivation/prepare! {:home home :code (constantly @code)}))) "it does not stand for whole")
+          (start!)
+          (is (eventually #(caught-up? c)))
+          (is (<= 20 (:from (derivation/status home))) "and the whole one takes its place")
+          (is (< 24 (:from (derivation/status home))))
+          (is (= [] (disagreeing store @derivation))))
+        (testing "what a killed preparation left goes with the next start"
+          (stop!)
+          (is (thrown? Exception (killed-at 20 #(derivation/prepare! {:home home :code (constantly @domain-edited)}))))
+          (is (left))
+          (start!)
+          (commits! submit! "b" 1)
+          (is (eventually #(empty? (left)))))))))
+
+(deftest a-start-takes-over-no-store-made-half
+  (with-core {:batch 5 :flush-positions 10}
+    (fn [{:keys [home store submit! start! derivation] :as c}]
+      (commits! submit! "a" 6)
+      (is (thrown? Exception (killed-at 20 #(derivation/prepare! {:home home :code (constantly @code)}))))
+      (start!)
+      (is (eventually #(caught-up? c)))
+      (is (= 0 (:from (derivation/status home))))
+      (is (= [] (disagreeing store @derivation))))))
+
+(deftest a-start-killed-while-taking-over-a-store-is-gone-on-from
+  (with-core {:batch 5 :flush-positions 10}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (commits! submit! "a" 6)
+      (let [{:keys [groups]} (derivation/prepare! {:home home :code (constantly @code)})
+            own (io/file home "core" "readings") here (io/file home "core" "readings-next")]
+        ;; as a kill between the two moves leaves them
+        (.mkdirs own)
+        (is (.renameTo (io/file here groups) (io/file own groups)))
+        (is (derivation/stands? home groups))
+        (is (release/readings-stand? {:core (str home "/core")} groups))
+        (start!)
+        (is (eventually #(caught-up? c)))
+        (is (= (store/position store) (:from (derivation/status home))) "nothing is folded again")
+        (is (false? (:making? (derivation/status home))))
+        (is (= [] (disagreeing store @derivation)))
+        (stop!)
+        (testing "a mark whose store is gone says nothing of the next"
+          (doseq [^java.io.File f (.listFiles own)] (.delete f))
+          (spit (io/file here (str groups ".whole")) "1")
+          (is (not (derivation/stands? home groups)))
+          (is (not (release/readings-stand? {:core (str home "/core")} groups)))
+          (binding [*err* (java.io.StringWriter.)]
+            (killed-at 20 (fn [] (start!) (is (eventually #(= :failed (:state (derivation/status home))))) (stop!))))
+          (is (true? (:making? (derivation/status home))))
+          (is (not (derivation/stands? home groups))))))))
+
+(deftest a-life-that-named-no-store-deletes-none
+  (with-core {:flush-ms 50}
+    (fn [{:keys [home submit! start! stop!] :as c}]
+      (commits! submit! "a" 2)
+      (start!)
+      (is (eventually #(caught-up? c)))
+      (stop!)
+      (spit (io/file home "core" "readings" "groups-1-0123456789abcdef.db") (apply str (repeat 5000 "not a store")))
+      (let [old (stores home "groups-")]
+        (binding [*err* (java.io.StringWriter.)]
+          (start! (dissoc @code 'nido.core.fold))
+          (is (eventually #(< 1 (get-in (derivation/status home) [:failure :in-a-row] 0))))
+          (stop!))
+        (is (= old (stores home "groups-")) "though one of them does not read")))))
+
+(deftest only-what-the-machine-says-is-of-the-machine
+  (doseq [[of? t] [[true (OutOfMemoryError.)] [false (StackOverflowError.)]
+                   [true (java.io.IOException. "No space left on device")] [false (java.io.FileNotFoundException. "x.edn (No such file or directory)")]
+                   [true (SQLException. "database is locked" "" 5)] [true (SQLException. "disk is full" "" 13)] [true (SQLException. "unable to open database file" "" 14)]
+                   [true (java.nio.file.AccessDeniedException. "x.db")] [false (SQLException. "no such column" "" 1)]
+                   [false (ex-info "a step failed" {})]]]
+    (is (= of? (derivation/of-the-machine? (ex-info "wrapped" {} t))) (str t))))
+
+(deftest a-machine-s-failure-under-a-step-is-told-as-one
+  (with-answered-core
+    (fn [{:keys [home]}]
+      (doseq [[of? code] [[true 13] [false 1]]]
+        (with-redefs [parse/parsed (fn [& _] (throw (SQLException. "it broke" "" code)))]
+          (let [t (try (derivation/prepare! {:home home :code (constantly (keyed "one"))}) (catch Exception e e))]
+            (is (instance? Exception t))
+            (is (= of? (derivation/of-the-machine? t)))))))))
+
+(defn- half-made
+  "The stores of groups a preparation left under `home`."
+  [home]
+  (filter #(re-matches #"groups-.*[.]db" %) (.list (io/file home "core" "readings-next"))))
+
+(deftest a-blob-the-clutch-lost-is-no-fault-of-the-release
+  (with-answered-core
+    (fn [{:keys [home]}]
+      (with-redefs [blob/fetch (constantly nil)]
+        (let [t (try (derivation/prepare! {:home home :code (constantly (keyed "one"))}) (catch Exception e e))]
+          (is (re-find #"a blob the log names is not held" (str (ex-message t))))
+          (is (derivation/of-the-machine? t))
+          (is (seq (half-made home)) "and the store it was making is gone on from"))))))
+
+(deftest what-a-step-met-says-whether-its-store-is-kept
+  (with-answered-core
+    (fn [{:keys [home]}]
+      (doseq [[kept? code] [[true 13] [true 5] [false 11] [false 1]]]
+        (with-redefs [parse/parsed (fn [& _] (throw (SQLException. "it broke" "" code)))
+                      derivation/unreadable? (constantly false)
+                      derivation/parses-unreadable? (constantly false)]
+          (is (thrown? Exception (derivation/prepare! {:home home :code (constantly (keyed "one"))})))
+          (is (= kept? (boolean (seq (half-made home)))) (str "SQLite's " code)))))))
+
+(deftest a-parse-that-no-longer-reads-is-made-again-once
+  (with-answered-core
+    (fn [{:keys [home start! stop! derivation parsed says] :as c}]
+      (let [settled! (fn []
+                       (is (eventually #(all-kept? c)))
+                       (is (= {["nido/ws-a" 1] says} (says-of @derivation))))
+            said (atom [])
+            told #(count (filter (fn [line] (.contains ^String line "is parsed again")) @said))
+            cut! (fn []
+                   (with-open [conn (DriverManager/getConnection (str "jdbc:sqlite:" (io/file home "core" "readings" (first (stores home "parses-")))))
+                               st (.createStatement conn)]
+                     (is (pos? (.executeUpdate st "UPDATE murmur_parse SET v = substr(v, 1, length(v) - 1)"))))
+                   (reset! parsed 0))
+            ;; an edit of the domain folds the log again, so the entry's parse is read
+            edited (fn [a] (assoc @domain-edited 'nido.core.derivation-test a))]
+        (start! (keyed "one")) (settled!) (stop!)
+        (with-redefs [derivation/log! (fn [& what] (swap! said conj (apply str what)))]
+          (testing "by the running derivation"
+            (cut!)
+            (start! (edited "two")) (settled!)
+            (is (= [1 1 nil] [@parsed (told) (:failure (derivation/status home))]) "in the life that met it, which says it")
+            (stop!) (reset! parsed 0)
+            (start! (edited "three")) (settled!)
+            (is (= [0 1] [@parsed (told)]) "the next start reads what was written over it")
+            (stop!))
+          (testing "by a preparation, over the running core's parses"
+            (cut!)
+            (is (= :made (:prepared (derivation/prepare! {:home home :code (constantly (edited "four"))}))))
+            (is (= [1 2] [@parsed (told)]))
+            (reset! parsed 0)
+            (start! (edited "four")) (settled!)
+            (is (= [0 2] [@parsed (told)]))))))))
+
+(defn- damage!
+  "Write over the parses `file` from byte `from` on: past the first page it still opens, and a read of it fails."
+  [file from]
+  (with-open [f (java.io.RandomAccessFile. (io/file file) "rw")]
+    (let [n (- (.length f) from)]
+      (assert (pos? n))
+      (.seek f from)
+      (.write f (byte-array n (byte 90))))))
+
+(deftest a-preparation-makes-broken-parses-again
+  (with-answered-core
+    (fn [{:keys [home start! stop! derivation parsed says] :as c}]
+      (let [said (atom [])
+            next-dir (io/file home "core" "readings-next")
+            edited (fn [a & [parser]] (keyed a (or parser "a parser")))
+            prepare! (fn [keys]
+                       (reset! parsed 0) (reset! said [])
+                       [(:prepared (derivation/prepare! {:home home :code (constantly keys)})) @parsed
+                        (count (filter #(.contains ^String % "are made again") @said))])]
+        (with-redefs [derivation/log! (fn [& what] (swap! said conj (apply str what)))]
+          (start! (edited "one"))
+          (is (eventually #(all-kept? c)))
+          (stop!)
+          (doseq [[from a] [[4096 "two"] [0 "three"]]]
+            (testing (str "the running core's, damaged from byte " from)
+              (let [file (io/file home "core" "readings" (first (stores home "parses-")))]
+                (damage! file from)
+                (let [before (vec (Files/readAllBytes (.toPath file)))]
+                  (is (= [:made 1 1] (prepare! (edited a))) "into a file that goes with the making")
+                  (is (= before (vec (Files/readAllBytes (.toPath file)))) "the core's left to the core")
+                  (is (empty? (filter #(.startsWith ^String % "parses-") (.list next-dir))))))))
+          (testing "the core that reads the file makes it again"
+            (reset! parsed 0)
+            (start! (edited "none prepared"))
+            (is (eventually #(all-kept? c)))
+            (is (= {["nido/ws-a" 1] says} (says-of @derivation)))
+            (stop!)
+            (is (= [:made 0 0] (prepare! (edited "four"))))))))))
+
+(deftest parses-the-machine-keeps-from-being-read-cost-only-that-entries-are-parsed-again
+  (with-answered-core
+    (fn [{:keys [home start! stop! derivation parsed says] :as c}]
+      (let [said (atom [])
+            edits (atom 0)
+            ;; an edit folds the log again, so the entry's parse is read
+            edited #(keyed (str "edit " (swap! edits inc)) "a parser")
+            file #(io/file home "core" "readings" (first (stores home "parses-")))
+            told (fn [what] (count (filter #(.contains ^String % what) @said)))
+            fresh! #(do (reset! parsed 0) (reset! said []))
+            prepare! #(do (fresh!) [(:prepared (derivation/prepare! {:home home :code (constantly (edited))})) @parsed])
+            run! (fn []
+                   (fresh!)
+                   (start! (edited))
+                   (is (eventually #(all-kept? c)))
+                   (is (= {["nido/ws-a" 1] says} (says-of @derivation)))
+                   (stop!))
+            ended #(told "stopped, and starts again")
+            closed! #(do (.setReadable ^java.io.File (file) false false) (.setWritable ^java.io.File (file) false false))
+            ;; the first `n` reads of a parse on disk fail as SQLite's `code`
+            failing (fn [n code f]
+                      (let [left (atom n) disk-get @#'parse/disk-get]
+                        (with-redefs [parse/disk-get (fn [svc & args]
+                                                       (if (and (:disk svc) (nat-int? (swap! left dec)))
+                                                         (throw (SQLException. "disk I/O error" "" code))
+                                                         (apply disk-get svc args)))]
+                          (f))))]
+        (with-redefs [derivation/log! (fn [& what] (swap! said conj (apply str what)))]
+          (run!)
+          (testing "a file that may not be opened"
+            (closed!)
+            (is (= [:made 1] (prepare!)) "a preparation parses into one of its own")
+            (is (not (.canRead ^java.io.File (file))) "and leaves the core's to the core")
+            (run!)
+            (is (= [1 0 1] [@parsed (ended) (told "are made again")]) "the core drops it, and no life ends over it")
+            (is (.canRead ^java.io.File (file)))
+            (is (= [:made 0] (prepare!)) "what it parsed since is kept"))
+          (testing "a file that fails to be read"
+            (is (= [:made 1] (failing 1 10 prepare!)))
+            (failing 1 10 run!)
+            (is (= [1 1 1] [@parsed (ended) (told "are made again")]) "the life that met it ends, and the next has one made again"))
+          (testing "a disk that fails every read"
+            (failing 1000 10 run!)
+            (is (= [1 2 1] [@parsed (ended) (told "in memory alone")]) "the one made again fails too, and the core goes on without")
+            (is (= [:made 1] (failing 1000 10 prepare!)) "and so does a preparation")
+            (is (= 1 (told "in memory alone")))
+            (is (not-any? #(.startsWith ^String % "parses-") (.list (io/file home "core" "readings-next")))))
+          (run!)
+          (is (= [1 0 0] [@parsed (ended) (told "in memory alone")]) "and is back on the disk once that reads")
+          (testing "no room for a file of the preparation's own"
+            (let [room! @#'derivation/room!]
+              (with-redefs [derivation/room! (fn [home dir parses?]
+                                               (if parses? (throw (ex-info "not enough free space" {})) (room! home dir parses?)))]
+                (is (= [:made 1] (failing 1 10 prepare!)))
+                (is (= 1 (told "in memory alone"))))))
+          (testing "the log's own database failing says nothing of the parses"
+            (let [fetch blob/fetch left (atom 1) before (stores home "parses-")]
+              (with-redefs [blob/fetch (fn [& args] (if (nat-int? (swap! left dec)) (throw (SQLException. "disk I/O error" "" 10)) (apply fetch args)))]
+                (io/delete-file (file))
+                (run!))
+              (is (= [0 before] [(told "are made again") (stores home "parses-")]))))
+          (testing "a file that can neither be opened nor deleted"
+            (let [f (file)]
+              (io/delete-file f)
+              (.mkdirs (io/file f "in the way"))
+              (run!)
+              (is (= [1 0 1] [@parsed (ended) (told "in memory alone")]) "the core goes on without it"))))))))
+
+(deftest what-a-preparation-parsed-is-there-for-its-release
+  (with-answered-core
+    (fn [{:keys [home submit! start! stop! derivation parsed says] :as c}]
+      (let [prepare! (fn [a parser]
+                       (reset! parsed 0)
+                       [(:prepared (derivation/prepare! {:home home :code (constantly (keyed a parser))})) @parsed])
+            looked! (fn [ws] (commits! submit! ws 1) (is (eventually #(caught-up? c))) (is (eventually #(all-kept? c))) (count (stores home "parses-")))]
+        (start! (keyed "one" "a parser"))
+        (is (eventually #(all-kept? c)))
+        (is (= [:made 1] (prepare! "two" "another parser")))
+        (is (= 2 (looked! "b")) "the core that runs leaves it, the store it was parsed for not taken over yet")
+        (is (= [:made 0] (prepare! "three" "another parser")) "the next preparation reads it")
+        (stop!)
+        (testing "also while yet another is being prepared"
+          (#'derivation/alone-at-next!
+           home true
+           (fn []
+             (reset! parsed 0)
+             (start! (keyed "three" "another parser"))
+             (is (eventually #(all-kept? c)))
+             (is (= {["nido/ws-a" 1] says} (says-of @derivation)))
+             (is (= 0 @parsed))
+             (is (= 2 (looked! "c")) "whose parses these may be")))
+          (is (= 1 (looked! "d")) "and once none is, another parser's go"))))))
+
+(deftest a-damaged-half-made-store-fails-one-preparation-at-most
+  (with-core {:batch 5 :flush-positions 10}
+    (fn [{:keys [home submit!]}]
+      (commits! submit! "a" 6)
+      (let [prepare! #(derivation/prepare! {:home home :code (constantly @code)})
+            next-dir (io/file home "core" "readings-next")
+            half     (fn [] (first (filter #(re-matches #"groups-.*[.]db" (.getName ^java.io.File %)) (.listFiles next-dir))))
+            sql!     (fn [file statement]
+                       (with-open [conn (DriverManager/getConnection (str "jdbc:sqlite:" file)) st (.createStatement conn)]
+                         (.execute st statement) (.getUpdateCount st)))
+            whole!   (fn []
+                       (is (= :made (:prepared (prepare!))))
+                       (is (derivation/stands? home (.getName ^java.io.File (half))))
+                       (doseq [^java.io.File f (.listFiles next-dir)] (io/delete-file f true)))
+            step!    engine/step!]
+        (testing "memory running out leaves it to be gone on from"
+          (is (thrown? OutOfMemoryError
+                       (with-redefs [engine/step! (fn [e & more]
+                                                    (if (< 20 (get-in (engine/value e) [:state :pos])) (throw (OutOfMemoryError. "x")) (apply step! e more)))]
+                         (prepare!))))
+          (is (half))
+          (whole!))
+        (testing "one whose groups do not read as state fails the preparation that meets it, and no other"
+          (is (thrown? Exception (killed-at 20 prepare!)))
+          (is (pos? (sql! (half) "UPDATE murmur_group SET state = '{:cut' WHERE owner LIKE '%nido/ws-a%'")))
+          (is (thrown? Exception (prepare!)))
+          (is (nil? (half)))
+          (whole!))
+        (testing "one whose pages are SQLite's no longer fails one at most"
+          (is (thrown? Exception (killed-at 20 prepare!)))
+          (sql! (half) "PRAGMA wal_checkpoint(TRUNCATE)")
+          (damage! (half) 8192)
+          (try (prepare!) (catch Exception _ (is (nil? (half))) (whole!))))))))
+
+(deftest parses-that-stay-broken-fail-no-preparation
+  (with-answered-core
+    (fn [{:keys [home parsed]}]
+      (let [parsed! parse/parsed]
+        (with-redefs [derivation/log! (fn [& _])
+                      parse/parsed (fn [svc & args]
+                                     (if (:disk svc) (throw (SQLException. "malformed" "" 11)) (apply parsed! svc args)))]
+          (is (= :made (:prepared (derivation/prepare! {:home home :code (constantly (keyed "one"))}))))
+          (is (= 1 @parsed)))))))
 
 (deftest an-entry-is-parsed-once-across-restarts-and-releases
   (with-answered-core

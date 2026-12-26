@@ -151,6 +151,63 @@
         (is (nil? (read-ws "p/unknown"))))
       (finally (alter-var-root #'launch/*recorder* (constantly recorder))))))
 
+(deftest what-was-prepared-is-said-of-one-commit
+  (let [ps {:core (str (java.nio.file.Files/createTempDirectory "prepared-" (make-array java.nio.file.attribute.FileAttribute 0)))}]
+    (is (not (release/readings-prepared? ps "c1")))
+    (release/readings-prepared! ps "c1")
+    (is (release/readings-prepared? ps "c1"))
+    (is (= {:groups nil :onto nil} (release/readings-prepared ps "c1")) "with none to wait for")
+    (is (not (release/readings-prepared? ps "c2")) "a newer landing's is not made yet")
+    (testing "and only while the store it named stands"
+      (let [store (io/file (:core ps) "readings-next" "groups-1-aa.db")
+            mark  (io/file (:core ps) "readings-next" "groups-1-aa.db.whole")]
+        (release/readings-prepared! (assoc ps :readings "groups-1-aa.db" :onto "c4") "c3")
+        (is (not (release/readings-prepared? ps "c3")))
+        (spit store "") (spit mark "")
+        (is (release/readings-prepared? ps "c3"))
+        (is (= {:groups "groups-1-aa.db" :onto "c4"} (release/readings-prepared ps "c3")))
+        ;; as another release's making deletes it, which leaves the file that names the commit
+        (io/delete-file mark) (io/delete-file store)
+        (is (not (release/readings-prepared? ps "c3")))))))
+
+(deftest what-readings-go-on-from-is-tried-once-more-where-the-release-is-not-to-blame
+  (let [run (fn [& answers]
+              (let [left (atom answers) said (atom [])]
+                (with-redefs [launch/call! (fn [& _] (let [a (first @left)] (swap! left rest) (if (instance? Throwable a) (throw a) a)))]
+                  [(release/make-readings! "/tree" #(swap! said conj %)) (count @left) @said])))
+        made  {:exit 0 :out "{:prepared :made, :groups \"g.db\"}\n" :err ""}
+        said  (fn [why then] (str "The board's data could not be prepared (" why "). The current release goes on; " then))
+        once  "nido tries once more." later "nido tries again with the next landing."]
+    (is (= [{:ready "g.db"} 0 []] (run made)))
+    (is (= [{:ready "g.db" :stood? true} 0 []] (run (assoc made :out "{:prepared :stands, :groups \"g.db\"}\n")))
+        "one found standing is told from one made")
+    (is (= [{:ready "g.db"} 0 [(said "memory over budget" once)]] (run {:exit 3 :out "memory over budget\n" :err "trace"} made)))
+    (is (= [{:ready "g.db"} 0 [(said "it exited 137" once)]] (run {:exit 137 :out "" :err ""} made)) "a kill")
+    (testing "one its deadline ended, and one that could not be started, as the launcher answers them"
+      (doseq [[why answer] [["it did not end within 45 min" {:timed-out true}]
+                            ["it could not be started: Cannot run program \"clojure\"" {:not-started true :message "Cannot run program \"clojure\""}]]]
+        (is (= [{:failed why} 0 [(said why once) (said why later)]] (run answer answer)))))
+    (is (= 0 (second (run {:exit 1 :err "" :out "# There is insufficient memory for the Java Runtime Environment to continue.\n"} made)))
+        "a JVM the machine had no memory for says so on its stdout")
+    (is (= [{:failed "it threw"} 0 [(said "it threw" once) (said "it threw" later)]] (run (ex-info "it threw" {}) (ex-info "it threw" {}))))
+    (is (= [{:failed "no such relation"} 1 [(said "no such relation" later)]] (run {:exit 1 :out "no such relation\n" :err "trace"} made))
+        "the release's own code would fail again")
+    (doseq [[left err] [[0 "Error occurred during initialization of VM\nCould not reserve enough space for 4194304KB object heap"]
+                        [0 "Execution error (OutOfMemoryError) at java.util.Arrays/copyOf"]
+                        [0 "Error building classpath. Unable to clone https://github.com/x/y.git"]
+                        [1 "Error building classpath. Error reading edn, delimiter unmatched (deps.edn)"]
+                        [1 "Error building classpath. The following artifacts could not be resolved: a:b:jar:9 (absent): Could not find artifact a:b:jar:9 in central"]
+                        [1 "Syntax error compiling at (nido/core/fold.clj:1:1)."]]]
+      (is (= left (second (run {:exit 1 :out "" :err err} made))) err))))
+
+(deftest a-failure-is-told-with-what-caused-it-in-one-line
+  (let [told #'release/whole-message]
+    (is (= "Syntax error compiling at (a.clj:1:1).: Unable to resolve symbol: foo"
+           (told (ex-info "Syntax error compiling at (a.clj:1:1)." {} (ex-info "Unable to resolve symbol: foo" {})))))
+    (is (= "one two" (told (ex-info "one\n\n  two\n" {}))))
+    (is (= "java.lang.Exception: why" (told (RuntimeException. (Exception. "why")))) "a cause already told is not told twice")
+    (is (= "class java.lang.StackOverflowError" (told (StackOverflowError.))))))
+
 (deftest a-start-holds-the-lane-for-an-upgrade-a-closed-workstream-s-landing-is-owed
   (let [now    (System/currentTimeMillis)
         ready  {:units {"u" {:status :open :session {:status :ready}}}
@@ -166,10 +223,10 @@
                 {:ws "p/over" :pos 3 :state {:closed? true}}]
         states (apply seeded all)]
     (is (= #{"p/ready" "p/landed"} (set (keys states))) "a closed one nothing is owed for stays out")
-    (is (= :full (landing/upgrade-due (landing/upgrade-owed states) (landing/queue states) now)))
-    (is (= [] (landing/owed states now)) "no landing starts while the upgrade is due")
+    (is (= :full (when (landing/upgrade-due states now (constantly true)) :full)))
+    (is (= [] (landing/owed states now (constantly true))) "no landing starts while the upgrade is due")
     (is (= [{:ws "p/ready" :unit "u" :step :land}]
-           (landing/owed (seeded (first all) {:ws "p/landed" :pos 2 :state (landed now)}) now))
+           (landing/owed (seeded (first all) {:ws "p/landed" :pos 2 :state (landed now)}) now (constantly false)))
         "one not yet due holds nothing back")))
 
 (deftest a-start-goes-on-with-a-question-asked-between-phases

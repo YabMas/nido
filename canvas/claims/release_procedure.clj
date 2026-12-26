@@ -268,11 +268,11 @@
   {:evidence "round" :owner release/core-release :reads [release/install-release! release/release-tag] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-names-the-tag
-  "bb nido:core:upgrade and bb nido:core:install install a release with the release tag that names the checkout's base, read from the tags the checkout knows, when one names it, and with no tag otherwise."
+  "bb nido:core:upgrade and bb nido:core:install install a release with the release tag that names the release's base, read from the tags the checkout knows, when one names it, and with no tag otherwise."
   {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/install] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-fetches-before-the-tag
-  "bb nido:core:upgrade and bb nido:core:install fetch origin in the checkout before they read the release tag naming its base."
+  "bb nido:core:upgrade and bb nido:core:install fetch origin in the checkout before they read the release tag naming the release's base."
   {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/install] :kind "guarantee" :source "judged"})
 
 (Claim status-prints-the-tag

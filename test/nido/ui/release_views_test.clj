@@ -40,6 +40,13 @@
                                   {:outcome :unrestored :log "/l" :release "r1" :why "dashboard did not serve" :checkout-back false})]
     (is (str/includes? f "could not be brought back to serving"))
     (is (str/includes? f "NOT put back")))
+  (testing "whether the checkout was put back, with every outcome that knows it"
+    (doseq [outcome [:restored :kept :unrestored]
+            :let [f #(views/release-fragment read-standing {:outcome outcome :log "/l" :release "r1" :why "w" :checkout-back %})]]
+      (is (str/includes? (f true) "the checkout was put back") outcome)
+      (is (str/includes? (f false) "the checkout was NOT put back") outcome)))
+  (is (str/includes? (views/release-fragment read-standing {:outcome :kept :log "/l" :release "r1" :why "w" :checkout-back true})
+                     "The upgrade did not start: w. Release r1 goes on; the checkout was put back."))
   (is (str/includes? (views/release-fragment read-standing {:outcome :upgraded :log "/l" :release "r2"}) "release r2 is live"))
   (testing "a refusal says it changed nothing only while the checkout is where it stood"
     (is (str/includes? (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w" :checkout-back true})

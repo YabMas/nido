@@ -810,28 +810,156 @@
   []
   (some-> (release-root) (io/file "bb.edn") str))
 
-(declare release-code-keys)
+(declare release-code-keys holder alive? under-guard)
+
+(defn- code-keys
+  "Every namespace's code key of the release this process runs: the ones recorded at install; run
+   from a checkout, which records none, they are computed from its source."
+  []
+  (let [root (str (release-root))] (or (release-code-keys root) (code-key/of-tree root))))
+
+(defn- upgrading?
+  "Whether a release is being put in place of another: a live process holds the upgrade lock, or the
+   lock cannot be read."
+  [ps]
+  (try (let [pid (holder ps)] (boolean (and pid (alive? pid)))) (catch Exception _ true)))
+
+(defn- when-settled
+  "Call `f` where no release is being put in place of another, and let none begin until it ended: true;
+   else nil. Held by the guard the upgrade lock is taken under, so nobody takes that lock between the
+   look and the end of `f`."
+  [ps f]
+  (try (under-guard ps #(when-not (upgrading? ps) (f) true))
+       (catch java.io.IOException _ nil)))
 
 (defn- start-derivation!
   "Start the readings' engine over the log under `home`, or say why it did not and answer nil: a core
-   that serves goes on serving without it. The code keys are the ones the release recorded at
-   install; run from a checkout, which records none, they are computed from its source."
-  [home writer]
+   that serves goes on serving without it. What another release's engine kept is kept while the
+   upgrade runs, since that release may be put back."
+  [{:keys [home] :as ps} writer]
   (try
     ((requiring-resolve 'nido.core.derivation/start)
-     {:home home :commits (:commit-times writer)
-      :code #(let [root (str (release-root))] (or (release-code-keys root) (code-key/of-tree root)))})
+     {:home home :commits (:commit-times writer) :code code-keys :when-settled #(when-settled ps %)})
     (catch Throwable t (log "the readings' engine did not start:" (or (ex-message t) (str (class t)))) nil)))
 
+(def ^:private upgrade-runs
+  "What the upgrade verb is started for: where each run's output is kept, what the verb is given and
+   what the core's log says."
+  {:upgrade {:dir "landing-upgrades" :args [] :said "starting the upgrade the landings owe, onto"}
+   :prepare {:dir "landing-prepares" :args [":prepare" "true"] :said "making the readings' stores for the upgrade onto"}
+   :settle  {:dir "landing-settles" :args [":settle" "true"] :said "reading main for a landing by hand nobody answered for:"}})
+
+(defn- prepared-file
+  "The file naming the commit whose release the readings' stores were last made for, and the store."
+  ^java.io.File [ps]
+  (io/file (:core ps) "readings-next" "prepared.edn"))
+
+(defn ^{:malli/schema [:=> [:cat :map :string] :boolean]} readings-stand?
+  "Whether the readings' store named `groups` stands whole in the clutch of `ps`
+   (`nido.core.derivation/stands?`, which bb cannot load)."
+  [ps groups]
+  (let [there? (fn [dir n] (.exists (io/file (:core ps) dir n)))
+        mark   (str groups ".whole")]
+    (boolean (or (and (there? "readings" mark) (there? "readings" groups))
+                 ;; a core that takes one over moves the store before its mark
+                 (and (there? "readings-next" mark) (or (there? "readings-next" groups) (there? "readings" groups)))))))
+
+(defn- prepared [ps] (try (edn/read-string (slurp (prepared-file ps))) (catch Exception _ nil)))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :string]] :int]} readings-made
+  "How often the stores `readings-prepared!` says of `commit` were made for it: a making that found them
+   standing made none. 0 where it last spoke of another."
+  [ps commit]
+  (let [said (prepared ps)] (if (and commit (= commit (:commit said))) (:made said 1) 0)))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :string]] :nil]} readings-prepared!
+  "Say that the readings' stores a release of `commit` goes on from stand in the clutch of `ps`: the
+   store named (:readings ps), made of the release of (:onto ps), or, without it, that such a release has
+   none to wait for. With a `commit` of nil, that none does. A store named counts as one more making
+   (`readings-made`) but where it was found standing (:stood? ps), which only its making can tell
+   (`make-readings!`): a store made again has the name of the one that was deleted."
+  [ps commit]
+  ;; two may say so at once, and neither making may go uncounted
+  (under-guard ps
+    #(let [made (readings-made ps commit)]
+       (io/make-parents (prepared-file ps))
+       (spit (prepared-file ps) (pr-str {:commit commit :groups (:readings ps) :onto (:onto ps)
+                                         :made (cond-> made (and (:readings ps) (not (:stood? ps))) inc)}))))
+  nil)
+
+(defn ^{:malli/schema [:=> [:cat :map :string] [:maybe [:map [:groups [:maybe :string]] [:onto [:maybe :string]]]]]} readings-prepared
+  "What `readings-prepared!` last said of `commit`, :groups naming the store and :onto the commit it was made of, while that store stands;
+   nil where it said nothing of it, or another release's making has deleted the store since."
+  [ps commit]
+  (let [{:keys [groups] :as said} (prepared ps)]
+    (when (and (= commit (:commit said)) (or (nil? groups) (readings-stand? ps groups)))
+      (select-keys said [:groups :onto]))))
+
+(defn ^{:malli/schema [:=> [:cat :map :string] :boolean]} readings-prepared?
+  "Whether `readings-prepared!` last said so of `commit`, and the store it named stands still."
+  [ps commit]
+  (some? (readings-prepared ps commit)))
+
+(defn- before-main?
+  "Whether a JVM that exited 1 and wrote `err` was ended by the machine before the release's `-main` could
+   tell: it did not start, memory or the disk ran out while the source loaded, or its libraries could
+   not be fetched. A deps.edn that does not read, or names what is nowhere, is the release's own."
+  [err]
+  (let [err (str err)]
+    (boolean
+     (or (re-find #"Error occurred during initialization of VM|insufficient memory for the Java Runtime|OutOfMemoryError|No space left on device|Too many open files" err)
+         (and (str/includes? err "Error building classpath")
+              (not (re-find #"Error building classpath\. (Error reading|Error validating|Coord of unknown type|Local lib )|Could not find artifact" err)))))))
+
+(defn ^{:malli/schema [:=> [:cat] :int]} readings-ms
+  "How long `make-readings!` may take: both tries, each to its bound and ended there."
+  []
+  (* 2 (+ (policy/of [:landing :readings-budget-ms]) 60000)))
+
+(defn- last-said [out] (last (remove str/blank? (str/split-lines (str out)))))
+
+(defn- made-readings
+  "One try of `make-readings!`: {:ready <the store's name>}, :stood? where it was found
+   standing, or {:failed why}, :again? where the cause is not of the release's own code."
+  [dir]
+  (try (let [budget-ms (policy/of [:landing :readings-budget-ms])
+             {:keys [exit out err timed-out not-started message]}
+             (launch/call! ["clojure" "-J--enable-native-access=ALL-UNNAMED" "-J-Xmx4g" "-M" "-m" "nido.core.release" "prepare"]
+                           {:dir (str dir) :env (clutch/child-env) :timeout-ms budget-ms})]
+         (cond
+           ;; neither has an exit, nor anything on stderr
+           not-started {:failed (str "it could not be started: " message) :again? true}
+           timed-out   {:failed (str "it did not end within " (quot budget-ms 60000) " min") :again? true}
+           (= 0 exit)  (let [{:keys [prepared groups]} (edn/read-string (last-said out))]
+                         (cond-> {:ready groups} (= :stands prepared) (assoc :stood? true)))
+           :else
+           {:failed (or (last-said out) (last-said err) (str "it exited " exit))
+            ;; `-main` exits 1 for the release's own code, as clojure does for source that does not load
+            ;; a JVM the machine had no memory for says so on its stdout
+            :again? (or (not= 1 exit) (before-main? (str err "\n" out)))}))
+       (catch Exception e {:failed (or (ex-message e) (str (class e))) :again? true})))
+
+(defn ^{:malli/schema [:=> [:cat :string fn?] :map]} make-readings!
+  "Make the stores the readings of the nido tree in `dir` go on from, beside the core that runs and over
+   the clutch this process acts for, in a JVM run from that tree (`-main`'s prepare): {:ready <the
+   store's name>} once they stand, :stood? where they did already and none was made, or {:failed why}. Tried once more where the cause is not of the
+   release's own code — the machine, a kill, memory. `say!` is told of each failure."
+  [dir say!]
+  (let [failed (fn [why then] (say! (str "The board's data could not be prepared (" why "). The current release goes on; " then)))
+        a (made-readings dir)
+        b (if (:again? a) (do (failed (:failed a) "nido tries once more.") (made-readings dir)) a)]
+    (when (:failed b) (failed (:failed b) "nido tries again with the next landing."))
+    (dissoc b :again?)))
+
 (defn- upgrade-port
-  "How the core starts the upgrade its landings owe, kept past itself: {:running? :start!} for
-   `nido.core.reconcile/pay-upgrade!`. Each run's output is kept in a file of its own under
-   core/landing-upgrades, named for when it started and the commit it was for: one runs while the
+  "How the core starts the upgrade verb for `run`, one of `upgrade-runs`, kept past itself: {:running?
+   :start!} for `nido.core.reconcile/pay-upgrade!`. Each run's output is kept in a file of its own
+   named for when it started and the commit it was for: one runs while the
    newest file's run does, and a run that left the same commit owed is not repeated for
-   [:landing :upgrade-retry-ms]. With `settle?`, the port of the runs that only settle a person's
-   unanswered push, kept in core/landing-settles by the same rules."
-  [ps bb-bin operator settle?]
-  (let [dir    (io/file (:core ps) (if settle? "landing-settles" "landing-upgrades"))
+   [:landing :upgrade-retry-ms]."
+  [ps bb-bin operator run]
+  (let [{:keys [args said] run-dir :dir} (upgrade-runs run)
+        dir    (io/file (:core ps) run-dir)
         label  "upgrade"
         req    requiring-resolve
         logs   (fn [] (sort-by #(.getName ^java.io.File %)
@@ -847,12 +975,9 @@
      :start!   (fn [owed]
                  (.mkdirs dir)
                  (doseq [^java.io.File old (drop-last 20 (logs))] (.delete old))
-                 (if settle?
-                   (log "reading main for" (commit owed) "a landing by hand pushed and nobody answered for")
-                   (log "starting the upgrade onto" (commit owed) "the landings owe"))
+                 (log said (commit owed))
                  ((req 'nido.platform.kept-run/start!)
-                  {:argv (cond-> [(or bb-bin "bb") "--config" (release-bb-edn) "nido:land:upgrade"]
-                           settle? (conj ":settle" "true"))
+                  {:argv (into [(or bb-bin "bb") "--config" (release-bb-edn) "nido:land:upgrade"] args)
                    :dir (:home ps) :label label :env (clutch/child-env) :enclosure operator
                    :log (str (io/file dir (str (System/currentTimeMillis) "-" (commit owed) ".log")))}))}))
 
@@ -954,8 +1079,10 @@
           runner ((req 'nido.core.turn/start)
                   {:root (:turns ps) :executors executors :submit submit
                    :default-executor ((req 'nido.executor.registry/default-executor))})
+          ;; whether the readings' stores stand for the release of a landed commit
+          ready? #(readings-prepared? ps %)
           buffer ((req 'nido.core.buffer/start)
-                  {:submit submit :wake-cap (or wake-cap (policy/of [:conductor :wake-cap]))
+                  {:submit submit :upgrade-ready? ready? :wake-cap (or wake-cap (policy/of [:conductor :wake-cap]))
                    :machine machine
                    :read-ws #(held-in-store s %)
                    ;; the release's own verb, so what rebases a working copy is never that copy's code
@@ -1058,8 +1185,9 @@
         ;; for on a clock, every [:landing :upgrade-check-ms]
         (let [operator ((req 'nido.platform.enclosure/make)
                         {:kind :operator :id ((req 'nido.core.client/operator-key))} :operator {})
-              port     (assoc (upgrade-port ps bb-bin operator false)
-                              :settle (upgrade-port ps bb-bin operator true))]
+              port     (assoc (upgrade-port ps bb-bin operator :upgrade)
+                              :prepare (assoc (upgrade-port ps bb-bin operator :prepare) :ready? ready?)
+                              :settle (upgrade-port ps bb-bin operator :settle))]
           (swap! parts assoc :upgrades
                  ((req 'nido.core.reconcile/start)
                   {:name "nido-landing-upgrade" :resync-ms (policy/of [:landing :upgrade-check-ms])
@@ -1078,7 +1206,7 @@
                                                     (pr-str {:at (System/currentTimeMillis)}))))
         (log "serving" (:socket ps) "release" rev "with" (count open-wss) "open workstreams")
         ;; Last, and on a thread of its own: the core serves already, and nothing waits for it.
-        (when-let [d (start-derivation! (:home ps) w)] (swap! parts assoc :derivation d))
+        (when-let [d (start-derivation! ps w)] (swap! parts assoc :derivation d))
         @(promise)))))
 
 ;; ── releases and the upgrade ─────────────────────────────────────────────────
@@ -1102,18 +1230,22 @@
   "The file install-release! writes into a release naming the release tag that names its base."
   ".nido-release-tag")
 
+(def copied-parts
+  "What a release copies of the tree it is made of."
+  ["bb.edn" "deps.edn" "src" "resources" "libraries"])
+
 (defn- derived-base
-  "The newest commit of origin's main jj checkout `dir`'s working copy contains, as the checkout last
+  "The newest commit of origin's main that commit `commit` of jj checkout `dir` contains, as the checkout last
    fetched main@origin, or nil when it knows no main@origin. Runs under bb: platform-jj is resolved
    at the call, as install-release! resolves platform-core."
-  [dir]
+  [dir commit]
   (let [{:keys [exit out]} ((requiring-resolve 'nido.platform.jj/jj!) dir "log" "--no-graph" "-r"
-                            "heads(::@ & ::present(main@origin))" "-T" "commit_id")]
+                            (str "heads(::" commit " & ::present(main@origin))") "-T" "commit_id")]
     (when (zero? exit)
       (let [c (str/trim (str out))]
         (when (re-matches #"[0-9a-f]{40,}" c) c)))))
 
-(defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]] [:? [:maybe :string]]] :string]} install-release!
+(defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]] [:? [:maybe :string]] [:? :map]] :string]} install-release!
   "Copy checkout `from-dir`'s bb.edn, deps.edn, src/, resources/ and libraries/ (the libraries its
    deps name by :local/root) into release `rev`, recording in
    it, through platform-core's mark-source!, the checkout it was copied from — what nido-source-dir
@@ -1129,19 +1261,21 @@
    declares no readings is never refused. A release already
    installed is left as it is. Runs under bb, the upgrade verb's process: platform-core is resolved
    at the call, since the core's JVM, which loads this namespace too, cannot load it — a JVM, where
-   no upgrade runs but a test may, writes no source mark."
-  [ps from-dir rev & [given tag]]
+   no upgrade runs but a test may, writes no source mark.
+   With `:tree` the files are copied from there instead, the tree commit `:commit` of the checkout holds
+   or a copy of a checkout's own files: the marks still name the checkout, and the base is that commit's."
+  [ps from-dir rev & [given tag {:keys [tree commit]}]]
   (let [dest (io/file (:releases ps) rev)
         base (if (and (System/getProperty "babashka.version") (.exists (io/file from-dir ".jj")))
-               (derived-base from-dir)
+               (derived-base from-dir (or commit "@"))
                given)]
     (when-not (.exists dest)
       (let [tmp (io/file (:releases ps) (str "." rev ".tmp"))]
-        (doseq [part ["bb.edn" "deps.edn" "src" "resources" "libraries"]
-                :let [src (io/file from-dir part)]
+        (doseq [part copied-parts
+                :let [src (io/file (or tree from-dir) part)]
                 :when (.exists src)]
           (doseq [^java.io.File f (file-seq src) :when (.isFile f)]
-            (let [rel (subs (.getPath f) (count (str from-dir)))
+            (let [rel (subs (.getPath f) (count (str (or tree from-dir))))
                   out (io/file tmp (str/replace rel #"^/" ""))]
               (io/make-parents out)
               (io/copy f out))))
@@ -1356,17 +1490,25 @@
 
 (defn- message [^Throwable e] (or (ex-message e) (str (class e))))
 
+(defn- whole-message
+  "What `t` and its causes say, in one line: a compiler's exception names the place alone, and its
+   cause what is wrong there."
+  [t]
+  (->> (take-while some? (iterate ex-cause t))
+       (map #(str/join " " (remove str/blank? (map str/trim (str/split-lines (message %))))))
+       (reduce (fn [said m] (if (str/includes? said m) said (str said ": " m))))))
+
 (defn- prepare
   "upgrade!'s steps before it stops anything: install the release and decide what the swap must do.
    {:new :rebuild? :decode?} or {:refused why}; never a throw."
-  [ps old {:keys [from-dir rev base tag decode-store! start-others! restore-others! preflight!]}]
+  [ps old {:keys [from-dir rev base tag made-of decode-store! start-others! restore-others! preflight!]}]
   (try
     (cond
       (not (and (fn? start-others!) (fn? restore-others!)))
       {:refused "upgrade! restarts all three services: :start-others! and :restore-others! are required"}
 
       :else
-      (let [new (install-release! ps from-dir rev base tag)
+      (let [new (install-release! ps from-dir rev base tag made-of)
             ;; a previous release that reads what this one writes is put back on the store as it is
             decode? (and old (> (store-format new) (reads-format old)))]
         (cond
@@ -1442,6 +1584,8 @@
                     release (`release-base`); optional
      :tag           the release tag naming that base, recorded in the release (`release-tag`);
                     optional
+     :made-of       {:tree :commit}, what the release is copied from in place of `from-dir` as it is now
+                    (`install-release!`); optional
      :stop!         (fn []) stop the supervised daemon and wait for it to exit
      :start!        (fn []) start it again; it runs whatever `current` points at
      :start-previous! (fn []) start the core again in a restore, as the previous release ran it —
@@ -1515,7 +1659,7 @@
   "Move the dashboard alone onto release `rev` of checkout `from-dir` — what follows a Surface-only
    landing — keeping it there only once it serves. Options:
      :home :from-dir :rev
-     :base :tag     recorded in the release, as `upgrade!` records them; optional
+     :base :tag :made-of  as `upgrade!` takes them; optional
      :restart!      (fn []) restart the dashboard alone; it runs whatever `dashboard` points at
      :serves?       (fn [timeout-ms]) whether the dashboard serves within `timeout-ms`
      :restore!      (fn []) put the dashboard back as it ran before the move, on the release it ran,
@@ -1530,12 +1674,12 @@
    reading the clutch's release, installing the release — is {:refused why}, which says so when
    the dashboard, left as it was, does not serve either. It never stops,
    restarts or relinks the core, the intake host, `current` or `previous`."
-  [{:keys [home from-dir rev base tag restart! restore! serves? timeout-ms] :or {timeout-ms dashboard-timeout-ms}}]
+  [{:keys [home from-dir rev base tag made-of restart! restore! serves? timeout-ms] :or {timeout-ms dashboard-timeout-ms}}]
   (let [[ps prev refused] (try (let [ps (paths (or home (nido-home)))] [ps (dashboard-release ps) nil])
                                (catch Exception e [nil nil (str "the clutch's release could not be read: " (message e))]))
         [new refused] (if refused
                         [nil refused]
-                        (try [(install-release! ps from-dir rev base tag) nil]
+                        (try [(install-release! ps from-dir rev base tag made-of) nil]
                              (catch Exception e [nil (str "installing release " rev " failed: " (message e))])))
         secs   (quot timeout-ms 1000)
         served (fn [] (try (if (serves? timeout-ms) true false)
@@ -1583,7 +1727,8 @@
   "`run <nido-dir>`: run the daemon, as the release it runs from (its working directory's real
    name — the supervisor runs it in `current`). `rebuild`: nothing — every state is folded from the
    log when the store opens. `decode-store`: refused — the log has no earlier format.
-   `gate <nido-dir>`: print what the gate would refuse. `setup`: the command a person types to set
+   `gate <nido-dir>`: print what the gate would refuse. `prepare`: make the stores this release's
+   readings go on from, beside the core that runs (`nido.core.derivation/prepare!`). `setup`: the command a person types to set
    up a clutch — open its store, creating it where there is none, and record its :operator Owner in
    it, before anything of the clutch is started or called; nothing else [operator-enclosure]."
   [& [cmd a]]
@@ -1603,6 +1748,15 @@
     "decode-store" (do (println "the core's log has no earlier format to convert back to") (System/exit 2))
     ;; Every state is folded from the log when the store opens: nothing is kept to rebuild.
     "rebuild" (println "rebuilt 0 workstreams: the log's states are folded when the store opens")
+    "prepare" (let [ps (paths)]
+                (try (prn ((requiring-resolve 'nido.core.derivation/prepare!)
+                           {:home (:home ps) :code code-keys :when-settled #(when-settled ps %)}))
+                     (catch Throwable t
+                       (.printStackTrace t)
+                       (println (whole-message t))
+                       (flush)
+                       (System/exit (if ((requiring-resolve 'nido.core.derivation/of-the-machine?) t) 3 1))))
+                (System/exit 0))
     "setup"   (let [ps (paths)
                     s  ((requiring-resolve 'nido.core.store/open) (:db ps))]
                 (try (operator-recorded! s (:home ps))

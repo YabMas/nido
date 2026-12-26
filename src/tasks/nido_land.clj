@@ -15,6 +15,7 @@
    [clojure.set :as set]
    [clojure.string :as str]
    [nido.coordinator.view.landings :as landings]
+   [nido.coordinator.control.release :as control-release]
    [nido.core.landing :as landing]
    [nido.core.policy :as policy]
    [nido.coordinator.record.phase :as phase]
@@ -23,6 +24,7 @@
    [nido.coordinator.record.standing :as standing]
    [nido.design.check :as design]
    [nido.design.footprint :as footprint]
+   [tasks.nido-core :as nido-core]
    [tasks.nido-design :as nido-design]
    [tasks.nido-envision :as nido-envision]
    [nido.coordinator.record.workstream :as cws]
@@ -2129,11 +2131,12 @@
   "jj rebase -b @ -d main@origin in the nido project's checkout, then bb nido:core:upgrade there")
 
 (defn- rebase-checkout!
-  "Rebase `checkout` onto origin's main through `jj/rebase-onto-main!`: nil once it holds `landed`
+  "Rebase `checkout` onto `landed`, a commit of origin's main and not always its newest, through
+   `jj/rebase-onto-main!`: nil once it holds it
    cleanly, else {:failed :way-out} with the rebase undone, or its why saying it was NOT undone,
    so nothing is upgraded."
   [checkout landed]
-  (when-let [why (:failed (jj/rebase-onto-main! checkout landed))]
+  (when-let [why (:failed (jj/rebase-onto-main! checkout landed landed))]
     {:failed  (str why ", so nothing is upgraded")
      :way-out (str "resolve it by hand: " restart-by-hand)}))
 
@@ -2155,13 +2158,32 @@
     {:skipped "the mothership's core is not installed under a supervisor, so nothing was upgraded"
      :way-out (str "bb nido:core:install in " checkout)}))
 
+(defn- standing
+  "Where the services an upgrade for the landing of `landed` moves stand to it: {:already landed} where
+   every one runs a release that holds it, whoever put them there; else {:onto <commit>}, what they are
+   moved onto: `landed`, or, where one of them is past it, the commit that one is on, so that it is not
+   taken back — a landing whose push was recorded late may follow the dashboard's own move onto a later
+   one. {:failed :way-out} where that could not be read, origin fetched. The answer stands while the
+   upgrade lock is held."
+  [checkout landed dashboard-only?]
+  (let [ask (fn []
+              (let [bases (vals (control-release/services-at landed (if dashboard-only? [:dashboard] [:core :dashboard]) (constantly checkout)))]
+                (if (every? some? bases) {:already landed} {:onto (or (some identity bases) landed)})))]
+    (try (ask)
+         (catch Exception _
+           ;; a release put there from another clone may hold a main this checkout has not fetched
+           (try (if-let [unseen (fetch! checkout)] (throw (ex-info (:words unseen) {})) (ask))
+                (catch Exception e
+                  {:failed  (str "whether the services run it already could not be read: " (ex-message e))
+                   :way-out restart-by-hand}))))))
+
 (defn- lock-refusal
   "`r`, what a step run under the clutch's upgrade lock answered — or, when the lock refused it
    because another process holds it, the step's failure: it rebased and upgraded nothing, and says
    which process holds the lock."
   [r]
   (if (and (map? r) (contains? r :held-by) (:refused r))
-    {:held? true
+    {:stays-owed? true
      :failed  (str (:refused r) ", so the checkout was not rebased and nothing was upgraded")
      :way-out (str "once it has finished: " restart-by-hand)}
     r))
@@ -2170,12 +2192,16 @@
   restart-daemon!
   "Put the mothership's core, intake host and dashboard on the code that landed at `landed`: rebase
    the checkout the mothership's projects registry names as the nido project's :directory onto
-   origin's main, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
+   that commit, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
    whose NIDO_HOME is the mothership's home), which restarts the other two once the new release
-   serves. The upgrade points the dashboard's own release link at the new release with current,
+   serves. Where they run a release that holds `landed` already, nothing is rebased, installed or
+   restarted, and where one is past it, all go onto what that one is on (`standing`). It makes nothing
+   the release's readings go on from: the child is told the store made for `landed` before
+   (`prepare-owed!`), and where that stands no longer, or was made for another commit than they go onto,
+   nothing is moved and the upgrade stays owed (:stays-owed?), until it was made again. The upgrade points the dashboard's own release link at the new release with current,
    so it also brings back onto one release a dashboard an earlier Surface-only landing moved alone
    (`move-dashboard!`). No other clutch's unit is touched: each takes a new release only when its
-   own nido:core:upgrade is run. Returns {:upgraded <commit>}, {:skipped <why>} or {:failed <why>},
+   own nido:core:upgrade is run. Returns {:upgraded <commit>}, {:already <commit>}, {:skipped <why>} or {:failed <why>},
    each with the way out when there is one.
 
    A rebase that fails, conflicts or leaves the checkout without the landing is undone (or said not
@@ -2191,24 +2217,38 @@
         (lock-refusal
          (release/with-upgrade-lock
           (release/paths)
-          #(or (rebase-checkout! checkout landed)
-              (let [{:keys [exit out err]} (launch/sh! {:dir checkout :env (clutch/child-env)
-                                                        :timeout-ms (* 30 60 1000)}
-                                                       "bb" "--config" (str checkout "/bb.edn") "nido:core:upgrade")]
-          (if (zero? exit)
-            {:upgraded landed}
-            {:failed (str "the core upgrade refused: " (str/trim (str out err)))
-             :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"}))))))))
+          #(let [{:keys [onto] :as at} (standing checkout landed false)
+                 {:keys [groups] :as prepared} (release/readings-prepared (release/paths) landed)]
+             (cond
+               (nil? onto) at
+
+               (not (and groups (= onto (:onto prepared))))
+               (do (when prepared (release/readings-prepared! (release/paths) nil))
+                   {:stays-owed? true
+                    :failed  "the board's data for it does not stand, so nothing was moved"
+                    :way-out "the core has it made, and then upgrades"})
+
+               :else
+               (or (rebase-checkout! checkout onto)
+                   (let [{:keys [exit out err]} (launch/sh! {:dir checkout :env (clutch/child-env)
+                                                             :timeout-ms (nido-core/upgrade-ms)}
+                                                            "bb" "--config" (str checkout "/bb.edn")
+                                                            "nido:core:upgrade" ":readings" groups ":made-of" onto)]
+                     (if (zero? exit)
+                       {:upgraded onto}
+                       {:failed (str "the core upgrade refused: " (str/trim (str out err)))
+                        :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"}))))))))))
 
 (defn- move-dashboard!
   "The step after a pushed Surface-only landing: rebase the checkout the mothership's projects
-   registry names as the nido project's :directory onto origin's main, as `restart-daemon!` does,
+   registry names as the nido project's :directory onto the landed commit, as `restart-daemon!` does,
    then move the mothership's dashboard alone onto the landed tree from it (`nido:core:upgrade
-   :only dashboard`, run as a child whose NIDO_HOME is the mothership's home): it installs the
-   checkout as a new release, points the dashboard's own link at it and restarts the dashboard
+   :only dashboard`, run as a child whose NIDO_HOME is the mothership's home): it installs that
+   commit alone as a new release, points the dashboard's own link at it and restarts the dashboard
    alone, keeping it there only once it serves and otherwise putting it back on the release it
    ran. The core and the intake host keep running on core/current, which is left as it was.
-   Returns {:dashboard-moved <commit>}, {:skipped <why>} or {:failed <why>}, each with the way out
+   Where the dashboard runs a release that holds `landed` already, nothing is moved (`standing`).
+   Returns {:dashboard-moved <commit>}, {:already <commit>}, {:skipped <why>} or {:failed <why>}, each with the way out
    when there is one. Holds the clutch's upgrade lock from before the rebase through the move, as
    `restart-daemon!` does."
   [landed]
@@ -2217,11 +2257,12 @@
         (lock-refusal
          (release/with-upgrade-lock
           (release/paths)
-          #(or (rebase-checkout! checkout landed)
+          #(or (let [at (standing checkout landed true)] (when-not (:onto at) at))
+               (rebase-checkout! checkout landed)
                (let [{:keys [exit out err]} (launch/sh! {:dir checkout :env (clutch/child-env)
-                                                         :timeout-ms (* 30 60 1000)}
+                                                         :timeout-ms (nido-core/upgrade-ms)}
                                                         "bb" "--config" (str checkout "/bb.edn")
-                                                        "nido:core:upgrade" ":only" "dashboard")]
+                                                        "nido:core:upgrade" ":only" "dashboard" ":made-of" landed)]
                  (if (zero? exit)
                    {:dashboard-moved landed}
                    {:failed  (str "the dashboard was not moved: " (str/trim (str out err)))
@@ -2231,8 +2272,9 @@
 (defn- report-restart!
   "Print the one `land · ` line about what an owed upgrade did and return the exit code it adds:
    only a failure is one. The landings it stood for stand either way."
-  [{:keys [dashboard-moved upgraded skipped failed way-out]}]
+  [{:keys [dashboard-moved upgraded already skipped failed way-out]}]
   (cond
+    already         (do (println (str "land · the services already run " (short-id already) " or newer · nothing was moved")) 0)
     dashboard-moved (do (println (str "land · dashboard moved onto " (short-id dashboard-moved) " · core not upgraded")) 0)
     upgraded        (do (println (str "land · core upgraded onto " (short-id upgraded))) 0)
     skipped         (do (println (str "land · core not upgraded · " skipped "\n  " way-out)) 0)
@@ -2756,47 +2798,112 @@
                          (pr-str (or (:refused a) (:error a) :unavailable))) 1)
                0))))))))
 
+(defn- tell-upgrade!
+  "Tell every stream of `states` with a landing an upgrade onto `commit` stands for whether it was paid."
+  [states commit paid?]
+  (let [paying (landing/stands-for states commit)]
+    (doseq [[k st] states
+            :let [commits (filterv paying (map :commit (:unpaid-landings st)))]
+            :when (seq commits)]
+      (let [a (client/command! k (str "landing-upgrade/" (random-uuid))
+                               {:command :answer-upgrade :commits commits :paid? paid?})]
+        (when (or (client/unavailable? a) (:refused a) (:error a))
+          (println (str "land · the core did not take how the upgrade went on " k ": "
+                        (pr-str (or (:refused a) (:error a) :unavailable)))))))))
+
+(defn- say-pays!
+  "Name the landings of `states` the upgrade `owed` stands for: what a kept output is read by for one
+   landing (`control-release/landing-upgrade`)."
+  [states {:keys [commit dashboard-only]}]
+  (step "pays " (when dashboard-only "the dashboard alone · ")
+        (str/join " " (filter (landing/stands-for states commit)
+                              (distinct (map :commit (mapcat :unpaid-landings (vals states))))))))
+
 (defn- pay-owed!
-  "Put the services onto what the landings owe, read now that this Job holds the merge lane, and
-   tell every owing stream whether it was paid. Nothing is told when another process held the
-   upgrade lock: it stays owed and is tried again. Returns an exit code: 0 only when no landing is
-   left without its upgrade, so a :core-upgrade Job that succeeded leaves none behind it."
+  "Put the services onto what the landings owe, read now that this Job holds the merge lane, up to the
+   newest whose release has what it goes on from, and tell the streams of the landings it stands for
+   whether they were paid; one the services run already is. Where none has, the landings owed are named and
+   nothing is moved: it is made outside the lane first. Nothing is told where the upgrade stays owed — another process held the
+   upgrade lock, or what it goes on from was deleted meanwhile — and the core tries it again. Returns an
+   exit code: 0 when the upgrade it was run for paid, or none was owed. A landing newer than that one
+   stays owed all the same, until the data of its own release is made."
   []
   (let [states (owing-streams)
-        owed   (landing/upgrade-owed states)
+        owed   (landing/upgrade-ready states #(release/readings-prepared? (release/paths) %))
         failed (last (sort-by #(:place % 0) (filter :failed? (mapcat :unpaid-landings (vals states)))))]
     (cond
-      (and (nil? owed) failed)
-      (do (step "the upgrade onto " (short-id (:commit failed)) " failed, and is tried again only with a newer landing\n  "
-                restart-by-hand) 1)
-      (nil? owed)
-      (do (step "no upgrade is owed") 0)
-      :else
+      owed
       (let [{:keys [commit dashboard-only]} owed
-            ;; what the kept output is read by for one landing (control-release/landing-upgrade)
-            _ (step "pays " (when dashboard-only "the dashboard alone · ")
-                    (str/join " " (distinct (map :commit (mapcat :unpaid-landings (vals states))))))
+            _ (say-pays! states owed)
             _ (step "putting " (if dashboard-only "the dashboard alone" "the services") " onto " (short-id commit))
             r (if dashboard-only (move-dashboard! commit) (restart-daemon! commit))
-            paid? (boolean (or (:upgraded r) (:dashboard-moved r)))]
-        (when-not (:held? r)
-          (doseq [[k st] states
-                  :let [commits (mapv :commit (:unpaid-landings st))]
-                  :when (seq commits)]
-            (let [a (client/command! k (str "landing-upgrade/" (random-uuid))
-                                     {:command :answer-upgrade :commits commits :paid? paid?})]
-              (when (or (client/unavailable? a) (:refused a) (:error a))
-                (println (str "land · the core did not take how the upgrade went on " k ": "
-                              (pr-str (or (:refused a) (:error a) :unavailable))))))))
-        (report-restart! r)))))
+            paid? (boolean (or (:upgraded r) (:dashboard-moved r) (:already r)))]
+        (when-not (:stays-owed? r) (tell-upgrade! states commit paid?))
+        (report-restart! r))
+
+      (landing/upgrade-owed states)
+      (do (say-pays! states (landing/upgrade-owed states))
+          (step "the board's data of no landing owed is ready · nothing was moved · the core has it made, and then upgrades") 1)
+
+      failed
+      (do (step "the upgrade onto " (short-id (:commit failed)) " failed, and is tried again only with a newer landing\n  "
+                restart-by-hand) 1)
+
+      :else
+      (do (step "no upgrade is owed") 0))))
+
+(defn- prepare-owed!
+  "Make what the readings of the release an upgrade owed would start go on from, out of the tree main
+   holds at the commit it goes onto (`standing`), while the core and the landings go on, and say that it
+   stands. One made twice for a commit and deleted each time before its upgrade began is not made again:
+   the upgrade failed, as where it could not be made. While it stands, asking again fails nothing.
+   Where there is nothing to upgrade it stands too, so the upgrade is not held back. Where the services hold the
+   landing already, asked before anything is made and again where the making failed, it stands as well, and `pay-owed!` finds
+   that out for itself under the upgrade lock and answers the landings as paid. Where it could not be
+   made, or what the services run could not be read, the upgrade failed, and is owed again with a newer
+   landing. Returns an exit code."
+  []
+  (let [states (owing-streams)
+        {:keys [commit dashboard-only] :as owed} (landing/upgrade-owed states)
+        checkout (mothership-checkout)
+        ps       (release/paths)]
+    (cond
+      (or (nil? commit) dashboard-only) (do (step "no upgrade is owed that needs its data made first") 0)
+      (not-upgradable checkout) (do (release/readings-prepared! ps commit) 0)
+      :else
+      (let [{:keys [onto] :as at} (standing checkout commit false)
+            {:keys [ready failed stood?]} (cond
+                                            (nil? onto) at
+                                            ;; read in this order: another Job may say its second making stands meanwhile
+                                            (or (< (release/readings-made ps commit) 2) (release/readings-prepared? ps commit))
+                                            (nido-core/prepare-readings-of! checkout onto step)
+                                            :else
+                                            {:failed "it was made twice, and deleted each time before the upgrade began"})]
+        (cond
+          ;; a person may have put the services onto it while its data was being made
+          (or (:already at) (and failed onto (:already (standing checkout commit false))))
+          (do (release/readings-prepared! ps commit)
+              (step "the services already run " (short-id commit) " or newer · no data is made for it") 0)
+
+          failed
+          (do (tell-upgrade! states commit false)
+              (say-pays! states owed)
+              (step "core not upgraded · the board's data could not be prepared: " failed) 1)
+
+          :else
+          (do (release/readings-prepared! (assoc ps :readings ready :onto onto :stood? stood?) commit)
+              (step "the board's data for " (short-id commit) " is ready") 0))))))
 
 (defn- upgrade-here!
-  "The Job's own side of the upgrade verb: settle the pushes by hand nobody answered for and, unless
-   `settle?`, pay what is owed. Returns the exit code of what the run is for: a push an upgrade could
+  "The Job's own side of the upgrade verb for `run`: :prepare makes what the upgrade owed goes on from.
+   Otherwise settle the pushes by hand nobody answered for and, unless that is all (:settle), pay what
+   is owed. Returns the exit code of what the run is for: a push an upgrade could
    not settle stays unanswered, and says nothing of the upgrade."
-  [settle?]
-  (let [settled (settle-hand-pushes!)]
-    (if settle? settled (pay-owed!))))
+  [run]
+  (if (= :prepare run)
+    (prepare-owed!)
+    (let [settled (settle-hand-pushes!)]
+      (if (= :settle run) settled (pay-owed!)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   upgrade-cmd
@@ -2805,20 +2912,25 @@
    three (`restart-daemon!`), or the dashboard alone (`move-dashboard!`) — and tell the core how it
    went. First it reads main for the pushes of landings by hand nobody answered for
    (`settle-hand-pushes!`), and with `:settle true` does that alone, as a :landing-settle Job, which
-   waits for the same lane: whether an upgrade is then due is the core's to say. Exits non-zero when
-   what it was run for failed."
+   waits for the same lane: whether an upgrade is then due is the core's to say. With `:prepare true`
+   it makes what the owed upgrade's release goes on from and nothing else (`prepare-owed!`), as a
+   :readings-prepare Job, which takes no lane. Exits non-zero when what it was run for failed."
   [& args]
-  (let [settle? (= "true" (str (:settle (second (task-args/split-args args #{:settle})))))
+  (let [opts (second (task-args/split-args args #{:settle :prepare}))
+        run  (cond (= "true" (str (:settle opts))) :settle (= "true" (str (:prepare opts))) :prepare :else :upgrade)
         code (records/awaiting-core-restart
               (fn []
                 (if (some? (System/getenv "NIDO_UPGRADE_JOB"))
-                  (upgrade-here! settle?)
+                  (upgrade-here! run)
                   (let [cfg (System/getProperty "babashka.config")
-                        r   ((jobs/command-runner (if settle? :landing-settle :core-upgrade))
+                        r   ((jobs/command-runner ({:settle :landing-settle :prepare :readings-prepare} run :core-upgrade))
                              (-> ["bb"] (into (when cfg ["--config" cfg])) (conj "nido:land:upgrade")
-                                 (into (when settle? [":settle" "true"])))
+                                 (into (case run :settle [":settle" "true"] :prepare [":prepare" "true"] nil)))
                              {:dir (System/getProperty "user.dir") :env {"NIDO_UPGRADE_JOB" "1"} :echo? true
-                              :timeout-ms (policy/of [:landing :upgrade-budget-ms])})]
+                              :timeout-ms (if (= :prepare run)
+                                            (release/readings-ms)
+                                            ;; the verb it runs as a child, and the checkout's rebase before it
+                                            (+ (nido-core/upgrade-ms) (policy/of [:rebase :budget-ms])))})]
                     (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
                     (or (:exit r) (do (println (str "land · the upgrade did not run: "
                                                     (or (:message r) "it ran out of its budget")))

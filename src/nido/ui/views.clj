@@ -3020,6 +3020,7 @@
       :running    "An update is running. The dashboard restarts when the upgrade swaps its release; this page comes back on its own."
       :upgraded   (str "Updated: release " release " is live.")
       :restored   (str "The upgrade did not keep the new release; " release " serves again (" why "); " back ".")
+      :kept       (str "The upgrade did not start: " why ". Release " release " goes on; " back ".")
       :unrestored (str "The upgrade failed and the previous release " (or release "—") " could not be brought back to serving ("
                        why "); " back ". Run bb nido:core:status in a terminal.")
       :refused    (if checkout-back

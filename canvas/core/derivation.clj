@@ -21,6 +21,36 @@
                  murmur/soften! murmur/service murmur/declare-readers! murmur/parsed murmur/empty!
                  murmur/close-service! clutch/rehoming clutch/resolve-home-refs
                  latency/window latency/add! latency/turn! latency/summary]})
+  (Operation prepare!
+    "Make the stores this release's derivation goes on from, beside a core that runs another release."
+    {:signature [:=> [:catn [:opts :map]] :map]
+     :delegates [murmur/cold-start murmur/server murmur/publish! murmur/sweep! murmur/flush! murmur/guard murmur/tick!
+                 murmur/soften! murmur/service murmur/declare-readers! murmur/empty! murmur/close-service!
+                 clutch/rehoming clutch/resolve-home-refs]}
+    (Claim a-store-made-half-is-never-taken-over
+      "A store of groups stands for whole only once the log was folded into it to the end the log then had: a start of core-derivation takes over a store prepare! made only then, in the place of one of its own that never was whole, and prepare! makes one wherever none stands whole. The next prepare! of the same definitions goes on from where a stopped one last flushed; what a stopped one left otherwise goes with the next prepare! or once a core has started on its own store."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-damaged-half-made-store-fails-one-preparation-at-most
+      "A prepare! that fails deletes the store it was making before it ends, unless what failed it is known to leave that store as it was last written whole: memory or the disk ran out, a file was locked, or the log lacks what it names. The next prepare! of the same definitions then folds the log from its start, so a store left half made and damaged fails no more than one."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim preparing-disturbs-no-running-derivation
+      "prepare! writes to and deletes no store of groups a core's derivation goes on from, and says nothing in its place. Its parses it keeps where a core keeps them, in the one file for its parser: it adds those that are missing, writes again one whose text does not read, and deletes none; where that file cannot be read it leaves it to the core and parses the entries again."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-store-that-stands-is-answered-at-once
+      "Whenever the store its release goes on from already stands whole under the home, prepare! answers so, waiting for no other preparation under way and deleting nothing."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim preparing-leaves-the-disk-room
+      "prepare! makes no store where the disk has less free than such a store takes, judged by the largest one the clutch holds, and the spare core-policy states: it fails with that reason before it writes one, and what fails so is a failure of the machine's."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim stores-kept-beside-the-running-one-are-bounded
+      "Beside the store the running release goes on from, the clutch keeps at most the last one prepare! made whole, for an upgrade may still go to its release, and the one being made; from the moment an upgrade holds the clutch's upgrade lock until it is over none that reads is deleted but one its own release could not go on from, by a deletion decided before that moment as little as by one after, and once it is over the store of the release before is."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation stands?
+    "Whether a store of groups stands whole under a nido home."
+    {:signature [:=> [:catn [:home :string] [:groups :string]] :boolean]})
+  (Operation of-the-machine?
+    "Whether what prepare! threw is of the machine and not of the release's own code."
+    {:signature [:=> [:catn [:t :any]] :boolean]})
   (Operation changed!
     "Tell a derivation what the writer published: raise a number and wake its thread."
     {:signature [:=> [:catn [:derivation :map] [:changes [:sequential :map]]] :nil]})
@@ -54,16 +84,16 @@
     "core-derivation never delays a commit, nor a read the core serves: what the writer does for it is to raise a number and wake its thread, with no lock, no wait and no I/O, whatever the derivation is doing; it reads the log on a connection of its own, and no read of the core consults it but a subscription to what it derives, which no command, commit or other read waits for, and which is cut off when it falls behind rather than held for."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-starts-after-the-core-serves
-    "The core starts core-derivation only once its sockets are bound and it has recorded the release it serves, on a thread nothing waits for, so an upgrade neither waits for the derivation nor fails by it, and a derivation that cannot start leaves the core serving."
+    "The core starts core-derivation only once its sockets are bound and it has recorded the release it serves, on a thread nothing in the core waits for: the core serves whether or not the derivation starts, and goes on serving without one that cannot. What an upgrade asks of the derivation before it keeps a release is core-release's to say [a-release-without-its-readings-is-not-kept]."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-follows-the-log
     "Once core-derivation has caught up with the log, its :ws-state holds of every stream nido's vocabulary admits the state core-store serves, each path in it as the log keeps it, and of no other stream; and it does after any restart."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-goes-on-only-from-its-own-store
-    "core-derivation goes on only from a store made under the definitions its vocabulary has now, under the home it runs for and under the same homes its clutch's records can have been carried from, since a row is what its relation's definition made of it and may hold a path as it is under them. Where any of them is another, it folds the whole log into a new store as at a first start, in bounded batches with the heap looked at around each, so no start computes a relation for every stream in one act; the old store it deletes only once it has a vocabulary and a log to make the new one from, and it deletes no file but a store's. Neither another directory of the same release nor the order the machine lists those homes in makes a store another one."
+    "core-derivation goes on only from a store made under the definitions its vocabulary has now, under the home it runs for and under the same homes its clutch's records can have been carried from, since a row is what its relation's definition made of it and may hold a path as it is under them. Where any of them is another, it folds the whole log into a new store as at a first start, in bounded batches with the heap looked at around each, so no start computes a relation for every stream in one act; an old store it deletes only once it goes on from one of its own and no upgrade of the clutch is under way, so a release that is put back finds the one it had, and it deletes no file but a store's. Neither another directory of the same release nor the order the machine lists those homes in makes a store another one."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-keeps-its-parses
-    "Every ledger entry core-derivation parses is kept parsed under the clutch's home, its paths resolved, so neither a restart nor a new release whose parser is the same parses it again; one parsed under another home or by another parser is never read, and parses that cannot be read are deleted and made again without the log being folded again."
+    "Every ledger entry core-derivation parses is kept parsed under the clutch's home, its paths resolved, in one file for each parser, which prepare! writes to as well, so neither a restart nor a new release whose parser is the same or whose store was prepared parses it again. A parse is only a saving: one that is lost, that another process's lock kept off the disk, whose text does not read or whose file cannot be read costs that entries are parsed again when next needed, and neither a fold of the log from its start nor a failed prepare!. One parsed under another home or by another parser is never read."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-restarts-itself
     "Whatever ends core-derivation's engine — a start, a step or a flush that fails — stops nothing else in the core: it says why and starts again from its store after a wait that doubles while it fails at the same place, to a bound; a store that cannot be read is deleted and made again from the log."

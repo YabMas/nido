@@ -54,8 +54,8 @@
    [:words {:optional true} :string] [:pushing {:optional true} :string]])
 
 (def ^{:malli/schema [:vector :any]} UpgradeOwed
-  "The one upgrade the services owe: the newest commit landed since the last one paid, when the
-   oldest unpaid landing landed, and whether the dashboard alone is owed."
+  "An upgrade the services owe, for all the unpaid landings or for the older of them: the newest commit it
+   pays for, when the oldest landed, and whether the dashboard alone is owed."
   [:map {:closed true} [:commit :string] [:since :int] [:dashboard-only :boolean]])
 
 (def ^:private causes
@@ -236,17 +236,10 @@
    :since          (if owed (min (:since owed) at) at)
    :dashboard-only (boolean (and dashboard-only (or (nil? owed) (:dashboard-only owed))))})
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :UpgradeOwed] [:sequential :map] :int] [:maybe [:enum :full :dashboard]]]}
-  upgrade-due
-  "Which upgrade is due at `now`, or nil: the dashboard's move at once; a full one once no change of
-   `queue` is preparing, ready, landing or pushing, or once the oldest landing it stands for has
-   waited the bound."
-  [owed queue now]
-  (cond
-    (nil? owed)             nil
-    (:dashboard-only owed)  :dashboard
-    (or (not-any? #(#{:preparing :ready :landing :pushing} (:step %)) queue)
-        (>= (- now (:since owed)) (policy/of [:landing :upgrade-after-ms]))) :full))
+(defn- unpaid
+  "Every landing over `states` no upgrade has paid yet, in the order main took them."
+  [states]
+  (sort-by (juxt #(:place % 0) :at) (mapcat :unpaid-landings (vals states))))
 
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :map]] [:maybe :UpgradeOwed]]} upgrade-owed
   "The upgrade the clutch's services owe: every landing over `states` no upgrade has paid yet
@@ -257,16 +250,56 @@
    commit again would fail again: only a landing pushed after it makes one owed, never an older one
    recorded late [failed-upgrade-waits-for-a-new-landing]."
   [states]
-  (let [unpaid (sort-by (juxt #(:place % 0) :at) (mapcat :unpaid-landings (vals states)))]
-    (when (and (seq unpaid) (not (:failed? (last unpaid))))
-      (reduce join-upgrade nil unpaid))))
+  (let [ls (unpaid states)]
+    (when (and (seq ls) (not (:failed? (last ls))))
+      (reduce join-upgrade nil ls))))
 
-(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:vector :map]]} owed
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :string] [:set :string]]} stands-for
+  "The commits of the landings an upgrade onto `commit` pays: its own and every unpaid one main took
+   before it."
+  [states commit]
+  (let [[before [it]] (split-with #(not= commit (:commit %)) (unpaid states))]
+    (if it (into #{commit} (map :commit) before) #{})))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] fn?] [:maybe :UpgradeOwed]]} upgrade-ready
+  "The part of the upgrade owed over `states` that can go live now, or nil: all of it where it is the
+   dashboard's alone, which goes on from nothing; else the landings up to the last one whose
+   release has what it goes on from (`ready?`, of a commit), unless an upgrade onto that one failed."
+  [states ready?]
+  (when-let [all (upgrade-owed states)]
+    (if (:dashboard-only all)
+      all
+      (let [ls (reverse (drop-while #(not (ready? (:commit %))) (reverse (unpaid states))))]
+        (when (and (seq ls) (not (:failed? (last ls)))) (reduce join-upgrade nil ls))))))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int fn?] [:maybe :UpgradeOwed]]}
+  upgrade-due
+  "The upgrade due over `states` at `now`, or nil: the dashboard's move at once; a full one only onto a
+   commit whose release has what it goes on from (`ready?`) — the newest landed once no queued change
+   is preparing, ready, landing or pushing, and once the oldest landing has waited the bound, whatever
+   the queue holds, the newest that has it."
+  [states now ready?]
+  (when-let [can (upgrade-ready states ready?)]
+    (when (or (:dashboard-only can)
+              (>= (- now (:since can)) (policy/of [:landing :upgrade-after-ms]))
+              (and (= (:commit can) (:commit (upgrade-owed states)))
+                   (not-any? #(#{:preparing :ready :landing :pushing} (:step %)) (queue states))))
+      can)))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int fn?] [:maybe :UpgradeOwed]]} preparation-due
+  "The upgrade owed over `states` whose release still has nothing to go on from, to be made at `now`, or
+   nil: none is while another upgrade is due, and the dashboard's move needs none."
+  [states now ready?]
+  (let [all (upgrade-owed states)]
+    (when (and all (not (:dashboard-only all)) (not (ready? (:commit all))) (nil? (upgrade-due states now ready?)))
+      all)))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int fn?] [:vector :map]]} owed
   "The steps to start at `now` over `states` ({ws state}), each {:ws :unit :step}: a :prepare for
    every waiting change whose backoff has passed, in Land order, up to the preparation bound; and
    one :land, the earliest ready change, while nothing waits for or holds the merge lane and no
-   upgrade is due."
-  [states now]
+   upgrade is due (`ready?` as `upgrade-due` asks it)."
+  [states now ready?]
   (let [q     (queue states)
         may?  (fn [{:keys [ws unit]}] (startable? (states ws) unit))
         step  (fn [s {:keys [ws unit]}] {:ws ws :unit unit :step s})
@@ -274,7 +307,7 @@
         ready (first (filter #(and (= :ready (:step %)) (may? %)) q))
         lane-taken? (fn [st] (some (partial in-lane? st) (vals (:jobs st))))
         ;; read only where a change is ready for it: it looks at every Job of the clutch
-        lane-free? #(and (nil? (upgrade-due (upgrade-owed states) q now))
+        lane-free? #(and (nil? (upgrade-due states now ready?))
                          (not-any? lane-taken? (vals states)))]
     (into (mapv #(step :prepare %)
                 (take (max 0 room)

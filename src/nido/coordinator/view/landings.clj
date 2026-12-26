@@ -1,6 +1,7 @@
 (ns nido.coordinator.view.landings
   "How a project's landings went over a window, read from its workstreams' typed :landing and
-   :merged entries and the core's AccountingRows. Writes nothing.
+   :merged entries, the core's AccountingRows and when it says an upgrade paid for a landing. Writes
+   nothing.
 
    An attempt is one :landing entry saying how a preparation or a landing ended, with what each part
    of it took (`nido.core.landing`'s LandingOutcome :ms) — or, where nothing timed it, before the
@@ -112,24 +113,18 @@
               (sort-by :ended-at (:rows r))))))
 
 (defn- its-upgrade
-  "The one of `upgrades` that put the services onto pushed landing `e`, or nil. An upgrade pays for
-   every landing owed as it runs, and upgrades run one at a time. The entry may be written long after
-   main took the push, by a later attempt: where it says an upgrade had paid by then (:since-paid),
-   that is the one under way at that moment; else it is the first to end after the entry, less one
-   that was already running as main took the push (:since-taken), which had read what is owed."
-  [upgrades {:keys [at-ms] {:keys [since-taken since-paid]} :ms}]
-  (let [started  #(- (:ended-at %) (:ms %))
-        ended-by (fn [t] (filter #(>= (:ended-at %) t) upgrades))]
-    (if since-paid
-      (let [paid (- at-ms since-paid)]
-        (first (filter #(<= (started %) paid) (ended-by paid))))
-      (first (cond->> (ended-by at-ms)
-               since-taken (filter #(>= (started %) (- at-ms since-taken))))))))
+  "The one of `upgrades` that paid for pushed landing `e`, or nil: upgrades run one at a time, so it is
+   the one under way when the landing was paid. The core said when: before the entry was written
+   (:since-paid), or after (:paid-at). An upgrade may leave a landing owed, so none is guessed where it
+   did not."
+  [upgrades {:keys [at-ms paid-at] {:keys [since-paid]} :ms}]
+  (when-let [paid (if since-paid (- at-ms since-paid) paid-at)]
+    (first (filter #(<= (- (:ended-at %) (:ms %)) paid (:ended-at %)) upgrades))))
 
 (defn- after-suite-ms
   "What followed the suite of pushed landing `e` — its push, its recording and the upgrade that put
    the services onto it (`its-upgrade`) — as the baseline measured it, the waits between them left
-   out; or nil when nothing timed it or no upgrade onto it went through in the window."
+   out; or nil when nothing timed it or none is known to have paid for it in the window."
   [upgrades {:keys [ms] :as e}]
   (let [own     (part-ms ms :after-suite)
         upgrade (its-upgrade upgrades e)]
@@ -146,13 +141,15 @@
      :lane-share    the share of the window the lane was held, when the core's rows could be read
      :lane-lost     the share of the lane's landing minutes that went to attempts that did not land
      :pushed        {:median :p90} minutes of a pushed landing, by part. :after-suite is its push,
-                    its recording and the upgrade onto it, as the baseline's is, over the landings
-                    whose upgrade went through in the window; an upgrade paid for several at once counts for each
+                    its recording and the upgrade that paid for it, as the baseline's is, over the
+                    landings the core still says when that was of, in the window; an upgrade that paid
+                    for several at once counts for each
      :flaky         how many landings went through on a test's rerun"
   [project from to]
   (let [es      (attempts project from to)
         by      (group-by result es)
         rows    (lane-rows project from to)
+        paid    (cws/landings-paid project)
         ;; An attempt of the lane held it for what its landing Job's AccountingRow says it was
         ;; admitted — a Job that ended saying nothing included, its :interrupted entry naming the Job;
         ;; one whose Job no row names, for what it timed: the landing records what main took before
@@ -163,7 +160,8 @@
         lane    (update-vals by lane-of)
         lost    (reduce + 0 (vals (dissoc lane :pushed)))
         total   (+ lost (:pushed lane 0))
-        pushed  (filter :ms (:pushed by))]
+        pushed  (for [{:keys [ws commit ms] :as e} (:pushed by) :when ms]
+                  (cond-> e (paid [ws commit]) (assoc :paid-at (paid [ws commit]))))]
     (cond-> {:attempts     (update-vals by count)
              :causes       (frequencies (keep :cause es))
              :lane-minutes (cond-> (assoc (update-vals lane minutes)

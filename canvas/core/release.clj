@@ -1,7 +1,8 @@
 (ns canvas.core.release
   "Self-spec: `nido.core.release`, part of the core cut-over design (workstream ws-20261122-3274ad). Its
    claims are in canvas.claims.core-cutover."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.clutch :as clutch]
             [canvas.platform.core :as core]
@@ -81,13 +82,45 @@
     "The hook entries that put nido's commit gate on a run, as nido's own verb in the checkout
      prints them, or nil when they cannot be read."
     {:signature [:=> [:catn [:nido-dir [:maybe :string]] [:bb-bin [:maybe :string]]] [:maybe :map]]})
+  (Operation make-readings!
+    "Make the stores the readings of the nido tree in a directory go on from, in a JVM run from that
+     tree beside the core that runs: the name they stand under, or why they do not. Tried once more
+     where the cause is not of that tree's own code; each failure is told."
+    {:signature [:=> [:catn [:dir :string] [:say! fn?]] :map]
+     :delegates [launch/call! clutch/child-env]}
+    (Claim readings-are-tried-once-more-for-the-machines-failures
+      "Where making the stores a tree's readings go on from fails for a cause that is not of the tree's own code, it is tried once more, and once only; where the tree's own code failed it is not tried again. Every failure is told with its cause."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation readings-ms
+    "How long make-readings! may take, both tries included."
+    {:signature [:=> [:catn] :int]})
+  (Operation readings-stand?
+    "Whether the readings' store of a name stands whole in the clutch."
+    {:signature [:=> [:catn [:paths :map] [:groups :string]] :boolean]})
+  (Operation readings-made
+    "How often what is said to stand for a commit was made: once, and once more for each time what was
+     said before no longer stood."
+    {:signature [:=> [:catn [:paths :map] [:commit [:maybe :string]]] :int]})
+  (Operation readings-prepared!
+    "Say that the readings' stores a release of a commit goes on from stand; of no commit, that none do.
+     Told that what was said of the commit stood when this making began, it counts no further one."
+    {:signature [:=> [:catn [:paths :map] [:commit [:maybe :string]]] :nil]
+     :delegates [readings-made]})
+  (Operation readings-prepared
+    "The store they were last said to stand in for a commit, with the commit it was made of, while it stands still; nil where they were
+     not, or it does not."
+    {:signature [:=> [:catn [:paths :map] [:commit :string]] [:maybe [:map [:groups [:maybe :string]] [:onto [:maybe :string]]]]]})
+  (Operation readings-prepared?
+    "Whether they were last said to stand for a commit, and do still."
+    {:signature [:=> [:catn [:paths :map] [:commit :string]] :boolean]})
   (Operation install-release!
     "Copy a checkout's bb.edn, deps.edn, src/, resources/ and libraries/ into a named release, recording in it,
      through platform-core's mark-source!, the checkout it was copied from, and, when given, its
-     base and the release tag naming that base, and answer its directory. A release already
-     installed is left as it is."
+     base and the release tag naming that base, and answer its directory. Told a tree, it copies the
+     files from there instead and still records the checkout, its base the one of the commit that tree
+     is of. A release already installed is left as it is."
     {:signature [:=> [:catn [:paths :map] [:from-dir :string] [:rev :string] [:base [:? [:maybe :string]]]
-                 [:tag [:? [:maybe :string]]]] :string]
+                 [:tag [:? [:maybe :string]]] [:made-of [:? :map]]] :string]
      :delegates [core/mark-source!]})
   (Operation release-source
     "The checkout a release records it was copied from — the mark mark-source! wrote at install —
@@ -125,11 +158,11 @@
     {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation -main
     "The process a release is run as, by its first word: the daemon, a rebuild, the gate's answer,
-     or the setup of a clutch's store."
+     the making of the stores its readings go on from, or the setup of a clutch's store."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [run!]})
   (Operation upgrade!
-    "Make a release of a checkout live for all three of a clutch's services, or restore the one
+    "Make a release of a checkout, or of the tree it is handed (install-release!), live for all three of a clutch's services, or restore the one
      that ran for all three: stop the daemon, rebuild the stored state when the fold changed, point
      the live link and the dashboard's own link at the release, start the core, and, once it serves
      in time, run the caller's :start-others! — the start of the intake host and the dashboard on
@@ -154,7 +187,7 @@
      and :tag, when given, are recorded in the release it installs."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation move-dashboard!
-    "Move the dashboard alone onto a release of a checkout — what follows a Surface-only landing —
+    "Move the dashboard alone onto a release of a checkout, or of the tree it is handed (install-release!) — what follows a Surface-only landing —
      keeping it there only once it serves: install the release, point the dashboard's previous
      link at the release it ran and its own link at the new one, run the caller's :restart!, which
      restarts the dashboard alone, and ask the caller's :serves? whether it serves within the

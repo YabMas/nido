@@ -204,6 +204,7 @@
 
 (def ^:private upgraded-line #"^core upgraded: release (\S+) is live")
 (def ^:private restored-line #"^core upgrade REFUSED — (.*) — restored (\S+)$")
+(def ^:private kept-line #"^core upgrade REFUSED — (.*) — (\S+) goes on$")
 (def ^:private unrestored-line #"^core upgrade FAILED — (.*) — previous (\S+) not restored$")
 (def ^:private refused-line #"^update REFUSED · (.*)$")
 
@@ -232,8 +233,10 @@
           {:outcome :restored :log log :release prev :why why :checkout-back back?}
           (if-let [[_ why prev] (find unrestored-line)]
             {:outcome :unrestored :log log :release (when-not (= "none" prev) prev) :why why :checkout-back back?}
-            {:outcome :unknown :log log
-             :why (str "the update exited " exit " after its upgrade started without the upgrade's verdict")}))))))
+            (if-let [[_ why rel] (find kept-line)]
+              {:outcome :kept :log log :release rel :why why :checkout-back back?}
+              {:outcome :unknown :log log
+               :why (str "the update exited " exit " after its upgrade started without the upgrade's verdict")})))))))
 
 (def ^:private ^:dynamic *starting* false)
 
@@ -327,38 +330,42 @@
                           (when-not exit "the upgrade ended without saying how")
                           (last said)))))))
 
-(defn- runs-landing?
-  "Whether the services an upgrade was to move — the core and the dashboard, or with
-   `dashboard-only?` the dashboard — run a release holding the landing of `commit`, whoever put them
-   there. A release holds it where the base it records is `commit` or descends from it, read in the
-   checkout the release came from; one that cannot be read is not said to hold it."
-  [commit dashboard-only?]
-  (let [holds? (fn [release-of]
-                 (try
-                   (let [dir    (release-of (release/paths))
-                         base   (some-> dir release/release-base)
-                         source (when base (release/release-source dir))]
-                     (boolean
-                      (and source
-                           (not (str/blank? (jj-read source "log" "--no-graph" "-r" (str commit " & ::" base)
-                                                     "-T" "commit_id"))))))
-                   (catch Exception _ false)))]
-    (every? holds? (cond-> [release/dashboard-release] (not dashboard-only?) (conj release/current-release)))))
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :keyword] fn?] [:map-of :keyword [:maybe :string]]]}
+  services-at
+  "The base each release `services`, of :core and :dashboard, run records, whoever put them there, where
+   it holds the landing of `commit`: it is that commit or descends from it; nil where it does not, or
+   records none. Read in the checkout `in` answers of the release's directory;
+   throws where that is none or cannot say."
+  [commit services in]
+  (update-vals
+   (select-keys {:core release/current-release :dashboard release/dashboard-release} services)
+   (fn [release-of]
+     (let [dir  (release-of (release/paths))
+           base (some-> dir release/release-base)]
+       (when base
+         (when-not (str/blank? (jj-read (or (in dir) (throw (ex-info "the release records no checkout" {})))
+                                        "log" "--no-graph" "-r" (str commit " & ::" base) "-T" "commit_id"))
+           base))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:map {:closed true} [:words :string] [:log :string]]]]}
   landing-upgrade
   "What did not complete of putting the clutch's services onto the landing of `commit`: the newest
    kept upgrade run that printed that it pays that commit, in the words that run printed, with where
-   its output is kept. Nil when one of those runs put the services there, when none has ended, when
-   the services it was to move run the landing by now, and when none can be read."
+   its output is kept. A run that could not make what the upgrade goes on from is one of them. Nil
+   when one of those runs put the services there, when none has ended, when the services it was to
+   move run the landing by now, and when none can be read."
   [commit]
   (try
-    (let [dir  (fs/path (:core (release/paths)) "landing-upgrades")
-          went (->> (when (fs/directory? dir) (fs/glob dir "*.log"))
+    (let [went (->> ["landing-upgrades" "landing-prepares"]
+                    (map #(fs/path (:core (release/paths)) %))
+                    (filter fs/directory?)
+                    (mapcat #(fs/glob % "*.log"))
                     (sort-by #(or (some-> (re-find #"^\d+" (str (fs/file-name %))) parse-long) 0))
                     (keep #(upgrade-went (str %)))
                     (filter (fn [{:keys [pays]}] (some #(str/starts-with? % commit) pays))))
           newest (last went)]
-      (when (and newest (every? :words went) (not (runs-landing? commit (:dashboard-only? newest))))
+      (when (and newest (every? :words went) (not (try (every? some? (vals (services-at commit (if (:dashboard-only? newest) [:dashboard] [:core :dashboard])
+                                                                                   release/release-source)))
+                                                             (catch Exception _ false))))
         (select-keys newest [:words :log])))
     (catch Exception _ nil)))

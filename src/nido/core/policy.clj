@@ -63,12 +63,12 @@
                  :max-interruptions 5               ; in a row, before the person is asked
                  :backoff           {:base-ms minute-ms :max-ms (* 30 minute-ms) :max-doublings 10}
                  :upgrade-after-ms  (* 45 minute-ms) ; a full upgrade waits no longer for a busy queue
+                 :readings-budget-ms (* 45 minute-ms) ; one making of what a release's readings go on from
                  :upgrade-check-ms  (* 20 second-ms) ; how often the reconciler asks whether one is due
                  :upgrade-retry-ms  (* 10 minute-ms) ; before an upgrade that left its commit owed runs again
                  :settle-after-ms   (* 2 minute-ms) ; a hand landing's push unanswered this long has main read for it
                  :budget-ms         (* 90 minute-ms) ; one landing's time in the lane
-                 :prepare-budget-ms (* 4 hour-ms) ; one preparation, its review and its judges included
-                 :upgrade-budget-ms hour-ms}
+                 :prepare-budget-ms (* 4 hour-ms)} ; one preparation, its review and its judges included
    ;; The readings' engine (`nido.core.derivation`).
    :derivation  {:batch     500                    ; positions stepped between two looks at the heap
                  ;; what was stepped is in the store after this many positions of a long fold, or
@@ -85,7 +85,9 @@
                  :hard-mb   2870
                  ;; parsed ledger entries held in memory, by their estimated size; the rest are read
                  ;; back from the disk
-                 :parse-bytes (* 64 1024 1024)}
+                 :parse-bytes (* 64 1024 1024)
+                 ;; left free on the disk, which the log shares, by making a store beside the running one
+                 :spare-bytes (* 2 1024 1024 1024)}
    ;; A client that follows what the core derives (`nido.core.follower`), its rows found not to be the
    ;; core's: how long before the whole is sent again, longer each time until none was for forget-ms.
    :follower    {:whole-again {:base-ms second-ms :max-ms minute-ms :max-doublings 6}

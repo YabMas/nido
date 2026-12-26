@@ -34,11 +34,12 @@
 (Kind UpdateOutcome
   "How the newest kept update went, as last-update reads it from its file and its recorded process: :running only while it
    holds no exit line and its process still runs; :upgraded with the release made live; :restored with the previous release, serving
-   again, and the upgrade's why; :unrestored with the previous release, which the upgrade could not
+   again, and the upgrade's why; :kept with the release that runs, which the upgrade was refused
+   before it stopped, and why; :unrestored with the previous release, which the upgrade could not
    bring back to serving, and why; :refused with why, when the run exited before any upgrade
    started; :unknown with why, when the file cannot be read, the run's process ended without an
    exit line, or the run exited after its upgrade started without any of the upgrade's verdict lines — never read as
-   upgraded. A :restored or :unrestored outcome also says, as :checkout-back, whether the update
+   upgraded. A :restored, :kept or :unrestored outcome also says, as :checkout-back, whether the update
    put its checkout back where it stood before; a :refused one says
    as :checkout-back whether the checkout is where it stood — false only when its rebase failed and
    could not be undone."
@@ -46,6 +47,8 @@
    [:map {:closed true} [:outcome [:= :running]] [:log :string]]
    [:map {:closed true} [:outcome [:= :upgraded]] [:log :string] [:release :string]]
    [:map {:closed true} [:outcome [:= :restored]] [:log :string] [:release :string] [:why :string]
+    [:checkout-back :boolean]]
+   [:map {:closed true} [:outcome [:= :kept]] [:log :string] [:release :string] [:why :string]
     [:checkout-back :boolean]]
    [:map {:closed true} [:outcome [:= :unrestored]] [:log :string] [:release [:maybe :string]] [:why :string]
     [:checkout-back :boolean]]
@@ -62,7 +65,8 @@
    again in the background, how an update is started so that the dashboard it restarts does not
    end it, and where the update runs' output is kept.
 
-   Its interface: `target`, `standing`, `standing-at`, `update!`, `last-update`, `landing-upgrade`."
+   Its interface: `target`, `standing`, `standing-at`, `update!`, `last-update`, `landing-upgrade`,
+   `services-at`."
   {:child [ReleaseStanding UpdateOutcome]}
   (Operation target
     "The revision the current clutch's release follows, read in checkout `dir` as it last fetched
@@ -93,13 +97,18 @@
      for it — or nil when none is kept."
     {:signature [:=> [:catn] [:maybe UpdateOutcome]]
      :delegates [kept-run/outcome]})
+  (Operation services-at
+    "The base each release the services named, the core or the dashboard, run records, where it holds a
+     landing, or nil, read in the checkout the function given answers of the release. Throws where that
+     cannot be read."
+    {:signature [:=> [:catn [:commit :string] [:services [:sequential :keyword]] [:in fn?]] [:map-of :keyword [:maybe :string]]]
+     :delegates [release/paths release/current-release release/dashboard-release release/release-base jj/jj!]})
   (Operation landing-upgrade
     "What did not complete of putting the clutch's services onto one landing: the words the newest
      upgrade run for it printed, and where its output is kept; nil when there is nothing to say."
     {:signature [:=> [:catn [:commit :string]]
                  [:maybe [:map {:closed true} [:words :string] [:log :string]]]]
-     :delegates [release/paths release/current-release release/dashboard-release release/release-base
-                 release/release-source kept-run/outcome jj/jj!]}
+     :delegates [services-at release/paths release/release-source kept-run/outcome]}
     (Claim an-upgrade-is-read-for-its-landing
       "landing-upgrade answers from the kept upgrade runs whose output names the landing's commit among what they pay [canvas.tasks.nido-land/an-upgrade-names-what-it-pays]. It answers nil when none of them has ended, when one of them put the services onto what it pays, when the services the newest was to move run a release that holds the landing by now, whoever put them there, and when the runs cannot be read. Otherwise it answers the newest ended one, with the path of its output, in these words: its line starting `core not upgraded`; where it printed none and no exit was recorded, that the upgrade ended without saying how; else the last line it printed. One that exited zero without a line starting `core not upgraded` put the services there."
       {:evidence "test" :kind "guarantee" :source "judged"})))

@@ -592,14 +592,20 @@
    way or was tried for that commit too lately, `:start!` (fn [owed]) the kept-run port starting the
    upgrade verb, which therefore outlives the core it restarts. What it paid, the verb submits.
 
+   What the release goes on from is made first, beside this core: `:prepare`, a port of the same shape
+   with `:ready?` (fn [commit]) whether it stands for a commit, starts the same verb to make it alone.
+   One under way is let finish, whatever lands meanwhile. Without that port nothing is made.
+
    A push a person's landing made and nobody answered for may owe one too: `:settle`, a port of the
    same shape, starts the same verb to read main for it alone, submitting that it landed or not
    [landed-leaves-the-upgrade-owed]. It is a port of its own, so it never withholds an upgrade."
-  [{:keys [states now running? start! settle] :or {now #(System/currentTimeMillis)}}]
-  (let [sts  (states)
-        owed (landing/upgrade-owed sts)]
-    (when (and (landing/upgrade-due owed (landing/queue sts) (now)) (not (running? owed)))
-      (start! owed))
+  [{:keys [states now running? start! prepare settle] :or {now #(System/currentTimeMillis)}}]
+  (let [sts    (states)
+        ready? (:ready? prepare (constantly true))]
+    (when-let [due (landing/upgrade-due sts (now) ready?)]
+      (when-not (running? due) (start! due)))
+    (when-let [owed (landing/preparation-due sts (now) ready?)]
+      (when-not ((:running? prepare) owed) ((:start! prepare) owed)))
     (when-let [push (and settle (unsettled-push sts (now)))]
       (when-not ((:running? settle) push)
         ((:start! settle) push))))

@@ -22,7 +22,7 @@
   {:evidence "round" :owner land/gate! :reads [land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim surface-landing-moves-the-dashboard-alone
-  "An upgrade owed only Surface-only landings restarts the dashboard alone, onto a release copied from the checkout the mothership's registry names for the nido project, once that checkout is rebased onto origin's main and holds the newest of those landings; what the checkout carries unlanded is in that release, as it is in a full upgrade's."
+  "An upgrade owed only Surface-only landings restarts the dashboard alone, where it does not run a release that holds them yet, onto a release of the newest of those landings, a commit of origin's main and not always its newest, taken from the checkout the mothership's registry names for the nido project once that checkout is rebased onto it. The release is of that commit alone: nothing the checkout carries unlanded is in it, as nothing is in a full upgrade's."
   {:evidence "round" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-move-leaves-the-core-release

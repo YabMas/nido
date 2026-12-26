@@ -30,8 +30,8 @@
    what these return."
   {:child [DaemonHealth]}
   (Operation latest-landing
-    "No landing waits on a restart: `nido:land` upgrades the core onto what it lands before it
-     returns, so a surface has nothing to show."
+    "Nothing, for a surface to show no landing as waiting on a restart: a landing leaves the services'
+     upgrade owed, and the core pays it."
     {:signature [:=> [:catn] [:map [:none :boolean]]]})
   (Operation daemon-health
     "Derive the rail state from already-read inputs. Pure."

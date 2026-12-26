@@ -41,8 +41,8 @@
    [:words {:optional true} :string] [:pushing {:optional true} :string]])
 
 (Kind UpgradeOwed
-  "The one upgrade the services owe: the newest commit landed since the last one paid, when the
-   oldest unpaid landing landed, and whether the dashboard alone is owed."
+  "An upgrade the services owe, for all the unpaid landings or for the older of them: the newest
+   commit it pays for, when the oldest landed, and whether the dashboard alone is owed."
   [:map {:closed true} [:commit :string] [:since :int] [:dashboard-only :boolean]])
 
 (Module core-landing
@@ -72,7 +72,7 @@
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation owed
     "The landing steps to start now, each a workstream, a unit and :prepare or :land."
-    {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:vector :map]]
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int] [:ready? fn?]] [:vector :map]]
      :delegates [queue upgrade-due]})
   (Operation waits-for-the-landing?
     "Whether a Job is a unit's turn that never began and waits for the landing of its unit's change
@@ -86,9 +86,20 @@
     "The upgrade owed once one more landing has reached main."
     {:signature [:=> [:catn [:owed [:maybe UpgradeOwed]] [:landed :map]] UpgradeOwed]})
   (Operation upgrade-due
-    "Which upgrade is due now, or nil."
-    {:signature [:=> [:catn [:owed [:maybe UpgradeOwed]] [:queue [:sequential :map]] [:now :int]]
-                 [:maybe [:enum :full :dashboard]]]})
+    "The upgrade due now, onto the commit it names, or nil."
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int] [:ready? fn?]] [:maybe UpgradeOwed]]
+     :delegates [queue upgrade-owed upgrade-ready]})
+  (Operation upgrade-ready
+    "The part of the owed upgrade whose release has what it goes on from, or nil."
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:ready? fn?]] [:maybe UpgradeOwed]]
+     :delegates [upgrade-owed join-upgrade]})
+  (Operation preparation-due
+    "The upgrade owed whose release's data is to be made now, or nil."
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int] [:ready? fn?]] [:maybe UpgradeOwed]]
+     :delegates [upgrade-owed upgrade-due]})
+  (Operation stands-for
+    "The commits of the unpaid landings an upgrade onto a commit pays."
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:commit :string]] [:set :string]]})
   (Operation upgrade-owed
     "The one upgrade owed over the committed states: every unpaid landing joined, or none while an
      upgrade onto all of them failed."

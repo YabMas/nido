@@ -6,8 +6,8 @@
             [fukan.common.typing.malli]))
 
 (Module view-landings
-  "How a project's landings went over a window, read from its workstreams' typed landing entries
-   alone. Pure read model: it writes nothing.
+  "How a project's landings went over a window, read from its workstreams' typed landing entries,
+   the core's Job records and when it says an upgrade paid for one. Pure read model: it writes nothing.
 
    HIDES how attempts are grouped into a change's landing and how an entry written before the queue
    is told from one written by it."

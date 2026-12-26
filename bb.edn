@@ -122,7 +122,7 @@
   nido:core:upgrade
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Make this checkout the running core release through a gated restart; the previous release is restored when the new one does not serve. [:only dashboard] installs this checkout as a release and moves the dashboard alone onto it, through its own link core/dashboard, restarting only the dashboard — kept once it serves, else put back on the release it ran; the core and the intake host are left on core/current."
+   :doc "Make this checkout the running core release through a gated restart; the previous release is restored when the new one does not serve. [:only dashboard] installs this checkout as a release and moves the dashboard alone onto it, through its own link core/dashboard, restarting only the dashboard — kept once it serves, else put back on the release it ran; the core and the intake host are left on core/current. The board's data for the release is made first, the current release running on meanwhile, and where it cannot be made the upgrade is refused; [:without-data true] upgrades all the same, for the day the running release is the broken one: the board is then without rows for some minutes."
    :task (apply nido-core/upgrade *command-line-args*)}
 
   nido:core:update
@@ -492,7 +492,7 @@
   nido:land:upgrade
   {:admission :light
    :requires ([tasks.nido-land :as nido-land])
-   :doc "Put the mothership's services onto what the landings since the last upgrade owe: the core upgrade, or the dashboard's move alone when every one of them was Surface-only. Runs as a :core-upgrade Job that waits for the merge lane, so never beside a landing. The core starts it when it is due; run it by hand to have it sooner. It first reads main for any push of a landing by hand whose end nobody recorded, and records it; with :settle true, which the core runs when one stands unanswered, it does only that, as a :landing-settle Job waiting for the same lane. [:settle true]"
+   :doc "Put the mothership's services onto what the landings since the last upgrade owe: the core upgrade, or the dashboard's move alone when every one of them was Surface-only. Runs as a :core-upgrade Job that waits for the merge lane, so never beside a landing. The core starts it when it is due; run it by hand to have it sooner. It first reads main for any push of a landing by hand whose end nobody recorded, and records it; with :settle true, which the core runs when one stands unanswered, it does only that, as a :landing-settle Job waiting for the same lane. With :prepare true, which the core runs as soon as a core upgrade is owed, it only makes the readings' stores that upgrade's release goes on from, beside the running core, as a :readings-prepare Job that waits for no lane. [:settle true] [:prepare true]"
    :task (apply nido-land/upgrade-cmd *command-line-args*)}
 
   nido:land:figures

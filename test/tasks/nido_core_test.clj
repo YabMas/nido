@@ -1,20 +1,132 @@
 (ns tasks.nido-core-test
   (:require
    [babashka.fs]
-   [babashka.process]
+   [babashka.process :as process]
+   [clojure.java.io :as io]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.daemon.launchctl :as lc]
    [nido.coordinator.daemon.supervisor :as supervisor]
    [nido.coordinator.daemon.systemd :as sd]
    [nido.coordinator.control.release]
+   [nido.core.policy :as policy]
    [nido.core.release :as release]
    [nido.platform.clutch :as clutch]
    [nido.platform.enclosure]
+   [nido.platform.jj :as jj]
    [nido.platform.launch]
    [nido.platform.process]
    [nido.test.repos :as repos]
    [tasks.nido-core :as nido-core]))
+
+(def ^:private with-its-tree @#'nido-core/with-tree)
+
+;; What an upgrade makes first is a JVM's work of minutes, out of a copy of the checkout; the tests below
+;; ask what it does with it, and those that ask of the copy itself put `with-its-tree` back.
+(use-fixtures :each (fn [t] (with-redefs [release/make-readings! (constantly {:ready "g"}) release/readings-stand? (constantly true)
+                                          nido-core/with-tree (fn [_ commit f] (f {:tree "/tree" :commit (or commit "abc1234")}))]
+                              (t))))
+
+(deftest an-upgrade-goes-live-only-with-its-board-s-data
+  (let [did (atom []) exited (atom nil)
+        run (fn [answer & args]
+              (reset! did []) (reset! exited nil)
+              (with-redefs [release/make-readings! (fn [_ say!] (swap! did conj :made) (when (:failed answer) (say! "said")) answer)
+                            release/paths          (constantly {})
+                            release/with-upgrade-lock (fn [_ f] (or (:lock answer) (f)))
+                            release/current-release (constantly "/h/core/releases/r1")
+                            release/dashboard-release (constantly "/h/core/releases/r1")
+                            nido-core/serves-now   (constantly nil)
+                            nido-core/exit!        #(reset! exited %)
+                            nido-core/upgrade*     (fn [_ data] (swap! did conj [:upgraded data]) 0)]
+                (with-out-str (apply nido-core/upgrade args))))]
+    (is (= "Preparing the board's data for release abc1234. The current release goes on until it is ready.\n" (run {:ready "g"})))
+    (is (= [:made [:upgraded "g"]] @did))
+    (is (= "" (run {:ready "g"} ":readings" "groups-1-0a.db")))
+    (is (= [[:upgraded "groups-1-0a.db"]] @did) "the verb that runs it as a child made it, and it makes none")
+    (is (str/includes? (run {:ready "g" :lock {:refused "another upgrade of this clutch runs (pid 1)"}}) "core upgrade REFUSED — another upgrade of this clutch runs (pid 1)"))
+    (is (= [[:made] 1] [@did @exited]))
+    (is (str/includes? (run {:failed "it broke"}) "said\ncore upgrade REFUSED — the board's data could not be prepared: it broke — r1 goes on"))
+    (is (= [[:made] 1] [@did @exited]) "nothing was stopped")
+    (is (str/includes? (run {:failed "it broke"} ":without-data" "true") "the board shows no rows for some minutes"))
+    (is (= [[:upgraded nil]] @did) "only a person who says so goes without")))
+
+(deftest an-upgrade-names-the-data-its-release-is-to-go-on-from
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "named-"})) named (atom []) made (atom 0)
+        run (fn [stand? & args]
+              (with-redefs [release/paths (constantly {:core root :current (str root "/current") :dashboard (str root "/dashboard")})
+                            release/readings-stand? (constantly stand?)
+                            release/make-readings! (fn [_ _] {:ready (str "g" (swap! made inc))})
+                            release/upgrade! (fn [o] (swap! named conj (:readings o)) {:live "r2"})
+                            nido-core/adopt-live-sessions! (constantly [])
+                            nido-core/checkout-base (constantly nil)
+                            nido-core/exit! (constantly nil)]
+                (with-out-str (apply nido-core/upgrade args))))]
+    (try
+      (run true) (run false) (run true ":without-data" "true")
+      (is (= ["g1" nil] @named) "one that stands, and none where the person goes without")
+      (is (= 3 @made) "gone once the lock is held, it is made once more, and then refused")
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest nothing-is-made-under-the-upgrade-lock
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "lock-"})) lock (io/file root "upgrade.lock")
+        other (process/process ["sleep" "120"]) pid (.pid (:proc other))
+        did (atom []) made (atom 0)
+        held? #(.exists lock)
+        ps {:core root :current (str root "/current") :releases root}
+        ;; `gone`: how many of the stores made are deleted before the lock is taken
+        runs (atom nil)
+        run (fn [verb gone making]
+              (reset! did []) (reset! made 0) (reset! runs {:core "/r1" :dashboard "/r1"})
+              (with-redefs [release/paths (constantly ps)
+                            release/make-readings! (fn [dir _] (swap! did conj [:made (held?) dir]) (swap! made inc) (making) {:ready (str "g" @made)})
+                            release/readings-stand? (fn [_ g] (assert (held?)) (< gone (parse-long (subs g 1))))
+                            release/upgrade! (fn [o] (swap! did conj [:upgraded (held?) (:readings o)]) {:live "r2"})
+                            release/release-source (constantly "/src")
+                            release/current-release (fn [_] (:core @runs))
+                            release/dashboard-release (fn [_] (:dashboard @runs))
+                            nido-core/with-tree with-its-tree
+                            jj/repo? (constantly true)
+                            jj/jj! (constantly {:exit 0 :out ""})
+                            jj/materialize-files! (fn [& [dir commit]] (str (babashka.fs/create-dirs (str root "/tree-" (subs commit 0 3)))))
+                            jj/rebase-onto-main! (fn [dir main onto] (swap! did conj [:rebased (held?) dir main onto]) {:op "op1"})
+                            nido.platform.launch/sh! (fn [_ & argv] (swap! did conj [:child (held?) (vec (drop 3 argv))]) {:exit 0})
+                            nido-core/running-rev (constantly "r1")
+                            nido-core/update-target (fn [source] (is (not (held?))) {:main "abcdef0123456789" :tgt "main@origin"})
+                            nido-core/own-copied-changes (constantly nil)
+                            nido-core/nido-dir (constantly "/checkout")
+                            nido-core/fetch-for-tag! (constantly nil)
+                            nido-core/checkout-base (constantly nil)
+                            nido-core/release-name (constantly "r2")
+                            nido-core/adopt-live-sessions! (constantly [])
+                            nido-core/checkout-commit (constantly "abc1234")
+                            nido-core/serves-now (constantly nil)
+                            nido-core/exit! (constantly nil)]
+                (with-out-str (verb))))
+        tree (str root "/tree-abc")
+        verbs [[nido-core/upgrade tree (fn [g] [[:upgraded true g]])]
+               [nido-core/update tree (fn [g] [[:rebased true "/src" "abcdef0123456789" "abcdef0123456789"]
+                                               [:child true ["nido:core:upgrade" ":readings" g ":made-of" "abcdef0123456789"]]])]]]
+    (try
+      (babashka.fs/create-dirs (str root "/r1"))
+      (doseq [[verb from goes-on] verbs]
+        (run verb 0 (constantly nil))
+        (is (= (into [[:made false from]] (goes-on "g1")) @did) "made first, then all under one hold")
+        (is (not (held?)))
+        (run verb 1 (constantly nil))
+        (is (= (into [[:made false from] [:made false from]] (goes-on "g2")) @did) "deleted meanwhile, it is begun again with the lock let go")
+        (is (str/includes? (run verb 2 (constantly nil)) "the board's data was made twice, and deleted each time before the upgrade began"))
+        (is (= [[:made false from] [:made false from]] @did) "once, and nothing was moved")
+        (testing "one that took the lock while the data was made goes first"
+          (is (str/includes? (run verb 0 #(spit lock (pr-str {:pid pid}))) (str "another upgrade of this clutch runs (pid " pid ")")))
+          (is (= [[:made false from]] @did))
+          (.delete lock))
+        (testing "and one that moved a service and let the lock go is not taken back"
+          (doseq [service [:core :dashboard]]
+            (is (str/includes? (run verb 0 #(swap! runs assoc service "/r9")) "another upgrade moved the services meanwhile; run it again"))
+            (is (= [[:made false from]] @did) "nothing is rebased, installed or stopped"))))
+      (is (not (babashka.fs/exists? tree)) "the tree it was made out of is gone")
+      (finally (process/destroy other) (babashka.fs/delete-tree root)))))
 
 (deftest stopping-the-core-leaves-its-turns-running
   ;; A turn that runs `bb nido:core:upgrade` is a process the core started: under systemd's
@@ -34,7 +146,7 @@
     (try
       (babashka.fs/create-dirs cur)
       (spit (str cur "/bb.edn") "{}")
-      (with-redefs [release/paths (constantly {:current cur :core root})]
+      (with-redefs [release/paths (constantly {:current cur :core root :dashboard (str root "/dashboard")})]
         (doseq [k [:intake :dashboard]]
           (let [unit (sd/render-unit (nido-core/bb-service-spec k))]
             (is (str/includes? unit "OOMPolicy=continue\n") (name k))
@@ -62,7 +174,7 @@
     (try
       (babashka.fs/create-dirs cur)
       (spit (str cur "/bb.edn") "{}")
-      (with-redefs [release/paths                    (constantly {:current cur :core root})
+      (with-redefs [release/paths                    (constantly {:current cur :core root :dashboard (str root "/dashboard")})
                     release/upgrade!                 (fn [{:keys [start! start-others!]}]
                                                        (start!) {:live "r" :why (start-others!)})
                     supervisor/definition            (constantly nil)
@@ -126,7 +238,7 @@
       (babashka.fs/create-dirs cur)
       (spit (str cur "/bb.edn") "{}")
       (with-redefs [clutch/current (constantly [:clutch {:name "c" :home "/tmp/m-c" :machine "/tmp/m"}])
-                    release/paths  (constantly {:current cur :core root})]
+                    release/paths  (constantly {:current cur :core root :dashboard (str root "/dashboard")})]
         (is (= "/tmp/m" (:nido-machine (nido-core/service-spec "/n"))))
         (is (= "/tmp/m" (:nido-machine (nido-core/bb-service-spec :intake)))))
       (finally (babashka.fs/delete-tree root))))
@@ -141,7 +253,7 @@
         cur       (str root "/current")]
     (babashka.fs/create-dirs cur)
     (spit (str cur "/bb.edn") "{}")
-    (with-redefs [release/paths            (constantly {:current cur :core root})
+    (with-redefs [release/paths            (constantly {:current cur :core root :dashboard (str root "/dashboard")})
                   release/upgrade!         (fn [o] (reset! passed o) {:live "r2" :why ((:start-others! o))})
                   supervisor/with-service  (fn [_ f] (f))
                   supervisor/definition    (constantly "old unit")
@@ -193,7 +305,7 @@
         cur  (str root "/current")
         put! #(do (babashka.fs/create-dirs (str cur "/src/nido/core")) (spit (str cur "/src/nido/core/read.clj") %))]
     (try
-      (with-redefs [release/paths (constantly {:current cur :core root})]
+      (with-redefs [release/paths (constantly {:current cur :core root :dashboard (str root "/dashboard")})]
         (is (false? (#'nido-core/separate-read-model?)) "a release with no read model")
         (put! "(ns nido.core.read)\n\n(defn ^{:malli/schema [:=> [:cat :map] :map]} start\n  [opts])\n")
         (is (true? (#'nido-core/separate-read-model?)) "9f7df2d6's, which ran as a service")
@@ -234,7 +346,7 @@
         cur  (str root "/current")]
     (try
       (babashka.fs/create-dirs cur)
-      (with-redefs [release/paths (constantly {:current cur :core root})]
+      (with-redefs [release/paths (constantly {:current cur :core root :dashboard (str root "/dashboard")})]
         (is (= :release-without-bb-edn
                (:refused (ex-data (try (nido-core/bb-service-spec :intake) (catch Exception e e))))))
         (spit (str cur "/bb.edn") "{}")
@@ -251,7 +363,7 @@
         role (atom nil)]
     (try
       (babashka.fs/create-dirs cur)
-      (with-redefs [release/paths              (constantly {:current cur :core root})
+      (with-redefs [release/paths              (constantly {:current cur :core root :dashboard (str root "/dashboard")})
                     supervisor/with-service    (fn [k f] (reset! role k) (f))
                     supervisor/put-definition! (fn [d] (swap! put assoc @role d) {:ok? true})
                     supervisor/install!        (fn [_] (throw (ex-info "installed from a spec" {})))
@@ -279,8 +391,8 @@
   (is (= [1 "core upgrade REFUSED — r2 did not serve — restored r1"] (verdict {:restored "r1" :why "r2 did not serve"} nil)))
   (is (= [1 "core upgrade FAILED — r2 did not serve; dashboard did not serve — previous r1 not restored"]
          (verdict {:unrestored "r1" :why "r2 did not serve; dashboard did not serve"} nil)))
-  (testing "a failure before the stop reads restored only while everything serves on the release current names"
-    (is (= [1 "core upgrade REFUSED — installing failed — restored r1"] (verdict {:refused "installing failed"} nil)))
+  (testing "a failure before the stop says the release goes on only while everything serves on the release current names"
+    (is (= [1 "core upgrade REFUSED — installing failed — r1 goes on"] (verdict {:refused "installing failed"} nil)))
     (is (= [1 "core upgrade FAILED — installing failed; dashboard does not serve — previous r1 not restored"]
            (verdict {:refused "installing failed"} "dashboard does not serve")))))
 
@@ -307,7 +419,7 @@
     (doseq [r [{:restored "r1" :why why} {:unrestored "r1" :why why} {:refused why}]]
       (let [[_ out] (verdict r nil)]
         (is (= 1 (count (str/split-lines out))) out)
-        (is (re-find #"^core upgrade (REFUSED|FAILED) — .* — (restored|previous) r1( not restored)?$" out) out)))
+        (is (re-find #"^core upgrade (REFUSED|FAILED) — .* — ((restored|previous) r1( not restored)?|r1 goes on)$" out) out)))
     (is (= "update REFUSED · a ⏎ b"
            (str/trim (with-out-str (#'nido-core/line! "update REFUSED · a\nb")))))))
 
@@ -315,7 +427,7 @@
   (let [root (str (babashka.fs/create-temp-dir {:prefix "rel-"}))
         printed (atom nil) exited (atom nil)]
     (try
-      (with-redefs [release/paths                  (constantly {:core root :current (str root "/current")})
+      (with-redefs [release/paths                  (constantly {:core root :current (str root "/current") :dashboard (str root "/dashboard")})
                     nido-core/definitions          (fn [] (throw (ex-info "manager unreachable" {})))
                     release/upgrade!               (fn [_] (throw (ex-info "must not run" {})))
                     nido-core/verdict!             (fn [_ r _] (reset! printed r) 1)
@@ -332,7 +444,7 @@
   (let [root (str (babashka.fs/create-temp-dir {:prefix "rel-"}))
         printed (atom nil) exited (atom nil)]
     (try
-      (with-redefs [release/paths                  (constantly {:core root :current (str root "/current")})
+      (with-redefs [release/paths                  (constantly {:core root :current (str root "/current") :dashboard (str root "/dashboard")})
                     nido-core/definitions          (constantly {})
                     nido-core/service-path         (fn [& _] (throw (ex-info "PATH unreadable" {})))
                     release/upgrade!               (fn [_] (throw (ex-info "must not run" {})))
@@ -380,14 +492,17 @@
     {:co (str (babashka.fs/path root "co")) :seed (str (babashka.fs/path root "seed"))}))
 
 (defn- run-update [co upgrade-exit]
-  (let [ran (atom nil) code (atom nil)
+  (let [ran (atom nil) code (atom nil) given (atom nil)
         out (with-redefs [nido.platform.launch/sh! (let [real nido.platform.launch/sh!]
                                                      (fn [opts & args]
                                                        (if (some #{"nido:core:upgrade"} args)
-                                                         (do (reset! ran (:dir opts)) {:exit upgrade-exit :out "" :err ""})
+                                                         (do (reset! ran (:dir opts)) (reset! given (:timeout-ms opts)) {:exit upgrade-exit :out "" :err ""})
                                                          (apply real opts args))))]
-              (with-out-str (reset! code (#'nido-core/update* co))))]
-    {:out out :code @code :upgraded-in @ran}))
+              (with-out-str (let [r (#'nido-core/update* (let [core (str (babashka.fs/create-temp-dir {:prefix "upd-core"}))]
+                                                               {:core core :current (str core "/current") :dashboard (str core "/dashboard")}) co)]
+                              (when (map? r) (println (str "update REFUSED · " (:refused r))))
+                              (reset! code (if (map? r) 1 r)))))]
+    {:out out :code @code :upgraded-in @ran :timeout-ms @given}))
 
 (deftest an-update-rebases-its-checkout-and-upgrades-from-it
   (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
@@ -397,6 +512,19 @@
     (is (str/includes? out "update · upgrading from"))
     (is (not (str/blank? (sh! co "jj" "log" "--no-graph" "-r" "main@origin & ::@" "-T" "commit_id")))
         "the checkout holds origin's main")))
+
+(deftest whoever-runs-the-upgrade-gives-it-its-time
+  (let [at-most (fn []
+                  (+ release/upgrade-timeout-ms                         ; the new core
+                     @#'nido-core/ready-timeout-ms                      ; the other two
+                     release/upgrade-timeout-ms                         ; and back again
+                     @#'nido-core/ready-timeout-ms))]
+    (doseq [factor [1 10]]
+      (with-redefs [policy/table (update-in policy/table [:landing :readings-budget-ms] * factor)]
+        (is (<= (at-most) (nido-core/upgrade-ms)))
+        (is (<= (* 2 (policy/of [:landing :readings-budget-ms])) (release/readings-ms)))
+        (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})]
+          (is (<= (nido-core/upgrade-ms) (:timeout-ms (run-update co 0))) "an update"))))))
 
 (deftest an-update-follows-origins-release-tag-not-a-local-one-that-moved
   (let [{:keys [co seed]} (update-repo! {"docs/note.md" "mine"})
@@ -433,6 +561,21 @@
     (is (str/includes? out "update REFUSED · the checkout's own changes, in no commit of origin's, touch what a release copies: src/x.clj") out)
     (is (nil? upgraded-in))
     (is (= before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")) "nothing rebased")))
+
+(deftest an-update-refuses-own-changes-made-while-the-data-was
+  (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
+        before (sh! co "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
+        {:keys [out code upgraded-in]}
+        (with-redefs [release/make-readings! (fn [& _]
+                                               (babashka.fs/create-dirs (babashka.fs/path co "src"))
+                                               (spit (str (babashka.fs/path co "src/x.clj")) "(ns x)")
+                                               {:ready "g"})]
+          (run-update co 0))]
+    (is (= 1 code))
+    (is (str/includes? out "update REFUSED · the checkout's own changes, in no commit of origin's, touch what a release copies: src/x.clj") out)
+    (is (nil? upgraded-in))
+    (is (= before (sh! co "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")) "nothing rebased")
+    (is (= "(ns x)" (slurp (str (babashka.fs/path co "src/x.clj")))) "the edit stands")))
 
 (deftest an-update-refuses-an-own-change-a-later-own-commit-undoes
   (let [{:keys [co]} (update-repo! {"src/x.clj" "(ns x)"})
@@ -471,7 +614,7 @@
                   nido.core.release/release-source  (fn [dir] (cond (= running dir) "/src/recorded"
                                                                     (= "/rel/r2" dir) "/src/current"))
                   nido.platform.core/nido-source-dir (constantly "/src/invoking")
-                  nido-core/update*                 (fn [source] (reset! seen source) 0)]
+                  nido-core/update*                 (fn [_ source] (reset! seen source) 0)]
       (nido-core/update)
       (is (= "/src/recorded" @seen)
           "the running release's source — never core/current's, nor the invoking code's"))))
@@ -483,7 +626,7 @@
         exited (atom nil)
         out    (with-redefs [nido.core.release/paths (fn ([] ps) ([h] (nido.core.release/paths h)))
                              nido-core/exit!         (fn [c] (reset! exited c))
-                             nido-core/update*       (fn [_] (throw (ex-info "must not run" {})))]
+                             nido-core/update*       (fn [& _] (throw (ex-info "must not run" {})))]
                  (with-out-str (nido-core/update)))]
     (is (= 1 @exited))
     (is (str/includes? out "update REFUSED · no running release is recorded") out)))
@@ -491,7 +634,7 @@
 (deftest an-update-whose-rebase-operation-is-unknown-says-it-did-not-put-it-back
   (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
         {:keys [out code]} (with-redefs [nido.platform.jj/rebase-onto-main!
-                                         (fn [_ _] {:op-unknown "its operation could not be found: x"})]
+                                         (fn [& _] {:op-unknown "its operation could not be found: x"})]
                              (run-update co 1))]
     (is (= 1 code))
     (is (str/includes? out "update · checkout NOT put back") out)
@@ -500,7 +643,7 @@
 (deftest an-update-whose-rebase-is-not-undone-says-the-checkout-was-not-put-back
   (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
         {:keys [out code]} (with-redefs [nido.platform.jj/rebase-onto-main!
-                                         (fn [_ _] {:failed "rebasing conflicts — NOT undone: e" :not-undone true})]
+                                         (fn [& _] {:failed "rebasing conflicts — NOT undone: e" :not-undone true})]
                              (run-update co 0))]
     (is (= 1 code))
     (is (str/includes? out "update · checkout NOT put back") out)))
@@ -539,20 +682,23 @@
   (let [run (fn [serves args]
               (let [exited (atom nil)
                     out    (with-redefs [release/paths           (constantly {})
+                                         release/with-upgrade-lock (fn [_ f] (f))
                                          release/current-release (constantly "/h/core/releases/r1")
+                                         release/dashboard-release (constantly "/h/core/releases/r1")
                                          nido-core/serves-now    (constantly serves)
-                                         nido-core/upgrade*      (fn [] (throw (ex-info "boom" {})))
+                                         nido-core/upgrade*      (fn [& _] (throw (ex-info "boom" {})))
                                          nido-core/exit!         (fn [c] (reset! exited c))]
                              (str/trim (with-out-str (apply nido-core/upgrade args))))]
-                [@exited out]))]
+                ;; an upgrade says first that it prepares its data
+                [@exited (last (str/split-lines out))]))]
     (doseq [[args why] [[[] "the upgrade failed: boom"]
                         [[":only" "core"] ":only takes dashboard alone, not core"]]]
-      (is (= [1 (str "core upgrade REFUSED — " why " — restored r1")] (run nil args)))
+      (is (= [1 (str "core upgrade REFUSED — " why " — r1 goes on")] (run nil args)))
       (is (= [1 (str "core upgrade FAILED — " why "; dashboard does not serve — previous r1 not restored")]
              (run "dashboard does not serve" args))))
     (let [[code out] (run nil [":only"])]
       (is (= 1 code))
-      (is (re-find #"^core upgrade REFUSED — .* — restored r1$" out) "an argument that cannot be read"))))
+      (is (re-find #"^core upgrade REFUSED — .* — r1 goes on$" out) "an argument that cannot be read"))))
 
 (deftest a-service-whose-restore-throws-does-not-stop-the-other
   (let [root (str (babashka.fs/create-temp-dir {:prefix "others"}))
@@ -706,7 +852,9 @@
                   nido-core/nido-dir             (constantly from)
                   nido-core/release-name         (constantly "r2")
                   nido-core/checkout-base        (constantly nil)
+                  nido-core/with-tree            with-its-tree
                   nido-core/adopt-live-sessions! (constantly [])
+                  nido-core/not-the-cores        (constantly nil)
                   nido-core/ready-timeout-ms     0
                   nido-core/exit!                (fn [c] (reset! exited c))
                   supervisor/manager             (constantly :systemd)
@@ -1011,8 +1159,8 @@
 
 (deftest only-dashboard-moves-the-dashboard-alone
   (let [ran (atom []) exited (atom nil)]
-    (with-redefs [nido-core/upgrade*           #(do (swap! ran conj :all) 0)
-                  nido-core/upgrade-dashboard* #(do (swap! ran conj :dashboard) 0)
+    (with-redefs [nido-core/upgrade*           (fn [& _] (swap! ran conj :all) 0)
+                  nido-core/upgrade-dashboard* (fn [_] (swap! ran conj :dashboard) 0)
                   nido-core/serves-now         (constantly nil)
                   nido-core/exit!              (fn [c] (reset! exited c))]
       (nido-core/upgrade ":only" "dashboard")
@@ -1023,6 +1171,58 @@
                    (with-out-str (nido-core/upgrade ":only" "core"))))
       (is (= 1 @exited))
       (is (= [:dashboard :all] @ran) "nothing ran for an :only it does not take"))))
+
+(deftest a-dashboard-is-moved-by-hand-only-onto-the-core-s-own-tree
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "beside-"}))
+        file! (fn [tree path text] (let [f (str root "/" tree "/" path)] (babashka.fs/create-dirs (babashka.fs/parent f)) (spit f text)))
+        tree! (fn [tree] (file! tree "deps.edn" "{:paths [\"src\"]}")
+                (file! tree "src/app/ui/page.clj" "(ns app.ui.page (:require [app.rows]))")
+                (file! tree "src/app/rows.clj" "(ns app.rows)")
+                ;; a namespace outside Surface that reaches it changes with none of its own text
+                (file! tree "src/app/boot.clj" "(ns app.boot (:require [app.ui.page]))"))
+        why  #(with-redefs [release/current-release (constantly (str root "/r1"))
+                            nido.design.footprint/surface-prefixes (constantly ["app.ui."])]
+                (#'nido-core/not-the-cores {} (str root "/here")))]
+    (try
+      (run! tree! ["r1" "here"])
+      (is (nil? (why)))
+      (file! "here" "src/app/ui/page.clj" "(ns app.ui.page (:require [app.rows])) (def x 1)")
+      (is (nil? (why)) "a page may differ")
+      (file! "here" "deps.edn" "{:paths [\"src\"] :deps {a/b {:mvn/version \"2\"}}}")
+      (is (re-find #"\(r1\) outside the dashboard: a pinned dependency\. " (str (why))))
+      (file! "here" "src/app/rows.clj" "(ns app.rows) (def shape 2)")
+      (is (re-find #"\(r1\) outside the dashboard: app\.rows\. " (str (why))))
+      (file! "here" "src/app/more.clj" "(ns app.more)")
+      (is (re-find #"app\.more and 1 more\. Upgrade" (str (why))) "one the core has not at all, too")
+      (is (string? (with-redefs [release/current-release (constantly nil)] (#'nido-core/not-the-cores {} root))))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-dashboard-s-tree-carries-the-declaration-it-is-compared-by
+  (let [root  (str (babashka.fs/create-temp-dir {:prefix "beside-tree-"}))
+        repo  (str root "/repo")
+        file! (fn [tree path text] (let [f (str root "/" tree "/" path)] (babashka.fs/create-dirs (babashka.fs/parent f)) (spit f text)))
+        jj!   (fn [& args] (str/trim (:out (apply process/shell {:dir repo :out :string :err :string
+                                                                 :extra-env {"JJ_USER" "t" "JJ_EMAIL" "t@t"}} "jj" args))))
+        why   (fn [commit] (with-its-tree repo commit
+                             (fn [{:keys [tree]}]
+                               (with-redefs [release/current-release (constantly (str root "/r1"))]
+                                 (#'nido-core/not-the-cores {} tree)))))]
+    (try
+      (doseq [tree ["r1" "repo"]]
+        (file! tree "deps.edn" "{:paths [\"src\"]}")
+        (file! tree "src/app/ui/page.clj" "(ns app.ui.page)")
+        (file! tree "src/app/rows.clj" "(ns app.rows)"))
+      (file! "repo" "canvas/bands.clj" "(ns canvas.bands)\n(Band Surface {:prefix [\"app.ui.\"]})")
+      (file! "repo" "src/app/ui/page.clj" "(ns app.ui.page) (def x 1)")
+      (testing "a checkout that is no jj repository"
+        (is (nil? (why nil))))
+      (testing "a commit, by its own declaration and not the checkout's"
+        (jj! "git" "init")
+        (jj! "commit" "-m" "landed")
+        (let [commit (jj! "log" "--no-graph" "-r" "@-" "-T" "commit_id")]
+          (file! "repo" "canvas/bands.clj" "(ns canvas.bands)")
+          (is (nil? (why commit)))))
+      (finally (babashka.fs/delete-tree root)))))
 
 (deftest a-dashboard-move-prints-one-verdict
   (let [ps (release/paths (str (babashka.fs/create-temp-dir {:prefix "verdict"})))
@@ -1040,7 +1240,7 @@
       (is (re-find #"^dashboard move FAILED" out)))
     (let [[c out] (line {:refused "installing release r2 failed: disk"})]
       (is (= 1 @c))
-      (is (re-find #"nothing moved" out)))))
+      (is (re-find #"Nothing was moved" out)))))
 
 (deftest install-on-a-clutch-already-installed-refuses-and-installs-nothing
   ;; [landing-upgrades-the-mothership-services-other-clutches-upgrade-themselves]: an installed
@@ -1074,3 +1274,111 @@
                  (with-out-str (#'nido-core/verdict! {} % tried)))]
     (doseq [r [{:live "r2"} {:restored "r1" :why "x"} {:unrestored "r1" :why "x"}]]
       (is (str/includes? (out r) (str "ended by the restart of " unit ".service: 4242")) (pr-str r)))))
+
+;; ── what a release is a copy of ─────────────────────────────────────────────
+
+(defn- parts-of
+  "Every file of the parts a release copies that `dir` holds, to the bytes of it."
+  [dir]
+  (into {} (for [part release/copied-parts
+                 f    (file-seq (io/file dir part))
+                 :when (.isFile ^java.io.File f)]
+             [(str (babashka.fs/relativize dir f)) (vec (babashka.fs/read-all-bytes f))])))
+
+(defn- jj! [dir & args]
+  (let [{:keys [exit out err]} (apply jj/jj! dir args)]
+    (assert (zero? exit) err)
+    out))
+
+(defn- write! [dir path content]
+  (let [f (io/file dir path)]
+    (babashka.fs/create-dirs (.getParentFile f))
+    (if (string? content) (spit f content) (babashka.fs/write-bytes f (byte-array content)))))
+
+(defn- a-checkout!
+  "`from` of a unit home made a jj checkout knowing main@origin, holding a file of every kind a release copies."
+  [{:keys [root from]}]
+  (let [origin (str root "/origin")]
+    (jj! root "git" "init" origin)
+    (write! origin "bb.edn" "{}") (write! origin "deps.edn" "{}")
+    (write! origin "src/a.clj" "(ns a)\r\n(def v \"\u00e9\u2028\")")
+    (write! origin "resources/lib.so" (map unchecked-byte (concat (range 256) [0 10 13 10 0 -61 40])))
+    (write! origin "resources/a b/empty" "") (write! origin "libraries/m/src/m.clj" "(ns m)\n\n")
+    (jj! origin "commit" "-m" "one") (jj! origin "bookmark" "create" "main" "-r" "@-")
+    (babashka.fs/delete-tree from)
+    (jj! root "git" "clone" "--colocate" origin from)))
+
+(deftest a-release-is-the-tree-its-data-was-made-of
+  (let [{:keys [root from ps] :as h} (unit-home!)
+        r2     (str (:releases ps) "/r2")
+        trees  (atom [])
+        ;; the data is made, and the checkout edited while it is
+        making (fn [dir _]
+                 (swap! trees conj {:dir dir :held (parts-of dir)})
+                 (write! from "src/a.clj" "(ns a) (def v :edited-meanwhile)")
+                 (write! from "src/new.clj" "(ns new)")
+                 {:ready "g"})
+        run    (fn [redefs & args]
+                 (babashka.fs/delete-tree r2) (reset! trees [])
+                 (apply upgrade-in! h (merge {#'release/make-readings! making
+                                              #'release/readings-stand? (constantly true)
+                                              #'release/serving? (constantly true)
+                                              #'nido-core/serving? (constantly true)
+                                              #'nido-core/checkout-base @#'nido-core/checkout-base} redefs) args))
+        gone?  #(every? (fn [{:keys [dir]}] (not (babashka.fs/exists? dir))) @trees)]
+    (try
+      (testing "of a checkout that is no jj repository, one copy of its files"
+        (write! from "src/a.clj" "(ns a)")
+        (let [as-it-was (parts-of from)]
+          (run {})
+          (is (= [as-it-was] (map :held @trees)))
+          (is (= as-it-was (parts-of r2)))
+          (is (gone?))))
+      (a-checkout! h)
+      (write! from "src/own.clj" "(ns own)")
+      (let [as-it-was (parts-of from)
+            commit    (#'nido-core/checkout-commit from)
+            base      (jj! from "log" "--no-graph" "-r" "main@origin" "-T" "commit_id")]
+        (testing "by hand, the checkout as it was when the verb was called, its uncommitted edits included, byte for byte"
+          (run {})
+          (is (= [as-it-was] (map :held @trees)))
+          (is (= as-it-was (parts-of r2)))
+          (is (= (str (babashka.fs/canonicalize from)) (str (babashka.fs/canonicalize (release/release-source r2)))) "its source is the checkout, not the tree")
+          (is (= base (release/release-base r2)))
+          (is (gone?)))
+        (testing "from a verb that made its data of a commit, that commit, whatever the checkout holds"
+          (run {} ":readings" "g" ":made-of" commit)
+          (is (= as-it-was (parts-of r2)))
+          (is (= (str (babashka.fs/canonicalize from)) (str (babashka.fs/canonicalize (release/release-source r2)))))
+          (run {} ":without-data" "true" ":made-of" commit)
+          (is (= as-it-was (parts-of r2)))
+          (run {} ":only" "dashboard" ":made-of" commit)
+          (is (= as-it-was (parts-of r2))))
+        (testing "its base is that commit's, wherever the checkout is by then"
+          (jj! from "new" "root()")
+          (run {} ":readings" "g" ":made-of" commit)
+          (is (= base (release/release-base r2)))
+          (jj! from "edit" commit))
+        (testing "the tree is gone where the making threw, too"
+          (run {#'release/make-readings! (fn [dir _] (swap! trees conj {:dir dir}) (throw (ex-info "broke" {})))})
+          (is (= 1 (count @trees)))
+          (is (gone?)))
+        (testing "one that holds a conflict in what a release copies is refused, and nothing is stopped"
+          (jj! from "new" "main@origin") (write! from "src/a.clj" "(ns left)")
+          (let [left (#'nido-core/checkout-commit from)]
+            (jj! from "new" "main@origin") (write! from "src/a.clj" "(ns right)")
+            (jj! from "new" left "@"))
+          (doseq [args [[] [":without-data" "true"] [":only" "dashboard"]]]
+            (let [{:keys [out exit calls]} (apply run {} args)]
+              (is (str/includes? out "holds conflicts in src/a.clj") out)
+              (is (= 1 exit))
+              (is (empty? (filter #(some #{"stop" "restart" "start" "disable"} %) calls)))
+              (is (not (babashka.fs/exists? r2))))))
+        (testing "and one in another file is not"
+          (jj! from "new" "main@origin") (write! from "notes.md" "left")
+          (let [left (#'nido-core/checkout-commit from)]
+            (jj! from "new" "main@origin") (write! from "notes.md" "right")
+            (jj! from "new" left "@"))
+          (run {})
+          (is (babashka.fs/exists? r2))))
+      (finally (babashka.fs/delete-tree root)))))

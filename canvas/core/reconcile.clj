@@ -3,6 +3,7 @@
    nido-archetecture-review design). Its claims are in canvas.claims.core-target."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.vocab.claim :refer [Claim]]
             [canvas.platform.launch :as launch]
             [canvas.platform.enclosure :as enclosure]
             [canvas.platform.process :as process]
@@ -58,9 +59,12 @@
   (Operation pay-upgrade!
     "Start the upgrade the landings owe, when core-landing says one is due and none runs: the
      upgrade verb, through the kept-run port the composition root supplies, so it outlives the
-     core it restarts."
+     core it restarts. What its release goes on from it has made first, by the same verb."
     {:signature [:=> [:catn [:opts :map]] :nil]
-     :delegates [core-landing/upgrade-due]})
+     :delegates [core-landing/upgrade-due core-landing/preparation-due]}
+    (Claim an-upgrade-s-data-is-made-while-the-core-runs
+      "Within a minute of a full upgrade being owed whose release has nothing to go on from yet, whatever the landing queue holds, the reconciler starts a run that makes it, unless an upgrade is due, such a run is under way, or one for the same commit was tried within the retry bound core-policy states. A run under way is let finish whatever lands meanwhile, and it takes no merge lane, so changes are prepared and landed beside it."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation lapse-claims!
     "Post the lapse of every review claim whose lease has passed, from control's leases."
     {:signature [:=> [:catn [:opts :map]] :nil]})

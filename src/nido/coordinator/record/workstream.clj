@@ -2571,6 +2571,16 @@
   ([project opts]
    (mapv (fn [[id st]] (record-of id st (:discarded? opts))) (read-project project opts))))
 
+(defn ^{:malli/schema [:=> [:cat :project/id] [:map-of [:tuple :workstream/id :string] :int]]}
+  landings-paid
+  "When an upgrade paid for the landing each workstream of `project` queued last, discarded ones
+   included: {[ws-id commit] ms}. One no upgrade has paid for is in none, nor is a landing by hand or
+   one its workstream landed again after, whose time the core's state keeps no longer."
+  [project]
+  (into {} (keep (fn [[id {:keys [joined-push joined-paid-at]}]]
+                   (when (and joined-push joined-paid-at) [[id joined-push] joined-paid-at])))
+        (read-project project {:discarded? true})))
+
 (defn- core-rebase?
   "Whether Job `t` is the core's own rebase of a unit, which its JobType says, and no turn."
   [t]

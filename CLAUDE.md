@@ -275,7 +275,7 @@ bb nido:test                                  # green BEFORE it lands — nothin
 jj bookmark set main -r <top-change-id>       # fast-forward
 jj git push -b main
 bb nido:land:record                           # close the workstream and record the landing
-(cd ~/Code/nido && jj rebase -b @ -d main@origin)  # the services load the ROOT checkout
+(cd ~/Code/nido && jj rebase -b @ -d main@origin)  # the services run a release of the ROOT checkout
 (cd ~/Code/nido && bb nido:core:upgrade)      # …and read src/ only at startup
 ```
 
@@ -337,14 +337,27 @@ installed release at `<home>/core/current`, and the dashboard the one its own li
 `<home>/core/dashboard` points at — the same release, but after a Surface-only
 landing — so a landing they are not upgraded onto changes nothing they do. No landing runs the
 upgrade: it leaves one **owed**, and the core pays every landing's at once with
-`bb nido:land:upgrade`, when no change is being prepared or landed, or once the oldest has waited 45
-minutes. It takes the merge lane, so it never overlaps a landing that is testing or pushing. It
+`bb nido:land:upgrade`, when no change is being prepared or landed. Once the oldest has waited 45
+minutes it no longer waits for a quiet queue, and goes to the newest landed commit whose data is ready.
+That data is what the board is worked out from: a release that works it out differently needs it made
+again, so as soon as an upgrade is owed the core has it made beside itself
+(`bb nido:land:upgrade :prepare true`, no merge lane, changes land meanwhile). No upgrade goes live
+without it. Where it cannot be made, tried once more unless the release's own code is the cause, the
+upgrade counts as failed. By hand, `bb nido:core:upgrade` makes it first and is refused without it, as `bb nido:core:update` does
+for the commit it goes onto; neither holds the upgrade lock or moves the checkout meanwhile, and where another upgrade moved the services
+by then, both refuse and are to be run again;
+`:without-data true` upgrades all the same, for the day the running release is the broken one, and the
+board is then without rows for some minutes. The upgrade takes the merge lane, so it never overlaps a landing that is testing or pushing. It
 rebases the checkout the mothership's projects registry names as the nido project's `:directory`
-onto the landing — a rebase that conflicts is undone — and then runs
+onto the landing it is for, not always main's newest — a rebase that conflicts is undone — and then runs
 `bb nido:core:upgrade` there: a gated restart that installs the
-landing as a core release, points both links at it, keeps it only once it serves,
+landed commit alone, none of that checkout's own edits, as a core release, points both links at it, keeps it only once it serves,
 and otherwise restores the release that ran; the intake host and the dashboard are
-restarted once the new release serves, so all three end on one release. One that failed is
+restarted once the new release serves, so all three end on one release. Where the services already
+run a release that holds that landing, after an update by hand for example, it moves nothing and
+counts the landing as paid; where only one of the core and the dashboard is past it, all go onto the
+commit that one is on. Where the board's data was deleted before the upgrade began, nothing is moved and
+the core has it made again, once; gone a second time, the upgrade failed. One that failed is
 not tried again until a newer landing. The restart
 ends every turn the core was running: the new release records each one's outcome at
 start, and its conductor decides what follows. It prints one `land · core …` line saying
@@ -840,7 +853,7 @@ after a Surface-only landing, which moves the dashboard alone:
 ```
 bb nido:core:install        # install this checkout as a release and the services, and start them
 bb nido:core:status         # which release each service runs, and whether the core answers on its socket
-bb nido:core:upgrade        # gated restart onto this checkout; restores the previous release if it does not serve
+bb nido:core:upgrade        # gated restart onto this checkout as it is now; restores the previous release if it does not serve
 bb nido:core:upgrade :only dashboard   # move the dashboard alone onto this checkout; put back if it does not serve
 bb nido:core:start / stop   # the core's service
 bb nido:coordinator:status  # the intake host's heartbeat, halt and breaker state
@@ -853,8 +866,11 @@ so do not run both it and the service.
 
 **A service reads its release once at start**, so editing code changes nothing it
 does until it is upgraded. `bb nido:core:upgrade` installs the checkout it is run
-in as a release and restarts the current clutch's three services onto it, which is
-what the upgrade a landing leaves owed does for the mothership.
+in as a release, as it stood when you gave the command, uncommitted edits included, and
+restarts the current clutch's three services onto it. An edit made while it runs is not in it.
+The upgrade a landing leaves owed does the same for the mothership with the landed commit
+alone, as `bb nido:core:update` does with the commit it goes onto: edits of your own in the
+checkout do not go live with either. Run the upgrade by hand for that.
 
 ### Clutches
 
