@@ -42,8 +42,10 @@
                                        slice's, kept as they change: {:following id :resumed? b},
                                        then messages as `nido.libraries.murmur.client` reads them,
                                        one per line, the whole first unless :resumed?, until a
-                                       :cut-off, where the connection ends; or {:error rule :why w}
-                                       alone. `:from` names a view held of the same life, or is
+                                       :cut-off, where the connection ends, and among them
+                                       {:behind {:since t :pos p}} where a commit made at t is not in
+                                       them yet: they are current again from p on; or {:error rule
+                                       :why w} alone, with :standing where they will be had later. `:from` names a view held of the same life, or is
                                        {:wrong why} where the rows held were found not to be the core's
                                        (`nido.core.derivation/subscribe!`)
      {:op :position}                -> {:position p}, the last transaction of the log it holds
@@ -66,7 +68,7 @@
                      :project-states (fn [project opts]) :accounting (fn [from to prefix])
                      :enclosures (fn [from to]) :queues (fn []) :workstreams (fn []) :subscribe (fn [from]) :follow (fn [rel where from]) :close (fn [])}, one per connection, opened on its first read; :subscribe
                      answers {:next (fn [timeout-ms]) -> message, nil or a cut-off; :close (fn [])},
-                     and :follow, which may be left out, {:ok {:life :resumed? :next :close}} or {:failed f}
+                     and :follow, which may be left out, {:ok {:life :resumed? :next :overdue :close}} or {:failed f}
    Reads never go through the writer: a session reads the committed state the store it is given
    last published, each read from one snapshot of it, so a read never waits on a commit. Each connection is served by a virtual thread
    that blocks on its socket, so an idle connection costs nothing.
@@ -109,6 +111,8 @@
             :else           (do (send! w m) (recur)))))
       (finally (close)))))
 
+(def ^:private look-ms "How often a client that follows rows, and is sent nothing, is looked after for being behind." 5000)
+
 (defn- stream-rows!
   "Send what a `:follow` asks for until it is cut off or its client is gone. Not under the server's
    admission: it may wait for the engine, and a read never does."
@@ -119,13 +123,16 @@
                                   :else {:failed {:rule :follow-needs-a-relation-and-a-slice}})]
     (if failed
       (send! w (-> failed (dissoc :rule) (assoc :error (:rule failed))))
-      (let [{:keys [life resumed? next close]} ok]
+      (let [{:keys [life resumed? next overdue close]} ok]
         (try
           (send! w {:following life :resumed? resumed?})
-          (loop []
-            (let [m (next Integer/MAX_VALUE)]
+          (loop [said nil]
+            (let [m (next (if overdue look-ms Integer/MAX_VALUE))
+                  late (when overdue (overdue))]
+              ;; before the rows, which else read as current from one late commit to the next
+              (when (and late (not= late said) (not= :cut-off (:type m))) (send! w {:behind late}))
               (when m (send! w m))
-              (when-not (= :cut-off (:type m)) (recur))))
+              (when-not (= :cut-off (:type m)) (recur late))))
           (finally (close)))))))
 
 (defn- read-answer [session req]
@@ -267,13 +274,30 @@
   (let [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String socket))]
     {:channel ch
      :reader (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) StandardCharsets/UTF_8))
+     ;; read of the connection past the last line answered
+     :past   (StringBuilder.)
      :writer (BufferedWriter. (OutputStreamWriter. (Channels/newOutputStream ch) StandardCharsets/UTF_8))}))
+
+(defn- next-line!
+  "The next whole line on connection `conn`, or nil where it ended after one. Throws an IOException
+   where it ended within one, as when the core was killed while it wrote: what came of that line says
+   nothing."
+  [{:keys [^BufferedReader reader ^StringBuilder past]}]
+  (let [chars (char-array 8192)]
+    (loop [from 0]
+      (let [end (.indexOf past "\n" (int from))]
+        (if-not (neg? end)
+          (let [line (.substring past 0 end)] (.delete past 0 (inc end)) line)
+          (let [from (.length past), n (.read reader chars)]
+            (cond (pos? n)     (do (.append past chars 0 n) (recur from))
+                  (pos? from)  (throw (java.io.IOException. "the connection ended within a message"))
+                  :else        nil)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :any]} request
   "Send `req` on connection `conn` and answer the reply."
   [conn req]
   (send! (:writer conn) req)
-  (some-> (.readLine ^BufferedReader (:reader conn)) edn/read-string))
+  (some-> (next-line! conn) edn/read-string))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] :nil]} subscribe
   "Turn connection `conn` into a subscription from position `from`; read it with `next-message`."
@@ -289,9 +313,10 @@
   nil)
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]} next-message
-  "The next line of a subscription stream on `conn`, read as EDN; nil once the stream has ended."
+  "The next line of a subscription stream on `conn`, read as EDN; nil once the stream has ended. Throws
+   an IOException where the connection ended within a line."
   [conn]
-  (some-> (.readLine ^BufferedReader (:reader conn)) edn/read-string))
+  (some-> (next-line! conn) edn/read-string))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} disconnect
   "Close a connection."

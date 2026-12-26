@@ -20,6 +20,7 @@
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.guard :as guard]
             [nido.libraries.murmur.parse :as parse]
+            [nido.libraries.murmur.serve :as serve]
             [nido.platform.clutch :as clutch])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)
@@ -362,6 +363,38 @@
             (stop!))
           (is (seq without))
           (is (= without (kept-rows home))))))))
+
+(deftest a-commit-is-late-from-when-it-was-made
+  (let [at (atom 0) d (#'derivation/derivation-of {:home (temp-home) :code (constantly {})})
+        commit! (fn [t pos] (reset! at t) (derivation/changed! d [{:pos pos}]))
+        stepped! (fn [t pos] (reset! at t) (#'derivation/await-step! d pos))
+        late #(#'derivation/overdue d)]
+    (with-redefs [derivation/now-ms (fn ^long [] (long @at)) policy/table (assoc-in policy/table [:follower :behind-ms] 100)]
+      (testing "one made while a batch without it runs is late by its own time, not from that batch's end"
+        (commit! 0 5) (commit! 20 6) (commit! 90 7)
+        (reset! at 110)
+        (is (= {:state :behind :since 0 :pos 5} (late)))
+        (stepped! 115 5)
+        (is (nil? (late)))
+        (reset! at 125)
+        (is (= {:state :behind :since 20 :pos 6} (late)))
+        (reset! at 200)
+        (is (= {:state :behind :since 20 :pos 7} (late)) "current again only once every late one is in"))
+      (testing "one it was told of by no writer counts from when it was found"
+        (stepped! 200 7)
+        (is (nil? (late)))
+        (.set ^java.util.concurrent.atomic.AtomicLong (:committed d) 9)
+        (stepped! 300 7) (reset! at 401)
+        (is (= {:state :behind :since 300 :pos 9} (late)))
+        (stepped! 401 9))
+      (testing "however many wait, what is kept is bounded, and none is said to be younger than it is"
+        (doseq [n (range 1 5001)] (commit! (+ 1000 n) (+ 9 n)))
+        (is (<= (count @(:waiting d)) @#'derivation/most-noted))
+        (doseq [stepped [9 10 700 3000 4990]]
+          (stepped! 7000 stepped)
+          (is (<= (:since (late)) (+ 1000 (- (inc stepped) 9))) (str stepped)))
+        (stepped! 7000 5009)
+        (is (nil? (late)))))))
 
 (deftest it-tells-how-far-behind-it-is-while-it-steps-nothing
   (testing "halted for memory"
@@ -798,6 +831,53 @@
           (stop!))
         (is (= old (stores home "groups-")) "though one of them does not read")))))
 
+(deftest a-subscriber-starts-with-a-commit-the-derivation-was-not-told-of
+  (with-core {}
+    (fn [{:keys [store submit! start! derivation] :as c}]
+      (commits! submit! "a" 1)
+      (start!)
+      (is (eventually #(and (caught-up? c) (some? @(:life @derivation)))))
+      (let [x @derivation]
+        (try
+          ;; answered, and not published yet
+          (reset! derivation nil)
+          (submit! "nido/ws-new" {:command :open-unit :unit "u" :project "nido" :goal "g"})
+          (let [{:keys [ok] :as r} (derivation/subscribe! x :ws-state {:part :head} nil)]
+            (is ok (pr-str r))
+            (when ok
+              (let [m ((:next ok) 5000)]
+                (is (<= (store/position store) (:pos m)))
+                (is (contains? (:rows m) ["nido/ws-new" :head])))
+              ((:close ok))))
+          (finally (reset! derivation x)))))))
+
+(deftest many-subscribe-while-the-engine-reads-the-same-log
+  (with-core {:batch 5 :flush-ms 50}
+    (fn [{:keys [store submit! start! stop! derivation] :as c}]
+      (commits! submit! "a" 1)
+      (start!)
+      (is (eventually #(caught-up? c)))
+      (let [x @derivation
+            asking (doall (for [_ (range 28)]
+                            (future (mapv (fn [_]
+                                            (let [end (store/position store)
+                                                  {:keys [ok] :as r} (derivation/subscribe! x :ws-state {:part :head} nil)]
+                                              (if ok
+                                                (let [m ((:next ok) 20000)] ((:close ok)) (<= end (:pos m -1)))
+                                                r)))
+                                          (range 5)))))]
+        (commits! submit! "b" 15)
+        (is (= #{true} (set (mapcat deref asking))) "each is sent all that was committed when it asked")
+        (is (eventually #(caught-up? c)))
+        (is (nil? (:failure (derivation/status (:home c)))) "and the engine goes on")
+        (is (= [] (disagreeing store x)))
+        (testing "one whose engine ends under it is told so"
+          (let [asking (doall (for [_ (range 28)]
+                                (future (loop [] (let [{:keys [ok failed]} (derivation/subscribe! x :ws-state {:part :head} nil)]
+                                                   (if ok (do ((:close ok)) (recur)) (:rule failed)))))))]
+            (stop!)
+            (is (= #{:unavailable} (set (map #(deref % 20000 :none) asking))))))))))
+
 (deftest only-what-the-machine-says-is-of-the-machine
   (doseq [[of? t] [[true (OutOfMemoryError.)] [false (StackOverflowError.)]
                    [true (java.io.IOException. "No space left on device")] [false (java.io.FileNotFoundException. "x.edn (No such file or directory)")]
@@ -1047,6 +1127,23 @@
                                      (if (:disk svc) (throw (SQLException. "malformed" "" 11)) (apply parsed! svc args)))]
           (is (= :made (:prepared (derivation/prepare! {:home home :code (constantly (keyed "one"))}))))
           (is (= 1 @parsed)))))))
+
+(deftest a-read-is-told-of-no-rows-while-they-are-made
+  (with-core {:batch 1}
+    (fn [{:keys [home submit! start! derivation] :as c}]
+      (commits! submit! "a" 2)
+      (let [go (promise) halfway (promise) publish! serve/publish! n (atom 0)]
+        (with-redefs [serve/publish! (fn [& args]
+                                       (when (= 4 (swap! n inc)) (deliver halfway true) (deref go 20000 nil))
+                                       (apply publish! args))]
+          (try
+            (start!)
+            (is (deref halfway 20000 false))
+            (is (= [:unavailable :making]
+                   ((juxt :rule (comp :state :standing)) (:failed (derivation/read-rel @derivation :ws-state {})))))
+            (finally (deliver go true)))
+          (is (eventually #(caught-up? c)))
+          (is (seq (:ok (derivation/read-rel @derivation :ws-state {})))))))))
 
 (deftest an-entry-is-parsed-once-across-restarts-and-releases
   (with-answered-core

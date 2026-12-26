@@ -56,7 +56,7 @@
     {:signature [:=> [:catn [:derivation :map] [:changes [:sequential :map]]] :nil]})
   (Operation read-rel
     "The rows of a relation whose attributes equal a slice's, at the derivation's position; or a failure,
-     :unavailable while no engine runs or memory halted it."
+     :unavailable while no engine runs, memory halted it or its store is still being made from the log."
     {:signature [:=> [:catn [:derivation :map] [:rel :keyword] [:where :map]] :map]
      :delegates [murmur/read-rel]}
     (Claim a-read-is-given-what-a-step-is
@@ -81,7 +81,7 @@
     "What the derivation under a nido home last said of itself, or nil."
     {:signature [:=> [:catn [:home :string]] [:maybe :map]]})
   (Claim derivation-never-in-the-way
-    "core-derivation never delays a commit, nor a read the core serves: what the writer does for it is to raise a number and wake its thread, with no lock, no wait and no I/O, whatever the derivation is doing; it reads the log on a connection of its own, and no read of the core consults it but a subscription to what it derives, which no command, commit or other read waits for, and which is cut off when it falls behind rather than held for."
+    "core-derivation never delays a commit, nor a read the core serves: what the writer does for it is to note how far the log is and when it got there, and to wake its thread, with no lock, no wait and no I/O, whatever the derivation is doing; it reads the log on a connection of its own, and no read of the core consults it but a subscription to what it derives, which no command, commit or other read waits for, and which is cut off when it falls behind rather than held for."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-starts-after-the-core-serves
     "The core starts core-derivation only once its sockets are bound and it has recorded the release it serves, on a thread nothing in the core waits for: the core serves whether or not the derivation starts, and goes on serving without one that cannot. What an upgrade asks of the derivation before it keeps a release is core-release's to say [a-release-without-its-readings-is-not-kept]."
@@ -105,7 +105,7 @@
     "Whenever core-derivation has stepped and the core's heap after a collection is over its soft budget, it lets its coldest streams leave memory, and once the heap is over the hard one, idle or not, it drops everything it holds and derives nothing until a collection leaves less than the soft budget: memory over budget stops the derivation, never the core."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-says-where-it-is
-    "core-derivation tells, in a file under the clutch's home it writes only once something happened and at most at a bounded rate but for a failure, its state, its position and how far that is behind the log's end, why it last failed, and how long its steps and the writer's commits took, and which relations read an entry without being declared to; bb nido:core:status prints it."
+    "core-derivation tells, in a file under the clutch's home it writes only once something happened and at most at a bounded rate but for a failure, its state, its position and how far that is behind the log's end, why it last failed, and how long its steps and the writer's commits took, and which relations read an entry without being declared to; bb nido:core:status prints it. Whoever asks for rows it cannot serve yet is told at once whether it is making them from the log, and how much of the log that has taken in, or why it last failed; while it has no store to go on from it serves none, rather than those of a log half read."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim domain-edits-move-no-base-relation
     "An edit of the core's domain, its fold or its policy moves the definition of no base relation of nido's vocabulary."

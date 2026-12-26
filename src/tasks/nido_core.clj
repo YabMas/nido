@@ -1093,7 +1093,7 @@
   [home pid]
   (let [f (fs/path home "core" "derivation.edn")
         {:keys [at state position lag caught-up-s step-ms commit-ms heap-after-collection-mb resident evicted
-                store-bytes halts failure undeclared parses-not-kept followers-wrong] :as s}
+                store-bytes halts failure making? undeclared parses-not-kept followers-wrong] :as s}
         (try (when (fs/exists? f) (edn/read-string (slurp (str f)))) (catch Exception _ nil))
         times (fn [{:keys [p50-ms p99-ms]}] (if p99-ms (str p50-ms "/" p99-ms " ms") "none"))]
     (cond
@@ -1101,6 +1101,7 @@
       (and pid (not= pid (:pid s))) "not started since the core did"
       :else
       (str (name state) " at " (or position 0) ", " lag " behind"
+           (when making? (str " · making the board's data, " (min 99 (quot (* 100 (or position 0)) (max 1 (+ (or position 0) (or lag 0))))) "% done"))
            (when caught-up-s (str " · caught up in " caught-up-s " s"))
            " · step " (times step-ms) " · commit " (times commit-ms) " (p50/p99)"
            " · heap " (or heap-after-collection-mb "?") " MB · " (or resident 0) " streams in memory, "

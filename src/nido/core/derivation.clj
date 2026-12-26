@@ -396,6 +396,53 @@
   [{:keys [status ^AtomicLong committed]}]
   (max 0 (- (.get committed) (long (or (:position @status) 0)))))
 
+(def ^:private most-noted "How many commits not stepped yet are told apart by when they were made." 64)
+
+(defn- noted
+  "`waiting`, oldest first, {:pos :at} of the commits not stepped yet, with the one at `pos` made at `at`.
+   Where there are too many every two neighbours become one, as old as the older: what it says of when a
+   commit was made is never too late, and too early by no more than the time between two it once told apart."
+  [waiting pos at]
+  (cond (<= (long pos) (long (:pos (peek waiting) -1))) waiting
+        (< (count waiting) most-noted) (conj waiting {:pos pos :at at})
+        :else (conj (mapv (fn [[a b]] (assoc a :pos (:pos (or b a)))) (partition-all 2 waiting)) {:pos pos :at at})))
+
+(defn- await-step!
+  "Forget the commits stepped once the engine is at `pos`, and note those it was told of by no `changed!`."
+  [{:keys [waiting ^AtomicLong committed]} pos]
+  (let [to (.get committed) at (now-ms)]
+    (swap! waiting (fn [w] (let [left (into [] (drop-while #(<= (long (:pos %)) (long pos))) w)]
+                             (if (< (long pos) to) (noted left to at) left))))))
+
+(defn- standing
+  "Whether the rows a client asks for can be had, as a client is told that is served none:
+     {:state :starting}              it is not known yet what there is to go on from
+     {:state :making :done percent}  the log is folded into a new store, there being none to go on from
+     {:state :failed :why :at}       the engine ended, and starts again after a wait
+     {:state :behind :since}         it goes on from its store, and is not at the log's end."
+  [{:keys [status waiting ^AtomicLong committed]}]
+  (let [{:keys [state making? position failure]} @status]
+    (cond
+      (= :starting state) {:state :starting}
+      (= :failed state) {:state :failed :why (:why failure) :at (:at failure)}
+      making?           {:state :making :done (min 99 (quot (* 100 (long (or position 0))) (max 1 (.get committed))))}
+      :else             {:state :behind :since (:at (first @waiting))})))
+
+(defn- halted-standing
+  "How the rows stand, as `standing` says it, while memory halted the engine: it dropped them and works
+   nothing into them, so it is neither behind nor making them, and starts again once there is room."
+  [{:keys [status]} why]
+  {:state :failed :why why :at (or (:halted-at @status) (now-ms))})
+
+(defn- overdue
+  "What a client that is served is told while a commit has waited to be stepped longer than the policy's
+   :behind-ms: {:state :behind :since :pos}, :since when the oldest such was made and :pos the newest such,
+   from which on its rows are current again; nil before."
+  [{:keys [waiting]}]
+  (let [until (- (now-ms) (long (policy/of [:follower :behind-ms])))]
+    (when-let [late (seq (take-while #(< (long (:at %)) until) @waiting))]
+      {:state :behind :since (:at (first late)) :pos (:pos (last late))})))
+
 (defn- write-status!
   "Write what the derivation is doing to its file, whole or not at all. A status that cannot be
    written stops nothing."
@@ -535,6 +582,7 @@
           (let [n (batch! d e server)
                 full? (>= n (policy/of [:derivation :batch]))
                 pos (position e)
+                _ (await-step! d pos)
                 more? (or full? (behind? d pos))
                 since (or unflushed-since (when (pos? n) (now-ms)))
                 due (when since (- (+ since (policy/of [:derivation :flush-ms])) (now-ms)))
@@ -542,7 +590,8 @@
             (when flush? (keep! d e))
             ;; over the soft budget, the coldest streams leave memory
             (guard/soften! g)
-            (tell! d {:state (if full? :catching-up :running) :guard nil})
+            (tell! d {:state (if full? :catching-up :running) :guard nil :halted-at nil})
+            (when (and (not more?) (:making? @(:status d))) (tell! d {:making? false}))
             (when-not (or more? (:caught-up-s @(:status d)))
               (tell! d {:caught-up-s (/ (quot (- (now-ms) started-at) 100) 10.0)}))
             (let [told-in (told-when-due! d)]
@@ -588,7 +637,8 @@
 (defn- with-engine
   "Call `f` with an engine over the log under the home of `d`, at the last cut of its store of groups in
    the file `groups`, its entries' parses in the file `parses`, and with what it is computed under, all
-   made under `made-under`'s answer: {:engine :from :given :parses}. Whatever was opened is closed when
+   made under `made-under`'s answer: {:engine :from :given :parses :log-end}, `log-end` answering the
+   position of the log's last commit now. Whatever was opened is closed when
    `f` ends."
   [{:keys [home] :as d} {:keys [vocab names resolve-paths]} groups parses f]
   (let [dir (io/file home "core")
@@ -609,7 +659,8 @@
                            (log! "its store cannot be read, and is made again from the log:" (ex-message t))
                            (drop-own! d :groups)
                            (restored groups lg vocab)))]
-                (try (f {:engine e :from from :given given :parses svc})
+                (try (f {:engine e :from from :given given :parses svc
+                         :log-end #(or ((get-in lg [:storage :last])) 0)})
                      (finally (groups/close-store! st))))))
           (finally (parse/close-service! svc))))
       (finally (mlog/close! lg)))))
@@ -628,12 +679,16 @@
     (take-prepared! home names)
     (with-engine
       d under (io/file dir (:groups names)) (io/file dir (:parses names))
-      (fn [{e :engine :keys [from given parses]}]
+      (fn [{e :engine :keys [from given parses log-end]}]
         (let [server (serve/server e)]
           (try
-            (reset! life {:id (str (random-uuid)) :engine e :server server :given given :parses parses})
-            (tell! d {:state :catching-up :position (position e) :from from})
-            (guarded d e [#(serve/cut-off-all! server) #(parse/empty! parses)] #(follow! d e server %))
+            ;; before anyone can read it: whether its rows are whole
+            (tell! d {:state :catching-up :position (position e) :from from
+                      :making? (not (.exists (whole-mark dir (:groups names))))})
+            (reset! life {:id (str (random-uuid)) :engine e :server server :given given :parses parses :log-end log-end})
+            (guarded d e [;; before the cut: whoever it cuts off asks again, and is told since when
+                          #(tell! d {:halted-at (now-ms)})
+                          #(serve/cut-off-all! server) #(parse/empty! parses)] #(follow! d e server %))
             ;; the life first: whoever subscribes after the cut sees that it ended
             (finally (reset! life nil) (serve/cut-off-all! server))))))))
 
@@ -668,12 +723,14 @@
    ;; where its stores lie
    :dir (or dir (store-dir home))
    :committed (AtomicLong. 0) :stopping (atom false)
+   ;; {:pos :at} of a commit not stepped yet, and when it was told: how old the oldest there is can be
+   :waiting (atom [])
    ;; the names of its stores, once a life knows them
    :names (atom nil)
    ;; whether what a killed preparation left was looked for
    :tidied (atom false)
-   ;; {:id :engine :server :given :parses} while one runs: the engine, who it tells of its steps,
-   ;; what its relations are computed under, and the parse service
+   ;; {:id :engine :server :given :parses :log-end} while one runs: the engine, who it tells of its
+   ;; steps, what its relations are computed under, the parse service, and where the log ends now
    :life (atom nil)
    ;; why a read found the parses broken, until the next life made them again
    :parses-broken (atom nil)
@@ -823,52 +880,72 @@
   [d changes]
   (when-let [pos (reduce (fn [m c] (max (or m 0) (:pos c 0))) nil changes)]
     (raise! d pos)
+    (swap! (:waiting d) noted pos (now-ms))
     (wake! d))
   nil)
 
-(defn- unavailable [rel why] {:failed {:rel rel :rule :unavailable :why why}})
+(defn- unavailable [d rel why] {:failed {:rel rel :rule :unavailable :why why :standing (standing d)}})
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword :map] :map]} read-rel
   "The rows of the relation `rel` whose attributes equal `where`'s, at the position the derivation `d`
-   is at: {:ok rows}, row key to row, or {:failed …}, its :rule :unavailable while no engine runs or
-   memory halted it. The one way a relation is read, from any thread: a read of a stream that left
-   memory computes it there, so it is given the blobs and parses the engine's own steps are."
+   is at: {:ok rows}, row key to row, or {:failed …}, its :rule :unavailable while no engine runs,
+   memory halted it or its store is still being made from the log. The one way a relation is read, from
+   any thread: a read of a stream that left memory computes it there, so it is given the blobs and
+   parses the engine's own steps are."
   [d rel where]
-  (if-let [{:keys [engine given] :as life} @(:life d)]
-    (try (with-bindings given (engine/read-rel engine rel where))
-         (catch Exception e
-           ;; the life it read from ended meanwhile, its stores closed under it
-           (if (identical? life @(:life d)) (throw e) (unavailable rel "the engine is starting again"))))
-    (unavailable rel "no engine runs")))
+  (let [{:keys [engine given] :as life} @(:life d)]
+    (cond
+      (nil? life) (unavailable d rel "no engine runs")
+      (:making? @(:status d)) (unavailable d rel "its rows are still being made from the log")
+      :else
+      (try (with-bindings given (engine/read-rel engine rel where))
+           (catch Exception e
+             ;; the life it read from ended meanwhile, its stores closed under it
+             (if (identical? life @(:life d)) (throw e) (unavailable d rel "the engine is starting again")))))))
+
+(defn- log-end!
+  "Where the log ends now, the derivation `d` told of it where it was not yet; nil while no engine runs."
+  [{:keys [life ^AtomicLong committed] :as d}]
+  (when-let [{:keys [log-end]} @life]
+    ;; that life may end meanwhile, its log closed under it
+    (when-let [pos (try (log-end) (catch SQLException _ nil))]
+      (when (< (.get committed) (long pos)) (changed! d [{:pos pos}]))
+      pos)))
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword :map [:maybe :map]] :map]} subscribe!
   "Subscribe to the slice `where` of the relation `rel` that the derivation `d` keeps: {:ok {:life id
-   :resumed? b :next (fn [timeout-ms]) :close (fn [])}}, `next` answering the subscription's messages as
-   `nido.libraries.murmur.client` reads them, the last a :cut-off, or {:failed …}, saying the :rule.
+   :resumed? b :next (fn [timeout-ms]) :overdue (fn []) :close (fn [])}}, `next` answering the
+   subscription's messages as `nido.libraries.murmur.client` reads them, the last a :cut-off, and
+   `overdue`, while a commit waits too long to be stepped, since when and at which position the rows
+   are current again; or {:failed …}, saying the :rule and, where the rows will be had later, how that
+   stands (:standing, `standing`, or `halted-standing` while memory halted the engine).
 
-   What it is sent first holds everything committed when it asked, which it waits for under the read
-   socket's deadline (:behind once that passed). `from`, {:life :pos}, is what a view it already has
-   reflects: it is sent only what came after while the engine of that life runs, a position saying
+   What it is sent first holds everything committed when it asked, read of the log itself, since a
+   commit is answered before the derivation is told of it; it waits for that under the read
+   socket's deadline (:behind once that passed), or not at all while the store is made anew.
+   `from`, {:life :pos}, is what a view it already has reflects: it is sent only what came after while the engine of that life runs, a position saying
    nothing of the definitions another one had; any other is sent the whole, as nil is. {:wrong why}
    says that rows it held were found not to be these, and is counted in the status.
 
    It serves what every step keeps, and starts reading nothing: a relation the steps do not keep, or
    a stream the vocabulary does not admit, is refused."
-  [{:keys [life status ^AtomicLong committed] :as d} rel where from]
+  [{:keys [life status] :as d} rel where from]
   (when-let [why (:wrong from)]
     (swap! status update :followers-wrong (fn [w] {:n (inc (:n w 0)) :rel rel :why why :at (now-ms)}))
     (wake! d))
-  (let [asked (.get committed)
+  (let [asked (log-end! d)
         until (+ (now-ms) (policy/of [:read :wait-ms]))
         refused (fn [rule why & {:as more}] {:failed (merge {:rel rel :rule rule :why why} more)})]
     (loop []
-      (if-let [{:keys [id engine server given] :as now} @life]
+      (if-let [{:keys [id engine server given] :as now} (when asked @life)]
         (let [{:keys [pos halted maintained]} (:state (engine/value engine))]
           (cond
-            halted (unavailable rel "memory over budget halted the engine")
+            halted (let [why "memory over budget halted the engine"]
+                     (refused :unavailable why :standing (halted-standing d why)))
             (not (contains? maintained rel)) (refused :not-kept (str "no step keeps " rel))
             (and (:ws where) (not (streams/read? (:ws where)))) (refused :not-read (str "nothing is derived of " (:ws where)))
-            (and (< pos asked) (<= until (now-ms))) (refused :behind "the engine is catching up" :position pos :at-least asked)
+            (and (< pos asked) (or (:making? @status) (<= until (now-ms))))
+            (refused :behind "the engine is catching up" :position pos :at-least asked :standing (standing d))
             (< pos asked) (do (Thread/sleep 5) (recur))
             :else
             (try
@@ -878,13 +955,13 @@
                 ;; one registered after its life ended is told of nothing any more
                 (if (identical? now @life)
                   {:ok {:life id :resumed? (boolean (:resumed? sub))
-                        :next #(serve/take! sub %) :close #(serve/unsubscribe! server sub)}}
-                  (unavailable rel "the engine is starting again")))
+                        :next #(serve/take! sub %) :overdue #(overdue d) :close #(serve/unsubscribe! server sub)}}
+                  (unavailable d rel "the engine is starting again")))
               (catch Exception e
-                (cond (not (identical? now @life)) (unavailable rel "the engine is starting again")
+                (cond (not (identical? now @life)) (unavailable d rel "the engine is starting again")
                       (:failure (ex-data e)) {:failed (:failure (ex-data e))}
                       :else (throw e))))))
-        (unavailable rel "no engine runs")))))
+        (unavailable d rel "no engine runs")))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} stop!
   "End the derivation's thread and wait for it. Nothing is written first, so its next start goes on

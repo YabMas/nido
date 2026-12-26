@@ -20,12 +20,13 @@
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [api/connect api/follow api/next-message api/disconnect murmur/apply-message]})
   (Operation held
-    "The rows a follower holds, at which position, and whether they are current or why not."
+    "The rows a follower holds, at which position, and how they stand: current, or why not and since
+     when."
     {:signature [:=> [:catn [:follower :map]]
-                 [:map [:pos :int] [:rows :map] [:current? :boolean] [:why [:maybe :string]] [:wrong [:maybe :map]]]]})
+                 [:map [:pos :int] [:rows :map] [:standing [:map [:state :keyword]]] [:at [:maybe :int]] [:wrong [:maybe :map]]]]})
   (Operation stop!
     "Stop following."
     {:signature [:=> [:catn [:follower :map]] :nil]})
   (Claim a-follower-says-when-its-rows-are-not-current
-    "What core-follower holds is said to be current only while the core tells it of every change; once its connection has ended, or the core cannot serve the relation, it goes on holding the rows it had, says they are not current, and asks again until the core serves it. Rows that turn out not to be the core's are replaced whole, after a wait that grows to a bound while it goes on happening, and both the follower and the core's own status say how often that was."
+    "What core-follower holds is said to be current only while the core tells it of every change; once its connection has ended, the core cannot serve the relation, or a commit has waited longer than the bound core-policy states to be worked into it, it goes on holding the rows it had, says since when they are not current, and asks again until the core serves it. It tells apart a core that does not answer, one that is behind, one that is making the rows from its log, with how far it is, and one that could not make them, with why. Rows that turn out not to be the core's are replaced whole, after a wait that grows to a bound while it goes on happening; where the whole itself has arrived, as often in a row as core-policy states, as other rows than were sent, the follower asks for no other while its connection lasts, holds the last as rows that are wrong, with why, and changes them as the core tells, until a digest of the core's agrees with them. Both the follower and the core's own status say how often that was."
     {:evidence "test" :kind "guarantee" :source "judged"}))

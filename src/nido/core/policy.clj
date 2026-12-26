@@ -91,7 +91,11 @@
    ;; A client that follows what the core derives (`nido.core.follower`), its rows found not to be the
    ;; core's: how long before the whole is sent again, longer each time until none was for forget-ms.
    :follower    {:whole-again {:base-ms second-ms :max-ms minute-ms :max-doublings 6}
-                 :forget-ms   (* 30 minute-ms)}
+                 :forget-ms   (* 30 minute-ms)
+                 ;; wholes in a row that did not arrive as sent, after which no other is asked for
+                 :whole-tries 6
+                 ;; a commit the core has not worked into its rows this long makes them no longer current
+                 :behind-ms   (* 10 second-ms)}
    ;; The writer (`nido.core.writer`).
    :writer      {:max-batch 64}})                  ; commands decided in one batch
 

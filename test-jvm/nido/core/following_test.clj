@@ -15,6 +15,8 @@
             [nido.core.streams :as streams]
             [nido.core.writer :as writer]
             [nido.libraries.murmur.client :as murmur]
+            [nido.libraries.murmur.engine :as engine]
+            [nido.libraries.murmur.guard :as guard]
             [nido.libraries.murmur.serve :as serve])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
@@ -66,8 +68,8 @@
 (defn- holds-the-engine-s?
   "Whether follower `x` holds, as current, the engine's rows at the log's end."
   [{:keys [store] :as c} x rel where]
-  (let [{:keys [pos rows current?]} (follower/held x)]
-    (and current? (= pos (store/position store)) (= rows (rows-now c rel where)))))
+  (let [{:keys [pos rows standing]} (follower/held x)]
+    (and (= :current (:state standing)) (= pos (store/position store)) (= rows (rows-now c rel where)))))
 
 (deftest a-follower-holds-what-the-engine-does-and-after-a-restart
   (with-core
@@ -77,7 +79,7 @@
             xs (mapv (fn [[rel where]] (follower/follow! {:socket (constantly sock) :rel rel :where where})) slices)
             all-hold? #(every? true? (map (fn [x [rel where]] (holds-the-engine-s? c x rel where)) xs slices))]
         (try
-          (is (eventually #(= "no engine runs" (:why (follower/held (first xs))))) "a follower waits for an engine")
+          (is (eventually #(= {:state :refused :why "no engine runs"} (:standing (follower/held (first xs))))) "a follower waits for an engine")
           (start!)
           (is (eventually all-hold?) "the whole")
           (is (seq (:rows (follower/held (peek xs)))))
@@ -87,7 +89,7 @@
           (submit! "nido/ws-b" {:command :close-workstream})
           (is (eventually all-hold?) "each change")
           (stop!)
-          (is (eventually #(not-any? (comp :current? follower/held) xs)) "none is said to be current with no engine")
+          (is (eventually #(not-any? (comp #{:current} :state :standing follower/held) xs)) "none is said to be current with no engine")
           (is (seq (:rows (follower/held (first xs)))) "what it held stands")
           (submit! "nido/ws-b" {:command :reopen-workstream})
           (start!)
@@ -270,7 +272,70 @@
                          (let [m (deref (future (api/next-message conn)) 20000 ::none)]
                            (swap! kinds conj (:type m))
                            (if-let [ok (:ok (murmur/apply-message view m))] (recur ok) m))))]
-            (is (= (rows-now c :board {}) (:rows view)))
+            (is (= (rows-now c :board {}) (:rows view)) (str "sent " @kinds))
             (is (<= 4 (count (:rows view))))
             (is (= [:snapshot] (filterv #{:snapshot} @kinds)) "the whole once, when it asked"))
           (finally (api/disconnect conn)))))))
+
+(deftest a-follower-is-told-that-memory-halted-the-engine-and-not-that-it-is-behind
+  (with-core
+    (fn [{:keys [sock submit! start!] :as c}]
+      (open! submit! "nido/ws-a")
+      (let [guard! guard/guard armed (promise) before (System/currentTimeMillis)]
+        (with-redefs [guard/guard (fn [opts] (let [g (guard! (assoc opts :backoff-ms 0))] (deliver armed (assoc g :trip! (:on-trip opts))) g))
+                      policy/table (assoc-in policy/table [:derivation :guard-ms] 20)]
+          (start!)
+          (let [x (follower/follow! {:socket (constantly sock) :rel :ws-state :where {}})
+                halted? #(let [{:keys [state why at]} (:standing (follower/held x))]
+                           (and (= :failed state) (= "memory over budget halted the engine" why) (<= before at)))]
+            (try
+              (is (eventually #(holds-the-engine-s? c x :ws-state {})))
+              (let [rows (:rows (follower/held x))]
+                ;; no collection is known to have left room, so it stays halted
+                (with-redefs [guard/after-collection-mb (constantly nil)]
+                  (let [{:keys [tripped trip!]} (deref armed 20000 nil)]
+                    (reset! tripped true)
+                    (trip!))
+                  (is (eventually halted?) "with nothing committed since")
+                  (let [since (:at (:standing (follower/held x)))]
+                    (submit! "nido/ws-a" {:command :retract-unit-goal :unit "u"})
+                    (Thread/sleep 200)
+                    (is (halted?) "nor behind once something is")
+                    (is (= since (:at (:standing (follower/held x)))) "since when it halted"))
+                  (is (= rows (:rows (follower/held x))) "the rows it had stand")
+                  (is (int? (:at (follower/held x)))))
+                (with-redefs [guard/after-collection-mb (constantly 0)]
+                  (is (eventually #(holds-the-engine-s? c x :ws-state {})) "current once it runs again")))
+              (finally (follower/stop! x)))))))))
+
+(deftest a-follower-is-told-how-far-the-making-is-and-is-served-no-half-of-it
+  (with-core
+    (fn [{:keys [sock store submit! start! derivation] :as c}]
+      (dotimes [i 12] (open! submit! (str "nido/ws-" i)))
+      (let [step! engine/step! at (atom 10) told (atom [])
+            head (store/position store)
+            x (promise)]
+        (with-redefs [engine/step! (fn [e & more]
+                                     (while (and @at (<= @at (get-in (engine/value e) [:state :pos]))) (Thread/sleep 5))
+                                     (apply step! e more))
+                      policy/table (assoc-in policy/table [:derivation :batch] 5)]
+          (start!)
+          (deliver x (follower/follow! {:socket (constantly sock) :rel :board :where {}
+                                        :on-change #(when (realized? x) (swap! told conj (follower/held @x)))}))
+          (try
+            (is (eventually #(= {:state :making :done (quot 1000 head)} (:standing (follower/held @x)))) "how far, while it stands still")
+            (is (= {} (:rows (follower/held @x))) "nothing of a log half read")
+            (reset! at 20)
+            (is (eventually #(= {:state :making :done (quot 2000 head)} (:standing (follower/held @x)))))
+            (reset! at nil)
+            (is (eventually #(holds-the-engine-s? c @x :board {})))
+            (is (every? (comp empty? :rows) (filter #(= :making (:state (:standing %))) @told)))
+            (is (= 12 (count (:rows (follower/held @x)))))
+            (testing "and why it failed, while the engine waits to start again"
+              (with-redefs [engine/step! (fn [& _] {:failed {:pos 1 :rel :ws-state :rule :threw :why "on purpose"} :applied []})]
+                (binding [*err* (java.io.StringWriter.)]
+                  (notices! submit! "nido/ws-0" 1)
+                  (is (eventually #(let [{:keys [state why]} (:standing (follower/held @x))] (and (= :failed state) (re-find #"on purpose" why))))))))
+            (is (= 12 (count (:rows (follower/held @x)))) "the rows it had stand")
+            (is (eventually #(holds-the-engine-s? c @x :board {})))
+            (finally (follower/stop! @x))))))))

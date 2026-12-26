@@ -3,7 +3,8 @@
    nido-archetecture-review design). Its claims are in canvas.claims.core-target."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]))
+            [fukan.common.typing.malli]
+            [canvas.vocab.claim :refer [Claim]]))
 
 (Module core-api
   "How anything outside the daemon changes or reads nido: commands over a local socket,
@@ -37,7 +38,10 @@
     {:signature [:=> [:catn [:conn :map] [:rel :keyword] [:where :map] [:from [:maybe :map]]] :nil]})
   (Operation next-message
     "The next message of a subscription stream, or nil once it ended."
-    {:signature [:=> [:catn [:conn :map]] :any]})
+    {:signature [:=> [:catn [:conn :map]] :any]}
+    (Claim a-message-cut-off-is-an-ended-connection
+      "next-message answers no part of a message: where the connection ended within one, as when the core was killed while it wrote, it throws an IOException, never what reading that part would make of it; where it ended between messages, it answers nil."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation disconnect
     "Close a client connection."
     {:signature [:=> [:catn [:conn :map]] :nil]}))
