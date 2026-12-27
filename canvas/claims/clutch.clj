@@ -100,7 +100,7 @@
   {:evidence "round" :owner src-slack-events/source-slack-events :reads [src-slack-events/start-instance! src-slack-events/source-slack-events] :kind "guarantee" :source "judged"})
 
 (Claim credentials-per-clutch
-  "A credential belongs to one clutch: a 0600 file in its secrets directory — in nido's runtime its secrets volume, NIDO_SECRETS, mounted only by the clutch's core, intake, dashboard and cli; on a host its home's secrets/, 0700. read-secret never answers with another clutch's credential, reads no file in the runtime unless NIDO_SECRETS names one, and nothing in nido's runtime reads a host's Keychain."
+  "A credential belongs to one clutch: a file only its owner reads — in nido's runtime its secrets volume, NIDO_SECRETS, mounted only by the clutch's core, intake, dashboard, cli and what upgrades or imports it, where it is the keeper's (platform-secrets) and no container's user can open it; on a host its home's secrets/, 0600 in 0700. read-secret never answers with another clutch's credential, reaches none in the runtime unless NIDO_SECRETS says the volume is mounted, and nothing in nido's runtime reads a host's Keychain."
   {:evidence "round" :owner secrets/platform-secrets :reads [secrets/platform-secrets] :kind "guarantee" :source "judged"})
 
 (Claim session-home-names-its-clutch
@@ -220,7 +220,7 @@
   {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/phonehome-cmd t-clutch/nido-clutch] :kind "guarantee" :source "judged"})
 
 (Claim clutch-named-services
-  "Every container nido starts for a clutch and leaves running carries the label nido.clutch=<clutch>, but for the clutch's two gates and its signer, which carry none and are found by their names alone, nido-<clutch>-gate, nido-<clutch>-ci-gate and nido-<clutch>-signer: a gate acts only on containers so labelled, so nothing that passes one can act on the gates or on the holder of the signing key. A verb that brings a clutch up, takes it down, upgrades it or replaces its gates acts on containers so labelled or so named alone, so it touches no other clutch's; one run for a single step and removed as it ends may carry neither. What runs inside a clutch reaches the container runtime only through one of that clutch's gates, which acts on no container of another."
+  "Every container nido starts for a clutch and leaves running carries the label nido.clutch=<clutch>, but for the clutch's two gates and its signer, which carry none and are found by their names alone, nido-<clutch>-gate, nido-<clutch>-ci-gate and nido-<clutch>-signer: a gate acts only on containers so labelled, so nothing that passes one can act on the gates or on the holder of the signing key. A verb that brings a clutch up, takes it down, upgrades it or replaces its gates acts on containers so labelled or so named alone — taking a clutch down also on the ci-* containers its CIs made, which the CI gate labels nido-ci.owner=<clutch>:<worktree> in place of nido.clutch — so it touches no other clutch's; one run for a single step and removed as it ends may carry neither. What runs inside a clutch reaches the container runtime only through one of that clutch's gates, which acts on no container of another."
   {:evidence "round" :owner runtime/platform-runtime :reads [runtime/platform-runtime runtime/names runtime/role-argv runtime/gate-argv runtime/ci-gate-argv runtime/signer-argv runtime/up! runtime/down! runtime/upgrade! runtime/replace-gates!] :kind "guarantee" :source "judged"})
 
 (Claim one-supervisor-door

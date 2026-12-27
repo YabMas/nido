@@ -41,6 +41,9 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 #              it over once, and leaves one with a program of a person's in it until that has ended; then main
 #              moves MOVES more times (4) under the idle sessions, and nobody may be seen in any of them;
 #              an exec carrying nido's own mark is nobody until its deadline, one without it is somebody
+#   claims     a drain waits with a claim: main moves at origin alone, and intake fetches it in its own
+#              container and notes in the core which commit landed the claim. Last, for it leaves a
+#              generic on main's canvas
 # They run nido:land:step, nido:land:upgrade and nido:rebase:step as the core starts them. Before the
 # first of them the scratch origin's main is given a tree whose tests are three small namespaces: a
 # landing runs the suite of the tree it lands, and what is looked at here is the queue, not the suite,
@@ -52,7 +55,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 { # read whole before any of it runs
 if [ $# -gt 0 ]; then ONLY="$*"; fi
-for p in ${ONLY:-}; do case " cli sessions records fabric bench pages review land release queue needswork restart unanswered upgrade unstarted rebase " in
+for p in ${ONLY:-}; do case " cli sessions records fabric bench pages review land release queue needswork restart unanswered upgrade unstarted rebase claims " in
   *" $p "*) ;; *) echo "no part is named $p"; exit 2;; esac; done
 C=${C:-build-v}
 P=nido-$C
@@ -90,7 +93,8 @@ boot() { img=$(idof "$1"); shift; docker run --rm -v /var/run/docker.sock:/var/r
 
 clear_clutch() {
   ids=$(docker ps -aq --filter label=nido.clutch=$C); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
-  ids=$(docker ps -aq --filter name=^/$P-); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
+  # what carries no label of the clutch's goes by its exact name: a prefix is a longer clutch's too
+  for x in gate ci-gate signer gate-prev ci-gate-prev signer-prev git; do docker rm -f "$P-$x" >/dev/null 2>&1 || true; done
   for v in machine code claude cache ctl secrets signer signer-key; do docker volume rm -f $P-$v >/dev/null 2>&1 || true; done
   docker network rm $P $P-api $P-ci >/dev/null 2>&1 || true
 }
@@ -166,7 +170,7 @@ done
 o=$(in_cli 'git --git-dir=/nido/code/git/nido.git show main:resources/runtime/release.origin; cd /nido/code/nido; jj git remote list; git config --get-regexp "remote.*url"')
 case "$o" in *"$real"*|*github*) bad "the scratch checkout names the real origin: $o"; exit 1;; esac
 [ "$(echo "$o" | grep -c "$ORIGIN")" -ge 3 ] && ok "the release, main's own release.origin and the checkout's remote are all $ORIGIN" || { bad "$o"; exit 1; }
-in_cli 'test ! -e /nido/secrets/nido-github' && ok "and the clutch holds no GitHub token" || { bad "a GitHub token is on the secrets volume"; exit 1; }
+in_cli 'nido-keep get nido-github >/dev/null; test $? = 3' && ok "and the clutch holds no GitHub token" || { bad "a GitHub token is on the secrets volume"; exit 1; }
 set +e  # from here every check reports, and the run goes on to the teardown
 
 WTS=/nido/code/nido-worktrees
@@ -199,7 +203,7 @@ verdict() { # <verb> <exit> <since> <its output>
   else spent "$3" || true; bad "$1 exits $2: $(tail -1 "$4" | cut -c1-300) · $(tail -1 $T/spent.out | cut -c1-300)"; fi; }
 # a Claude account to judge with: one was given to this run, or a clutch left up holds one
 ACCOUNT=${CLAUDE_TOKEN:+given}
-[ -n "$ACCOUNT" ] || { in_cli 'ls /nido/secrets' 2>/dev/null | grep -q 'claude-token-' && ACCOUNT=kept; } || true
+[ -n "$ACCOUNT" ] || { in_cli 'nido-keep list' 2>/dev/null | grep -q 'claude-token-' && ACCOUNT=kept; } || true
 # the outcome review:loop records for a change its lens found nothing in, written for session <s>'s
 standin() {
   sess $1 'cat > /tmp/outcome.clj' >/dev/null <<CLJ
@@ -554,6 +558,8 @@ any_landed() { for x in "$@"; do [ -s "$T/landed.$x" ] && return 0; done; not_re
 paid_up() { until_q 1800 "(empty? (unpaid))" && await_release "$(short "$(main_of)")" 600 && ok "the upgrade these landings owed is paid: the core serves main, $(short "$(main_of)")" \
   || { bad "main's upgrade was not paid: the core runs $(running)"; q '(println (pr-str (unpaid)))' | sed 's/^/  | /'; }; }
 now_ms() { echo "$(in_cli 'date +%s' | tr -d '\r')000"; }
+# how often the core started the making of what the upgrade onto <commit> goes on from
+makes_for() { in_cli "ls \$NIDO_HOME/core/landing-prepares 2>/dev/null | grep -c -- '-$(short $1)\.'" | tr -d '\r'; }
 runs_for() { in_cli "ls \$NIDO_HOME/core/landing-upgrades 2>/dev/null | grep -c -- '-$(short $1).edn'" | tr -d '\r'; }
 # what the last upgrade the core started for <commit> said
 upgrade_said() { in_cli "f=\$(ls \$NIDO_HOME/core/landing-upgrades/*-$(short $1).edn | tail -1); id=\$(sed -n 's/.*:started \"\\([0-9a-f]*\\)\".*/\\1/p' \$f); cat \$NIDO_HOME/runtime/verbs/\$id/out" > $T/upgrade.out 2>&1; }
@@ -835,6 +841,8 @@ grep -q "land-upgrade $(short $GOOD)" $T/verbs.out && ok "in a verb container of
 told $GOOD; r=$?; [ $r = 1 ] && ok "nothing is told of it: it is read as having put the services on $(short $GOOD), across the core being replaced" || bad "told of $(short $GOOD): $(tail -1 $T/told.out | cut -c1-400)"
 q "(doseq [r (rows $t0 #{:core-upgrade})] (println (str \"job:\" (:outcome r) \" in \" (pr-str (:enclosures r)))))" | grep '^job:' > $T/jobs.out; sed 's/^/  | /' $T/jobs.out
 [ "$(grep -c '^job::succeeded in \["' $T/jobs.out)" = 1 ] && [ "$(wc -l < $T/jobs.out | tr -d ' ')" = 1 ] && ok "as one :core-upgrade Job, in a container of its own" || bad "the :core-upgrade Jobs since the Land"
+q "(doseq [r (rows $t0 #{:readings-prepare})] (println (str \"made:\" (:outcome r) (boolean (some #(= \"merge-lane\" (:resource %)) (:requests r))))))" | grep '^made:' > $T/made.out
+[ "$(cat $T/made.out)" = "made::succeededfalse" ] && ok "after one Job that made its data and asked for no merge lane" || bad "the Jobs that made its data: $(tr '\n' ' ' < $T/made.out)"
 sleep 60; [ "$(runs_for $GOOD)" = 1 ] && ok "and the core started none again" || bad "the core started $(runs_for $GOOD) upgrades onto $(short $GOOD)"
 
 step "nido:land:upgrade onto a landing whose core does not serve: put back, and not repeated"
@@ -859,6 +867,26 @@ grep -q "restored $(short $GOOD)" $T/upgrade.out && grep -q "core not upgraded" 
 echo "  | watching ${WATCH}s for a second try"; sleep $WATCH
 [ "$(runs_for $BROKEN)" = 1 ] && ok "it was not tried again" || bad "the core started $(runs_for $BROKEN) upgrades onto $(short $BROKEN)"
 serves "$(short $GOOD)" && ok "and $(short $GOOD) still serves" || bad "the core runs $(running)"
+
+step "a landing whose release can make no data: no upgrade of it is started, it is told, and not made again"
+U=u4-$N; open_ws $U
+sess $U 'cat > resources/user.clj' >/dev/null <<'CLJ'
+;; Written by dev/runtime/verify-verbs.sh into its scratch origin alone: a release of this makes no data.
+;; It says so as nido's own maker does, in the last line it prints.
+(ns user)
+(when (.contains (str (System/getProperty "sun.java.command")) "nido.core.release prepare")
+  (println "no data on purpose by verify-verbs.sh") (flush) (System/exit 1))
+CLJ
+change $U dev/runtime/verify-verbs.$U no-data; standin $U; was=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)
+press $U; if ! landed $U 5400; then not_reached "the upgrade onto a release that can make no data"; else
+NODATA=$(cat $T/landed.$U)
+until_q 1800 "(some #(and (= \"$NODATA\" (:commit %)) (:failed? %)) (unpaid))" && ok "the upgrade onto $(short $NODATA) is answered as failed" || bad "no failed upgrade onto $(short $NODATA)"
+q "(println (str \"kept:\" (some #(when (= \"$NODATA\" (:commit %)) (str (:tries % 0) \"|\" (:words %))) (unpaid))))" | grep '^kept:' > $T/kept.out; cut -c1-300 $T/kept.out | sed 's/^/  | /'
+grep -q "data could not be prepared.*no data on purpose" $T/kept.out && ok "with words that name the making, and the maker's own" || bad "the words kept: $(cut -c1-400 $T/kept.out)"
+told $NODATA && ok "and it is told: $(tail -1 $T/told.out | cut -c1-200)" || bad "told of $(short $NODATA): $(tail -1 $T/told.out | cut -c1-400)"
+sleep $WATCH; [ "$(makes_for $NODATA)" = 1 ] && [ "$(runs_for $NODATA)" = 0 ] && ok "in ${WATCH}s its data was not made again, and no upgrade was started" || bad "the core started $(makes_for $NODATA) makings and $(runs_for $NODATA) upgrades onto $(short $NODATA)"
+[ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)" = "$was" ] && serves "$(short $GOOD)" && ok "the core was never stopped" || bad "the core is another, or was started again: $(running)"
+fi
 
 step "the landing after it is owed an upgrade again, and paid"
 open_ws $D; sess $D 'rm -f resources/user.clj' >/dev/null; change $D dev/runtime/verify-verbs.$D three; standin $D
@@ -1011,6 +1039,49 @@ if move_main dev/runtime/verify-verbs.shell-$N shell; then
   [ "$(tip_of $E)" = "$E0" ] && ok "and was not moved" || bad "$E was moved under its shell"
 fi
 sess $E 'kill $(cat /tmp/verify-shell.pid)' >/dev/null
+fi
+fi
+
+if part claims; then
+step "a drain's claim: main moves at origin alone, and intake fetches it and notes in the core which commit landed the claim"
+i=0; until in_cli "find \$NIDO_HOME -type f -path '*main-nido*' 2>/dev/null" | grep -q .; do i=$((i+1)); [ $i -gt 40 ] && break; sleep 10; done
+[ $i -le 40 ] && ok "intake watches the scratch origin's main" || bad "intake keeps no reading of main"
+nido drain:start :project nido :exit "no private temporary path reaches a Job" :established-by-commit "$(main_of)" > $T/drain.out 2>&1
+D=$(grep -o 'ws-[0-9]*-[0-9a-f]*' $T/drain.out | head -1)
+if [ -z "$D" ]; then bad "drain:start"; show drain; not_reached "what main holds of its claim"; else
+HOLDER=canvas.platform.shared-tmp/platform-shared-tmp
+q "(let [n (fn [] (count (:entries (ws/read-ws :nido \"$D\"))))]
+     (ws/append-entry! :nido \"$D\" {:kind :intent} (pr-str {:format :intent :goal \"Every temporary path is made in one place.\" :done-when [\"Every temporary path is made in one place.\"]}))
+     (ws/append-entry! :nido \"$D\" {:kind :design} (pr-str {:format :design :envisioned true :intent {:seq (n)} :summary \"Every temporary path is made in one place.\"
+        :scope [\"nido.platform.shared-tmp\"] :serves {} :argue [] :establishes {\"$HOLDER\" [1]}}))
+     (println (str \"design:\" (n))))" > $T/claim.out 2>&1
+SEQ=$(sed -n 's/^design:\([0-9]*\).*/\1/p' $T/claim.out | head -1)
+[ -n "$SEQ" ] && ok "the drain $D waits with the claim at its design #$SEQ" || { bad "the claim was not written"; show claim 6; }
+# what the core holds of it: "<standing> <the commits> <main>"
+noted() { q "(let [c (:claim-on-main (st \"$D\"))] (println (str \"noted:\" (when c (name (:standing c))) \" \" (pr-str (:commits c)) \" \" (:main c) \" \" (:why c))))" | sed -n 's/^noted://p' | tail -1; }
+until_q 180 "(= [${SEQ:-0} :missing] ((juxt :design :standing) (:claim-on-main (st \"$D\"))))" && ok "the core holds that main has no commit of it yet" || bad "before main moved: $(noted)"
+B0=$(main_of)
+in_cli "set -e; rm -rf /nido/code/moved; git clone -q /nido/code/git/nido.git /nido/code/moved; cd /nido/code/moved; mkdir -p canvas/claims
+cat > canvas/claims/verify_$N.clj <<X
+(ns canvas.claims.verify-$N
+  (:require [canvas.vocab.claim :refer [Generic]] [canvas.platform.shared-tmp :as shared-tmp]))
+(Generic made-in-one-place-$N
+  \"Every temporary path is made in one place.\"
+  {:owner shared-tmp/platform-shared-tmp :kind \"guarantee\" :source \"judged\"
+   :select '[(plays ?r ?n) [?r :entity/name \"verify-$N\"]]})
+X
+git add -A; git -c user.name=verify -c user.email=v@v commit -q -m 'State the claim' -m 'Drain: $D'; git push -q origin HEAD:main; rm -rf /nido/code/moved" > $T/moved.out 2>&1
+M=$(main_of)
+co_main() { in_cli 'cd /nido/code/nido && jj --ignore-working-copy log --no-graph -r main@origin -T commit_id' | tr -d '\r'; }
+if [ "$M" = "$B0" ]; then bad "main was not moved: $(tail -3 $T/moved.out)"; not_reached "what main holds of the claim"; else
+[ "$(co_main)" != "$M" ] && ok "main moved to $(short $M) at origin, and the project's checkout does not hold it" || echo "  | the checkout held $(short $M) at once: who fetched it is not told apart here"
+until_q 420 "(let [c (:claim-on-main (st \"$D\"))] (and (= :landed (:standing c)) (= [\"$M\"] (:commits c)) (= \"$M\" (:main c))))" \
+  && ok "the core holds the claim landed, by $(short $M) alone, read at that main" || bad "after main moved: $(noted)"
+[ "$(co_main)" = "$M" ] && ok "and the checkout's main of origin is $(short $M)" || bad "the checkout's main of origin is $(co_main)"
+nido drain:claim :project nido :drain "$D" :design "$SEQ" :commit "$M" > $T/approve.out 2>&1; answers 0 approve $?
+q "(println (str \"approved:\" (:commit (last (ws/entries-of :nido \"$D\" :claim-approved)))))" | grep -q "^approved:$(echo $M | cut -c1-8)" && ok "and the person's approval of it names that commit" || { bad "the approval is not recorded"; show approve 5; }
+fi
+nido workstream:close :project nido :ws-id "$D" :outcome dropped > $T/close.out 2>&1; answers 0 close $?
 fi
 fi
 

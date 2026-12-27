@@ -49,7 +49,7 @@
     (is (str/includes? (health {:connection down}) "last connected 2026-12-01T09:00:00Z"))
     (testing "an open breaker is said beside the connection that is down, never instead of it"
       (let [h (health {:breaker :open :last-poll-result {:error :auth} :connection down})]
-        (is (str/includes? h "breaker OPEN: auth"))
+        (is (str/includes? h "breaker OPEN: could not be asked: auth"))
         (is (str/includes? h "not connected (closed) since 2026-12-01T10:00:00Z"))
         (is (str/includes? h "last connected 2026-12-01T09:00:00Z"))))
     (testing "live messages not arriving is said beside the connection that is down, never instead of it"
@@ -57,4 +57,10 @@
         (is (str/includes? h "live message events are not reaching it"))
         (is (str/includes? h "not connected (closed) since 2026-12-01T10:00:00Z"))
         (is (str/includes? h "last connected 2026-12-01T09:00:00Z"))))
-    (is (= "breaker OPEN: unknown" (health {:breaker :open})))))
+    (is (= "breaker OPEN: unknown" (health {:breaker :open})))
+    (testing "a source whose last pass failed could not be asked, which is not OK"
+      (is (= "OK" (health {:last-poll-result :ok})))
+      (is (= "could not be asked: gh — no such host" (health {:last-poll-result {:error :gh :detail "no such host\nmore"}})))
+      (is (= "breaker OPEN: could not be asked: auth — run gh auth login"
+             (health {:breaker :open :last-poll-result {:error :auth :detail "run gh auth login"}})))
+      (is (= "arrivals could not be taken in" (health {:last-poll-result {:error :deliver-failed}}))))))

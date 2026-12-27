@@ -16,7 +16,7 @@
          (try (api/request c req) (finally (api/disconnect c))))
        (catch Exception e {:none (str e)})))
 
-(defn -main [home how]
+(defn -main [home how & [rev]]
   (let [{:keys [socket read-socket release-file]} (release/paths home)
         start derivation/start]
     (alter-var-root
@@ -36,4 +36,4 @@
     ;; reaper's first pass has no answer, and the core never serves
     (alter-var-root #'launch/*enclosure*
                     (constantly (delay (enclosure/make {:kind :operator :id (client/operator-key)} :operator {}))))
-    (release/run! {:home home :rev "drill" :executors {} :probes {}})))
+    (release/run! {:home home :rev (or rev "drill") :executors {} :probes {}})))

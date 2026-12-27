@@ -26,6 +26,15 @@
   (Claim session-own-working-copy
     "A session runs in one container of its own, working in its own worktree: its services, its agent and its setup run there, and no other session, one of the same workstream included, runs in that container or has its services run out of that worktree."
     {:evidence "test" :reads [session-container run-argv up!] :kind "guarantee" :source "judged"})
+  (Claim no-program-gives-a-session-another-user
+    "No program run in a session's container, a setuid one or one with file capabilities that root in a CI container left in its worktree included, gives a process there a user or a capability that process did not have: the container is made with no-new-privileges."
+    {:evidence "test" :reads [session-container run-argv] :kind "guarantee" :source "judged"})
+  (Claim an-unread-account-is-not-taken-for-none
+    "An agent started in a session or a Job runs under the Claude account in use then. Where the core could not say which, or that account's token could not be read, it is asked once more, and then the token the container was started with is used and stderr says so, naming no token; that no account is listed, or that all are spent, is an answer and not a failure."
+    {:evidence "test" :reads [session-container claude-token] :kind "guarantee" :source "judged"})
+  (Claim a-sessions-container-is-its-own-by-its-labels
+    "A container's name says nothing of whose it is: a project's service and its session may be named alike, as may two projects' sessions. An up of a session whose container name is that of a service its project declares, or of a container whose labels name another clutch, project, session or role, is refused naming both, before anything is made; the session verbs' shell command refuses a name a registered session of another project has as well. An up, a down and a destroy that start, stop or remove the session's container do it by the id read with those labels, so another's container is never stopped or removed: a down and a destroy leave it, say so, and go on as for a session that has none, and one that could not be read fails them."
+    {:evidence "test" :reads [session-container up! down! destroy! refuse-a-taken-name!] :kind "guarantee" :source "judged"})
   (Claim a-stopped-session-comes-up-with-the-current-settings
     "An up of a session whose container is stopped, and was made before a credential it was given was last stored or removed or under another memory cap than the one it would be given now, makes the container again and runs its setup in the new one; what is recorded to tell is when a credential was stored, never the credential nor anything computed from it."
     {:evidence "test" :reads [session-container up!] :kind "guarantee" :source "judged"})
@@ -93,6 +102,10 @@
      none."
     {:signature [:=> [:catn [:service :string]] [:maybe :string]]
      :delegates [running-before]})
+  (Operation refuse-a-taken-name!
+    "Refuse a session whose container would have the name of a service its project declares or of
+     another registered session's container, naming both. Pure."
+    {:signature [:=> [:catn [:ctx :map] [:decl [:maybe :map]] [:entries [:sequential :map]]] :any]})
   (Operation up!
     "Bring a session's container and its project's services up, idempotently, and record what it
      reaches of them for its briefings (services-record)."

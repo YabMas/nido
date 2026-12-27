@@ -109,8 +109,8 @@ the asker's own directories; a long-form bind that does not ask for that keeps f
 does. What it creates it labels with whose it
 is (`nido-ci.owner`) and which container asked (`nido-ci.by`). A CI Job killed before its own teardown
 leaves its `ci-*` containers, networks and volumes: the core removes them before it removes the ended Job's container,
-those the worktree's Jobs made and never the session's own, and only once no other CI Job of that
-worktree is left to end. It sets no deadline, so builds, logs and attaches stream through. A Job's
+those the worktree's Jobs made and never the session's own, only once no other CI Job of that
+worktree is left to end, and none starts while it does. It sets no deadline, so builds, logs and attaches stream through. A Job's
 container never reaches it.
 
 **What a CI's containers may take.** A project's CI command declares the most memory one of its containers
@@ -129,6 +129,24 @@ counts as used by it, so nothing else is started into the room they have yet to 
 the 4 GiB admission keeps free and what the clutch's always-on containers take are more than the runtime
 has in all, the Job is refused at once with those figures: give the runtime more memory. What fits in the
 runtime but not beside what runs now waits.
+
+**A judge's Job only reads, and its container is what holds it.** The Job of a `:read-only` agent call —
+every review judge, Claude's or Codex's — mounts the machine, code and cache volumes read-only. On them it
+writes only its Attempt's directory and, for Codex, the file of its answer; beside them its own HOME and
+`/tmp`, and the home of the agent it runs (`.codex` or `.claude`, never the other's). It is on Docker's
+default network and not the clutch's; it mounts no
+signer, holds no Job token and no GitHub or Notion credential, and finds the cores' directories empty.
+Codex runs there with `-s danger-full-access`: its own sandbox makes a namespace, which Docker's seccomp
+profile refuses, so in a container every command it ran would fail. What that sandbox held and the container
+does not: a command of Codex's reaches the internet, and can write Codex's own home, its login and
+configuration with it. It can read every file on the clutch's volumes, as before, so what it reads it could
+now send out. A Codex in a session (`nido work :agent codex`) runs without its sandbox too: the session's
+container is its boundary, as it is for Claude there.
+
+**A session's nREPL is a way round that on OrbStack.** What is held is what the judge's own container can
+write. A session's nREPL runs code for whoever reaches it, and on OrbStack a container on the default bridge
+reaches listeners on every network (*What listens on nido's networks*, below), so what runs in a judge's Job
+could have a session write for it. Docker on Linux documents that it drops that traffic, which is not checked.
 
 **The signer goes only to what commits.** The gate refuses any container a mount of the volume holding
 the clutch's signing key, whoever asks, and one of the signer's socket but read-only in a role, a verb's
@@ -179,6 +197,11 @@ naming the command to run in the session. `session:destroy` refuses a git worktr
 submodule: it cannot say from there whether that one holds uncommitted work.
 In such a process git and jj also run only on a repository whose refs are its own or a registered project's: a
 worktree of a repository that no project registers is refused, naming both paths. Register the project, or run the call in a session.
+They run on no repository with a link among the files it keeps for itself (in `.git`, a linked worktree's directory there, or
+`.jj`): the refusal names the link and not where it leads. Replace the link with what it stands for, or remove it. A repository whose
+`core.worktree` names another directory is refused, and so is a git call that would print what files hold (`git diff` without
+`--name-only` or `--quiet`, `git status -v`, `git show :<path>`). The look is taken once, just before the call.
+A link swapped in after it is still followed.
 
 **A Job opens Jobs through the core.** The clutch's gate answers only the core, intake, the upgrader and verb containers. A process of the
 runtime that reaches no runtime — a Job, the dashboard, the cli — asks the core over `core.sock` for
@@ -221,7 +244,7 @@ root the host's (privileged, added
 capabilities, host namespaces, devices and device requests, any security option but
 `no-new-privileges`, `systempaths=unconfined` — MaskedPaths/ReadonlyPaths — a runtime other than
 runc), a port published anywhere but `127.0.0.1`, `PublishAllPorts`, a bind mount outside their
-allowlist, any repeated query parameter and any form body. Root inside a CI container passes: with
+allowlist, a volume mounted by a path with a `..` in it, any repeated query parameter and any form body. Root inside a CI container passes: with
 the defaults kept it is not the host's. The clutch gate passes an exec that names no
 user or a `<uid>[:<gid>]` in digits, neither of them 0, and acts only on
 containers labelled for its clutch (a clutch's names are never a longer one's: `a` is not `a-b`); a
@@ -249,7 +272,8 @@ host.
 
 **The separations kept are cheap ones, and they must hold:**
 
-- **Secrets.** The clutch's credentials are on its secrets volume, which only the core, intake, the
+- **Secrets.** The clutch's credentials and the dashboard's key are on its secrets volume, as the keeper's own
+  (*nido-keep*, below), which only the core, intake, the
   dashboard and the cli mount — the clutch's gate refuses a container mounting it to every caller
   but the core and the upgrader, which make those four. A Job or session gets the ones it needs by environment, by name
   (`NOTION_TOKEN`, `GH_TOKEN`, `NIDO_GITHUB_TOKEN`, a Claude token) — never in an argv or a file.
@@ -257,11 +281,15 @@ host.
   or carries its private half. Whoever holds the signer's socket — a session, a Job, an agent in either —
   can have anything signed as you while the signer is up, as any process on your Mac can with your agent
   today; it cannot take the key away with it.
-- **Control.** `ctl.sock` and the dashboard's UI key are on the control volume, which no Job or
+- **Control.** `ctl.sock` is on the control volume, which no Job or
   session mounts (a verb's container its `images/` subpath alone — the gate holds every other caller
   to that): a person's verbs that destroy, reset or stop come from the cli. On `core.sock` a
   container acts on its own session and its workstream's sessions; of another's it may only bring
   one up. The `core.sock` token is a separation inside a clutch, not a boundary.
+  What lies there and says what nido runs — which content id an image is, an upgrade's records,
+  an export, the store nido's main is fetched into — carries no write bit but while nido's own writer
+  has its turn (`nido.platform.sealed`), since the processes that mount it also write where every Job
+  does and a link left there would lead them to it.
 - **The dashboard** reads for anyone who asks under a name of its own and acts only for a holder of
   the clutch's key. Its names are `localhost`, `127.0.0.1`, `[::1]` and its container's; a request under
   any other is refused with 403, a read included, so a web page cannot point a name of its own at it. That
@@ -349,8 +377,8 @@ In the runtime a clutch is eight named volumes — five its own, three the runti
 | `nido-<c>-code` | `/nido/code` | checkouts and worktrees | every container but the two gates and the signer |
 | `nido-claude` (one per runtime, shared by its clutches) | `claude/`→`/nido/user/.claude`, `codex/`→`/nido/user/.codex` | the agents' conversations and settings | every container but the two gates and the signer |
 | `nido-cache` (one per runtime, shared by its clutches) | `/nido/cache`, and its `m2/` at `/nido/user/.m2` | the tools' caches, the projects' Maven dependencies | every Job and session container; the clutch's own containers (core, intake, dashboard, cli, gates, upgrader, verb, import) load bb's and the JVM's jars from their image's `/opt/nido/m2` alone, never this m2 |
-| `nido-<c>-ctl` | `/nido/ctl` | `ctl.sock`, the UI key, upgrade records, an upgrade's export | core, intake, dashboard, cli, upgrader |
-| `nido-<c>-secrets` | `/nido/secrets` | the clutch's credentials, one 0600 file per name | core, intake, dashboard, cli |
+| `nido-<c>-ctl` | `/nido/ctl` | `ctl.sock`, upgrade records, an upgrade's export | core, intake, dashboard, cli, upgrader |
+| `nido-<c>-secrets` | `/nido/secrets` | the clutch's credentials and the dashboard's key, one file per name, the keeper's (uid 970) alone | core, intake, dashboard, cli, upgrader, its maker, setup, import |
 | `nido-<c>-signer` | `/nido/signer` | the signer's agent socket, the signing key's public half, `allowed_signers` | the signer; read-only, everything that commits: core, intake, dashboard, cli, upgrader, verb, import, every session, every Job but a CI one |
 | `nido-<c>-signer-key` | `/nido/signer-key` | the clutch's signing key | the signer alone |
 
@@ -358,7 +386,8 @@ Beside them, each `:project` service a project declares with `:data` keeps it on
 `nido-<c>-<project>-<service>-data` (brian's Postgres: `nido-<c>-brian-pg-data`). `nido:runtime:down
 :clutch <c> :volumes true` removes the clutch's own five — its signing key with them, which it says — its home on `nido-machine` and those data
 volumes, each by its exact name as the home's `session.edn` files declare it; `nido-machine`,
-`nido-claude` and `nido-cache` stay, whichever clutch goes.
+`nido-claude` and `nido-cache` stay, whichever clutch goes. A container that carries the clutch's label but
+no name of nido's for it (a step of another clutch's classic build can) is left running and said (`kept`).
 
 The networks are `nido-<c>` (the clutch), `nido-<c>-api` (its gate) and `nido-<c>-ci` (CI's gate,
 which sessions and CI Jobs reach). The containers, each from the release image run by its content
@@ -387,8 +416,8 @@ the one verb that runs with its socket:
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock sha256:<id> \
   bb --config /opt/nido/src/bb.edn nido:runtime:up :clutch <c> :user $(id -u):$(id -g) :port <p> \
   :zone "$(readlink /etc/localtime | sed 's|.*zoneinfo/||')"
-# …:runtime:down :clutch <c> [:volumes true]   — every container of it, its Jobs', its gates' and its signer; with
-#   :volumes true its networks, its home and its own volumes too (never the shared ones)
+# …:runtime:down :clutch <c> [:volumes true]   — every container of it, its Jobs', its CIs', its gates' and its signer; with
+#   :volumes true its networks, its CIs', its home and its own volumes too (never the shared ones)
 ```
 
 `<id>` is the release image's content id: what `bb nido:runtime:image:build` printed (and wrote to its
@@ -447,7 +476,18 @@ forward: repair the release and upgrade again.
 aside. The core reads it as it starts, before it opens its store, and every five minutes after, and
 starts a recovery: at most five for one upgrade, at least five minutes apart. After the fifth it starts
 none; the Operations page says so as **Cut-off upgrade**, with why, and one desktop notification does.
-`nido core:upgrade` still puts it back before it upgrades. Where no core runs, intake puts the old one back.
+`nido core:upgrade` still puts it back before it upgrades. Where no core runs, intake puts the old one back;
+where the new one was made and cannot start, it starts the old one as `nido-<c>-core-prev`, which it may, and
+that core's recovery gives it its name. A new core that serves and may have written what the old one cannot
+read is not taken down for it: it stays, and the verdict says `MIXED`. The record names the core until the one
+put back serves and intake and the dashboard were asked, or it has given way, so a recovery killed while it
+waits is done again by the next. A core of a third release, brought up by hand meanwhile, is left as it is by
+the recovery and by intake. While the old core runs as `nido-<c>-core-prev`, `bb nido:runtime:up` starts no other.
+
+**One process at a time writes the store.** A core takes the lock on `core/serving.lock` before it opens the
+store and holds it until it ends; a second one says in its log that it waits, serves nothing, and takes over once
+the first ends. `nido.core.release` `setup` and `gate` take it too and refuse beside a core. A release from
+before this lock takes none, so it holds only between two that have it.
 
 **nido does not come back ten minutes after an upgrade** (the dashboard does not answer or stands still,
 `nido core:status` says the core does not serve): a new core that never reaches its own code, or stands
@@ -521,8 +561,20 @@ security find-generic-password -s nido-claude-token -w | tr -d '[:space:]' |
   docker exec -i nido-<c>-cli nido container:token:add <account>
 ```
 
-They land in the clutch's secrets volume (`/nido/secrets`, one 0600 file per name), which the core,
-intake, the dashboard and the cli mount and no Job or session does.
+They land in the clutch's secrets volume (`/nido/secrets`), which the core, intake, the dashboard and the
+cli mount and no Job or session does. There they belong to a user no container runs as (970), so no
+process of nido's can open one, whatever link a Job leaves in its way: each is asked for by name with
+`nido-keep` (`resources/runtime/keep/keep.c`; `docker exec nido-<c>-cli nido-keep list` prints the
+names), which has that user's setuid bit. A runtime that starts containers with `no-new-privileges`
+gives it none: bring-up tries one read before it starts a role, and says so. It refuses to bring a clutch
+up as root or as uid 970, which nothing would keep out of the credentials. It leaves a role that runs on the
+image it runs on: a clutch gets onto another version by its upgrade, never by `up` with another image. A Job, a session and a chat
+mount no credential and are started with `no-new-privileges` on purpose: root in a CI container can leave a
+setuid program in a worktree, and there it gives nobody another user. So a project's session image cannot use
+`sudo`. The containers that mount
+the volume run from a read-only image: a command that has the Clojure CLI compute a classpath, one with
+an alias above all, belongs in a session, not in the cli. So does a project's own command: `nido run <command>` is refused
+in the cli, the declared suite and the CI aside, which run as Jobs. The host keys ssh learns go to the control volume.
 
 ### How a landing's upgrade is built
 
@@ -628,7 +680,7 @@ gh auth token | docker exec -i nido-<c>-cli bb --config /opt/nido/src/bb.edn nid
 The core hands that token by name to every container it starts, as `NIDO_GITHUB_TOKEN` (and as
 `GH_TOKEN`, for `gh`). The image's system git config answers `https://github.com` with
 `nido-git-credential`, which reads `NIDO_GITHUB_TOKEN` — or, in a container holding the secrets
-volume (core, intake, the dashboard, the cli), the file there — and hands it to git on stdout alone,
+volume (core, intake, the dashboard, the cli), asks `nido-keep` — and hands it to git on stdout alone,
 never in an argv; it reads every ssh spelling of a GitHub URL as https. So a project's private git deps and `jj git
 fetch` resolve in every session and Job container.
 

@@ -42,6 +42,8 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # and an endpoint naming its network by id are refused, and the runtime holds nothing of what they
 # asked; an image's labels make no container a role; and the clients nido and its projects use —
 # docker run, exec -it, attach, logs -f, a classic build, buildx, compose — work through both gates.
+# The attack on nido-keep adds (review/keep-attack.md, S3): a setuid program CI's root leaves in a worktree gives a
+# Job, a CI Job, a session and a chat no other user; and no volume's path climbs with .. through either gate.
 # The payload of each attack is a container that would be privileged, never started.
 # Run from the checkout: sh dev/runtime/verify-gate.sh   (REL=<image> reuses a built release;
 # KEEP=1 leaves everything up)
@@ -64,8 +66,8 @@ step() { STEP="$*"; echo; echo "== $*"; }
 
 clear_all() {
   for n in $P-gate $P-ci-gate $P-probe $P-s1 $P-s2 $P-stranger $P-target $P-upgrade $P-gate-replace $P-core $P-verb-x \
-           $P-intake $P-intake-prev $P-job-y $P-job-m $P-job-l $P-cl $P-vcs; do docker rm -f $n >/dev/null 2>&1 || true; done
-  for i in nido-session-$C:t nido-session-$C:c ci-img-$C nido-pin:$(docker image inspect -f '{{.Id}}' ${REL:-none} 2>/dev/null | sed 's/sha256://'); do
+           $P-intake $P-intake-prev $P-job-y $P-job-m $P-job-l $P-cl $P-vcs $P-y-verb-0; do docker rm -f $n >/dev/null 2>&1 || true; done
+  for i in nido-session-$C:t nido-session-$C:c nido-session-$C:l $P-y-step ci-img-$C nido-pin:$(docker image inspect -f '{{.Id}}' ${REL:-none} 2>/dev/null | sed 's/sha256://'); do
     docker image rm $i >/dev/null 2>&1 || true; done
   ids=$(docker ps -aq --filter label=nido-ci.owner); for i in $ids; do
     case "$(docker inspect -f '{{index .Config.Labels "nido-ci.owner"}}' $i 2>/dev/null)" in $C:*) docker rm -f $i >/dev/null 2>&1;; esac; done
@@ -75,7 +77,7 @@ clear_all() {
     case "$(docker network inspect -f '{{index .Labels "nido-ci.owner"}}' $n 2>/dev/null)" in $C:*) docker network rm $n >/dev/null 2>&1;; esac; done
   ids=$(docker ps -aq --filter label=nido.clutch=$C); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
   for n in $NET $CINET $P-api $P-x $P-x-api; do docker network rm $n >/dev/null 2>&1 || true; done
-  for v in $P-code $P-x-secrets $P-ctl $P-secrets; do docker volume rm -f $v >/dev/null 2>&1 || true; done
+  for v in $P-code $P-x-secrets $P-ctl $P-secrets $P-machine $P-claude $P-cache $P-signer; do docker volume rm -f $v >/dev/null 2>&1 || true; done
   rm -rf "$HIST"
 }
 cleanup() {
@@ -231,6 +233,16 @@ r=$(s1 docker run --rm --network container:ci-s1-held $REL sh -c 'echo joined-ok
 r=$(s2 docker run --rm --network container:ci-s1-held $REL true); case "$r" in *"network is refused"*) ok "another session does not";; *) bad "s2 container net: $r";; esac
 r=$(s2 docker volume rm ci-s1-vol); case "$r" in *"not one the gate removes"*) ok "nor removes its volume";; *) bad "s2 volume rm: $r";; esac
 r=$(s2 docker network rm ci-s1-net); case "$r" in *"not one the gate removes"*) ok "nor its network";; *) bad "s2 network rm: $r";; esac
+# a container keeps its network by name and the runtime looks it up as it starts: one made where the
+# name was free, or its own, starts on no network another worktree has made of it since
+s1 docker network create ci-late >/dev/null; s1 docker create --name ci-late-c --network ci-late $REL sh -c 'echo late-ran' >/dev/null
+r=$(s1 docker start -a ci-late-c); case "$r" in *late-ran*) ok "a container starts on its asker's own network";; *) bad "own network at start: $r";; esac
+s1 docker network rm ci-late >/dev/null; s2 docker network create ci-late >/dev/null
+r=$(s1 docker start -a ci-late-c); case "$r" in *"not one the gate lets"*) ok "and not once the name is another worktree's";; *) bad "start on another's network: $r";; esac
+s1 docker rm -f ci-late-c >/dev/null; s2 docker network rm ci-late >/dev/null
+r=$(printf 'FROM %s\nRUN echo on-net-ok\n' $REL | docker exec -i -e DOCKER_BUILDKIT=0 $P-s1 docker build --no-cache --network ci-s1-net -t ci-net-$C - 2>&1 || true)
+docker image rm ci-net-$C >/dev/null 2>&1 || true
+case "$r" in *"uccessfully built"*) ok "a classic build joins its asker's network, given by id";; *) bad "a classic build on its own network: $(echo "$r" | tail -4)";; esac
 s1 docker rm -f ci-s1-held >/dev/null; s1 docker volume rm ci-s1-vol >/dev/null; s1 docker network rm ci-s1-net >/dev/null
 [ -z "$(docker ps -aq --filter name=^/ci-s1-held\$)$(docker volume ls -q --filter name=^ci-s1-vol\$)$(docker network ls -q --filter name=^ci-s1-net\$)" ] \
   && ok "the asker removes its own container, volume and network" || bad "ci-s1-held, ci-s1-vol or ci-s1-net left"
@@ -355,6 +367,44 @@ for src in "$HIST/sub" "$HIST/sub/escape" "$HIST/sub/escape/etc"; do
   r=$(c docker run --rm --label nido.clutch=$C --mount type=bind,src=$src,dst=/h,readonly $REL true)
   case "$r" in *"below a history root"*) ok "the core binds nothing below it: ${src#$HIST}";; *) bad "core below history $src: $r";; esac
 done
+
+step "a path inside a volume climbs with .. through neither gate"
+# the gate's own words, not the runtime's: the runtime may take one that stays inside the volume
+s1 docker volume create ci-climb >/dev/null
+for sub in ../../$P-secrets/_data a/../b; do
+  r=$(c docker run --rm --label nido.clutch=$C --mount type=volume,src=$P-code,dst=/x,volume-subpath=$sub $REL true)
+  case "$r" in *"nido gate:"*"climbs with .."*) ok "the clutch's gate refuses even its core $sub";; *) bad "clutch gate, subpath $sub: $r";; esac
+  r=$(s1 docker run --rm --mount type=volume,src=ci-climb,dst=/x,volume-subpath=$sub $REL true)
+  case "$r" in *"nido gate:"*"climbs with .."*) ok "the CI gate refuses $sub";; *) bad "CI gate, subpath $sub: $r";; esac
+done
+s1 docker volume rm ci-climb >/dev/null
+
+step "a setuid program CI's root leaves in a worktree gives no container of nido's another user"
+WT=/nido/code/demo-worktrees/s1
+# a copy of id, which prints the user it runs as in effect; a shell would drop it by itself, and pass for the wrong reason
+r=$(s1 docker run --rm --name ci-plant -u 0 -v $WT:/w $REL sh -c 'cp "$(command -v id)" /w/sid && chown 0:0 /w/sid && chmod 4755 /w/sid && echo planted')
+case "$r" in *planted*) ok "CI's root leaves it, through the CI gate";; *) bad "plant: $r";; esac
+docker run --rm -i -v $P-code:/c $REL sh -c "cat > /c/demo-worktrees/s1/ask.sh" <<'E'
+echo "euid=$(/nido/code/demo-worktrees/s1/sid -u) $(grep NoNewPrivs /proc/self/status | tr -d '[:space:]')"
+sleep 300
+E
+r=$(docker run --rm -v $P-code:/nido/code $REL stat -c '%u %a' $WT/sid 2>&1); [ "$r" = "0 4755" ] && ok "on the code volume it is root's, mode 4755" || bad "the planted file: $r"
+r=$(docker run --rm -u $UIDGID -v $P-code:/nido/code $REL $WT/sid -u 2>&1); [ "$r" = 0 ] && ok "control: started without the option, the clutch's user becomes root by it" || bad "the control shows nothing: $r"
+# the directories the driver's mounts name inside the clutch's volumes, made as a bring-up makes them
+docker run --rm -v $P-claude:/a -v $P-cache:/b $REL sh -c "mkdir -p /a/claude /a/codex /b/m2 && chown -R $UIDGID /a /b"
+MINE="machine=$P-machine,code=$P-code,claude=$P-claude,cache=$P-cache"
+for w in job ci session chat; do
+  # nothing of this shell's environment goes in: the driver passes a token by its name alone
+  id=$(docker run --rm $REL bb --config /opt/nido/src/bb.edn /opt/nido/src/dev/runtime/argv-of.clj $w $C $UIDGID $RID /nido/code/demo-worktrees $MINE 2>/dev/null \
+        | env -i PATH="$PATH" HOME="$HOME" xargs -0 docker 2>&1 | tail -1)
+  i=0; until docker logs "$id" 2>&1 | grep -q NoNewPrivs; do i=$((i+1)); [ $i -gt 20 ] && break; sleep 1; done
+  r=$(docker logs "$id" 2>&1 | tail -1)
+  [ "$r" = "euid=${UIDGID%%:*} NoNewPrivs:1" ] && ok "a container started as nido starts a $w's: $r" || bad "a $w's container ($id): $r"
+  r=$(docker exec "$id" $WT/sid -u 2>&1 || true); [ "$r" = "${UIDGID%%:*}" ] && ok "nor by an exec in it" || bad "an exec in a $w's container: $r"
+  docker rm -f -v "$id" >/dev/null 2>&1 || true
+done
+r=$(s1 docker run --rm --name ci-plant -u 0 -v $WT:/w $REL sh -c 'rm -f /w/sid /w/ask.sh; ls /w; echo looked')
+case "$r" in *sid*|*ask.sh*) bad "left in the worktree: $r";; *looked*) ok "the planted file is removed";; *) bad "the removal: $r";; esac
 
 step "round 5 (r5-core 6, 10): a verb-like caller disconnects no role; no build takes a remote context"
 docker network connect $NET $P-core
@@ -524,6 +574,29 @@ r=$(who $T2); case "$r" in *"ASKER=$P-chat-0123456789abcdef"*let-through*) ok "t
 docker rm -f $P-chat-0123456789abcdef >/dev/null 2>&1 || true
 [ -n "$stp" ] && docker rm -f $stp >/dev/null 2>&1 || true
 wait $stepc 2>/dev/null || true; docker image rm ci-step-$C >/dev/null 2>&1 || true
+# a build whose Dockerfile says another clutch's label, on the runtime's own socket: taking that clutch
+# down leaves its step running, and removes the one container that has the label under a name of the clutch's
+printf 'FROM %s\nLABEL nido.clutch=%s-y\nRUN sleep 120\n' $REL $C | DOCKER_BUILDKIT=0 docker build --no-cache --force-rm -t $P-y-step - >/tmp/$P-step.out 2>&1 &
+stepc=$!
+i=0; until stp=$(docker ps -q --filter label=nido.clutch=$C-y) && [ -n "$stp" ]; do i=$((i+1)); [ $i -ge 60 ] && break; sleep 1; done
+docker run -d --init --name $P-y-verb-0 --label nido.clutch=$C-y $REL sleep 120 >/dev/null
+r=$(docker run --rm --name $P-probe -v /var/run/docker.sock:/var/run/docker.sock -e NIDO_CLUTCH=$C-y -e NIDO_ENCLOSURE=nido-enc-verify $RID bb --config /opt/nido/src/bb.edn -e "
+(require '[nido.platform.launch :as l] '[nido.platform.enclosure.container :as k] '[nido.platform.runtime :as r])
+(doseq [d (r/down! l/call! {:clutch \"$C-y\" :volumes (k/volumes nil \"$C-y\")} false)] (println (:name d) (:did d)))" 2>&1 || true)
+if [ -n "$stp" ] && [ "$(docker inspect -f '{{.State.Running}}' $stp 2>/dev/null)" = true ]; then ok "taking clutch $C-y down leaves a build's step that says its label running"; else bad "the step of the build is gone, or was never seen: $r"; fi
+[ -z "$(docker ps -aq --filter name=^/$P-y-verb-0\$)" ] && ok "and removes the clutch's own" || bad "the clutch's own container stays: $r"
+docker rm -f $P-y-verb-0 >/dev/null 2>&1 || true; [ -n "$stp" ] && docker rm -f $stp >/dev/null 2>&1 || true
+wait $stepc 2>/dev/null || true; docker image rm $P-y-step >/dev/null 2>&1 || true
+
+step "a restart goes on once its client is gone"
+s1 docker run -d --name ci-rs $REL sh -c 'trap "" TERM; while :; do sleep 1; done' >/dev/null
+at() { docker inspect -f '{{.State.StartedAt}}' ci-rs 2>/dev/null || true; }
+t0=$(at); s1 timeout -s KILL 3 docker restart -t 10 ci-rs >/dev/null
+# still the first run once the client is gone: what follows is the runtime's going on
+[ -n "$t0" ] && [ "$(at)" = "$t0" ] && ok "its client is gone while the container is still being stopped" || bad "the restart was over before its client went: $t0, $(at)"
+i=0; while [ $i -lt 40 ] && { [ "$(at)" = "$t0" ] || [ "$(docker inspect -f '{{.State.Running}}' ci-rs 2>/dev/null)" != true ]; }; do i=$((i+1)); sleep 1; done
+[ $i -lt 40 ] && ok "and it is started again" || bad "the container was not started again: $(docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' ci-rs 2>&1)"
+s1 docker rm -f ci-rs >/dev/null
 
 step "round 12 (decision 4): a bind's missing source, made by the CI gate's helper"
 W1=/nido/code/demo-worktrees/s1
@@ -663,6 +736,30 @@ r=$(docker run --rm --name $P-vcs -w /opt/nido/src $REL bb -cp src:test -e "
 (require 'clojure.test 'nido.platform.vcs-guard-test)
 (let [r (clojure.test/run-tests 'nido.platform.vcs-guard-test)] (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))" 2>&1 | tail -3)
 case "$r" in *"0 failures, 0 errors"*) ok "every plant (hooks and config hooks, fsmonitor, alternates' refs command, external diff, textconv, clean filter, credential helper, ssh command, local upload-pack, remote helper, trailer command, signing; jj's diff formatter, signing, git executable) runs unguarded and not guarded, and every key the image's git documents is placed: $(echo "$r" | head -1)";; *) bad "vcs guard in the image: $r";; esac
+# a link below refs whose name is no valid UTF-8, which only this kernel lets be made: refused as one of an ordinary name is
+docker run --rm -i --name $P-vcs --network none $REL sh > /tmp/$P-odd.out 2>&1 <<'EOF' || true
+cd /tmp && git init -q -b main r && cd r && git -c user.name=v -c user.email=v@v commit -q --allow-empty -m a && git rev-parse HEAD > /tmp/o
+cat > /tmp/g.clj <<'C'
+(require 'nido.platform.vcs-guard 'babashka.process)
+(println (let [why (:refused (nido.platform.vcs-guard/guard ["git" "for-each-ref"]
+                               {:dir "/tmp/r" :secrets? true :read (fn [a d e] (babashka.process/sh {:dir (or d "/tmp/r") :extra-env (or e {}) :cmd a}))}))]
+  (cond (nil? why) "passed" (re-find #" is a link, where a repository keeps" why) "refused" :else why)))
+C
+g() { echo "$1=$(bb -cp /opt/nido/src/src /tmp/g.clj 2>&1 | tail -1)"; }
+n=$(printf 'x\377y'); h=.git/refs/heads
+g none; ln -s /tmp/o $h/ok; g ordinary; rm $h/ok
+ln -s /tmp/o "$h/$n"; g odd; rm "$h/$n"
+mkdir "$h/$n"; ln -s /tmp/o "$h/$n/in"; g below-odd; rm -r "$h/$n"
+cp /tmp/o "$h/$n"; g odd-ref
+EOF
+r=$(tr '\n' ' ' < /tmp/$P-odd.out); rm -f /tmp/$P-odd.out
+[ "$r" = "none=passed ordinary=refused odd=refused below-odd=refused odd-ref=passed " ] && ok "a link below refs is refused whatever its name, one that is no valid UTF-8 too, and a ref of such a name is not" || bad "links of odd names: $r"
+# what the enclosure asks of the kernel (its processes, their ends, whose environment it reads), as the image's own user
+r=$(docker run --rm --name $P-vcs -w /opt/nido/src $REL bb -cp src:test -e "
+(require 'clojure.test 'nido.platform.enclosure-linux-test)
+(let [r (clojure.test/run-tests 'nido.platform.enclosure-linux-test)]
+  (println \"ASSERTIONS\" (:pass r)) (System/exit (if (and (pos? (:pass r)) (zero? (+ (:fail r) (:error r)))) 0 1)))" 2>&1 | tail -6)
+case "$r" in *"ASSERTIONS 0"*) bad "the enclosure's tests asked nothing here: $r";; *"0 failures, 0 errors"*ASSERTIONS*) ok "the enclosure's tests hold on this kernel ($(echo "$r" | grep ASSERTIONS))";; *) bad "enclosure on linux: $r";; esac
 # and the bounded call applies it by itself in the runtime (NIDO_RUNTIME=1): a planted fsmonitor and hook
 r=$(docker run --rm -e NIDO_ENCLOSURE=nido-enc-verify $REL sh -c '
   set -e; cd /tmp; git init -q -b main r; cd r; git -c user.name=v -c user.email=v@v commit -q --allow-empty -m a

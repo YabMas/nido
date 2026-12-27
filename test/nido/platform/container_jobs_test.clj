@@ -90,6 +90,13 @@
         (is (= ["2" "3" "4" "10" "undecided 8" "undecided 9"] (str/split-lines (:out r))) (:err r)))
       (finally (fs/delete-tree root)))))
 
+(deftest no-program-gives-a-job-another-user
+  (doseq [ci [nil {:network "nido-a-ci" :docker-host "tcp://g:2375" :tmpdir "/nido/code/.ci-tmp/w"}]]
+    (let [argv (container/run-argv {:id "nido-ctr-0123456789abcdef" :caps {} :user "1:1" :clutch "a"
+                                    :volumes (container/volumes "" "a") :image "nido:abc" :ci ci}
+                                   ["true"] {:dir "/nido/code/p" :env {}})]
+      (is (= ["no-new-privileges"] (pairs (take-while #(not= "nido:abc" %) argv) "--security-opt")) (if ci "a CI Job" "a Job")))))
+
 (deftest a-job-container-is-detached-labelled-capped-and-mounts-the-clutchs-volumes
   (let [vols (container/volumes "machine=nido-build-machine,cache=nido-build-cache" "a")
         argv (container/run-argv {:id "nido-ctr-0123456789abcdef" :caps {:memory 1024 :tasks 64}
@@ -135,6 +142,70 @@
     (is (not-any? names ["PATH" "GONE" "DOCKER_HOST"]) "never this container's toolchain, nor the gate")
     (is (not-any? #(str/includes? % "j-1") (remove #{"nido.attempt=ws-1/j-1/1"} argv)) "never a value")
     (is (= ["nido:abc" "python3" "-c" "w"] (take-last 4 argv)) "the image, then the program")))
+
+(def ^:private reader {:agent-home "codex" :writes ["/nido/machine/r/j.log.answer" "/nido/machine/launch/jobs/ws%2F1/attempt-1"]})
+
+(deftest a-job-that-only-reads-mounts-its-volumes-read-only-and-writes-what-it-names
+  (let [run    (fn [reads] (container/run-argv {:id "nido-ctr-0123456789abcdef" :caps {} :user "501:20" :clutch "a"
+                                                :volumes (container/volumes "" "a") :image "nido:abc" :reads-only reads}
+                                               ["codex"]
+                                               {:dir "/nido/code/p" :env {"NIDO_JOB_TOKEN" "t" "GH_TOKEN" "g" "NOTION_TOKEN" "n"
+                                                                          "NIDO_CORE_JOB" "j"}}))
+        argv   (run (assoc reader :hide ["/nido/machine/core"]))
+        mounts (pairs argv "--mount")
+        names  (set (pairs argv "-e"))]
+    (is (= #{"type=volume,src=nido-machine,dst=/nido/machine,readonly"
+             "type=volume,src=nido-a-code,dst=/nido/code,readonly"
+             "type=volume,src=nido-cache,dst=/nido/cache,readonly"
+             "type=volume,src=nido-cache,dst=/nido/user/.m2,volume-subpath=m2,readonly"
+             "type=volume,src=nido-claude,dst=/nido/user/.codex,volume-subpath=codex"
+             "type=volume,src=nido-machine,dst=/nido/machine/r/j.log.answer,volume-subpath=r/j.log.answer"
+             "type=volume,src=nido-machine,dst=/nido/machine/launch/jobs/ws%2F1/attempt-1,volume-subpath=launch/jobs/ws%2F1/attempt-1"
+             "type=bind,src=/sys/fs/cgroup,dst=/nido/host-cgroup,readonly"}
+           (set mounts))
+        "no signer and no other agent's home among them")
+    (is (= ["/nido/user:uid=501,gid=20,mode=0755,exec" "/nido/machine/core:mode=0555,size=4k"] (pairs argv "--tmpfs")))
+    (is (contains? names "NIDO_CORE_JOB"))
+    (is (not-any? names ["NIDO_JOB_TOKEN" "GH_TOKEN" "NOTION_TOKEN" "CLAUDE_CODE_OAUTH_TOKEN"]))
+    (is (not-any? #(str/starts-with? % "GIT_CONFIG") names) "told of no signer it does not have")
+    (is (contains? (set (pairs (run (assoc reader :agent-home "claude")) "-e")) "CLAUDE_CODE_OAUTH_TOKEN")
+        "a Claude judge is signed in")))
+
+(deftest a-job-that-only-reads-is-off-its-clutchs-network
+  (let [seen (atom nil)
+        run! (fn [caps]
+               (with-redefs [container/run-argv  (fn [opts _ _] (reset! seen opts) ["docker"])
+                             container/image-for (constantly "sha256:x")]
+                 (#'container/job-run {:id "nido-ctr-0123456789abcdef" :caps caps} ["codex"] {:dir "/nido/code/p"})
+                 @seen))]
+    (is (nil? (:network (run! {:reads-only reader}))))
+    (is (= (select-keys reader [:writes :agent-home]) (dissoc (:reads-only @seen) :hide)))
+    (is (some? (:network (run! {}))))
+    (is (nil? (:reads-only @seen)))))
+
+(deftest a-job-that-only-reads-is-refused-rather-than-given-more
+  (doseq [[why bad] {"no map"            true
+                     "no such agent"     (assoc reader :agent-home "..")
+                     "no writes"         {:agent-home "codex"}
+                     "a whole volume"    (assoc reader :writes ["/nido/machine"])
+                     "its root, slashed" (assoc reader :writes ["/nido/machine/"])
+                     "the cache"         (assoc reader :writes ["/nido/cache/x"])
+                     "a path that climbs" (assoc reader :writes ["/nido/machine/a/../b"])
+                     "a second option"   (assoc reader :writes ["/nido/machine/a,readonly=false"])
+                     "a quote"           (assoc reader :writes ["/nido/machine/a\"b"])
+                     "a line of its own" (assoc reader :writes ["/nido/machine/a\nb"])
+                     "false"             false}]
+    (testing why
+      (is (string? (#'container/reads-only-refusal bad)))
+      (is (thrown? Exception (#'container/job-run {:id "nido-ctr-0123456789abcdef" :caps {:reads-only bad}} ["x"] {})))
+      (let [calls (atom [])]
+        (with-redefs [container/delegated? (constantly false)]
+          (is (:refused (container/answer-delegated (fn [& c] (swap! calls conj c) {:exit 0 :out "" :err ""})
+                                                    {:verb :run :arg {:id "nido-ctr-0123456789abcde0" :argv ["x"]
+                                                                      :caps {:reads-only bad}}})))
+          (is (not-any? #(= "run" (second (first %))) @calls))))))
+  (is (nil? (#'container/reads-only-refusal reader)))
+  (is (= reader (:reads-only (container/job-caps {:reads-only reader}))) "an asker's is passed on"))
 
 (defn- with-root [f]
   (let [root (str (fs/create-temp-dir {:prefix "ctr-launch"}))]
@@ -205,6 +276,22 @@
       (testing "and one that started is answered for"
         (is (:started (start-answered 11 (fn [_ _] {:exit 0 :out "id" :err ""}))))
         (is (not (launch/start-open? "j" 11)))))))
+
+(deftest a-job-started-under-a-test-slots-hold-is-noted-there-before-it-starts
+  (with-root
+    (fn [root]
+      (let [slot (fs/create-dirs (fs/path root "slot")) noted #(mapv (comp slurp str) (fs/glob slot "h1.job-*")) at-start (atom nil)
+            env  {"NIDO_TEST_SLOT_LEASE" "h1" "NIDO_TEST_SLOT_ROOT" (str slot)}
+            go   (fn [n env]
+                   (binding [launch/*recorder* {:attempt (fn [_] {:recorded :committed :committed-at 1000})}]
+                     (with-redefs [enclosure/wrap (fn [_ argv _] {:argv (into ["docker" "run" "-d"] argv) :env {} :detached true})
+                                   launch/call!   (fn [_ _] (reset! at-start (noted)) {:exit 0 :out "id" :err ""})]
+                       (launch/start-attempt! {:id "j" :attempt n :argv ["x"] :env env} ctr-enclosure))))]
+        (spit (str (fs/path slot "h1.edn")) "{}")
+        (is (:started (go 1 {})))
+        (is (= [] @at-start) "under none, none")
+        (is (:started (go 2 env)))
+        (is (= [(:id ctr-enclosure)] @at-start))))))
 
 (deftest what-the-core-passes-on-of-a-start-is-read-as-the-runtimes
   (with-redefs [container/delegated? (constantly true)]
@@ -801,7 +888,10 @@
   (let [opt (fn [argv k] (set (keep (fn [[a b]] (when (= "--filter" a) (when (str/starts-with? b k) (subs b (count k))))) (partition 2 1 argv))))
         ok  (fn [out] {:exit 0 :out out :err ""})
         ls  (fn [kind argv] (let [owner (first (opt argv "label=nido-ci.owner="))]
-                              (ok (str/join "\n" (for [[n m] (get @state kind) :when (= owner (:owner m))] (str n "\t" (:by m)))))))]
+                              (ok (str/join "\n" (for [[n m] (get @state kind) :when (= owner (:owner m))]
+                                                (str (if (= :volumes kind) n (:id m n)) "\t" n "\t" (:by m)))))))
+        ;; what the runtime takes away is what has that id, or, of a volume, that name
+        gone (fn [s kind x] (update s kind (fn [m] (into {} (remove (fn [[n v]] (= x (if (= :volumes kind) n (:id v n))))) m))))]
     (fn [argv _]
       (swap! log conj argv)
       (let [[_ a b] argv named (fn [n] (drop-while #(str/starts-with? % "-") (drop n argv)))]
@@ -815,10 +905,12 @@
           (= "ps" a) (ls :containers argv)
           (= ["network" "ls"] [a b]) (ls :networks argv)
           (= ["volume" "ls"] [a b]) (ls :volumes argv)
-          (= "rm" a) (do (swap! state (fn [s] (reduce (fn [s n] (-> s (update :containers dissoc n) (update :jobs dissoc n))) s (named 2)))) (ok ""))
+          (= "rm" a) (do (swap! state (fn [s] (reduce (fn [s n] (-> s (gone :containers n) (update :jobs dissoc n))) s (named 2)))) (ok ""))
           (= ["network" "rm"] [a b])
           (if (seq (:containers @state)) {:exit 1 :out "" :err "has active endpoints"}
-              (do (swap! state (fn [s] (reduce #(update %1 :networks dissoc %2) s (named 3)))) (ok "")))
+              (do (swap! state (fn [s] (reduce #(gone %1 :networks %2) s (named 3)))) (ok "")))
+          (= ["volume" "inspect"] [a b])
+          (if-let [v (get-in @state [:volumes (last argv)])] (ok (str (:owner v) "\t" (:by v) "\n")) {:exit 1 :out "" :err "Error: No such volume"})
           (= ["volume" "rm"] [a b]) (do (swap! state (fn [s] (reduce #(update %1 :volumes dissoc %2) s (named 3)))) (ok ""))
           :else {:exit 1 :out "" :err (str "unasked " argv)})))))
 
@@ -864,6 +956,44 @@
         (let [r (remove! (fn [_ _] {:timed-out true}) job)]
           (is (false? (:removed r))))))))
 
+(deftest what-took-a-name-of-an-ended-cis-stays
+  ;; codex-sessions finding 4: a new Job removes the leftover ci-pg and makes its own under that name
+  ;; between the listing and the removal, which then took the new one away by the name
+  (let [job "nido-ctr-aaaaaaaaaaaaaaaa" late "nido-ctr-bbbbbbbbbbbbbbbb" w1 "/nido/code/brian-worktrees/w1"
+        of (fn [by id] {:owner (str "c1:" w1) :by by :id id})
+        after (fn [kind rm-argv]
+                (let [s (atom {:jobs {job {:dir w1 :status "exited" :ci? true}}
+                               kind {"ci-x" (of job "0ld")}})
+                      log (atom []) ask (ci-runtime s log) once (atom false)
+                      call (fn [argv opts]
+                             ;; another process's start, right before the removal is asked for
+                             (when (and (= rm-argv (take (count rm-argv) (rest argv))) (not= job (last argv))
+                                        (compare-and-set! once false true))
+                               (swap! s assoc-in [kind "ci-x"] (of late "new")))
+                             (ask argv opts))]
+                  (with-redefs [container/runtime? (constantly true) container/delegated? (constantly false)
+                                container/clutch-name (constantly "c1")]
+                    (is (= {:removed true} ((:remove! container/driver) call job))))
+                  (is @once "the removal was asked for")
+                  [(get-in @s [kind "ci-x" :id]) @log]))]
+    (testing "a container or a network is removed by the id that was listed, in full"
+      (doseq [[kind rm-argv] {:containers ["rm" "-f" "-v"] :networks ["network" "rm"]}]
+        (let [[left log] (after kind rm-argv)]
+          (is (= "new" left) (name kind))
+          (is (every? #(some #{"--no-trunc"} %)
+                      (filter #(and (some #{"--format"} %) (not-any? #{"volume"} %)
+                                    (some (fn [a] (str/includes? a "nido-ci.owner")) %)) log))))))
+    (testing "a volume, which has a name alone, is asked again whose it is right before its removal"
+      (is (= "new" (first (after :volumes ["volume" "inspect"]))))
+      (let [s (atom {:jobs {job {:dir w1 :status "exited" :ci? true}} :containers {} :networks {} :volumes {"ci-x" (of job nil)}})
+            ask (ci-runtime s (atom []))]
+        (with-redefs [container/runtime? (constantly true) container/delegated? (constantly false)
+                      container/clutch-name (constantly "c1")]
+          (is (false? (:removed ((:remove! container/driver)
+                                 (fn [argv opts] (if (= ["volume" "inspect"] (take 2 (rest argv))) {:timed-out true} (ask argv opts))) job)))
+              "one that cannot be asked about is left for the next pass, which still has the Job to go by"))
+        (is (= #{"ci-x"} (set (keys (:volumes @s)))))))))
+
 (deftest what-a-ci-job-that-started-meanwhile-made-stays
   ;; r12-core nit 1: it was not there when the worktree's other CI Jobs were read
   (let [job "nido-ctr-aaaaaaaaaaaaaaaa" late "nido-ctr-bbbbbbbbbbbbbbbb" gone "nido-ctr-cccccccccccccccc"
@@ -880,7 +1010,68 @@
                (ask argv opts))]
     (with-redefs [container/runtime? (constantly true) container/delegated? (constantly false) container/clutch-name (constantly "c1")]
       (is (= {:removed true} ((:remove! container/driver) call job))))
-    (is (= #{"ci-pg-2"} (set (keys (:containers @s)))) "the ended Job's go, and one's that ended before it")))
+    (is (= #{"ci-pg" "ci-older" "ci-pg-2"} (set (keys (:containers @s)))) "nothing goes: it may have taken any over")
+    (swap! s assoc-in [:jobs late :status] "exited")
+    (with-redefs [container/runtime? (constantly true) container/delegated? (constantly false) container/clutch-name (constantly "c1")]
+      (is (= {:removed true} ((:remove! container/driver) ask late))))
+    (is (= {} (:containers @s)) "the last to end clears for all")))
+
+(deftest a-stack-a-newer-ci-job-took-over-is-not-removed-with-the-one-that-made-it
+  ;; codex finding 5: compose reuses unchanged containers, whose maker stays the Job that made them
+  (let [job "nido-ctr-aaaaaaaaaaaaaaaa" late "nido-ctr-bbbbbbbbbbbbbbbb" w1 "/nido/code/brian-worktrees/w1"
+        of {:owner (str "c1:" w1) :by job}
+        state #(atom {:jobs {job {:dir w1 :status "exited" :ci? true}}
+                      :containers {"ci-pg" of} :networks {"ci-net" of} :volumes {"ci-pgdata" of}})
+        kept #(is (= [#{"ci-pg"} #{"ci-net"} #{"ci-pgdata"}] (map (comp set keys) ((juxt :containers :networks :volumes) @%))))
+        start (fn [call id] (container/answer-delegated call {:verb :run :arg {:id id :dir w1 :argv ["x"] :caps {:ci true}}}))
+        runs (fn [s ask] (fn [argv opts]
+                           (if (= "run" (second argv))
+                             (do (swap! s assoc-in [:jobs late] {:dir w1 :status "running" :ci? true}) {:exit 0 :out "" :err ""})
+                             (ask argv opts))))]
+    (with-redefs-fn {#'container/runtime? (constantly true) #'container/delegated? (constantly false)
+                     #'container/clutch-name (constantly "c1") #'container/runtime-out (constantly nil)
+                     #'container/job-run (fn [_ _ _] {:argv ["docker" "run"] :env {}})}
+      #(do
+         (testing "one started, by whatever process, before the leftovers are listed holds them back"
+           (let [s (state) ask (ci-runtime s (atom [])) once (atom false)
+                 call (fn [argv opts]
+                        (when (and (= ["ps" "-a"] (take 2 (rest argv))) (not-any? (fn [a] (str/starts-with? a "network=")) argv)
+                                   (compare-and-set! once false true))
+                          (swap! s assoc-in [:jobs late] {:dir w1 :status "running" :ci? true}))
+                        (ask argv opts))]
+             (is (= {:removed true} ((:remove! container/driver) call job)))
+             (kept s)))
+         (testing "one the core is asked to start between the look and the removal starts once it is over"
+           (let [s (state) log (atom []) ask (ci-runtime s log) started (atom nil)
+                 run (runs s (fn [argv opts] (swap! log conj argv) (ask argv opts)))
+                 call (fn [argv opts]
+                        (when (and (= ["rm" "-f" "-v" "ci-pg"] (rest argv)) (nil? @started))
+                          (reset! started (future (start (runs s ask) "nido-ctr-dddddddddddddddd")))
+                          (is (= ::waits (deref @started 500 ::waits)) "it waits while the stack goes"))
+                        (run argv opts))]
+             (is (= {:removed true} ((:remove! container/driver) call job)))
+             (is (= {:exit 0 :err ""} (deref @started 5000 ::never)))
+             (is (= {} (:containers @s)) "and finds none of it")))
+         (testing "one being started is seen: what it may take over stays"
+           (let [s (state) ask (ci-runtime s (atom [])) in-run (promise) go (promise)
+                 slow (let [r (runs s ask)] (fn [argv opts] (when (= "run" (second argv)) (deliver in-run true) (deref go 5000 nil)) (r argv opts)))
+                 st (future (start slow "nido-ctr-eeeeeeeeeeeeeeee"))]
+             (deref in-run 5000 nil)
+             (let [r ((:remove! container/driver) ask job)]
+               (is (false? (:removed r)) "the ended Job's container stays, so the next pass asks again")
+               (is (re-find #"is being started" (:why r))))
+             (deliver go true)
+             (is (= {:exit 0 :err ""} (deref st 5000 ::never)))
+             (is (= {:removed true} ((:remove! container/driver) ask job)))
+             (kept s)))))))
+
+(deftest a-jobs-anonymous-volumes-go-with-its-container
+  ;; codex finding 6: a session image may declare VOLUME
+  (let [log (atom []) job "nido-ctr-aaaaaaaaaaaaaaaa"
+        s (atom {:jobs {job {:dir "/nido/code/w1" :status "exited"}} :containers {} :networks {} :volumes {}})]
+    (with-redefs [container/runtime? (constantly true) container/delegated? (constantly false) container/clutch-name (constantly "c1")]
+      (is (= {:removed true} ((:remove! container/driver) (ci-runtime s log) job))))
+    (is (= [["docker" "rm" "-f" "-v" job]] (filter #(= "rm" (second %)) @log)))))
 
 (deftest a-ci-run-killed-leaves-no-checkout
   (let [code (str (fs/canonicalize (fs/create-temp-dir))) wt (str code "/brian-worktrees/w1")

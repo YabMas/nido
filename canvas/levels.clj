@@ -170,6 +170,7 @@
             [canvas.platform.phonehome :as platform-phonehome]
             [canvas.platform.process :as platform-process]
             [canvas.platform.project :as platform-project]
+            [canvas.platform.sealed :as platform-sealed]
             [canvas.platform.secrets :as platform-secrets]
             [canvas.platform.shared-tmp :as platform-shared-tmp]
             [canvas.platform.test-slot :as platform-test-slot]
@@ -397,6 +398,7 @@
             platform-phonehome/platform-phonehome
             platform-process/platform-process
             platform-project/platform-project
+            platform-sealed/platform-sealed
             platform-secrets/platform-secrets
             platform-shared-tmp/platform-shared-tmp
             platform-test-slot/platform-test-slot

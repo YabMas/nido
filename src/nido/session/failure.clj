@@ -17,6 +17,7 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
+   [nido.platform.sealed :as sealed]
    [nido.session.container :as csession]
    [nido.session.declared :as declared]
    [nido.session.state :as state]))
@@ -99,14 +100,9 @@
    the ones too big to slurp."
   [path]
   (try
-    (when (and path (fs/regular-file? path))
-      (with-open [f (java.io.RandomAccessFile. (str path) "r")]
-        (let [len   (.length f)
-              start (max 0 (- len tail-bytes))
-              buf   (byte-array (- len start))]
-          (.seek f start)
-          (.readFully f buf)
-          (String. buf "UTF-8"))))
+    ;; a service writes its log and a Job may put a link there, while this process holds credentials
+    (when (and path (fs/exists? path))
+      (sealed/read-text path (max 0 (- (fs/size path) tail-bytes))))
     (catch Exception _ nil)))
 
 (defn- log-paths

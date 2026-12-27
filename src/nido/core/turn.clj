@@ -60,7 +60,8 @@
             [nido.platform.claude-accounts :as accounts]
             [nido.platform.clutch :as clutch]
             [nido.platform.enclosure :as enclosure]
-            [nido.platform.launch :as launch])
+            [nido.platform.launch :as launch]
+            [nido.platform.sealed :as sealed])
   (:import [java.io File]
            [java.net URLEncoder]
            [java.nio.charset StandardCharsets]
@@ -258,13 +259,9 @@
 
 (defn- still-held
   "End what is left in Enclosure `id`: nil once it is confirmed to hold no process, else why it is
-   not — a reading or an end not answered confirms nothing."
+   not (`launch/still-held`)."
   [id]
-  (try (let [m (enclosure/members launch/call! id)]
-         (when-not (and (not (:unavailable m)) (empty? (:members m)))
-           (let [e (enclosure/end! launch/call! id)]
-             (when-not (true? (:ended e)) (str (or (:why e) "its end was not confirmed"))))))
-       (catch Throwable t (or (ex-message t) (str t)))))
+  (launch/still-held id))
 
 (defn- tell-held!
   "Say in the core's log what holds Attempt `k`, in Enclosure `id`, for `why` — once, and again when
@@ -317,7 +314,7 @@
    is charged, or once the Attempt is known never to have started — a launch refused or thrown —
    so no record outlives its Attempt on the control volume (r8-sessions N4)."
   [ws job n]
-  (try (some-> (account-file ws job n) io/delete-file) (catch Exception _ nil)))
+  (try (some-> (account-file ws job n) sealed/forget!) (catch Exception _ nil)))
 
 (defn- charge-account!
   "Where the Attempt ran under a Claude account — `account`, the one the core handed it — and its
@@ -339,6 +336,18 @@
   [{:keys [submit]} ws job n]
   (submit {:key (str "stuck/" ws "/" job "/" n) :ws ws
            :command {:command :record-stuck :job job :attempt n :reason :will-not-exit}}))
+
+(defn- await-end!
+  "Wait until Attempt `n` of Job `job` of stream `ws`, ended and in Enclosure `enc-id`, is confirmed to
+   hold no process, the first try having answered `why` it is not: reported stuck, once, and its end
+   tried again every reaper :retry-ms. An end asked for meanwhile interrupts a wait, never the
+   retries."
+  [runner ws job n enc-id why]
+  (submit-stuck! runner ws job n)
+  (loop [told (tell-held! nil [ws job n] enc-id why)]
+    (try (Thread/sleep (long (policy/of [:reaper :retry-ms])))
+         (catch InterruptedException _ nil))
+    (when-let [why (still-held enc-id)] (recur (tell-held! told [ws job n] enc-id why)))))
 
 (defn- await!
   "On a thread of its own, await the started Attempt `started`, in Enclosure `enc-id`, of Job `turn`
@@ -366,14 +375,7 @@
                              ;; that asked: nothing of it runs on while its call waits [ask-ends-the-turn].
                              why   (when (or (nil? exited) (= :asked (:outcome exited)))
                                      (still-held enc-id))]
-                         (when why
-                           (submit-stuck! runner ws job n)
-                           ;; an end asked for meanwhile (a settle reading, a cancel) interrupts a
-                           ;; wait, never the retries
-                           (loop [told (tell-held! nil k enc-id why)]
-                             (try (Thread/sleep (long (policy/of [:reaper :retry-ms])))
-                                  (catch InterruptedException _ nil))
-                             (when-let [why (still-held enc-id)] (recur (tell-held! told k enc-id why)))))
+                         (when why (await-end! runner ws job n enc-id why))
                          (let [outcome (or exited (read))]
                            (let-go! runner k)
                            ;; an end asked for during the tries has nothing left to interrupt
@@ -472,13 +474,18 @@
   "On a thread of its own, await Attempt `started` of client Job `job` of stream `ws` — one its
    opener started and no longer awaits, its Launcher gone — and record the Outcome it ends with:
    :completed where it exited 0, :cancelled where a clock ran out, else :failed; the opener's own
-   reading of its output is gone with it."
-  [{:keys [live] :as runner} ws job n started]
+   reading of its output is gone with it. One that was ended is over only once its Enclosure, `enc-id`,
+   is confirmed to hold no process, and reads stuck until then, as a turn's does (`await!`)."
+  [{:keys [live] :as runner} ws job n enc-id started]
   (let [k [ws job n]
         t (Thread. ^Runnable
                    (fn []
                      (try
                        (let [ended (launch/await-outcome! started)
+                             _     (when (not= :exited (:ended ended))
+                                     (Thread/interrupted)
+                                     (when-let [why (and enc-id (still-held enc-id))]
+                                       (await-end! runner ws job n enc-id why)))
                              kept  (launch/kept-record (launch-key ws job) n)
                              outcome (cond (= :clock (:ended ended))
                                            {:outcome :cancelled :detail {:reason :deadline :adopted true}}
@@ -529,7 +536,7 @@
       open?
       (do (await-gone! runner ws job n (get-in t [:launch :enclosure]) (launcher-gone-outcome t)) true)
       (not (and (int? n) (launch/apart-attempt? (launch-key ws job) n))) false
-      (some? (:owner t)) (do (await-adopted-client! runner ws job n started)
+      (some? (:owner t)) (do (await-adopted-client! runner ws job n (get-in t [:launch :enclosure]) started)
                               (converge-again! runner ws)
                               true)
       :else
@@ -552,7 +559,7 @@
   [ws job jdir n]
   (when (> n 1)
     (or (:stdout (launch/kept-record (launch-key ws job) (dec n)))
-        (let [f (io/file (legacy-run-dir jdir (dec n)) "out")] (when (.exists f) (slurp f))))))
+        (sealed/read-text (io/file (legacy-run-dir jdir (dec n)) "out")))))
 
 (defn- noting-refusal
   "Recorder port `rec` with the reason the core refused its Attempt's record, if it did, kept in
@@ -609,7 +616,7 @@
                                    :fresh? (= n (:fresh t))
                                    :resolution (:resolution t) :resolved-call (:resolved-call t)
                                    :previous-stdout (previous-stdout ws job jdir n)})
-              _   (doseq [[path content] files] (io/make-parents (io/file path)) (spit (io/file path) content))
+              _   (doseq [[path content] files] (sealed/write-below! root path content))
               enc (enclosure/make {:kind :job :id (launch-key ws job)} :job {})
               ;; Which Job this is, for what runs inside it — a commit gate judging a person's act —
               ;; whatever the executor; a UnitOfWork's Job is told its UnitOfWork, never a
@@ -625,7 +632,7 @@
                            (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))
                            acct (assoc "NIDO_CLAUDE_ACCOUNT" (:account acct)
                                        "CLAUDE_CODE_OAUTH_TOKEN" (:token acct))))
-              _   (when-let [f (and acct (account-file ws job n))] (io/make-parents f) (spit f (:account acct)))
+              _   (when-let [f (and acct (account-file ws job n))] (sealed/store! f (:account acct)))
               refusal (volatile! nil)
               started (binding [launch/*recorder* (noting-refusal (recorder runner ws job n (or (:unknowns-settled t) 0) executor-state) refusal)]
                         (launch/start-attempt! {:id (launch-key ws job) :attempt n :argv (vec argv)
@@ -705,7 +712,7 @@
    ESRCH; any other answer — EPERM, a timeout, a call that did not start — leaves the Attempt for
    the next pass."
   [runner ws t rdir]
-  (let [kept   (fn [n] (try (let [f (io/file rdir n)] (when (.exists f) (slurp f)))
+  (let [kept   (fn [n] (try (sealed/read-text (io/file rdir n))
                             (catch Throwable _ nil)))
         number (fn [n] (try (some-> (kept n) str/trim parse-long) (catch Throwable _ nil)))
         ;; the forks refused it, counted as kept-record counts them: its own cgroup's, plus the
@@ -719,8 +726,7 @@
     ;; read, or a group the kill did not end, leaves the Job running, reported, for the next pass
     ;; to end again — never failed while what it started may still run. Returns whether it was.
     (if (try
-          (let [pid (or (when (.exists (io/file rdir "pid"))
-                          (some-> (slurp (io/file rdir "pid")) str/trim parse-long))
+          (let [pid (or (some-> (sealed/read-text (io/file rdir "pid")) str/trim parse-long)
                         (throw (ex-info "its pid cannot be read" {:rdir (str rdir)})))
                   group (str "-" pid)
                   gone? #(group-gone? group)]

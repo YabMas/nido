@@ -24,8 +24,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :Path [:* :any]] :ShellResult]}
   jj!
-  "Run a jj command in the given directory. Returns {:exit :out :err}."
+  "Run a jj command in the given directory. Returns {:exit :out :err}. Throws where it is given none:
+   jj then runs what the repository's own `ui.default-command` names."
   [dir & args]
+  (when (empty? args) (throw (ex-info "jj! was given no jj command" {:dir (str dir)})))
   (run-jj dir jj-ms args))
 
 (defn ^{:malli/schema [:=> [:cat :Path] :boolean]}

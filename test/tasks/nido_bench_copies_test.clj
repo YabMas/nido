@@ -42,13 +42,17 @@
 (defn- copy!
   "Run `readings copy args` with `bin` first on the PATH and the copies under `into`."
   [bin into remotes machine & args]
-  (let [ran (atom nil)]
+  (let [ran (atom nil)
+        run (fn [argv in]
+              (reset! ran @(p/process argv {:in in :out :string :err :string
+                                            :extra-env {"PATH" (str bin ":" (System/getenv "PATH"))}})))]
     (with-redefs-fn {#'readings/copies-dir (constantly (str into))
                      #'clutch/remotes      (fn [& _] remotes)
                      #'clutch/machine-dir  (constantly (str machine))
-                     #'launch/exec!        (fn [argv _]
-                                             (reset! ran @(p/process argv {:out :string :err :string
-                                                                           :extra-env {"PATH" (str bin ":" (System/getenv "PATH"))}})))}
+                     ;; a copy of this machine's replaces the process; one over ssh is a call it waits for
+                     #'launch/exec!        (fn [argv _] (run argv ""))
+                     #'launch/sh!          (fn [opts argv] (run argv (:in opts)))
+                     #'readings/exit!      (fn [_] nil)}
       #(apply readings/readings "copy" args))
     @ran))
 

@@ -990,23 +990,15 @@ exit \"${PIPESTATUS[0]}\"")
     :slack-events  (some->> (slack-socket/app-token) fingerprint (hash-map :slack-app))
     nil))
 
-(defonce ^:private !refused (atom #{}))
-
-(defn- claimed?
-  "Whether this clutch may start the source `sc`: any non-Slack source; a Slack source only once
-   claim-source! has made it this clutch's, which it refuses for one another clutch owns. A refusal
-   is said once, not on every tick that asks again."
+(defn- claim!
+  "Make source `sc` this clutch's to start: any non-Slack source is already; a Slack source is once
+   claim-source! has recorded it, which throws for one another clutch owns."
   [sc]
-  (if-let [src (slack-source sc)]
-    (try (clutch/claim-source! src)
-         (swap! !refused disj src)
-         true
-         (catch clojure.lang.ExceptionInfo e
-           (when-not (@!refused src)
-             (swap! !refused conj src)
-             (warn "not starting " (name (:type sc)) " — " (ex-message e)))
-           false))
-    true))
+  (when-let [src (slack-source sc)] (clutch/claim-source! src)))
+
+(defonce ^:private !unstarted
+  ;; instance key -> why it was last said not to start
+  (atom {}))
 
 (defonce ^:private !recorded-sources (atom nil))
 
@@ -1054,12 +1046,24 @@ exit \"${PIPESTATUS[0]}\"")
   (let [want (into {} (map (juxt instance-key identity)) (source-configs triggers-by-project))]
     (stop-sources! (set/difference (set (keys @!sources)) (set (keys want))) #(heartbeat! false))
     ;; the wait above can be a minute long: a halt recorded meanwhile starts nothing
-    (doseq [[k sc] want :when (and (not (halt/halted?)) (not (contains? @!sources k)) (claimed? sc))]
+    (swap! !unstarted select-keys (keys want))
+    (doseq [[k sc] want :when (and (not (halt/halted?)) (not (contains? @!sources k)))]
       ;; Push-shaped: an instance is handed deliver! and decides for itself when it delivers.
       ;; The host only ever starts and stops one.
-      (let [{:keys [deliver! close! settled!]} (gated sources/emit-broadcast!)
-            handle ((:start! (sources/lookup (:type sc))) sc deliver!)]
-        (swap! !sources assoc k {:stop! (:stop! handle) :close! close! :settled! settled! :source-config sc})))))
+      (let [{:keys [deliver! close! settled!]} (gated sources/emit-broadcast!)]
+        ;; one that does not start (another clutch's, or its token unread) holds up no other source and
+        ;; nothing else of the tick; the next tick tries it again
+        (try
+          (claim! sc)
+          (let [handle ((:start! (sources/lookup (:type sc))) sc deliver!)]
+            (swap! !sources assoc k {:stop! (:stop! handle) :close! close! :settled! settled! :source-config sc})
+            (swap! !unstarted dissoc k))
+          (catch Throwable t
+            (close!)
+            (let [why (or (ex-message t) (str t))]
+              (when (not= why (get @!unstarted k))
+                (swap! !unstarted assoc k why)
+                (warn "not starting " k " — " why)))))))))
 
 ;; ── throttled passes ─────────────────────────────────────────────────────────
 

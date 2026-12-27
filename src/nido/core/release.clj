@@ -14,7 +14,8 @@
      stopped.edn           {:at epoch-ms}, written as a daemon that served stops; read and removed
                            by the next start
 
-   A START is the only recovery path (see `run!`): open the store, pass the health gate, run the
+   A START is the only recovery path (see `run!`): wait until no other process writes the store
+   (`store-lock`), open it, pass the health gate, run the
    reaper once — every Job the last core
    launched is ended with its Enclosure, its Launcher gone —
    resume every review claim that held at the last stop (`resume-claims!`), hand the rules and the
@@ -38,7 +39,8 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
-            [nido.platform.launch :as launch]))
+            [nido.platform.launch :as launch]
+            [nido.platform.sealed :as sealed]))
 
 ;; ── where it lives ───────────────────────────────────────────────────────────
 
@@ -194,14 +196,9 @@
              (finally ((req 'nido.core.writer/stop!) w)))))
     ;; Written only once the store holds it, and replaced whole, so a reader sees it or nothing.
     (when-let [op (get-in (state k) [:operator-stream])]
-      (let [f   (io/file (:operator-file (paths home)))
-            tmp (io/file (str f ".tmp"))]
+      (let [f (io/file (:operator-file (paths home)))]
         (io/make-parents f)
-        (spit tmp (pr-str {:id (:id op) :at (or (:at op) 0)}))
-        (java.nio.file.Files/move (.toPath tmp) (.toPath f)
-                                  (into-array java.nio.file.CopyOption
-                                              [java.nio.file.StandardCopyOption/REPLACE_EXISTING
-                                               java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
+        (sealed/write-new! f (pr-str {:id (:id op) :at (or (:at op) 0)}))))
     {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
      :owner   (fn [{:keys [kind id]}]
                 (let [st (try (state (str id)) (catch Exception _ ::unread))
@@ -692,6 +689,37 @@
       ch
       (do (.close ch) nil))))
 
+(def ^:private store-lock
+  "The file whose lock every writer of the clutch's store holds for as long as it has the store open: the
+   core until its process ends, `setup` and `gate` until they close it. A reader takes none. The lock is
+   the kernel's and the process's: closing any descriptor of the file gives it up, so nothing in a
+   process that holds it may open that file again, to read it either."
+  "serving.lock")
+
+(defonce ^:private store-held (atom nil))
+
+(defn- hold-store!
+  "Take `store-lock` for this process. Where another holds it, say so once and wait until it is let go: a
+   core that waits serves nothing and opens nothing, and goes on looking for a cut-off upgrade."
+  [ps]
+  (loop [said? false]
+    (if-let [ch (lock-of ps store-lock)]
+      ;; kept: a channel nobody holds is closed, and its lock with it
+      (reset! store-held ch)
+      (do (when-not said? (log "another process has this clutch's store open to write: this core waits until that one ends"))
+          (Thread/sleep 1000)
+          (recur true)))))
+
+(defn- with-store
+  "Call `f` with the store of `ps` open to write, or, where another process has it so, say so and exit 1."
+  [ps f]
+  (if-let [ch (lock-of ps store-lock)]
+    (with-open [_ ch]
+      (let [s ((requiring-resolve 'nido.core.store/open) (:db ps))]
+        (try (f s) (finally ((requiring-resolve 'nido.core.store/close) s)))))
+    (do (log "refused: another process, a core of this clutch, has the store" (:db ps) "open to write, and only one may")
+        (System/exit 1))))
+
 (def ^:private swap-lock
   "The file whose lock whoever puts a release in place of another holds for as long as it does
    (`while-swapping`), and whoever deletes a store for as long as that takes (`when-settled`)."
@@ -1083,8 +1111,11 @@
   (look-for-cut-off-upgrades! (or home (nido-home)))
   (let [ps (paths (or home (nido-home)))
         req #(requiring-resolve %)
+        _ (hold-store! ps)
         s (try ((req 'nido.core.store/open) (:db ps))
                (catch Exception e
+                 ;; it opened nothing: another core may
+                 (.close ^java.nio.channels.FileChannel @store-held)
                  ;; A store the log does not hold whole — not migrated — or that holds what this
                  ;; release cannot fold is never served.
                  (log (if (store-refusal? e) "the store refused:" "the store could not be opened:")
@@ -1497,14 +1528,14 @@
                        (flush)
                        (System/exit (if ((requiring-resolve 'nido.core.derivation/of-the-machine?) t) 3 1))))
                 (System/exit 0))
-    "setup"   (let [ps (paths)
-                    s  ((requiring-resolve 'nido.core.store/open) (:db ps))]
-                (try (operator-recorded! s (:home ps))
-                     (println "its clutch's operator is recorded in" (:db ps) (pr-str (operator-of (:home ps))))
-                     (finally ((requiring-resolve 'nido.core.store/close) s))))
-    "gate"    (let [ps (paths)
-                    s  ((requiring-resolve 'nido.core.store/open) (:db ps))]
-                (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
-                (prn (gate s {:probes {:session-verb ["bb" "--config" (str a "/bb.edn") "nido:session:provision" ":check" "true"]
-                                         :commit-gate (commit-gate-argv a nil)}}))
-                ((requiring-resolve 'nido.core.store/close) s))))
+    "setup"   (let [ps (paths)]
+                (with-store ps
+                  (fn [s]
+                    (operator-recorded! s (:home ps))
+                    (println "its clutch's operator is recorded in" (:db ps) (pr-str (operator-of (:home ps)))))))
+    "gate"    (let [ps (paths)]
+                (with-store ps
+                  (fn [s]
+                    (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
+                    (prn (gate s {:probes {:session-verb ["bb" "--config" (str a "/bb.edn") "nido:session:provision" ":check" "true"]
+                                           :commit-gate (commit-gate-argv a nil)}})))))))

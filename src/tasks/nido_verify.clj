@@ -22,6 +22,7 @@
             [nido.platform.jj :as jj]
             [nido.platform.project :as project]
             [nido.platform.task-args :as task-args]
+            [nido.platform.launch :as launch]
             [nido.platform.test-slot :as test-slot]
             [nido.platform.verdict :as verdict]))
 
@@ -528,7 +529,7 @@
    aside (`admission/stand-aside`), so the holder's suite never waits for room this one keeps."
   [who f]
   (admission/stand-aside
-   (fn [resume!] (test-slot/with-slot who {} (fn [hold] (resume!) (f hold))))))
+   (fn [resume!] (test-slot/with-slot who {:may-run? launch/may-run?} (fn [hold] (resume!) (f hold))))))
 
 (defn- verify*
   "The verification of `rev` (main@origin when nil): its exit code."

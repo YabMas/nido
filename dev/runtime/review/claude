@@ -1,0 +1,45 @@
+#!/bin/sh
+# The `claude` of verify-review.sh's clutch, in every one of its containers: it stands before the real
+# one (or, in a run without a token, the stand-in) and lets through only an answer in a schema — which
+# is what a review's judge, lens and fixer are asked for — and of those only so many, each bounded in
+# time and in cost. Whatever cannot be counted is refused: no limits file, a run closed or out of time.
+#
+#   $D/limits    max=<calls> until=<epoch seconds> secs=<per call> usd=<per call>, one a line
+#   $D/closed    nothing more is let through once it is there
+#   $D/call.<n>  one a call let through: its argv, who asked, when it started and ended, its exit
+#   $D/refused   one line a call refused
+# in claude's own directory, the one place a call that only reads may write
+D=${VERIFY_REVIEW_DIR:-/nido/user/.claude/verify-review}
+BIN=${VERIFY_REVIEW_BIN:-/opt/nido/bin}
+next=$BIN/$(cat "$BIN/claude.next" 2>/dev/null || echo claude.none)
+[ "${1:-}" = --version ] && exec "$BIN/claude.real" --version
+now=$(date +%s)
+refuse() {
+  echo "$now $* · asked by ${NIDO_CORE_WS:-no workstream} ${NIDO_CORE_JOB:-no Job}" >> "$D/refused" 2>/dev/null
+  printf '{"type":"system","subtype":"init","session_id":"verify-review-refused"}\n'
+  printf '{"type":"result","subtype":"success","is_error":true,"result":"verify-review lets no such call through: %s"}\n' "$*"
+  exit 1; }
+of() { sed -n "s/^$1=\([0-9][0-9]*\)$/\1/p" "$D/limits" 2>/dev/null | head -1; }
+# a token must never be in an argv, this one least of all; said without the token
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+  case " $* " in *"$CLAUDE_CODE_OAUTH_TOKEN"*) echo "$now" >> "$D/token-in-argv"; refuse "the token is in its argv";; esac
+fi
+schema=; for a in "$@"; do [ "$a" = --json-schema ] && schema=1; done
+[ -n "$schema" ] || refuse "it asks for no answer in a schema, so it is no review's"
+max=$(of max); until=$(of until); secs=$(of secs); usd=$(of usd)
+[ -n "$max" ] && [ -n "$until" ] && [ -n "$secs" ] && [ -n "$usd" ] || refuse "its limits cannot be read"
+[ ! -e "$D/closed" ] || refuse "the run is closed"
+left=$((until - now)); [ "$left" -gt 0 ] || refuse "the run is out of time"
+[ "$left" -ge "$secs" ] || secs=$left
+n=1; while ! mkdir "$D/call.$n" 2>/dev/null; do n=$((n + 1)); [ "$n" -le "$max" ] || refuse "$max calls were made, and that is the limit"; done
+[ "$n" -le "$max" ] || { rmdir "$D/call.$n"; refuse "$max calls were made, and that is the limit"; }
+c=$D/call.$n
+printf '%s\0' "$@" > "$c/argv"
+case " $* " in *'"verdicts"'*) asks=judge;; *'"defects"'*) asks=lens;; *) asks=fixer;; esac
+if [ -w "$PWD" ]; then writes=yes; else writes=no; fi
+{ echo "job=${NIDO_CORE_JOB:-}"; echo "ws=${NIDO_CORE_WS:-}"; echo "host=$(hostname)"; echo "dir=$PWD"
+  echo "writes=$writes asks=$asks"
+  echo "token=$([ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && echo yes || echo no)"; echo "started=$now"; } > "$c/who"
+timeout -k 10 "$secs" "$next" --max-budget-usd "$usd" "$@"; e=$?
+{ echo "ended=$(date +%s)"; echo "exit=$e"; } >> "$c/who"
+exit "$e"

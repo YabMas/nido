@@ -3,6 +3,7 @@
 _tr=${TREE_ROOT:-${SRC:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}}; [ -f "$_tr/dev/runtime/tree-id.sh" ] || _tr=$PWD
 if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; tree_line "$_tr"; else echo "tree unknown (no dev/runtime/tree-id.sh under $_tr)"; fi
 . "$_tr/dev/runtime/images.sh"  # image_build, image_failed
+. "$_tr/dev/runtime/presence.sh"  # which sessions are up, as the core records it
 . "$_tr/dev/runtime/builder.sh"  # builder_agrees
 # nido's sessions in its runtime, verified on one machine, in a throwaway clutch whose containers,
 # volumes, networks and images are all named nido-<CLUTCH>* (CLUTCH, default build-l; or
@@ -95,7 +96,8 @@ running() { r=$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null) && echo
 
 clear_clutch() {
   ids=$(docker ps -aq --filter label=nido.clutch=$C); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
-  ids=$(docker ps -aq --filter name=^/$P-); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
+  # what carries no label of the clutch's goes by its exact name: a prefix is a longer clutch's too
+  for x in gate ci-gate signer gate-prev ci-gate-prev signer-prev locker; do docker rm -f "$P-$x" >/dev/null 2>&1 || true; done
   for v in machine code claude cache ctl secrets signer signer-key demo-pg-data brian-pg-data brian-document-service-data; do docker volume rm -f $P-$v >/dev/null 2>&1 || true; done
   docker network rm $P $P-api $P-ci >/dev/null 2>&1 || true
 }
@@ -162,7 +164,7 @@ if gh_token | nido runtime:secret:put nido-github 2>&1 | grep -v launcher | grep
 else
   bad "the GitHub token was not stored (is gh logged in here?)"
 fi
-in_cli 'test -f "$NIDO_SECRETS/nido-github" && test ! -e "$NIDO_HOME/secrets/nido-github"' && ok "on the secrets volume, not the home" || bad "nido-github is not on the secrets volume: $(in_cli 'ls -l $NIDO_SECRETS $NIDO_HOME/secrets 2>&1')"
+in_cli 'nido-keep get nido-github >/dev/null && test ! -e "$NIDO_HOME/secrets/nido-github"' && ok "on the secrets volume, not the home" || bad "nido-github is not on the secrets volume: $(in_cli 'nido-keep list; ls -l $NIDO_HOME/secrets 2>&1')"
 
 # BRIAN_ONLY=1 (with BRIAN): only the clutch and brian, for a re-run of brian alone
 if [ "${BRIAN_ONLY:-}" != 1 ]; then
@@ -171,7 +173,7 @@ in_cli 'set -e; g="git -c user.name=nido -c user.email=nido@localhost"
   git init -q --bare -b main /nido/code/demo-origin.git
   mkdir -p /nido/code/demo && cd /nido/code/demo && git init -q -b main
   # what its bring-up writes is no work of a session: a destroy refuses a git worktree with new files not ignored
-  printf "%s\n" local.edn .nrepl-port .setup-ran .refreshed > .gitignore
+  printf "%s\n" local.edn .nrepl-port .setup-ran .refreshed .verify-go > .gitignore
   echo "demo project" > README && $g add README .gitignore && $g commit -qm init
   git remote add origin /nido/code/demo-origin.git && git push -q origin main && git fetch -q origin'
 in_cli 'mkdir -p $NIDO_HOME/projects/demo && cat > $NIDO_HOME/projects/demo/session.Dockerfile' <<'DOCKERFILE'
@@ -213,7 +215,7 @@ sed "s|__PGIMG__|$P-pgimg:18|" <<'EDN' | in_cli 'cat > $NIDO_HOME/projects/demo/
    :eval {:repl :repl
           :form "(do (require '[org.httpkit.server :as h]) (defonce srv (h/run-server (fn [r] (case (:uri r) \"/go\" {:status 302 :headers {\"Location\" (str \"http://\" (get-in r [:headers \"host\"]) \"/landed\")}} \"/hdr\" {:status 200 :body (pr-str (into (sorted-map) (select-keys (:headers r) [\"host\" \"via\" \"date\" \"upgrade\" \"sec-websocket-protocol\"])))} {:status 200 :body (str \"demo app {{session.name}} db={{services.pg.db}} \" (slurp \"README\"))})) {:ip \"0.0.0.0\" :port 8080})) :started)"}
    :health {:http "/"}}]
- :setup [{:name "marker" :command "echo setup ran in $(hostname) > .setup-ran"}]
+ :setup [{:name "marker" :command "echo setup ran in $(hostname) > .setup-ran; case $PWD in */s5) i=0; until [ -e .verify-go ] || [ $i -gt 1500 ]; do i=$((i+1)); sleep 1; done;; esac"}]
  :config {"local.edn" {:db {:host "{{services.pg.host}}" :port "{{services.pg.port}}" :name "{{services.pg.db}}" :user "{{services.pg.user}}"}
                        :app {:port "{{services.app.port}}" :host "{{services.app.host}}"}}}}
 EDN
@@ -920,6 +922,39 @@ nido session:destroy :project demo s6 > $T/x6b.out 2>&1
 [ "$(psql_pg "select count(*) from pg_database where datname='$S6'")/$(psql_pg "select count(*) from pg_roles where rolname='$S6'")" = 0/0 ] && ok "s6 destroyed, its copy released" || bad "s6's copy kept"
 in_cli 'rm -rf $NIDO_HOME/failures'; nido coordinator:resume >/dev/null 2>&1 || true
 
+step "a release whose client is ended while its command runs on: it is told by the runtime, and nothing is made over it"
+S7=$(sid s7o); OWED=\$NIDO_HOME/runtime/owed-releases/$C/demo/pg--$S7.edn
+nido halt >/dev/null 2>&1 || true
+nido session:up :project demo s7o :wait true > $T/s7.out 2>&1 && ok "up s7o" || bad "up s7o: $(grep -v launcher $T/s7.out | tail -5)"
+psql_pg "CREATE DATABASE \"extra_$S7\" OWNER \"$S7\"" >/dev/null
+nido session:destroy :project demo s7o > $T/x7.out 2>&1
+in_cli "test -f $OWED" && ok "s7o's DROP ROLE is owed" || bad "no owed release of s7o: $(grep -v launcher $T/x7.out | tail -5)"
+psql_pg "DROP DATABASE \"extra_$S7\"" >/dev/null
+# an open transaction on the role, from a container of its own: DROP ROLE waits for it. psql sits idle in
+# it, so the transaction ends with the container
+docker run -d --name $P-locker --network $P --memory 128m -e PGPASSWORD=password $P-pgimg:18 sh -c "{ echo 'BEGIN;'; echo 'COMMENT ON ROLE \"$S7\" IS NULL;'; sleep 900; } | psql -h $P-demo-pg -U user -d postgres" >/dev/null
+i=0; until docker logs $P-locker 2>&1 | grep -q COMMENT || [ $i -ge 30 ]; do i=$((i+1)); sleep 1; done
+[ $i -lt 30 ] || bad "nothing holds s7o's role: $(docker logs $P-locker 2>&1 | tail -2)"
+waits() { psql_pg "select count(*) from pg_stat_activity where query like 'DROP ROLE%$S7%' and wait_event_type='Lock'"; }
+execs() { docker exec "$P-$1" docker inspect --type container -f '{{json .ExecIDs}}' $P-demo-pg 2>&1; }
+nido session:up :project demo s7n :wait true > $T/s7n.out 2>&1 && ok "another session comes up though that release does not end" || bad "up s7n: $(grep -v launcher $T/s7n.out | tail -5)"
+[ "$(waits)" = 1 ] && ok "its client gone, the DROP ROLE runs on in the service's container" || bad "DROP ROLE under way: $(waits)"
+in_cli "test -f $OWED.running" && ok "and is recorded as one that may still run" || bad "no record of the command that runs on"
+# what nido reads that from, through the clutch's gate and past it
+g=$(execs core); d=$(docker inspect --type container -f '{{json .ExecIDs}}' $P-demo-pg)
+case "$g" in '["'*) [ "$g" = "$d" ] && ok "the gate passes the runtime's ExecIDs on as they are: $(echo "$g" | cut -c1-24)..." || bad "ExecIDs through the gate $g, past it $d";; *) bad "ExecIDs through the gate: $g";; esac
+nido session:up :project demo s7o :wait true > $T/s7b.out 2>&1 && bad "up s7o was made over a release that still runs" || ok "s7o's own up refuses meanwhile"
+grep -q "was not seen to end and may still run" $T/s7b.out && ok "naming it: $(grep -o 'a command run on that copy[^(]*' $T/s7b.out | head -1 | cut -c1-200)" || bad "up s7o's refusal: $(grep -v launcher $T/s7b.out | tail -3)"
+[ "$(waits)" = 1 ] && ok "and no second one was started beside it" || bad "DROP ROLE under way: $(waits)"
+docker rm -f $P-locker >/dev/null
+i=0; until [ "$(waits)" = 0 ] || [ $i -ge 30 ]; do i=$((i+1)); sleep 1; done
+[ "$(psql_pg "select count(*) from pg_roles where rolname='$S7'")" = 0 ] && ok "let go, it ends by itself, its work done" || bad "s7o's role is still there"
+nido session:up :project demo s7o :wait true > $T/s7c.out 2>&1 && ok "then up s7o pays the release and provisions" || bad "up s7o after it ended: $(grep -v launcher $T/s7c.out | tail -5)"
+in_cli "test ! -e $OWED && test ! -e $OWED.running" && ok "neither record is left" || bad "a record of s7o's release is left"
+[ "$(psql_pg "select count(*) from pg_database where datname='$S7'")/$(psql_pg "select count(*) from pg_roles where rolname='$S7'")" = 1/1 ] && ok "s7o's copy is there, made after the release ended" || bad "s7o's copy"
+for s in s7o s7n; do nido session:destroy :project demo $s > $T/x7-$s.out 2>&1 || bad "destroy $s: $(grep -v launcher $T/x7-$s.out | tail -3)"; done
+in_cli 'rm -rf $NIDO_HOME/failures'; nido coordinator:resume >/dev/null 2>&1 || true
+
 step "an up queued in admission holds the session: a destroy asked meanwhile waits, and is not undone (r4-sessions I1)"
 S7=$(sid s7)
 # A holder that leaves less than s7's start needs, so s7 must queue (r8-sessions I2). Admission
@@ -1159,10 +1194,16 @@ case "$d1" in ""|none|"$d0") bad "the person's down, the last, was not committed
 nido session:destroy :project demo wp > $T/wp-x.out 2>&1 && ok "wp destroyed" || bad "destroy wp: $(grep -v launcher $T/wp-x.out | tail -4)"
 fi
 
+presence_steps
+
 step "a core upgrade during a bring-up: the bring-up runs on in its verb container"
+presence_before_upgrade
 nido session:up :project demo s5 :wait false > $T/s5.out 2>&1 && ok "up s5 in the background answered at once" || bad "up s5 :wait false: $(tail -5 $T/s5.out)"
 i=0; until vc=$(docker ps --filter label=nido.clutch=$C --filter label=nido.role=verb --format '{{.Names}}' | head -1); [ -n "$vc" ]; do i=$((i+1)); [ $i -gt 20 ] && break; sleep 1; done
 [ -n "$vc" ] && ok "its verb container $vc runs" || bad "no verb container for s5"
+# s5's setup waits for a file, so its bring-up is under way however long the upgrade takes before it stops the core
+i=0; until in_cli 'test -e /nido/code/demo-worktrees/s5/.setup-ran' 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 3; done
+[ $i -le 100 ] && ok "and is in s5's setup, which waits" || bad "s5's setup was not reached in five minutes"
 # a second release of this checkout (its layers cached), upgraded onto by its content id (decision 5)
 if ! image_build --label nido.build=$P -f resources/runtime/release.Dockerfile --build-arg BASE=$P-toolchain:latest \
   --build-arg COMMIT=${C}2 -t nido:${C}2 .; then image_failed "nido:${C}2, the release to upgrade onto"; echo "  NOT REACHED  a core upgrade during a bring-up"
@@ -1172,14 +1213,14 @@ nido core:upgrade :image "$ID2" > $T/up-s5.out 2>&1
 grep -q "core upgraded: release ${C}2 is live" $T/up-s5.out && ok "the core upgraded to nido:${C}2 meanwhile" || bad "core upgrade during the bring-up: $(grep -v launcher $T/up-s5.out | tail -5)"
 # the upgrade replaces the cli last, after it has answered the cli that asked: wait for that
 i=0; until [ "$(docker inspect -f '{{.State.Running}} {{.Image}}' nido-$C-cli 2>/dev/null)" = "true $ID2" ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 2; done
-# a finished verb container is swept (runtime/sweep-verbs!), so one gone by now finished: whether its
-# bring-up held is what s5's app answering, below, shows
-if ! docker inspect $vc >/dev/null 2>&1; then ok "the verb container finished and was swept (s5's app, below, says whether its bring-up held)"
-else [ "$(running $vc)" = true ] || [ "$(docker inspect -f '{{.State.ExitCode}}' $vc 2>/dev/null)" = 0 ] && ok "the verb container outlived the upgrade (or finished 0)" || bad "the verb container died: $(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $vc 2>&1)"; fi
+[ "$(running $vc)" = true ] && ok "the core replaced, the verb container that brings s5 up runs on" || bad "the verb container did not outlive the upgrade: $(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $vc 2>&1)"
 fi
+in_cli 'touch /nido/code/demo-worktrees/s5/.verify-go'
 i=0; while [ $i -lt 120 ] && [ "$(curl -s -H "Host: s5.demo.localhost:$PORT" http://127.0.0.1:$PORT/ | head -c 13)" != "demo app s5 d" ]; do sleep 5; i=$((i+1)); done
 [ $i -lt 120 ] && ok "s5 came up anyway, its app answering" || bad "s5 never came up after the core restart"
 nido session:destroy :project demo s5 > $T/x-s5.out 2>&1 && ok "s5 destroyed" || bad "destroy s5: $(grep -v Downloading $T/x-s5.out | tail -8)"
+[ -n "${ID2:-}" ] && presence_after_upgrade
+presence_done
 fi  # BRIAN_ONLY
 
 if [ -n "${BRIAN:-}" ]; then

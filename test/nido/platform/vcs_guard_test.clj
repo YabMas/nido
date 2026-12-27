@@ -4,8 +4,10 @@
    live) and does not run guarded, while the call itself still does its work."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [nido.platform.jj :as jj]
             [nido.platform.vcs-guard :as guard]))
 
 (def ^:dynamic *root* nil)
@@ -55,7 +57,8 @@
   (let [g (when guarded? (no-signer (guard/guard argv {:dir dir :env base-env :read read-config :secrets? secrets?
                                                          :checkouts #(or checkouts (map str (fs/glob *root* "repo-*")))})))
         _ (when meanwhile (meanwhile g))
-        env (merge base-env (:env g))
+        ;; where jj keeps a repository's own settings: never the person's
+        env (merge base-env {"XDG_CONFIG_HOME" (str *root* "/xdg")} (:env g))
         e (into {} (remove (comp nil? val)) (merge (into {} (System/getenv)) env))
         e (apply dissoc e (keep (fn [[k v]] (when (nil? v) k)) env))
         res (if (:refused g)
@@ -656,8 +659,8 @@
   (testing "what asks it what is changed does so elsewhere, and there is told to stay out"
     (doseq [argv [["git" "status" "--porcelain"]
                   ["git" "-c" "core.fsmonitor=false" "status" "--porcelain" "--untracked-files=all" "--ignore-submodules=none"]
-                  ["git" "diff" "--name-only" "-z"] ["git" "diff" "HEAD"] ["git" "diff" "HEAD" "--ignore-submodules=none" "--" "sub"]
-                  ["git" "diff-files" "--name-only"] ["git" "diff-index" "HEAD"]]]
+                  ["git" "diff" "--name-only" "-z"] ["git" "diff" "--name-status" "HEAD"] ["git" "diff" "--name-only" "HEAD" "--ignore-submodules=none" "--" "sub"]
+                  ["git" "diff-files" "--name-only"] ["git" "diff-index" "--name-only" "HEAD"]]]
       (let [wt (nested-repo! "nested")]
         (run argv wt {:guarded? true})
         (is (ran? "nested") (str argv " starts it"))
@@ -701,7 +704,7 @@
           plant {"a worktree's commondir"      (fn [] (let [wt (linked (git-repo!))] (spit (commondir wt) (str victim "\n")) wt))
                  "a repository's own commondir" (fn [] (let [r (git-repo!)] (spit (str r "/.git/commondir") (str victim "\n")) r))
                  "a .git file"                 (fn [] (let [wt (linked (git-repo!))] (spit (str wt "/.git") (str "gitdir: " victim "\n")) wt))
-                 "a .git link"                 (fn [] (let [d (str *root* "/k-" (random-uuid))] (fs/create-dirs d) (fs/create-sym-link (str d "/.git") victim) d))}]
+                 "a git directory of its own that leads there" (fn [] (let [d (str *root* "/k-" (random-uuid))] (fs/create-dirs d) (spit (str d "/.git") (str "gitdir: " victim)) d))}]
       (doseq [[what make] plant :let [d (make)]]
         (testing what
           (doseq [argv calls :let [r (run argv d {:guarded? true :secrets? true})]]
@@ -712,10 +715,10 @@
       (testing "a directory the call names, which leads on"
         (let [r ((plant "a repository's own commondir"))]
           (is (str/includes? (:err (run ["git" "--git-dir" (str r "/.git") "for-each-ref"] r {:guarded? true :secrets? true :checkouts []})) "origin.git"))))
-      (testing "another repository's .git, through a link"
+      (testing "another repository's .git"
         (let [d (str *root* "/k-" (random-uuid))]
           (fs/create-dirs d)
-          (fs/create-sym-link (str d "/.git") (str other "/.git"))
+          (spit (str d "/.git") (str "gitdir: " other "/.git"))
           (is (str/includes? (:err (run ["git" "for-each-ref"] d {:guarded? true :secrets? true :checkouts []})) (str (fs/file-name other))))))
       (testing "a jj repository's store"
         (let [r (git-repo!)]
@@ -746,6 +749,293 @@
         (doseq [d [r ws]] (is (zero? (:exit (run ["jj" "log" "--no-graph"] d {:guarded? true :secrets? true :checkouts [r]}))) d))
         (is (zero? (:exit (run ["jj" "log" "--no-graph"] r {:guarded? true :secrets? true :checkouts []}))))
         (is (str/includes? (str (:err (run ["jj" "log"] ws {:guarded? true :secrets? true :checkouts []}))) "registered project's"))))))
+
+(def ^:private kept-secret "hunter2-the-first-line")
+
+(defn- linked-out!
+  "Put a link to a file holding `kept-secret` at `at`, whatever was there. The file."
+  [at]
+  (let [out (str *root* "/out-" (random-uuid))]
+    (spit out (str kept-secret "\n"))
+    (if (fs/directory? at) (fs/delete-tree at) (fs/delete-if-exists at))
+    (fs/create-dirs (fs/parent at))
+    (fs/create-sym-link at out)
+    out))
+
+(defn- refuses-the-link
+  "Call `argv` in `dir` beside the credentials is refused by the place `at` alone, and the target `out` stays."
+  [argv dir at out]
+  (let [r (run argv dir {:guarded? true :secrets? true})]
+    (is (= -1 (:exit r)) (str argv))
+    (is (str/includes? (str (:err r)) (str "/" at " is a link")) (str (:err r)))
+    (is (not (str/includes? (str (:out r) (:err r)) kept-secret)))
+    (is (not (str/includes? (str (:err r)) (str out))) "the place, not where it leads")
+    (is (= (str kept-secret "\n") (slurp out)))))
+
+(deftest beside-the-credentials-no-link-among-a-repository-s-own-files-is-followed
+  (let [worktree (fn [r] (let [wt (str *root* "/wl-" (random-uuid))] (run ["git" "worktree" "add" "-q" wt "-b" "w"] r) wt))
+        fetch    ["git" "fetch" "origin"]]
+    (doseq [[place & calls] [["packed-refs" ["git" "status" "--porcelain"]] ["shallow" ["git" "log" "-1"]]
+                             ["objects/info/alternates" ["git" "log" "-1"]] ["FETCH_HEAD" fetch] ["index" ["git" "status" "--porcelain"]]
+                             ["HEAD" ["git" "rev-parse" "HEAD"]] ["ORIG_HEAD" ["git" "log" "-1"]] ["commondir" ["git" "rev-parse" "HEAD"] ["git" "log" "-1"]]
+                             ["config" ["git" "config" "--list"] ["git" "log" "-1"]] ["config.worktree" ["git" "log" "-1"]]
+                             ["hooks" ["git" "log" "-1"]] ["objects" ["git" "log" "-1"] fetch] ["objects/info" ["git" "log" "-1"]]
+                             ["objects/pack" fetch] ["refs" ["git" "log" "-1"]] ["refs/remotes/origin" fetch] ["logs" ["git" "log" "-1"]]
+                             ["logs/HEAD" fetch] ["logs/refs/remotes/origin/main" fetch ["git" "update-ref" "refs/heads/n" "HEAD"]]
+                             ["info/attributes" ["git" "log" "-1"]] ["worktrees" ["git" "worktree" "list" "--porcelain"]]
+                             ["reftable/tables.list" ["git" "log" "-1"]] ["rebase-merge/head-name" ["git" "status"]] ["rebase-apply/onto" ["git" "status"]]]]
+      (testing place
+        (let [r (git-repo!) out (linked-out! (str r "/.git/" place))]
+          (doseq [c calls] (refuses-the-link c r place out)))))
+    (doseq [f ["gitdir" "commondir" "HEAD" "index" "FETCH_HEAD" "logs/HEAD" "rebase-merge/head-name"]]
+      (testing (str "a linked worktree's " f ", from it and from the checkout")
+        (let [r (git-repo!) wt (worktree r) n (str (fs/file-name wt)) place (str "worktrees/" n "/" f)
+              out (linked-out! (str r "/.git/" place))]
+          (doseq [d [wt r]] (refuses-the-link (if (= "logs/HEAD" f) ["git" "update-ref" "refs/heads/n" "refs/heads/main"] ["git" "worktree" "list" "--porcelain"])
+                                              d place out)))))
+    (testing "a worktree's directory itself"
+      (let [r (git-repo!) wt (worktree r) place (str "worktrees/" (fs/file-name wt)) out (linked-out! (str r "/.git/" place))]
+        (refuses-the-link ["git" "worktree" "list" "--porcelain"] r place out)))
+    (testing "a repository the call names"
+      (let [r (git-repo!) out (linked-out! (str r "/.git/packed-refs"))]
+        (refuses-the-link ["git" "--git-dir" (str r "/.git") "for-each-ref"] *root* "packed-refs" out)
+        (refuses-the-link ["git" "-C" r "for-each-ref"] *root* "packed-refs" out)))
+    (testing "a repository's, from its linked worktree"
+      (let [r (git-repo!) wt (worktree r) out (linked-out! (str r "/.git/packed-refs"))]
+        (refuses-the-link ["git" "status" "--porcelain"] wt "packed-refs" out)))
+    (testing "a .git that is one, to a registered checkout's own"
+      (let [r (git-repo!) d (str *root* "/k-" (random-uuid))]
+        (fs/create-dirs d)
+        (fs/create-sym-link (str d "/.git") (str r "/.git"))
+        (doseq [argv [["git" "status" "--porcelain"] ["git" "rev-parse" "HEAD"]]]
+          (is (str/includes? (str (:err (run argv d {:guarded? true :secrets? true :checkouts [r]}))) (str d "/.git is a link")))
+          (is (zero? (:exit (run argv d {:guarded? true}))) "elsewhere it is read"))))
+    (testing "a repository git finds where no .git leads to it"
+      (let [r (str *root* "/repo-" (random-uuid)) store (str r "/.jj/repo/store/git")]
+        (run ["jj" "git" "init" "--no-colocate" r] *root*)
+        (plain ["git" "for-each-ref"] store {:secrets? true})
+        (refuses-the-link ["git" "for-each-ref"] store "packed-refs" (linked-out! (str store "/packed-refs")))))
+    (testing "a call that writes no log is not made to read them all"
+      (let [r (git-repo!)]
+        (linked-out! (str r "/.git/logs/refs/remotes/origin/main"))
+        (plain ["git" "log" "-1"] r {:secrets? true})))))
+
+(deftest beside-the-credentials-no-link-among-jj-s-own-files-is-followed
+  (doseq [place [".jj/repo" ".jj/repo/store" ".jj/repo/store/git_target" ".jj/repo/store/type" ".jj/repo/config.toml" ".jj/repo/config-id"
+                 ".jj/repo/op_heads" ".jj/repo/op_heads/heads" ".jj/repo/op_store/operations" ".jj/repo/op_store/views" ".jj/repo/index/op_links" ".jj/repo/store/extra/heads"
+                 ".jj/working_copy" ".jj/working_copy/checkout" ".jj" ".git/packed-refs" ".git/commondir" ".git/logs/refs/heads/x"]]
+    (testing place
+      (let [r (git-repo!)]
+        (run ["jj" "git" "init" "--colocate"] r)
+        (is (zero? (:exit (run ["jj" "log"] r {:guarded? true :secrets? true}))))
+        (let [out (linked-out! (str r "/" place))]
+          (doseq [argv [["jj" "log"] ["jj" "-R" r "git" "root"]]] (refuses-the-link argv r place out))))))
+  (testing "the one jj makes itself is allowed, where the id that keeps jj from reading it is there"
+    (let [r (str *root* "/repo-" (random-uuid)) at #(str r "/.jj/" %) opts {:guarded? true :secrets? true}
+          log ["jj" "log"] refused #(str (:err (run log r opts)))]
+      (run ["jj" "git" "init" r] *root*)
+      (spit (at "repo/config.toml") "ui.color = \"never\"\n")
+      (run log r)
+      (is (fs/sym-link? (at "repo/config.toml")) "jj leaves it")
+      (is (zero? (:exit (run log r opts))))
+      (let [id (slurp (at "repo/config-id")) out (linked-out! (at "repo/config.toml")) evil (str *root* "/evil")]
+        (is (not (str/includes? (str (run log r opts)) kept-secret)) "wherever it leads")
+        (fs/create-dirs evil)
+        (fs/create-sym-link (str evil "/config.toml") out)
+        (doseq [bad ["../../../../evil" evil "" (str id "\n") (str id "/x") (str/upper-case (str "a" (subs id 1))) (subs id 1)]]
+          (spit (at "repo/config-id") bad)
+          (is (str/includes? (refused) "holds no id as jj writes one") bad))
+        (fs/delete (at "repo/config-id"))
+        (refuses-the-link log r "repo/config.toml" out)
+        (is (str/includes? (str (:err (run log r))) kept-secret) "which jj alone reads and prints")
+        (testing "an id that is no ordinary file is none"
+          (fs/delete-if-exists (at "repo/config-id"))
+          (fs/create-dirs (at "repo/config-id"))
+          (linked-out! (at "repo/config.toml"))
+          (let [r (run log r opts)] (is (= -1 (:exit r))) (is (not (str/includes? (str r) kept-secret))))))
+      (fs/delete-tree (at "repo/config-id"))
+      (fs/delete (at "repo/config.toml"))
+      (spit (at "workspace-config-id") "../../evil")
+      (is (str/includes? (refused) "workspace-config-id holds no id"))
+      (fs/delete (at "workspace-config-id"))
+      (refuses-the-link log r ".jj/workspace-config.toml" (linked-out! (at "workspace-config.toml")))))
+  (testing "a workspace's, whose repository is another's"
+    (let [r (str *root* "/repo-" (random-uuid)) ws (str r "-ws")]
+      (run ["jj" "git" "init" r] *root*)
+      (run ["jj" "workspace" "add" ws] r)
+      (is (zero? (:exit (run ["jj" "log"] ws {:guarded? true :secrets? true :checkouts [r]}))))
+      (refuses-the-link ["jj" "log"] ws "store/git_target" (linked-out! (str r "/.jj/repo/store/git_target"))))))
+
+(deftest beside-the-credentials-a-directory-that-cannot-be-listed-is-not-taken-for-empty
+  (doseq [[d & argv] [[".git" "git" "status" "--porcelain"] [".git/objects" "git" "log" "-1"] [".git/objects/info" "git" "log" "-1"]
+                      [".git/refs/heads" "git" "log" "-1"] [".git/logs/refs" "git" "update-ref" "refs/heads/n" "HEAD"]
+                      [".git/rebase-merge" "git" "status" "--porcelain"] [".jj" "jj" "log"] [".jj/repo/store" "jj" "log"]
+                      [".jj/repo/op_store" "jj" "log"] [".jj/working_copy" "jj" "log"] [".git/refs" "jj" "log"]]
+          mode ["-wx------" "--x------"]]
+    (testing (str d " " mode)
+      (let [r (git-repo!) at (str r "/" d) opts {:guarded? true :secrets? true}]
+        (run ["jj" "git" "init" "--colocate"] r)
+        (fs/create-dirs at)
+        (is (zero? (:exit (run argv r opts))))
+        (fs/set-posix-file-permissions at mode)
+        (try (let [res (run argv r opts)]
+               (is (= -1 (:exit res)))
+               (is (str/includes? (str (:err res)) (str d " could not be listed"))))
+             (finally (fs/set-posix-file-permissions at "rwx------")))))))
+
+(deftest a-ref-s-directory-taken-away-during-the-look-refuses-no-call
+  (let [r (git-repo!) g (fs/path r ".git") on? (atom true)
+        busy (mapv (fn [n] (future (while @on?
+                                     (let [d (fs/path g "refs" "heads" (str "d" n) "e")]
+                                       (fs/create-dirs d) (fs/delete-if-exists d) (fs/delete-if-exists (fs/parent d))))))
+                   (range 3))
+        look #(try (#'guard/no-link-in-git! g false) nil (catch Exception e (ex-message e)))]
+    (try (is (= [] (into [] (keep (fn [_] (look))) (range 400))))
+         (finally (reset! on? false) (run! deref busy)))))
+
+(deftest a-pointer-git-or-jj-could-read-otherwise-refuses-the-call
+  (let [r (git-repo!) wt (str *root* "/wt-pointer") jj (str *root* "/repo-jj") ws (str *root* "/ws-pointer")]
+    (run ["git" "worktree" "add" "-q" wt "-b" "w"] r)
+    (run ["jj" "git" "init" "--no-colocate" jj] *root*)
+    (run ["jj" "workspace" "add" ws] jj)
+    (doseq [[f dir argv pre git?] [[(str wt "/.git") wt ["git" "log" "-1"] "gitdir: " true]
+                                   [(str r "/.git/worktrees/wt-pointer/commondir") wt ["git" "log" "-1"] "" true]
+                                   [(str ws "/.jj/repo") ws ["jj" "log"] "" false]
+                                   [(str jj "/.jj/repo/store/git_target") jj ["jj" "log"] "" false]]
+            :let [was (slurp f) to (str/trim (subs was (count pre))) opts {:guarded? true :secrets? true}]]
+      (testing f
+        (is (zero? (:exit (run argv dir opts))))
+        (doseq [bad (cond-> [(str " " to) (str "\t" to) (str "\n" to) (str to " ") (str to "\r\n") (str to "\n\n") (str to "\nx") (str to "\u0000")
+                             (str to "\u0000/x") (str to "\u007f") (str to "/\u00e9") "" " "]
+                      (not git?) (conj (str to "\n")))]
+          (spit f (str pre bad))
+          (let [res (run argv dir opts)]
+            (is (= -1 (:exit res)) (pr-str bad))
+            (is (str/includes? (str (:err res)) (str f " could not be read as the file a repository keeps there")) (pr-str bad))))
+        (with-open [o (java.io.FileOutputStream. ^String f)] (.write o (.getBytes (str pre to "/\u00ff") "ISO-8859-1")))
+        (is (= -1 (:exit (run argv dir opts))) "nor bytes that are no text")
+        (spit f was)
+        (is (zero? (:exit (run argv dir opts))))))))
+
+(deftest an-option-nido-does-not-read-as-git-or-jj-does-refuses-the-call
+  (let [r (git-repo!) x (git-repo!)]
+    (doseq [d [r x]] (run ["jj" "git" "init" "--colocate"] d))
+    (doseq [secrets? [true false]
+            [odd argv] [[(str "-R" x) ["jj" (str "-R" x) "log"]] [(str "-R=" x) ["jj" (str "-R=" x) "log"]]
+                        [(str "--repository=" x) ["jj" (str "--repository=" x) "log"]] [(str "-R" x) ["jj" "log" (str "-R" x)]]
+                        ["-pR" ["jj" "log" "-pR" x]] [(str "--repository=" x) ["jj" "log" (str "--repository=" x)]]
+                        ["--config-toml" ["jj" "--config-toml" "ui.color='never'" "log"]] ["--config-toml" ["jj" "--config-toml" "ui.color='never'"]]
+                        ["--config-toml=" ["jj" "--config-toml=ui.color='never'" "log"]]
+                        ["--attr-source" ["git" "--attr-source" "HEAD" "status"]] ["--bare" ["git" "--bare" "rev-parse" "HEAD"]] ["-Cx" ["git" "-Cx" "status"]]]]
+      (let [res (run argv r {:guarded? true :secrets? secrets?})]
+        (is (= -1 (:exit res)) (str argv))
+        (is (str/includes? (str (:err res)) (str odd)) (str argv))
+        (is (str/includes? (str (:err res)) "is an option nido does not read") (str argv))))
+    (testing "those it knows are read, and what is no option is none"
+      (doseq [argv [["jj" "-R" x "log"] ["jj" "log" "--repository" x] ["jj" "--at-op=@" "--color=never" "--no-pager" "log"]
+                    ["jj" "--config" "ui.color='never'" "describe" "-m" "Read it"] ["jj" "file" "list" "--" "-Rx"]
+                    ["git" "--literal-pathspecs" "-c" "a.b=c" "--no-pager" "status" "--porcelain"] ["git" (str "--git-dir=" r "/.git") "rev-parse" "HEAD"]]]
+        (is (not (str/includes? (str (:err (run argv r {:guarded? true :secrets? true}))) "is an option nido")) (str argv))))))
+
+(deftest what-a-guarded-call-writes-through-no-link-swapped-in-after-the-look
+  (let [src (git-repo!)
+        cloned (fn [] (let [r (str *root* "/repo-" (random-uuid))]
+                        (run ["git" "clone" "-q" src r] *root*)
+                        r))]
+    (testing "a fetch writes no FETCH_HEAD"
+      (let [r (cloned) out (volatile! nil)
+            _ (run ["git" "commit" "-q" "--allow-empty" "-m" "more"] src)
+            res (run ["git" "-c" "protocol.file.allow=always" "fetch" "-q" "origin"] r
+                     {:guarded? true :secrets? true :meanwhile (fn [_] (vreset! out (linked-out! (str r "/.git/FETCH_HEAD"))))})]
+        (is (zero? (:exit res)) (:err res))
+        (is (= (:out (run ["git" "rev-parse" "main"] src)) (:out (run ["git" "rev-parse" "origin/main"] r))) "and still fetches")
+        (is (= (str kept-secret "\n") (slurp @out)))))
+    (testing "status writes no index"
+      (let [r (cloned) index (str r "/.git/index") out (str *root* "/index-out")
+            stale! (fn [] (fs/set-last-modified-time (str r "/a.t") (java.time.Instant/ofEpochSecond (+ 1000000000 (rand-int 1000000)))))
+            put!  (fn [_] (when-not (fs/sym-link? index) (fs/move index out) (fs/create-sym-link index out)) (stale!))
+            held  (fn [] (vec (fs/read-all-bytes out)))]
+        (put! nil)
+        (fs/delete index)
+        (fs/copy out index)
+        (fs/delete out)
+        (let [was (vec (fs/read-all-bytes index))]
+          (plain ["git" "status" "--porcelain"] r {:secrets? true :meanwhile put!})
+          (is (= was (held)))
+          (testing "which it does write where nothing keeps it from that"
+            (stale!)
+            (run ["git" "status" "--porcelain"] r)
+            (is (not= was (held)))))))))
+
+(deftest beside-the-credentials-git-prints-no-file-s-content
+  (let [r (git-repo!)]
+    (spit (str r "/a.t") "two\n")
+    (doseq [argv [["git" "diff"] ["git" "diff" "HEAD"] ["git" "diff" "--stat" "-p"] ["git" "diff" "--name-only" "-p"] ["git" "diff-files" "-p"]
+                  ["git" "diff-index" "-p" "HEAD"] ["git" "diff-index" "HEAD"] ["git" "diff" "--no-index" "a" "b"] ["git" "diff" "--" "--quiet"]
+                  ["git" "show" ":a.t"] ["git" "cat-file" "-p" ":a.t"] ["git" "status" "-v"] ["git" "status" "-svv"]]
+            :let [res (run argv r {:guarded? true :secrets? true})]]
+      (is (= -1 (:exit res)) (str argv))
+      (is (str/includes? (:err res) "credentials") (:err res)))
+    (testing "names, and whether there is a change, are answered"
+      (is (= "a.t" (plain ["git" "diff" "--name-only"] r {:secrets? true})))
+      (is (= "" (plain ["git" "diff" "--name-only" "-z" "--diff-filter=U"] r {:secrets? true})))
+      (is (= "M a.t" (plain ["git" "status" "--porcelain"] r {:secrets? true})))
+      (is (= 1 (:exit (run ["git" "diff" "--quiet" "HEAD"] r {:guarded? true :secrets? true}))))
+      (is (= "" (plain ["git" "diff" "--cached" "--quiet" "HEAD"] r {:secrets? true})))
+      (is (= 1 (:exit (run ["git" "diff-files" "--quiet"] r {:guarded? true :secrets? true})))))
+    (is (str/includes? (plain ["git" "diff" "HEAD"] r) "+two") "elsewhere it is printed")))
+
+(deftest beside-the-credentials-a-repository-names-no-other-work-tree
+  (let [r (git-repo!) other (str *root* "/control-" (random-uuid)) up (str *root*)]
+    (fs/create-dirs other)
+    (spit (str other "/secret") "x")
+    (doseq [[what to] {"one the call is made outside of" other "one the call is made inside of" up}
+            :let [_ (cfg! r "core.worktree" to)]
+            argv (cond-> [["git" "status" "--porcelain"]] (= to up) (conj ["git" "rev-parse" "--show-toplevel"]))
+            :let [res (run argv r {:guarded? true :secrets? true})]]
+      (testing (str what argv)
+        (is (= -1 (:exit res)))
+        (is (str/includes? (str (:err res)) "core.worktree") (:err res))))
+    (testing "its own, or the one the call names, is read"
+      (cfg! r "core.worktree" "..")
+      (plain ["git" "status"] r {:secrets? true})
+      (cfg! r "core.worktree" up)
+      (is (= "" (plain ["git" "--git-dir" (str r "/.git") "--work-tree" r "status" "--porcelain"] r {:secrets? true}))))))
+
+(deftest jj-util-config-schema-is-classified
+  ;; The keys whose name or description says that they hold a program or a command: a newer jj's fails this until someone reads it.
+  (let [schema (json/parse-string (:out @(p/process ["jj" "util" "config-schema"] {:out :string :err :string :in ""})))
+        keys-of (fn keys-of [path s]
+                  (when (map? s)
+                    (concat (when (seq path) [[(str/join "." path) (str (get s "description"))]])
+                            (mapcat (fn [[k v]] (keys-of (conj path k) v)) (get s "properties"))
+                            (keys-of (conj path "<x>") (get s "additionalProperties")))))
+        all  (into {} (keys-of [] schema))
+        says (set (for [[k d] all
+                        :when (or (re-find #"(?i)(^|[.-])(program|command|executable-path|pager|editor|diff-formatter|backend|aliases\.<x>)$" k)
+                                  (re-find #"(?i)\b(program|executable|command to run|used to execute)\b" d))]
+                    k))
+        harmless {"revset-aliases.<x>" "revset text" "template-aliases.<x>" "template text" "fileset-aliases.<x>" "fileset text"
+                  "working-copy.exec-bit-change" "whether a file's own bit is recorded"
+                  "--when.commands" "names the subcommands a table applies to"
+                  "aliases" "the table" "run" "the table of `jj run`, which nido never calls"}
+        placed (into (set (map first @#'guard/jj-fixed)) (concat (keys guard/jj-unreachable-programs) (keys harmless)))]
+    (is (< 100 (count all)) "jj documents its configuration")
+    (is (empty? (sort (remove placed says))) "keys jj documents that the guard has not placed")
+    (is (every? all (concat (keys guard/jj-unreachable-programs) (map first @#'guard/jj-fixed))) "each placed key is one jj documents")
+    (is (every? (comp not str/blank?) (vals guard/jj-unreachable-programs)))))
+
+(deftest jj-given-no-command-runs-none-of-the-repository-s
+  (let [r (str *root* "/repo-" (random-uuid))]
+    (run ["jj" "git" "init" r] *root*)
+    (run ["jj" "config" "set" "--repo" "ui.default-command" (str "[\"util\",\"exec\",\"--\",\"touch\",\"" (marker "jj") "\"]")] r)
+    (doseq [argv [["jj"] ["jj" "--no-pager"] ["jj" "-R" r] ["jj" "--color" "never" "--config" "ui.default-command=\"version\""]]]
+      (is (str/includes? (str (:err (run argv r {:guarded? true}))) "names no subcommand") (str argv))
+      (is (not (fs/exists? (marker "jj")))))
+    (is (zero? (:exit (run ["jj" "--version"] r {:guarded? true}))))
+    (run ["jj"] r)
+    (is (fs/exists? (marker "jj")) "which it runs unguarded")
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no jj command" (jj/jj! r)))))
 
 (deftest jj-works-on-its-store-through-the-same
   (doseq [colocated? [true false]]

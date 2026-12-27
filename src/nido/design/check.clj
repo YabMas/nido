@@ -452,7 +452,8 @@
            ;; runs is the root providing fukan's CLI on the same classpath, never the wrapper's
            root (or (providing-root (:out cp) worktree fukan-cli)
                     (providing-root (:out cp) worktree main)
-                    (throw (ex-info (str "no classpath entry of " (str/join " " argv) " provides " main) {})))]
+                    (throw (ex-info (str "there is no fukan here: nothing on the classpath of `" (str/join " " argv) "` provides "
+                                                    (str/join " or " (distinct [fukan-cli main]))) {})))]
        (if-not (fs/directory? (fs/path root ".jj"))
          (if (fs/exists? (fs/path root ".git"))
            (checkout-revision root)

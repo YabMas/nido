@@ -29,6 +29,11 @@ WORKDIR /opt/nido/src
 # their containers — a project's dependencies fetched once, not into each container's layer.
 # The :fukan alias every design reading runs through: the pin, on the clutch's code volume
 # (CLAUDE.md, "Which fukan answers — the pin"). Its own dependencies are fetched on first use.
+# The core, intake, the dashboard, the cli and the upgrader run with this image read-only
+# (nido.platform.runtime/read-only-root), where the Clojure CLI looks for its computed classpath in
+# CLJ_CONFIG's .cpcache: made here too, by a user who cannot write the source, which is what it asks.
+# Then a JVM is started as those containers start theirs (deps.edn as it stands, no alias) by one who
+# can write neither: a start that still had to write would fail, and the build with it.
 RUN mkdir -p /opt/nido/clojure /opt/nido/m2 /opt/nido/gitlibs /opt/nido/deps.clj \
  && printf '{:mvn/local-repo "/opt/nido/m2"\n :aliases {:fukan {:extra-deps {fukan/fukan {:local/root "/nido/code/fukan-pin"}}\n                    :extra-paths ["."]\n                    :jvm-opts ["-Dclj-reload.auto-init=false" "-Xmx2g"]}}}\n' > /opt/nido/clojure/deps.edn \
  && { grep -q '^{:mvn/local-repo "/opt/nido/m2"$' bb.edn \
@@ -37,6 +42,10 @@ RUN mkdir -p /opt/nido/clojure /opt/nido/m2 /opt/nido/gitlibs /opt/nido/deps.clj
  && mkdir -p /opt/nido/work-clojure \
  && sed 's|"/opt/nido/m2"|"/nido/cache/m2/repository"|' /opt/nido/clojure/deps.edn > /opt/nido/work-clojure/deps.edn \
  && clojure -P \
+ && mkdir -p /opt/nido/clojure/.cpcache && chmod a+rwx /opt/nido/clojure /opt/nido/clojure/.cpcache \
+ && setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=/tmp clojure -P \
+ && chmod 0555 /opt/nido/clojure/.cpcache \
+ && setpriv --reuid=65533 --regid=65533 --clear-groups env HOME=/tmp clojure -J-Xmx256m -M -e nil \
  && bb --config bb.edn -e nil \
  && chmod -R a+rwX /opt/nido/src /opt/nido/clojure /opt/nido/m2 /opt/nido/gitlibs /opt/nido/deps.clj /opt/nido/work-clojure
 # What the release carries beside its code, recorded in its own copy of the source

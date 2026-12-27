@@ -122,36 +122,67 @@
   "The deadline of one ssh command against a remote's outbox."
   300000)
 
-(defn- secret-path
-  "The file the clutch keeps credential `service` in, where this process reaches it — in nido's
-   runtime the intake does, a Job or a session never does — else nil."
-  [service]
-  (when-let [p (secrets/secret-path service)] (when (fs/exists? p) (str p))))
+(defn- known-hosts-file
+  "Where this process keeps the host keys ssh learns: beside the control socket, where it mounts it."
+  []
+  (some-> (System/getenv "NIDO_CTL_SOCKET") not-empty java.io.File. .getParent (str "/ssh-known-hosts")))
 
-(defn ^{:malli/schema [:=> [:cat :string :string] [:vector :string]]}
+(defn ^{:malli/schema [:=> [:cat :string :string [:map [:config {:optional true} [:maybe :string]] [:pub {:optional true} [:maybe :string]] [:known {:optional true} [:sequential :string]]]] [:vector :string]]}
   ssh-argv
-  "The argv that runs `command` on ssh host `host`, never prompting. In nido's runtime a container's
-   HOME is a tmpfs of its own and holds no ssh setup, so what the host's ~/.ssh gave comes from the
-   clutch's credentials: its ssh config (nido-ssh-config — where a host alias such as `devbox` is
-   resolved) is the only config read, its key (nido-ssh-key) the only identity, and the host keys
-   it learns are kept beside them (nido-ssh-known-hosts). Each where the clutch keeps one."
-  [host command]
-  (let [config (secret-path "nido-ssh-config")
-        key    (secret-path "nido-ssh-key")
-        kh     (when key (secrets/secret-path "nido-ssh-known-hosts"))]
-    (-> ["ssh"]
-        (into (when config ["-F" config]))
-        (into ["-o" "BatchMode=yes" "-o" "ConnectTimeout=15"])
-        (into (when key ["-i" key "-o" "IdentitiesOnly=yes" "-o" "StrictHostKeyChecking=accept-new"]))
-        (into (when kh ["-o" (str "UserKnownHostsFile=" kh)]))
-        (into [host command]))))
+  "The argv that runs `command` on ssh host `host`, never prompting, with what `given` names, each
+   where it does: the only ssh config read (:config), the public half of the only identity (:pub),
+   whose private half an agent holds (`agent-argv`), and the files of the host keys it knows (:known),
+   the first of which takes one it meets for the first time. Pure."
+  [host command {:keys [config pub known]}]
+  (-> ["ssh"]
+      (into (when config ["-F" config]))
+      (into ["-o" "BatchMode=yes" "-o" "ConnectTimeout=15"])
+      (into (when pub ["-i" pub "-o" "IdentitiesOnly=yes" "-o" "StrictHostKeyChecking=accept-new"]))
+      (into (when (seq known) ["-o" (str "UserKnownHostsFile=" (str/join " " known))]))
+      (into [host command])))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:vector :string]]}
+  agent-argv
+  "`argv` run beside an ssh-agent of its own that holds the private key read from stdin and ends within
+   seconds of it, the key's public half written to the file `pub` first: the key itself is in no file and no
+   argv. `argv` reads nothing from stdin. Pure."
+  [pub argv]
+  (into ["ssh-agent" "sh" "-c" "ssh-add -q - && ssh-add -L > \"$0\" && exec \"$@\" < /dev/null" pub] argv))
+
+(defn ^{:malli/schema [:=> [:cat fn?] :any]}
+  with-ssh!
+  "Call `(f ssh run)` and answer what it does: `(ssh host command)` is the argv that runs a command
+   line on an ssh host, and `(run opts argv)` runs `argv` — that one, or a program that itself runs
+   such — as `nido.platform.launch/sh!` does. Never prompts: a host that would ask for a password or
+   an unknown key answers a non-zero exit instead. In nido's runtime a container's HOME holds no ssh
+   setup, so what the host's ~/.ssh gave comes from the clutch's credentials: its ssh config
+   (nido-ssh-config, where a host alias such as `devbox` is resolved), its key (nido-ssh-key) and,
+   with one, the host keys it was given (nido-ssh-known-hosts), each where the clutch keeps one; a
+   host key it meets for the first time is kept beside the control socket. The config and the host
+   keys lie in files until `f` returns, in a directory nobody can guess the name of."
+  [f]
+  (let [key    (secrets/read-secret "nido-ssh-key")
+        config (secrets/read-secret "nido-ssh-config")
+        hosts  (when key (secrets/read-secret "nido-ssh-known-hosts"))
+        dir    (fs/create-temp-dir {:prefix "nido-ssh-"})
+        file!  (fn [n text] (when text (let [f (str (fs/path dir n))] (spit f (str text "\n")) f)))]
+    (try
+      (let [pub   (when key (str (fs/path dir "key.pub")))
+            given {:config (file! "config" config)
+                   :pub    pub
+                   :known  (vec (keep identity [(when key (known-hosts-file)) (file! "known_hosts" hosts)]))}]
+        (f (fn [host command] (ssh-argv host command given))
+           ;; OpenSSH refuses a private key without its final newline
+           (fn [opts argv] (if key
+                             (launch/sh! (assoc opts :in (str key "\n")) (agent-argv pub argv))
+                             (launch/sh! (assoc opts :in "") argv)))))
+      (finally (fs/delete-tree dir)))))
 
 (defn- ssh!
   "Run the command line `command` on ssh host `host` — in that user's login shell, whichever it is —
-   answering {:exit :out :err}. Never prompts: a host that would ask for a password or an unknown
-   key answers a non-zero exit instead."
+   answering {:exit :out :err} (`with-ssh!`)."
   [host command]
-  (apply launch/sh! {:timeout-ms ssh-ms :in ""} (ssh-argv host command)))
+  (with-ssh! (fn [ssh run] (run {:timeout-ms ssh-ms} (ssh host command)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :string]}
   remote-command

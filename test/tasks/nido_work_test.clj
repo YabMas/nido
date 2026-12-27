@@ -3,6 +3,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [babashka.fs :as fs]
+   [nido.platform.enclosure.container :as container]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.launch :as launch]
    [nido.session.launcher :as launcher]
@@ -185,3 +186,13 @@
         (is (= [[:enclosure {:session "session:brian/brian--x" :project "brian" :instance-id "brian--x"}]
                 [:conversation {:session "session:brian/brian--x" :conversation "c-1"}]]
                @recorded))))))
+
+(deftest a-codex-in-a-sessions-container-runs-without-a-sandbox-of-its-own
+  ;; the container is its boundary; codex's own could start no command there
+  (with-redefs [lifecycle/session-from-cwd (fn [] {:project "brian" :session "x" :worktree "/w" :instance-id "brian--x"})
+                launcher/session-mcp-path  (fn [_ _] "/none.json")
+                launcher/nido-add-dirs     (fn [] [])
+                container/runtime?         (constantly true)]
+    (is (= ["--sandbox" "danger-full-access"]
+           (->> (:cmd (work/work-cmd* {:agent :codex :codex-bin "codex"}))
+                (drop-while #(not= % "--sandbox")) (take 2))))))

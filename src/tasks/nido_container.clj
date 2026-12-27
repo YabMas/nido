@@ -133,16 +133,17 @@
 
 (defn- toolchain-version
   "The base image's version: the first twelve hex digits of the SHA-256 of its Dockerfile and of
-   every file beside it the Dockerfile copies in (the release's own files aside), so a change of any
+   every file beside it or below that the Dockerfile copies in (the release's own files aside), so a change of any
    pin or baked-in file is a new version and an unchanged context rebuilds onto the same one."
   [dockerfile]
   (let [md    (java.security.MessageDigest/getInstance "SHA-256")
-        files (->> (fs/list-dir (fs/parent dockerfile))
+        dir   (fs/parent dockerfile)
+        files (->> (fs/glob dir "**" {:hidden true})
                    (remove #(str/starts-with? (str (fs/file-name %)) "release."))
                    (filter fs/regular-file?)
                    (sort-by str))]
     (doseq [f files]
-      (.update md (.getBytes (str (fs/file-name f)) "UTF-8"))
+      (.update md (.getBytes (str (fs/relativize dir f)) "UTF-8"))
       (.update md ^bytes (fs/read-all-bytes f)))
     (subs (apply str (map #(format "%02x" %) (.digest md))) 0 12)))
 
@@ -157,7 +158,9 @@
                          (when (= 0 (:exit r)) (not-empty (str/trim (:out r))))))]
     (or (ask ["jj" "log" "--no-graph" "-r" "@" "-T" "commit_id.short(12)"])
         (when-let [head (ask ["git" "rev-parse" "--short=12" "HEAD"])]
-          (if-let [diff (ask ["git" "diff" "HEAD"])]
+          (if-let [diff (let [r (launch/call! ["git" "diff" "HEAD"] {:timeout-ms 60000 :dir dir})]
+                          (when-not (= 0 (:exit r)) (fail! "what the tree changes could not be read:" (or (:message r) (:err r))))
+                          (not-empty (str/trim (:out r))))]
             (let [md (java.security.MessageDigest/getInstance "SHA-256")
                   untracked (or (ask ["git" "ls-files" "--others" "--exclude-standard"]) "")]
               (.update md (.getBytes (str diff "\n" untracked) "UTF-8"))
@@ -799,9 +802,10 @@
               ;; an upgrade cut off: put back what it set aside, and nothing else
               (let [r (release/while-swapping
                        (release/paths)
-                       (fn [] (runtime/recover! launch/call! {:serving? core-serves? :others-serve others-serve
-                                                              :log #(do (fs/create-dirs (upgrade-dir))
-                                                                        (spit log (str % "\n") :append true) (println %))})))]
+                       (fn [] (try (runtime/recover! launch/call! {:serving? core-serves? :others-serve others-serve
+                                                                   :log #(do (fs/create-dirs (upgrade-dir))
+                                                                             (spit log (str % "\n") :append true) (println %))})
+                                   (catch Exception e {:failed (or (ex-message e) (str (class e)))}))))]
                 (spit log (str (pr-str r) "\n") :append true)
                 (record-verdict! id nil (not (or (:failed r) (:unserved r))))
                 (exit! (if (or (:failed r) (:unserved r)) 1 0))))
@@ -836,8 +840,9 @@
                  (str (fs/path (if (System/getenv "NIDO_CTL_SOCKET")
                                  runtime/export-root
                                  (str (fs/create-temp-dir {:prefix "nido-export"})))
-                               id)))
-        drop-export! #(when export (try (fs/delete-tree export) (catch Exception _ nil)))
+                               ;; named so nobody can tell it before it is sealed (`sealed/seal-tree!`)
+                               (str id "-" (random-uuid)))))
+        drop-export! #(when export (try (fs/delete-tree export {:force true}) (catch Exception _ nil)))
         ;; `again?`: for what says nothing of the release — the network, the machine — and may be gone at
         ;; the next try of a landing's (`landing-result`)
         refuse! (fn [why & [again?]]

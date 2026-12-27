@@ -38,6 +38,14 @@
   "launch! is the one seam for an agent call that is not a Turn. It takes the call as provider-neutral data — prompt, answer schema, tools profile, readable and writable dirs, model tier, resume handle, log path, budget — and the agent it names, has that agent's adapter map it onto a command line, runs it as a client Job under the budget, and answers a JobAnswer, a value and never thrown: :succeeded carrying the report the same adapter read out of the call's output once the call answered — its answer, a resume handle, the tool calls it made, the reads it was refused and its token usage; :ended with the Job's other terminal state (failed, aborted at its budget, or cancelled) and the Outcome its Attempt ended with, from which a caller that wants the adapter's reading of an unanswered call reads it again; or why nothing ran — the budget, the core or platform-launch refusing it, or the core unreachable. A call's log read again later is read through read-log, by the adapter of the agent that wrote it."
   {:evidence "round" :owner coordinator-agent :reads [canvas.coordinator.agent/launch! canvas.coordinator.agent/read-log] :kind "guarantee" :source "judged"})
 
+(Claim a-read-only-call-is-held-by-its-container
+  "In nido's runtime the Job of a :read-only agent call, whichever agent the call names, is started as one that only reads [a-job-that-only-reads-writes-only-what-it-names], able to write beside its Attempt's directory only what the agent's adapter says the call writes. The adapter is told that the container holds the call only where the Job it runs in is made so."
+  {:evidence "round" :owner canvas.coordinator.agent/launch! :reads [canvas.coordinator.agent/launch!] :kind "guarantee" :source "judged"})
+
+(Claim codex-has-no-sandbox-of-its-own-only-in-a-container
+  "codex's command line for a one-shot call names its own read-only sandbox, unless the call says its container holds it to reading: then it names none, since codex's sandbox can start no command in a container of nido's runtime, and the answer names the one file the call writes beside codex's own home, the call's answer."
+  {:evidence "test" :owner canvas.core.executor-codex/call-argv :reads [canvas.core.executor-codex/call-argv] :kind "guarantee" :source "judged"})
+
 (Claim callers-read-reports-not-streams
   "review-launch, review-stages, review-reconcile, lane-titles and every other namespace in nido.review — the review probe among them — start agents only through launch! or run-reviewer! and know what an agent did, its token usage included, only from its report or read-log: none of them builds a provider's command line, names a provider's model, or parses a provider's output."
   {:evidence "round" :reads [review-launch lane-titles] :kind "guarantee" :source "judged"})

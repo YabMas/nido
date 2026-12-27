@@ -83,7 +83,8 @@
     "Every worktree an instance's state dir records a session of, from its worktree record and
      its session record's members; empty when it records none. The worktree record is written
      with the instance's record and left when that is deleted, so a down session's state dir
-     still says whose it is. Never a runtime's own checkout, which its stop deletes."
+     still says whose it is. Never a runtime's own checkout, which its stop deletes.
+     Throws where a record is there and does not read."
     {:signature [:=> [:catn [:instance-id :session/instance-id]] [:vector Path]] :delegates [instance-state-dir]})
   (Operation members
     "The worktrees on a runtime record, each to its session's name — the one reading of its

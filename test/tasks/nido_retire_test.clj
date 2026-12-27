@@ -37,13 +37,16 @@
       (finally (.destroy p) (fs/delete-tree home)))))
 
 (defn- spawn!
-  "A process standing in for one a record names, as a shell that ignores the signals `ignored`
-   and exits 7 on SIGINT, working in `dir`: its pid."
+  "A process standing in for one a record names, that ignores the signals `ignored` and exits 7 on
+   SIGINT, working in `dir`. It is answered once it says it is set up: a signal sent to it before
+   that is lost. No shell, which cannot trap a signal its starter ignored, as SIGINT is in a run
+   started in the background."
   [ignored dir]
-  (let [p (.start (doto (ProcessBuilder. ["sh" "-c" (str (apply str (map #(str "trap '' " % "; ") ignored))
-                                                         "trap 'exit 7' INT; while :; do sleep 0.2; done")])
+  (let [p (.start (doto (ProcessBuilder. ["perl" "-e" (str (apply str (map #(str "$SIG{" % "}='IGNORE'; ") ignored))
+                                                           "$SIG{INT}=sub{exit 7}; $|=1; print \"ready\\n\"; select(undef,undef,undef,0.2) while 1")])
                     (.directory (fs/file dir))))]
-    (Thread/sleep 300)
+    (when-not (= "ready" (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream p)))))
+      (throw (ex-info "the stand-in did not start" {:ignored ignored :said (slurp (.getErrorStream p))})))
     p))
 
 (deftest the-retire-ends-every-recorded-process-but-the-attempts-postmasters-by-fast-shutdown
@@ -61,16 +64,15 @@
                 {:pid (.pid pm) :files ["test-pg/brian/pg-data/postmaster.pid"] :postmaster? true :standing :recorded}]
                (map #(select-keys % [:pid :files :postmaster? :standing]) (sort-by :postmaster? ps)))
             "the front and the test cluster are found from their records; the Attempt is not one to end")
-        (binding [retire/*grace-ms* {:term 3000 :fast 3000}]
+        (binding [retire/*grace-ms* {:term 30000 :fast 30000}]
           (with-redefs-fn {#'retire/run (fn [& argv] (let [p (.start (ProcessBuilder. ^java.util.List (vec argv)))]
                                                        (.waitFor p) {:exit (.exitValue p) :out "" :err ""}))}
             #(let [left (atom nil)]
                (with-out-str (reset! left (retire/end-processes! ps)))
                (is (empty? @left) "both ended: the postmaster by SIGINT, which a SIGTERM would not have"))))
-        (.waitFor pm)
-        (is (= 7 (.exitValue pm)) "the postmaster was sent SIGINT, Postgres's fast shutdown")
+        (is (= 7 (when (.waitFor pm 10 java.util.concurrent.TimeUnit/SECONDS) (.exitValue pm))) "the postmaster was sent SIGINT, Postgres's fast shutdown")
         (is (.isAlive turn) "the Attempt runs on, for the retire to await"))
-      (finally (.destroy front) (.destroy pm) (.destroy turn) (fs/delete-tree home)))))
+      (finally (run! #(.destroyForcibly %) [front pm turn]) (fs/delete-tree home)))))
 
 (deftest an-attempt-the-retire-waited-for-is-carried-with-the-exit-it-wrote
   (let [home (str (fs/create-temp-dir))]

@@ -52,9 +52,15 @@
   (Claim the-runtime-reads-only-what-the-gate-judged
     "What a gate passes on of a request — its head, its query and any JSON body — is written by the gate from what it read and judged, and after it no byte of the client's reaches the runtime unless the runtime's answer to that request took the connection over."
     {:evidence "round" :reads [platform-docker-gate serve! hijack? decide] :kind "guarantee" :source "judged"})
+  (Claim a-volumes-path-does-not-climb
+    "A container created through either gate mounts a part of a volume only by a path with no .. segment, whoever asks and whichever volume it is, so that it stays inside that volume does not rest on the runtime's own check. A link lying inside the volume is the runtime's to refuse, not the gate's."
+    {:evidence "test" :reads [platform-docker-gate create-refusals] :kind "guarantee" :source "judged"})
   (Claim a-name-gives-no-right
     "Whether a gate's caller or a container is the core's, a role's or an asker's is read from labels no caller can give or change through a gate, an image's own labels included, and never from a container's name; a caller names a container, at its create or by a rename, only as one of its clutch's or, in CI mode, ci-*."
     {:evidence "round" :reads [platform-docker-gate clutch-privileged? act-refusals role-refusals oom-refusals own-container? without-image-roles] :kind "guarantee" :source "judged"})
+  (Claim whose-a-name-is-holds-until-it-is-acted-on
+    "In CI mode, whose a ci-* volume or network is, read by its kind and its name — a volume and a network of one name may be two askers' — still holds when the runtime acts on what was judged by it: a gate passes no other create, removal, container create or container start naming it between that reading and the runtime's answer where one of them makes or removes it; a container starts only while every ci-* network it joins that exists is its asker's; and a build joins such a network by the id that was read. A removal of a ci-* volume through a clutch's gate is held the same way. No caller puts that answer off without end: a stop's or a restart's wait is capped, and past a deadline longer than that the gate gives up on the runtime, and seconds later on a client that takes no answer, and holds the name no more. It covers what passes through one gate, not two gates at once: a removal through the clutch's gate can meet a name of CI's temporary data that the CI gate gave to another in the same instant."
+    {:evidence "round" :reads [platform-docker-gate serve! own-volume? own-network?] :kind "guarantee" :source "judged"})
   (Claim the-signer-is-given-only-to-what-commits
     "No container created through either of a clutch's gates mounts the volume of the clutch's signing key, whoever asks; and only one that commits for the clutch — a role, a verb's container, a session, a Job off the CI network — mounts its signer's socket, read-only. A container made through the CI gate, a CI Job and a declared service are refused it, and no caller of a gate creates, renames to, acts on or removes the signer or its volumes."
     {:evidence "round" :reads [platform-docker-gate signer-refusals create-refusals act-refusals] :kind "guarantee" :source "judged"})
@@ -108,6 +114,10 @@
     "Whether a name is the one nido gives the container of a clutch its labels say it is: labels
      alone make a container nothing, since a build's step has its Dockerfile's. Pure."
     {:signature [:=> [:catn [:clutch [:maybe :string]] [:n [:maybe :string]] [:labels [:maybe [:map-of :string :string]]]] :boolean]})
+  (Operation names-its-own?
+    "Whether a name is one only nido and the callers of a clutch's gate give a container: the
+     clutch's own or a Job's. Pure."
+    {:signature [:=> [:catn [:clutch :string] [:n [:maybe :string]]] :boolean]})
   (Operation without-image-roles
     "A create's body with every label nido reads, and any other of nido's or the runtime's its image
      carries, set to nothing where the caller gives none, so its image's cannot say it. Pure."

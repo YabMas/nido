@@ -10,6 +10,7 @@
    [nido.session.service-job :as service-job]
    [nido.session.state :as state]
    [nido.platform.admission :as admission]
+   [nido.platform.enclosure.container :as container]
    [nido.platform.launch :as launch]
    [nido.platform.task-args :as task-args]))
 
@@ -86,7 +87,9 @@
   (let [mcp (launcher/session-mcp-path project session)]
     {:cmd (into [codex-bin
                  "--cd" worktree
-                 "--sandbox" "workspace-write"]
+                 ;; in a session's container that is the boundary, as it is for Claude there, and
+                 ;; codex's own sandbox could run no command
+                 "--sandbox" (if (container/runtime?) "danger-full-access" "workspace-write")]
                 (concat
                  (mapcat (fn [d] ["--add-dir" d]) (launcher/nido-add-dirs))
                  (codex-mcp-config-args mcp)))

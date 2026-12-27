@@ -81,7 +81,14 @@ pass=0; fail=0; pend=0
 ok()  { pass=$((pass+1)); echo "  PASS  $*"; }
 bad() { fail=$((fail+1)); echo "  FAIL  $*"; }
 pending() { pend=$((pend+1)); echo "  PENDING  $*"; }
-step() { STEP="$*"; echo; echo "== $*"; }
+# HOLD=<extended regex>: before a step whose title it matches the run waits, everything up, until
+# $T.go is there — for what a person looks at by hand (the run's own checks go on after it)
+step() { STEP="$*"; echo; echo "== $*"
+  if [ -n "${HOLD:-}" ] && printf %s "$STEP" | grep -qE "$HOLD"; then
+    echo "  HELD before this step since $(date +%T): touch $T.go to go on"
+    until [ -e "$T.go" ]; do sleep 2; done
+    rm -f "$T.go"; echo "  went on at $(date +%T)"
+  fi; }
 cli() { docker exec -i $P-cli nido "$@" 2>&1 | grep -v "nido launcher"; }
 probe() { docker exec $P-cli bb --config /opt/nido/src/bb.edn /opt/nido/src/dev/runtime/probe.clj "$@" 2>&1 | grep -v "nido launcher"; }
 # the recipe's block `# cutover <id>`, as docs/reference/cutover.md writes it, its list indentation taken off
@@ -138,7 +145,7 @@ cleanup() {
     # the anchor image:build put on the runtime image it built (an untag: its nido-runtime tag stays)
     [ -n "${bid:-}" ] && docker image rm "nido-pin:${bid#sha256:}" >/dev/null 2>&1 || true
   fi
-  rm -rf "$T" "$T.volumes"
+  rm -rf "$T" "$T.volumes" "$T.go" "$T.cut"
 }
 trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the step: ${STEP:-before the first}"; }; cleanup' EXIT
 # the data volumes of the services this clutch's declarations name, by the names the runtime gives them
@@ -147,7 +154,7 @@ bb --config bb.edn -e "(require 'nido.platform.runtime 'babashka.fs 'clojure.edn
   (run! println (nido.platform.runtime/data-volumes \"$C\" (into {} (for [f (babashka.fs/glob \"cutover/$ORIG\" \"*/session.edn\")]
     [(str (babashka.fs/file-name (babashka.fs/parent f))) (clojure.edn/read-string (slurp (str f)))]))))" > "$T.volumes"
 clear_clutch
-rm -rf "$T"; mkdir -p "$T"
+rm -rf "$T" "$T.go" "$T.cut"; mkdir -p "$T"
 
 # ── the recipe's names, for the rehearsal ──────────────────────────────────────────────────────
 c=$ORIG
@@ -411,12 +418,32 @@ step "7 · import · $c"
 t0=$(date +%s)
 # the copy is taken of a live host, whose sessions go on writing: one caught mid-write is refused, and
 # taken again as the refusal says — what the run made out first — where the real cutover has no writer
+# An import a person cut off (touch $T.cut, then docker kill its holder) is run again as the recipe says:
+# as it is where it still copied; with what it made taken out first where the home had moved in and was not
+# yet registered. The run is the same one: what was cut is not counted as a try
+cuts=0
 for try in 1 2 3; do
-  e=0; TAIL=40 run_block "7 · import · $c" || e=$?
+  while :; do
+    e=0; TAIL=40 run_block "7 · import · $c" || e=$?
+    [ $e != 0 ] && [ -e "$T.cut" ] || break
+    rm -f "$T.cut"; cuts=$((cuts+1)); cp $T/step.out "$T/cut-$cuts.out"
+    if grep -q "from here a run again resumes" $T/step.out; then echo "  | cut $cuts: after the registration — run again, it must resume"
+    elif grep -q "import · $c moved to\|import · $n moved to" $T/step.out; then
+      echo "  | cut $cuts: moved in, not registered — taken out, then run again"
+      run_block_down=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -e NIDO_RUNTIME_VOLUMES "$R" bb --config /opt/nido/src/bb.edn nido:runtime:down :clutch "$n" :volumes true 2>&1) || bad "taking out what the cut import made: $(printf %s "$run_block_down" | tail -1)"
+    else
+      echo "  | cut $cuts: while it copied — run again as it is"
+      i=0; while docker ps --filter "label=nido.clutch=$n" --format '{{.Label "nido.role"}}' | grep -qE '^(copy-in|import|import-home|import-check|import-agent-dirs)$'; do
+        [ $i = 0 ] && { e=0; TAIL=2 run_block "7 · import · $c" || e=$?
+          [ $e != 0 ] && grep -q "which still writes" $T/step.out && ok "beside the copier the cut import left, a run again is refused" || bad "a run again beside a copier still at work: exit $e · $(tail -1 $T/step.out)"; }
+        i=$((i+1)); [ $i -gt 360 ] && { bad "the copier a cut import left still runs after half an hour"; break; }; sleep 5; done
+    fi
+  done
   [ $e != 0 ] && [ $try != 3 ] && grep -q '^NOT READ · ' $T/step.out || break
   echo "  | a repository was caught mid-write (try $try): $(grep -c '^NOT READ · ' $T/step.out) not read — taken out and copied again"
   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -e NIDO_RUNTIME_VOLUMES "$R" bb --config /opt/nido/src/bb.edn nido:runtime:down :clutch "$n" :volumes true > /dev/null 2>&1 || true
 done
+[ $cuts = 0 ] || { [ $e = 0 ] && ok "cut off $cuts time(s) and run again, the import ended well"; }
 if [ $e = 0 ]; then ok "imported in $(( $(date +%s) - t0 ))s"; else bad "import failed"; exit 1; fi
 grep -q "^serving:  *yes" $T/step.out && ok "the block ends with the core serving, which the import waited for" || bad "the block says: $(grep '^serving' $T/step.out)"
 # every repository the copied directories hold is read: counted here, on the side they came from, as the
@@ -447,7 +474,7 @@ up=$(grep -n "^ *$P-core: " $T/import.out | head -1 | cut -d: -f1)
 grep -q "settled by the move" $T/import.out && ok "$(grep -o '[0-9]* carried start failure(s) settled by the move' $T/import.out | head -1)" || bad "carried failures not settled"
 cli coordinator:status > $T/coord.out 2>&1 || true
 grep -qi "halt" $T/coord.out && ok "intake halted: the copy's triggers fire nothing" || bad "intake not halted: $(head -5 $T/coord.out)"
-[ "$(docker exec $P-cli cat /nido/secrets/claude-token-rehearsal 2>/dev/null)" = "$STANDIN-claude-token-rehearsal" ] \
+[ "$(docker exec $P-cli nido-keep get claude-token-rehearsal 2>/dev/null)" = "$STANDIN-claude-token-rehearsal" ] \
   && ok "the Claude account is the stand-in on the secrets volume" || bad "claude-token-rehearsal not on /nido/secrets"
 
 step "7b · signing key"
@@ -462,8 +489,8 @@ docker exec -i $P-cli sh -c 'while read -r l; do d=${l%/*}; while [ "$d" != /nid
 own=$(($(wc -l < $T/old-links) - $(wc -l < $T/astray-links)))
 [ "$own" = 0 ] || { grep -q "link(s) inside .* left as they are" $T/import.out && ok "$own link(s) inside working copies left as the repositories have them, and named" || bad "$own link(s) inside working copies lead to the old place, and the import named none"; }
 [ -s $T/astray-links ] && bad "links on the code volume still lead to the old place: $(head -3 $T/astray-links | tr '\n' ' ')" || ok "no link outside a working copy leads to a checkout's old place ($(docker exec $P-cli find /nido/code -maxdepth 3 -type l -lname '/nido/code/*' | wc -l | tr -d ' ') lead to one here)"
-[ "$(docker exec $P-cli ssh-keygen -y -P '' -f /nido/secrets/nido-ssh-key 2>/dev/null | cut -d' ' -f1,2)" = "$(cut -d' ' -f1,2 "$T/ssh-key.pub")" ] \
-  && ok "the ssh key arrived as it was: OpenSSH reads it in the runtime" || bad "OpenSSH does not read /nido/secrets/nido-ssh-key: $(docker exec $P-cli ssh-keygen -y -P '' -f /nido/secrets/nido-ssh-key 2>&1 | head -1)"
+[ "$(docker exec $P-cli sh -c "nido-keep get nido-ssh-key | ssh-keygen -y -P '' -f /dev/stdin" 2>/dev/null | cut -d' ' -f1,2)" = "$(cut -d' ' -f1,2 "$T/ssh-key.pub")" ] \
+  && ok "the ssh key arrived as it was: OpenSSH reads it in the runtime" || bad "OpenSSH does not read nido-ssh-key as nido-keep hands it out: $(docker exec $P-cli sh -c "nido-keep get nido-ssh-key | ssh-keygen -y -P '' -f /dev/stdin" 2>&1 | head -1)"
 hc=$(docker exec $P-cli bb -e '(print (get-in (cheshire.core/parse-string (slurp "/nido/user/.claude/settings.json")) ["hooks" "Stop" 0 "hooks" 0 "command"]))' 2>/dev/null || true)
 hk="$hc $(docker exec $P-cli sh -c "$hc" 2>&1 || true) "
 [ "$hk" = "/nido/user/.claude/hooks/rehearsal.sh hooked " ] && ok "a hook named by the person's home directory runs at the runtime's" || bad "the person's hook in the runtime: $hk"
@@ -538,7 +565,7 @@ if [ "$c" = brian ]; then
   step "brian's GitHub token, onto the scratch clutch's secrets volume alone, by pipe (r8 decision 4)"
   if gh_token | docker exec -i $P-cli bb --config /opt/nido/src/bb.edn nido:runtime:secret:put nido-github 2>&1 | grep -v launcher | grep -q "Stored nido-github"; then
     REALGH=1; ok "the real nido-github is on the scratch clutch's secrets volume (piped; no file, argv or env file)"
-    docker exec $P-cli sh -c 'test -s /nido/secrets/nido-github && test ! -e "$NIDO_HOME/secrets/nido-github"' \
+    docker exec $P-cli sh -c 'nido-keep get nido-github >/dev/null && test ! -e "$NIDO_HOME/secrets/nido-github"' \
       && ok "on the secrets volume, not the home" || bad "nido-github is not on the secrets volume alone"
   else
     pending "no GitHub token here (gh is not logged in, and none came on fd 3): brian's private fetches cannot be rehearsed"

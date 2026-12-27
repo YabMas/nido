@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Stands in for claude in a run of verify-review.sh that has no token: answers a review's judge, lens
+and fixer in the stream and the schema the real one would, and calls nobody. It answers only where the
+token the run made up reached it, by its environment, which is what says the real one would arrive."""
+import hashlib, json, os, re, sys, uuid
+
+d = os.environ.get("VERIFY_REVIEW_DIR", "/nido/user/.claude/verify-review")
+args = sys.argv[1:]
+prompt = args[args.index("--") + 1] if "--" in args else sys.stdin.read()
+asked = json.loads(args[args.index("--json-schema") + 1])["properties"]
+said = open(os.path.join(d, "standin.sha256")).read().strip()
+token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+
+
+def out(**event):
+    print(json.dumps(event), flush=True)
+
+
+out(type="system", subtype="init", session_id=str(uuid.uuid4()))
+if hashlib.sha256(token.encode()).hexdigest() != said:
+    out(type="result", subtype="success", is_error=True, result="the stand-in was handed no token, or another")
+    sys.exit(1)
+if "verdicts" in asked:
+    verdicts, aspect = [], None
+    for line in prompt.splitlines():
+        if line.startswith("## "):
+            aspect = {"FORM": "form", "TRUTH": "truth", "ARGUMENTS": "truth"}.get(line[3:].split(" ")[0])
+        m = re.match(r"- `([^`]+)`: ", line)
+        if m and aspect:
+            verdicts.append({"id": m.group(1), "aspect": aspect, "verdict": "holds", "reason": "the stand-in says so"})
+    answer = {"verdicts": verdicts}
+elif "defects" in asked:
+    answer = {"defects": []}
+else:
+    answer = {"fixed": [], "disputed": []}
+usage = {"input_tokens": 1, "output_tokens": 1}
+out(type="assistant", message={"id": "msg_" + uuid.uuid4().hex, "model": "stand-in", "usage": usage,
+                               "content": [{"type": "text", "text": "answered"}]})
+out(type="result", subtype="success", is_error=False, num_turns=1, usage=usage, result=json.dumps(answer), structured_output=answer)

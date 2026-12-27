@@ -694,3 +694,17 @@
             (testing "a Session the core holds none of has no down to commit"
               (with-redefs [nido.session.service-job/commit-down! (constantly {:answer :core-refused :reason :not-a-session})]
                 (is (= {:destroyed true ::exit 0} (destroy-through-verb! "s" wt)))))))))))
+
+(deftest a-destroy-that-cannot-tell-whether-its-worktree-is-there-removes-nothing
+  (with-layout
+    (fn [{:keys [wts touched]}]
+      (let [wt (str (fs/path wts "s"))]
+        (fs/create-dirs wt)
+        (spit (str (fs/path wt "work.txt")) "uncommitted")
+        (fs/set-posix-file-permissions wts "rw-------")
+        (let [r (try (destroy-forced! "s" wt)
+                     (catch Exception e {:threw (ex-message e)})
+                     (finally (fs/set-posix-file-permissions wts "rwx------")))]
+          (is (not (:destroyed r)))
+          (is (not-any? #(= :destroy (first %)) @touched) "its container, its copies and its state stay")
+          (is (= "uncommitted" (slurp (str (fs/path wt "work.txt"))))))))))

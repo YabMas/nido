@@ -52,7 +52,8 @@
             [clojure.string :as str]
             [nido.core.ask-tool :as ask-tool]
             [nido.core.domain :as d]
-            [nido.platform.launch :as launch])
+            [nido.platform.launch :as launch]
+            [nido.platform.sealed :as sealed])
   (:import [java.util UUID]))
 
 (def ^:private ask-tool-name
@@ -88,7 +89,7 @@
 (defn- awaited-file [run-dir] (io/file run-dir "awaited.edn"))
 
 (defn- read-ids [f]
-  (or (when (.exists ^java.io.File f) (try (set (edn/read-string (slurp f))) (catch Exception _ nil)))
+  (or (try (some-> (sealed/read-text f) edn/read-string set) (catch Exception _ nil))
       #{}))
 
 (defn- prompt-message
@@ -181,7 +182,7 @@
         run (if fresh? 1 attempt)
         sid (if (= 1 run)
               (str (UUID/randomUUID))
-              (str/trim (slurp (session-file turn-dir))))
+              (str/trim (str (sealed/read-text (session-file turn-dir)))))
         images (when (= 1 run) (seq (:images spec)))
         prompt (when (and (< 1 run) resolution
                           (not (call-pending? previous-stdout resolved-call)))
@@ -531,64 +532,63 @@
      :model          a tier (:light, :strong) or a model's name; absent, the CLI's choice
      :session-id     the call's resume handle: recorded under it, or continued with :resume?
      :bin            the CLI to run (default `claude`)
+     :contained?     whether the call's container holds it to reading: :reads-only then says it
+                     writes Claude's own home alone, beside what the CLI itself refuses
    It never loads a session's local settings: a nido session home or worktree holds the launch
    baseline in its settings.local.json — nido's session event hook, the supervisor briefing — and
    none of it is this call's."
   [{:keys [first-message system-prompt schema tools readable model session-id resume? bin
-           commands hooks] :as call}]
+           commands hooks contained?] :as call}]
   (let [profile (or tools :full)
         prompt  (cond-> (str first-message)
                   (= :read-only profile) (str (read-only-note commands readable)))
         stdin?  (or (= :read-only profile) (prompt-on-stdin? prompt))
         model   (if (keyword? model) (model-tiers model) model)]
-    {:argv  (cond-> (into [(or bin "claude") "--print"
-                           ;; stream-json in --print mode is refused without --verbose.
-                           "--verbose" "--output-format=stream-json"
-                           "--setting-sources" "user,project"]
-                          (case profile
-                            :full      ["--dangerously-skip-permissions"]
-                            ;; --tools narrows only the BUILT-IN set; --strict-mcp-config keeps the
-                            ;; MCP servers discovered from cwd away too.
-                            :none      ["--dangerously-skip-permissions" "--tools" "" "--strict-mcp-config"]
-                            ;; Read-only is enforced by the CLI, never asked for in the prompt:
-                            ;; restricted mode ignores the settings files an allow rule could widen
-                            ;; it from, and dontAsk denies whatever the rules do not admit. Its
-                            ;; conversation is kept as a transcript like every other call's, so a
-                            ;; reviewer's spend is in the provider's logs with the rest.
-                            :read-only ["--restricted" "--strict-mcp-config"
-                                        "--permission-mode" "dontAsk" "--tools" "Bash,Read,Grep,Glob"]
-                            ;; Under --dangerously-skip-permissions an allow rule restricts nothing,
-                            ;; so a confined call trades it for dontAsk.
-                            :confined  ["--permission-mode" "dontAsk" "--strict-mcp-config"
-                                        "--tools" "Read,Grep,Glob,Write,Edit,Bash"]))
-              ;; Variadic: the next option ends its list.
-              true                         (into (cons "--disallowedTools" call-disallowed-tools))
-              model                        (into ["--model" model])
-              (and session-id resume?)     (into ["--resume" session-id])
-              (and session-id (not resume?)) (into ["--session-id" session-id])
-              system-prompt                (into ["--append-system-prompt" system-prompt])
-              schema                       (into ["--json-schema" schema])
-              (and (= :full profile) (seq hooks)) (into ["--settings" (json/write-str {:hooks hooks})])
-              (seq readable)               (into (mapcat (fn [d] ["--add-dir" d]) readable))
-              ;; Last of the options: variadic, it would take whatever option followed as a rule.
-              (and (= :read-only profile) (seq commands))
-              (into (cons "--allowedTools" (map #(str "Bash(" % ":*)") commands)))
-              (= :confined profile)        (into (cons "--allowedTools" (confined-rules call)))
-              ;; `--` keeps the prompt from being read as one more value of a variadic option.
-              (not stdin?)                 (into ["--" prompt]))
-     :env   call-env
-     :stdin (when stdin? prompt)}))
+    (cond->
+      {:argv  (cond-> (into [(or bin "claude") "--print"
+                             ;; stream-json in --print mode is refused without --verbose.
+                             "--verbose" "--output-format=stream-json"
+                             "--setting-sources" "user,project"]
+                            (case profile
+                              :full      ["--dangerously-skip-permissions"]
+                              ;; --tools narrows only the BUILT-IN set; --strict-mcp-config keeps the
+                              ;; MCP servers discovered from cwd away too.
+                              :none      ["--dangerously-skip-permissions" "--tools" "" "--strict-mcp-config"]
+                              ;; Read-only is enforced by the CLI, never asked for in the prompt:
+                              ;; restricted mode ignores the settings files an allow rule could widen
+                              ;; it from, and dontAsk denies whatever the rules do not admit. Its
+                              ;; conversation is kept as a transcript like every other call's, so a
+                              ;; reviewer's spend is in the provider's logs with the rest.
+                              :read-only ["--restricted" "--strict-mcp-config"
+                                          "--permission-mode" "dontAsk" "--tools" "Bash,Read,Grep,Glob"]
+                              ;; Under --dangerously-skip-permissions an allow rule restricts nothing,
+                              ;; so a confined call trades it for dontAsk.
+                              :confined  ["--permission-mode" "dontAsk" "--strict-mcp-config"
+                                          "--tools" "Read,Grep,Glob,Write,Edit,Bash"]))
+                ;; Variadic: the next option ends its list.
+                true                         (into (cons "--disallowedTools" call-disallowed-tools))
+                model                        (into ["--model" model])
+                (and session-id resume?)     (into ["--resume" session-id])
+                (and session-id (not resume?)) (into ["--session-id" session-id])
+                system-prompt                (into ["--append-system-prompt" system-prompt])
+                schema                       (into ["--json-schema" schema])
+                (and (= :full profile) (seq hooks)) (into ["--settings" (json/write-str {:hooks hooks})])
+                (seq readable)               (into (mapcat (fn [d] ["--add-dir" d]) readable))
+                ;; Last of the options: variadic, it would take whatever option followed as a rule.
+                (and (= :read-only profile) (seq commands))
+                (into (cons "--allowedTools" (map #(str "Bash(" % ":*)") commands)))
+                (= :confined profile)        (into (cons "--allowedTools" (confined-rules call)))
+                ;; `--` keeps the prompt from being read as one more value of a variadic option.
+                (not stdin?)                 (into ["--" prompt]))
+       :env   call-env
+       :stdin (when stdin? prompt)}
+      (and contained? (= :read-only profile)) (assoc :reads-only {:agent-home "claude" :writes []}))))
 
 (defn- log-text
   "The log at `log-path` from byte `from` on, as text; nil when it cannot be read."
   [log-path from]
   (try
-    (with-open [f (java.io.RandomAccessFile. (str log-path) "r")]
-      (let [n   (max 0 (- (.length f) from))
-            buf (byte-array n)]
-        (.seek f from)
-        (.readFully f buf)
-        (String. buf "UTF-8")))
+    (sealed/read-text log-path from)
     (catch Exception _ nil)))
 
 (defn- call-events

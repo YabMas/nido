@@ -12,7 +12,8 @@
    and `<id>.lock` is held under an OS file lock by the start's process for as long as it waits or
    holds. A record whose lock can be taken belongs to a process that has gone. Any reader removes
    it, so a holder killed mid-run, SIGKILL included, frees the slot without a timeout, a sweep or a
-   cleanup step. Every admission is decided under one more lock, `gate.lock`, so two waiters never
+   cleanup step — once no Job it started under its hold in a container of its own may still run:
+   each is noted beside the record before it starts (`note-job!`), since such a one outlives it. Every admission is decided under one more lock, `gate.lock`, so two waiters never
    both take the last place.
 
    Waiters are admitted strictly in arrival order. A waiter says whom it waits behind when it first
@@ -28,11 +29,12 @@
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
-   [nido.platform.clutch :as clutch])
+   [nido.platform.clutch :as clutch]
+   [nido.platform.sealed :as sealed])
   (:import
    [java.io File]
    [java.nio.channels FileChannel]
-   [java.nio.file CopyOption Files OpenOption StandardCopyOption StandardOpenOption]
+   [java.nio.file Files OpenOption StandardOpenOption]
    [java.time Instant]))
 
 (def ^:private capacity
@@ -111,28 +113,64 @@
 (defn- write-record!
   "Replace `id`'s record in one rename, so a reader sees the old record or the new, never half."
   [{:keys [id] :as rec}]
-  (let [tmp (file (*root*) (str id ".edn.tmp"))]
-    (spit tmp (pr-str rec))
-    (Files/move (.toPath tmp) (.toPath (record-file id))
-                ^"[Ljava.nio.file.CopyOption;"
-                (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE StandardCopyOption/REPLACE_EXISTING]))))
+  (sealed/write-new! (record-file id) (pr-str rec)))
+
+(defn- job-notes
+  "The files noting the Jobs started under hold `id` in slot directory `root`."
+  [root id]
+  (filter #(str/starts-with? (.getName ^File %) (str id ".job-")) (or (.listFiles (io/file (str root))) [])))
+
+(def ^:private ^:dynamic *may-run?*
+  "Whether a Job may still run in the Enclosure of an id, what could not be read included: `with-slot`'s
+   caller says how that is read, and unsaid, each may."
+  (constantly true))
+
+(def ^:private ran-at
+  "When each noted Job was last read as one that may run, so the line, read often, asks seldom."
+  (atom {}))
+
+(defn- job-runs? [note]
+  (let [enc (try (sealed/read-text note) (catch Exception _ nil)) now (System/currentTimeMillis)]
+    (or (nil? enc) (< (- now (get @ran-at enc 0)) 10000)
+        (when (*may-run?* enc) (swap! ran-at assoc enc now) true))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] :string] :any]}
+  note-job!
+  "Note, where environment `env` names a hold (`hold-env`), that a Job is about to start under it in
+   Enclosure `enclosure`: the hold then stands while that Job may run, its holder gone or not."
+  [env enclosure]
+  (when-let [id (not-empty (get env lease-env))]
+    (let [root (io/file (or (not-empty (get env root-env)) (str (*root*))))]
+      (when (.exists (io/file root (str id ".edn")))
+        (sealed/write-new! (io/file root (str id ".job-" (random-uuid))) enclosure)))))
+
+(defn- locked?
+  "Whether another process holds the lock of record `id`. A lock that can be taken was let go."
+  [id]
+  (let [f (lock-file id)]
+    (and (.exists f)
+         (try
+           (with-open [ch (open-channel f)]
+             (nil? (.tryLock ch)))
+           ;; OverlappingFileLockException: another thread here is probing it this instant.
+           (catch IllegalStateException _ true)
+           (catch Exception _ false)))))
 
 (defn- live?
-  "Whether the process that wrote `id` still holds its lock. A lock that can be taken was let go."
+  "Whether the process that wrote `id` still holds its lock, or a Job started under it may still run
+   (`note-job!`)."
   [id]
-  (or (contains? @held id)
-      (let [f (lock-file id)]
-        (and (.exists f)
-             (try
-               (with-open [ch (open-channel f)]
-                 (nil? (.tryLock ch)))
-               ;; OverlappingFileLockException: another thread here is probing it this instant.
-               (catch IllegalStateException _ true)
-               (catch Exception _ false))))))
+  (or (contains? @held id) (locked? id) (boolean (some job-runs?
+                                                                     ;; a write killed midway noted nothing: no start came of it
+                                                                     (remove #(str/ends-with? (.getName ^File %) ".tmp") (job-notes (*root*) id))))))
 
 (defn- forget! [id]
   (delete-if-exists! (record-file id))
-  (delete-if-exists! (file (*root*) (str id ".edn.tmp")))
+  (run! delete-if-exists! (job-notes (*root*) id))
+  ;; and a half-written copy, which a write killed midway leaves
+  (doseq [^File f (.listFiles (io/file (str (*root*))))
+          :when (and (str/starts-with? (.getName f) (str id ".edn.")) (str/ends-with? (.getName f) ".tmp"))]
+    (delete-if-exists! f))
   (delete-if-exists! (lock-file id)))
 
 (defn- read-records
@@ -287,10 +325,12 @@
    order, saying whom it waits behind when it first waits, whenever that changes and at least once
    a minute — through `(:on-wait opts)` when given, called with {:ahead :place :waited-ms}, else on
    stderr — and sets no bound on the wait. The hold is released however `f` ends; a process that
-   dies holding it releases it by dying."
+   dies holding it releases it by dying, once no Job started under it may run: `(:may-run? opts)`
+   answers that of an Enclosure's id."
   [who opts f]
   (if-let [h (inherited-hold)]
     (f h)
+    (binding [*may-run?* (or (:may-run? opts) *may-run?*)]
     (let [say!  (or (:on-wait opts) say-wait)
           rec   (join! who)
           t0    (System/currentTimeMillis)]
@@ -309,7 +349,7 @@
                          r)))]
           (try (f hold)
                (finally (log-hold! hold :ended))))
-        (finally (leave! (:id rec)))))))
+        (finally (leave! (:id rec))))))))
 
 (defn ^{:malli/schema [:=> [:cat :SlotHold] :boolean]}
   own?

@@ -11,6 +11,8 @@
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]))
 
+(defn- await-until [f] (loop [n 0] (cond (f) true (> n 500) false :else (do (Thread/sleep 10) (recur (inc n))))))
+
 (deftest an-attempt-left-running-is-stuck-until-its-enclosure-ends
   (let [sent    (atom [])
         tries   (atom 0)
@@ -29,6 +31,31 @@
       (is (= [:record-stuck :record-outcome] (mapv #(get-in % [:command :command]) @sent))
           "reported stuck once, before the outcome, which waits for the process to go")
       (is (= 4 @tries))))))
+
+(deftest a-client-job-taken-back-has-no-outcome-until-its-container-is-gone
+  (doseq [[ended outcome] [[{:ended :clock :clock :heartbeat} :cancelled] [{:ended :on-request} :failed]]]
+    (testing ended
+      (let [sent (atom []) gone? (atom false) k ["p/w" "j1" 1]
+            sees (fn [c] (some #{c} (mapv (juxt #(get-in % [:command :command]) #(get-in % [:command :outcome])) @sent)))
+            runner {:live (atom {}) :queue (java.util.concurrent.LinkedBlockingQueue.)
+                    :submit (fn [c] (swap! sent conj c) (doto (promise) (deliver {:events []})))}]
+        (with-redefs-fn {#'launch/await-outcome! (fn [_] ended)
+                         #'launch/kept-record    (fn [_ _] {})
+                         #'launch/release!       (constantly nil)
+                         #'launch/unanswered?    (constantly false)
+                         #'launch/apart-attempt? (constantly true)
+                         #'enclosure/members     (fn [_ _] {:members [7]})
+                         #'enclosure/end!        (fn [_ id] (is (= "nido-ctr-x" id)) (if @gone? {:ended true} {:ended false :why "no answer"}))
+                         #'policy/of             (let [real policy/of] (fn [k] (if (= k [:reaper :retry-ms]) 10 (real k))))}
+          (fn []
+            (is (true? (turn/adopt! runner "p/w" {:id "j1" :owner {:kind :workstream} :launch {:attempt 1 :enclosure "nido-ctr-x"}})))
+            (is (await-until #(sees [:record-stuck nil])) "it reads as not yet stopped")
+            (Thread/sleep 60)
+            (is (= 1 (count @sent)) "once, and with no outcome while it may run")
+            (is (contains? @(:live runner) k) "still held")
+            (reset! gone? true)
+            (is (await-until #(sees [:record-outcome outcome])))
+            (is (await-until #(not (contains? @(:live runner) k))))))))))
 
 (deftest an-attempt-that-exits-is-never-stuck
   (let [sent (atom []) done (promise)
@@ -81,8 +108,6 @@
         "the first key unchanged; each settlement since asks under its own")))
 
 ;; ── a start that was never answered for ─────────────────────────────────────
-
-(defn- await-until [f] (loop [n 0] (cond (f) true (> n 500) false :else (do (Thread/sleep 10) (recur (inc n))))))
 
 (defn- with-executor
   "Run `f` on an executor whose Attempts start as `start` (fn [launch-id]) answers, their unanswered

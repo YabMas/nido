@@ -16,8 +16,27 @@
   (let [until (+ (System/currentTimeMillis) ms)]
     (loop [] (or (f) (when (< (System/currentTimeMillis) until) (Thread/sleep 50) (recur))))))
 
+(defn- start-jvm!
+  "A JVM over nido home `home` of `machine`, running `main` and its arguments, its output in file `out`."
+  [machine home out & main]
+  (let [pb (doto (ProcessBuilder. ^java.util.List
+                                  (into [(str (System/getProperty "java.home") "/bin/java") "--enable-native-access=ALL-UNNAMED"
+                                         ;; what encloses its children outside nido's runtime: the suite's driver, as this JVM's
+                                         "-Dnido.host.enclosure.driver=nido.test.enclosure-driver/host"
+                                         "-cp" (System/getProperty "java.class.path") "clojure.main" "-m"]
+                                        main))
+             (.redirectErrorStream true)
+             (.redirectOutput (io/file out)))]
+    (doto (.environment pb) (.put "NIDO_MACHINE" machine) (.put "NIDO_HOME" home) (.remove "NIDO_CORE_LOCAL"))
+    (.start pb)))
+
+(defn- end! [^Process p]
+  (let [started (vec (.toList (.descendants p)))]
+    (.destroyForcibly p) (.waitFor p)
+    (run! #(.destroyForcibly ^java.lang.ProcessHandle %) started)))
+
 (defn- with-started-core
-  "Call `(f {:home :paths :ask :out})` once a core whose derivation goes `how` (`start-drill`) has
+  "Call `(f {:machine :home :paths :ask :out :core})` once a core whose derivation goes `how` (`start-drill`) has
    written release.edn, in a machine directory that lists its one clutch; the core is killed after."
   [how f]
   ;; under /tmp: a socket's path is capped near 104 bytes
@@ -27,26 +46,15 @@
         out (io/file machine "out")
         _ (io/make-parents (io/file home "x"))
         _ (spit (io/file machine "clutches.edn") (pr-str {:mothership "t" :clutches [{:name "t" :band [28800 28899]}]}))
-        pb (doto (ProcessBuilder. ^java.util.List
-                                  [(str (System/getProperty "java.home") "/bin/java") "--enable-native-access=ALL-UNNAMED"
-                                   ;; what encloses its children outside nido's runtime: the suite's driver, as this JVM's
-                                   "-Dnido.host.enclosure.driver=nido.test.enclosure-driver/host"
-                                   "-cp" (System/getProperty "java.class.path")
-                                   "clojure.main" "-m" "nido.core.start-drill" home how])
-             (.redirectErrorStream true)
-             (.redirectOutput out))
-        _ (doto (.environment pb) (.put "NIDO_MACHINE" machine) (.put "NIDO_HOME" home) (.remove "NIDO_CORE_LOCAL"))
-        p (.start pb)]
+        ^Process p (start-jvm! machine home out "nido.core.start-drill" home how)]
     (try
       (is (eventually #(or (.isFile (io/file (:release-file ps))) (not (.isAlive p))) 120000))
       (is (.isAlive p) (slurp out))
-      (f {:home home :paths ps :out #(slurp out)
+      (f {:machine machine :home home :paths ps :out #(slurp out) :core p
           :ask (fn [socket req] (let [c (api/connect (socket ps))]
                                   (try (api/request c req) (finally (api/disconnect c)))))})
       (finally
-        (let [started (vec (.toList (.descendants p)))]
-          (.destroyForcibly p) (.waitFor p)
-          (run! #(.destroyForcibly ^java.lang.ProcessHandle %) started))
+        (end! p)
         (doseq [f (reverse (file-seq (io/file machine)))] (io/delete-file f true))))))
 
 (defn- served!
@@ -88,3 +96,28 @@
       (is (eventually #(str/includes? (out) "the readings' engine did not start: no engine") 10000) "it says why")
       (served! ask "r2")
       (is (nil? (derivation/status home))))))
+
+(deftest a-second-core-waits-until-the-first-ends
+  ;; two processes: a file lock is the process's, and one JVM asked twice throws
+  (with-started-core "held"
+    (fn [{:keys [machine home paths ask core]}]
+      (let [out    (io/file machine "second")
+            second (start-jvm! machine home out "nido.core.start-drill" home "held" "second")
+            serves (fn [rev ms] (release/serving? (assoc paths :rev rev) ms))
+            waits  #(count (re-seq #"this core waits until that one ends" (slurp out)))]
+        (try
+          (is (eventually #(= 1 (waits)) 60000) (slurp out))
+          (Thread/sleep 2500)
+          (is (= 1 (waits)) "said once")
+          (is (.isAlive second))
+          (is (not (serves "second" 1000)) "one that waits is not read as serving")
+          (is (serves "drill" 5000))
+          (served! ask "r1")
+          (doseq [cmd [["setup"] ["gate" (System/getProperty "user.dir")]]]
+            (let [o (io/file machine (first cmd)) p (apply start-jvm! machine home o "nido.core.release" cmd)]
+              (is (= 1 (.waitFor ^Process p)) (slurp o))
+              (is (re-find #"refused: another process, a core of this clutch, has the store" (slurp o)))))
+          (end! core)
+          (is (eventually #(serves "second" 0) 60000) (slurp out))
+          (served! ask "r2")
+          (finally (end! second)))))))

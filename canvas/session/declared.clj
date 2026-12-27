@@ -28,8 +28,11 @@
     "Everything a session is given of its project's services — the config files rendered into its worktree and every export its services and briefing read — is rendered with that session's identifier and no other's, so an export that names a copy by it, the test database's included, names the session's own; which exports do so is the project's declaration's to say."
     {:evidence "test" :reads [session-declared session-exports write-config!] :kind "guarantee" :source "judged"})
   (Claim test-db-ends-with-its-session
-    "Destroying a session releases its copy of every project service, declared or recorded; stopping one keeps them. A release that cannot be made then — the service does not run, or the release fails — is recorded as owed and made at that service's next bring-up or the session's next provision, whichever comes first, never dropped."
+    "Destroying a session releases its copy of every project service, declared or recorded, and where the release recorded when the copy was made and the one declared now differ, by both, the recorded first; stopping one keeps them. Each release is tried whatever the others did. A release that cannot be made then — the service does not run, could not be read, its container is another's, or the release fails — is recorded as owed and made at that service's next bring-up or the session's next provision, whichever comes first, never dropped; of several, only one that failed stays owed. While one stays owed the session is given no new copy, unless the release declared now was made and is not the one that fails: the copy is then made, and what is owed waits for that copy's own release, so it never takes the copy made since. A command of a release or a provision not seen to end — its deadline ran out, its client was ended or lost the runtime, or nido was stopped meanwhile — is taken to be still running until the service's container was started again or the runtime no longer lists any of the commands that were under way in it: until then no other command is run on that copy, what was to be released stays owed, and the session is given no new copy, the refusal naming the restart that ends it. A daemon restarted under live-restore no longer lists what runs on, and is not told from one whose commands ended. A bring-up of the service spends ten seconds at most on what other sessions are owed, waits for none that another is making, and holds back no other bring-up of the project's services meanwhile. A record of what is owed that does not read is kept, said, and refuses the session's next provision. Whatever stays owed is said with the file that records it, to be removed where the release never can be made."
     {:evidence "test" :reads [session-declared release! services-up! provision!] :kind "guarantee" :source "judged"})
+  (Claim a-services-container-is-its-own-by-its-labels
+    "A project service's container is replaced, removed or executed in for a session's copy only where its labels, read in that same bring-up, advance or release, say it is that service of that project and clutch. Where they say another's, bringing the service up and advancing it are refused naming both, and a release of a session's copy is owed; where they could not be read, the same, naming why. What replaces it removes it by the id read with those labels."
+    {:evidence "test" :reads [session-declared own-container services-up! advance! release!] :kind "guarantee" :source "judged"})
   (Operation built-in-kinds
     "The services a declaration gives in a built-in host kind rather than with a scope. Pure."
     {:signature [:=> [:catn [:decl [:maybe :map]]] [:vector :string]]})
@@ -48,6 +51,12 @@
   (Operation container-name
     "The name of a project service's container in a clutch."
     {:signature [:=> [:catn [:clutch :string] [:project :string] [:svc :string]] :string]})
+  (Operation own-container
+    "The id of the container of a name where its labels say it is the session or service asked for,
+     nil where the runtime holds none; throws, naming both, where it is another's, and where it
+     could not be read."
+    {:signature [:=> [:catn [:call fn?] [:where :map] [:n :string] [:role [:enum "session" "service"]] [:of :string]]
+                 [:maybe :string]]})
   (Operation host-of
     "The name a project service answers to on its clutch's network."
     {:signature [:=> [:catn [:project :string] [:svc :string]] :string]})
@@ -105,12 +114,15 @@
   (Operation provision!
     "Make a session its copy of each project service, once and resumably: a provision that failed
      partway is undone by its recorded release, here or at the next up, so no half-made copy stays;
-     a release still owed of an earlier copy is made first, and refuses the provision while it fails."
+     a release still owed of an earlier copy is made first, and refuses the provision while it may
+     still be running, or while it fails, unless the release declared now is another and was made. A step
+     not seen to end is undone only once it is over."
     {:signature [:=> [:catn [:call fn?] [:where :map] [:decl :map] [:session :string] [:state-dir :string]]
                  [:vector :string]]})
   (Operation release!
-    "Release a session's copy of each project service declared or recorded, every time — each
-     release idempotent; one whose service does not run, or that fails, is owed to that service's
-     next bring-up and to the session's next provision, never thrown."
+    "Release a session's copy of each project service declared or recorded, every time, by both
+     releases where the two differ — each
+     release idempotent, and each tried whatever the others did; one whose service does not run, or
+     that fails, is owed to that service's next bring-up and to the session's next provision, never thrown."
     {:signature [:=> [:catn [:call fn?] [:where :map] [:decl :map] [:session :string] [:state-dir :string]]
                  [:vector :string]]}))

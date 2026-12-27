@@ -6,7 +6,8 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.clutch :as clutch]
    [nido.platform.launch :as launch]
-   [nido.platform.phonehome :as phonehome]))
+   [nido.platform.phonehome :as phonehome]
+   [nido.platform.secrets]))
 
 (defn- with-homes
   "Call `f` with a mothership home and a clutch acting for another, current-clutch redefined per
@@ -191,19 +192,29 @@
             (is (= 1 (:exit r)))
             (is (str/includes? (:err r) "no nido core here keeps its home on volume nido-machine")))
           (finally (fs/delete-tree dir))))))
-  (testing "where the clutch keeps an ssh key it is the identity, never the container's own HOME"
-    (with-redefs-fn {#'phonehome/secret-path (fn [s] (when (= s "nido-ssh-key") "/nido/secrets/nido-ssh-key"))}
-      (fn []
-        (let [argv (phonehome/ssh-argv "devbox" "true")]
-          (is (= ["-i" "/nido/secrets/nido-ssh-key"] (take 2 (drop (.indexOf ^java.util.List argv "-i") argv))))
-          (is (= ["devbox" "true"] (take-last 2 argv)))
-          (is (not-any? #{"-F"} argv) "no ssh config kept: ssh's own default applies"))))
-    (testing "where the clutch keeps an ssh config it is the only config read, so a host alias resolves"
-      (with-redefs-fn {#'phonehome/secret-path (fn [s] (get {"nido-ssh-config" "/nido/secrets/nido-ssh-config"
-                                                            "nido-ssh-key"    "/nido/secrets/nido-ssh-key"} s))}
-        (fn []
-          (let [argv (phonehome/ssh-argv "devbox" "true")]
-            (is (= ["ssh" "-F" "/nido/secrets/nido-ssh-config"] (take 3 argv))
-                "the config named; options given on the command line still win over it")
-            (is (some #{"BatchMode=yes"} argv) "never prompting, whatever the config says")
-            (is (= ["devbox" "true"] (take-last 2 argv)))))))))
+  (testing "with an identity it runs in an agent that reads the key from stdin; none is named but its public half"
+    (let [argv (phonehome/agent-argv "/d/key.pub" (phonehome/ssh-argv "devbox" "true" {:pub "/d/key.pub" :known ["/ctl/known" "/d/known"]}))]
+      (is (= ["ssh-agent" "sh" "-c"] (take 3 argv)))
+      (is (= ["-i" "/d/key.pub"] (take 2 (drop (.indexOf ^java.util.List argv "-i") argv))))
+      (is (some #{"IdentitiesOnly=yes"} argv))
+      (is (some #{"UserKnownHostsFile=/ctl/known /d/known"} argv))
+      (is (= ["devbox" "true"] (take-last 2 argv)))
+      (is (not-any? #{"-F"} argv) "no ssh config kept: ssh's own default applies")))
+  (testing "where the clutch keeps an ssh config it is the only config read, so a host alias resolves"
+    (let [argv (phonehome/ssh-argv "devbox" "true" {:config "/d/config"})]
+      (is (= ["ssh" "-F" "/d/config"] (take 3 argv)) "the config named; options given on the command line still win over it")
+      (is (some #{"BatchMode=yes"} argv) "never prompting, whatever the config says")))
+  (testing "the key goes by stdin, and what lay in files for the command is gone after it"
+    (let [seen (atom nil)]
+      (with-redefs-fn {#'nido.platform.secrets/read-secret {"nido-ssh-key" "KEY" "nido-ssh-config" "Host devbox" "nido-ssh-known-hosts" "h k"}
+                       #'phonehome/known-hosts-file (constantly "/nido/ctl/ssh-known-hosts")
+                       #'nido.platform.launch/sh! (fn [opts argv]
+                                                    (let [config (second (drop-while (complement #{"-F"}) argv))]
+                                                      (reset! seen {:in (:in opts) :argv argv :config config :text (slurp config)}))
+                                                    {:exit 0 :out "" :err ""})}
+        #(#'phonehome/ssh! "devbox" "true"))
+      (is (= "KEY\n" (:in @seen)))
+      (is (= "Host devbox\n" (:text @seen)))
+      (is (not-any? (fn [a] (str/includes? a "KEY")) (:argv @seen)))
+      (is (some (fn [a] (str/starts-with? a "UserKnownHostsFile=/nido/ctl/ssh-known-hosts /")) (:argv @seen)))
+      (is (not (fs/exists? (fs/parent (:config @seen))))))))

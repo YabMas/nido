@@ -45,6 +45,7 @@
    [nido.platform.project :as project]
    [nido.platform.task-args :as task-args]
    [nido.session.casualties :as casualties]
+   [nido.session.engine :as engine]
    [nido.session.fleet :as fleet]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.revive :as revive]
@@ -689,6 +690,9 @@
       (exit! 1))
     (let [{:keys [wt-path]} (lifecycle/session-coords session {:project project})
           clutch (or (not-empty (System/getenv "NIDO_CLUTCH")) "legacy")]
+      ;; another's container is none to open a shell in
+      (csession/refuse-a-taken-name! {:clutch clutch :project project :session session}
+                                     (engine/read-session-edn project) (vals (state/read-registry)))
       (println (str (csession/container-name clutch project session) "\t" wt-path "\t"
                     (or (container/own-user) "")))
       nil)))

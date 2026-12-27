@@ -26,7 +26,8 @@
    [nido.platform.claude-accounts :as accounts]
    [nido.platform.enclosure :as enclosure]
    [nido.platform.launch :as launch]
-   [nido.platform.process :as nprocess]))
+   [nido.platform.process :as nprocess]
+   [nido.platform.sealed :as sealed]))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]]
                         [:or :int [:map {:closed true}
@@ -396,15 +397,24 @@
 
 (defn- launch-key [k job] (str k "/" job))
 
+(defn- contained?
+  "Whether the Job of agent call `call` gets a container that holds it to reading: a :read-only call
+   where a Job's Enclosure is a container. Its adapter is told so, and what it says the call must
+   write all the same is all the container lets it write."
+  [call]
+  (and (= :read-only (:tools call))
+       (= :container (:driver (enclosure/make {:kind :job :id "reads"} :job {})))))
+
 (defn- prepare!
   "Everything up to the start of call `call`'s process, any step of which a full disk or a missing
-   dir can refuse: {:argv :stdin :line :env :log-from} or {:refused why}. A command call's argv is
-   its own."
+   dir can refuse: {:argv :stdin :line :env :log-from}, with :reads-only where its container is to
+   hold it to reading, or {:refused why}. A command call's argv is its own."
   [{:keys [out-path fresh-log? err-file] :as call} caller log-path agent]
   (if-let [argv (:argv call)]
     {:argv argv :log-from 0}
     (try
-      (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path))]
+      (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path
+                                                                                :contained? (contained? call)))]
         ;; The log's and stderr's directories, made here: nothing else writes into a run's directory
         ;; before its first launch.
         (doseq [f [log-path err-file] :when f] (fs/create-dirs (fs/parent (fs/absolutize f))))
@@ -415,7 +425,9 @@
         (if refused
           {:refused refused}
           (do (doseq [f (:clears argv-of)] (fs/delete-if-exists f))
-              (doseq [[path content] (:files argv-of)] (spit path content))
+              (doseq [[path content] (:files argv-of)]
+                ;; beside the log, where a Job can write, and partly the Job's words: led nowhere
+                (sealed/write-new! path content))
               ;; Where this call's stream starts in a log earlier calls may have written: its report
               ;; is read from here on, never from a previous call's output.
               (assoc argv-of :log-from (if (fs/exists? log-path) (fs/size log-path) 0)))))
@@ -456,19 +468,17 @@
    made."
   5000)
 
-(defn- await-gone!
-  "Wait until it is confirmed that nothing of client Job `job` of stream `k`'s Attempt, whose start —
-   in Enclosure `enclosure`, where it is known — was never answered for, runs or will
-   (`launch/end-unanswered!`), so its Job is recorded over only then; reported stuck once, when the
-   first try confirms nothing, and what holds it said then and whenever the reason changes. No
-   budget bounds it, and an interrupt of the caller is kept until it is done."
-  [k job enclosure]
+(defn- until-over!
+  "Wait until `try!`, a no-argument call, answers {:over true} of client Job `job` of stream `k`'s
+   Attempt, so its Job is recorded over only then. Reported stuck once, when the first try confirms
+   nothing, and what holds it said then, after `said`, and whenever the reason changes. No budget
+   bounds it, and an interrupt of the caller is kept until it is done."
+  [k job said try!]
   (let [interrupted (volatile! false)]
     (loop [told nil]
-      (when-let [{:keys [enclosure why]} (let [r (launch/end-unanswered! (launch-key k job) 1 enclosure)]
-                                           (when-not (:over r) r))]
+      (when-let [{:keys [enclosure why]} (let [r (try!)] (when-not (:over r) r))]
         (when (not= why told)
-          (println (str "the start of " (launch-key k job) " was not answered: " (launch/held-for enclosure why))))
+          (println (str said ": " (launch/held-for enclosure why))))
         (when-not told
           (try (client/command! k (str "stuck/" k "/" job "/1")
                                 {:command :record-stuck :job job :attempt 1 :reason :will-not-exit})
@@ -477,6 +487,22 @@
              (catch InterruptedException _ (vreset! interrupted true)))
         (recur why)))
     (when @interrupted (.interrupt (Thread/currentThread)))))
+
+(defn- await-gone!
+  "Wait until it is confirmed that nothing of client Job `job` of stream `k`'s Attempt, whose start —
+   in Enclosure `enclosure`, where it is known — was never answered for, runs or will
+   (`launch/end-unanswered!`)."
+  [k job enclosure]
+  (until-over! k job (str "the start of " (launch-key k job) " was not answered")
+               #(launch/end-unanswered! (launch-key k job) 1 enclosure)))
+
+(defn- ended-whole
+  "`outcome` of client Job `job` of stream `k`'s Attempt, once nothing of it runs: one that did not
+   exit on its own was ended, which counts only when it is confirmed (`launch/end-ended!`)."
+  [k job outcome]
+  (when (not= :exited (:ended outcome))
+    (until-over! k job (str (launch-key k job) " was ended") #(launch/end-ended! (launch-key k job) 1 nil)))
+  outcome)
 
 (defn- watch!
   "Watch the running Attempt of client Job `job` of stream `k`, awaited on `awaiting`: every
@@ -791,7 +817,7 @@
                                                  {:answer :ended :job job
                                                   :state (case (:ended adm) :failed :failed :aborted :aborted :cancelled)})
                           :else
-                          (let [{:keys [argv stdin line refused log-from] adapter-env :env}
+                          (let [{:keys [argv stdin line refused log-from reads-only] adapter-env :env}
                                 (prepare! call caller log-path agent)]
                             (if refused
                               (do (end! :failed nil nil)
@@ -800,7 +826,8 @@
                                              (fn [job rec]
                                               (let [lkey (launch-key stream job)
                                                     enc  (enclosure/make {:kind :job :id lkey} :job
-                                                                         (cond-> {} (:caps call) (assoc :caps (:caps call))))
+                                                                         {:caps (cond-> (or (:caps call) {})
+                                                                                  reads-only (assoc :reads-only reads-only))})
                                                     ;; a container reads no Keychain: its agent is
                                                     ;; handed the current account's token
                                                     acct (when (= :container (:driver enc))
@@ -870,6 +897,7 @@
                                         outcome    (if (and @aborted (not= :clock (:ended outcome)))
                                                      {:ended :clock :clock :start-to-close}
                                                      outcome)
+                                        _          (ended-whole stream job outcome)
                                         _          (vreset! ranv {:outcome outcome :cancelled? @cancelled
                                                                   :degenerate? (some? @degenerate)})
                                         _          (flush!)
@@ -936,6 +964,7 @@
                                                      (launch/await-outcome! st)
                                                      (catch Throwable _ {:ended :on-request})
                                                      (finally (Thread/interrupted)))]
+                                          (ended-whole stream @jobv o)
                                           {:outcome o
                                            ;; ended at nido's request because the call threw
                                            :state (if (= :on-request (:ended o))

@@ -16,7 +16,8 @@
   (Operation status
     "The `status` entry point. Among the sources it lists every claimed envelope whose dispatch
      has thrown — its source type and source-config, its identity, the last refusal, how often and
-     when last; it asks nobody about one. It lists every fire
+     when last; it asks nobody about one. A source whose last pass failed reads as one that could
+     not be asked, with why, not as OK. It lists every fire
      a breaker held back that awaits a person's decision."
     {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [queue/refused brakes/awaiting]})
   (Operation halt

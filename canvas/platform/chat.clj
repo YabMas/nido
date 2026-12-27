@@ -17,6 +17,9 @@
   (Claim a-chats-agent-runs-beside-no-secret
     "The agent of every dashboard chat runs in a container of its own that mounts neither the clutch's secrets nor its control volume and reaches no Docker gate; no agent runs in the dashboard's container, and none runs outside nido's runtime."
     {:evidence "test" :reads [platform-chat run-argv ask!] :kind "guarantee" :source "judged"})
+  (Claim no-program-gives-a-chats-agent-another-user
+    "No program run in a chat's container, a setuid one or one with file capabilities that root in a CI container left on the code volume included, gives a process there a user or a capability that process did not have: the container is made with no-new-privileges."
+    {:evidence "test" :reads [platform-chat run-argv] :kind "guarantee" :source "judged"})
   (Claim a-chats-container-is-the-cores-to-word
     "What a chat's container runs, mounts and is called is the core's alone: a request says which chat, its role, its session and its directory, and is refused where the role is none, the session is not the role's, or the directory, its symlinks resolved, is not the role's own under the clutch's code or home."
     {:evidence "test" :reads [platform-chat ask! refusal run-argv] :kind "guarantee" :source "judged"})

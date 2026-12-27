@@ -9,6 +9,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
@@ -503,6 +504,27 @@
         (is (= :not-started (:answer r)))
         (is (str/includes? (:because r) "disk full"))))))
 
+(deftest a-call-that-was-ended-is-over-only-once-its-enclosure-is
+  (doseq [[what throws?] [["its clock ran out" false] ["it threw as it was awaited" true]]]
+    (testing what
+      (with-home [tmp "r1"]
+        (let [seen (atom []) awaited (atom 0)
+              job! #(job stream "agent-call-")]
+          (binding [agent/*gone-retry-ms* 1]
+            (with-redefs [nido.platform.launch/start-attempt!
+                          (fn [a _] {:started true :job (:id a) :attempt 1 :enclosure "e" :started-at (System/currentTimeMillis)})
+                          nido.platform.launch/await-outcome!
+                          (fn [& _] (if (and throws? (= 1 (swap! awaited inc))) (throw (ex-info "cut off" {})) {:ended :clock :clock :heartbeat}))
+                          nido.platform.launch/end-ended!
+                          (fn [& _] (swap! seen conj (select-keys (job!) [:status :stuck]))
+                            (if (< 3 (count @seen)) {:over true} {:over false :enclosure "e" :why "no answer"}))]
+              (let [r (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")))]
+                (is (= 4 (count @seen)) "asked until it is confirmed")
+                (is (= [:running :running :running :running] (map :status @seen)) "its Job is not over while it may run")
+                (is (every? :stuck (rest @seen)) "and reads stuck")
+                (is (not= :succeeded (:state r)))
+                (is (not= :running (:status (job!))))))))))))
+
 (deftest a-call-whose-start-was-not-answered-ends-once-it-is-gone
   (with-home [tmp "r1"]
     (let [tries (atom 0) seen (atom [])
@@ -811,6 +833,30 @@
       (is (nil? (:unavailable (report r c))))
       (is (str/includes? (:stalled (report r c)) "wrote nothing for 1s"))
       (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its silence, long before its budget"))))
+
+(deftest a-judges-container-is-told-what-it-writes
+  ;; The Job is caught where its Enclosure is wrapped: no container is made here.
+  (with-home [tmp "r1"]
+    (let [log  (str (fs/path tmp "l.log"))
+          make enclosure/make
+          seen (atom nil)
+          run! (fn [call]
+                 (reset! seen nil)
+                 (with-redefs [enclosure/make (fn [owner class opts] (assoc (make owner class {:driver :container}) :caps (:caps opts {})))
+                               enclosure/wrap (fn [enc argv _] (reset! seen [enc argv]) (throw (ex-info "caught" {})))]
+                   (agent/launch! (merge {:cwd (str tmp) :first-message "p" :budget "20s" :out-file log :owner owner} call)))
+                 @seen)]
+      (let [[enc argv] (run! {:agent :codex :tools :read-only})
+            {:keys [agent-home writes]} (get-in enc [:caps :reads-only])]
+        (is (some #{"danger-full-access"} argv))
+        (is (= "codex" agent-home))
+        (is (= (str log ".answer") (first writes)))
+        (is (re-find #"/launch/jobs/.+/attempt-1$" (second writes)) "and the Attempt's own record")
+        (is (= 2 (count writes))))
+      (let [[enc _] (run! {:agent :claude :tools :read-only})]
+        (is (= "claude" (get-in enc [:caps :reads-only :agent-home])))
+        (is (= 1 (count (get-in enc [:caps :reads-only :writes])))))
+      (is (nil? (get-in (first (run! {:agent :claude})) [:caps :reads-only])) "a call that works is not held to reading"))))
 
 (deftest a-call-that-keeps-writing-is-not-stalled
   (with-home [tmp "r1"]

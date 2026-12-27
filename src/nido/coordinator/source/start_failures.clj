@@ -53,6 +53,7 @@
    [nido.coordinator.source.registry :as sources]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
+   [nido.platform.sealed :as sealed]
    [nido.session.failure :as failure]))
 
 (def adapter
@@ -87,8 +88,7 @@
 
 (defn- write-kept! [f v]
   (fs/create-dirs (fs/parent f))
-  (spit (str f ".tmp") (pr-str v))
-  (fs/move (str f ".tmp") f {:replace-existing true :atomic-move true}))
+  (sealed/write-new! f (pr-str v)))
 
 (defn ^{:malli/schema [:=> [:cat [:set :string]] :any]}
   keep-settled!

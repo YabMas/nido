@@ -386,12 +386,12 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
 
    ```sh
    # cutover 7 · import · mothership
-   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$X:$X" -e NIDO_RUNTIME_VOLUMES "$R" bb --config /opt/nido/src/bb.edn nido:runtime:import :from "$X" :user "$(id -u):$(id -g)" :zone "$(readlink /etc/localtime | sed 's|.*zoneinfo/||')" :name "$n" :declarations "cutover/$c" :code "$CODE" :claude "$AGENT/.claude" :codex "$AGENT/.codex" :claude-json "$AGENT/.claude.json" :remote-host devbox :remote-machine /nido/machine :remote-volume nido-machine && docker exec "nido-$n-cli" nido core:status && docker exec "nido-$n-cli" ls /nido/secrets /nido/history
+   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$X:$X" -e NIDO_RUNTIME_VOLUMES "$R" bb --config /opt/nido/src/bb.edn nido:runtime:import :from "$X" :user "$(id -u):$(id -g)" :zone "$(readlink /etc/localtime | sed 's|.*zoneinfo/||')" :name "$n" :declarations "cutover/$c" :code "$CODE" :claude "$AGENT/.claude" :codex "$AGENT/.codex" :claude-json "$AGENT/.claude.json" :remote-host devbox :remote-machine /nido/machine :remote-volume nido-machine && docker exec "nido-$n-cli" nido core:status && docker exec "nido-$n-cli" sh -c 'nido-keep list && ls /nido/history'
    ```
 
    ```sh
    # cutover 7 · import · brian
-   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$X:$X" -e NIDO_RUNTIME_VOLUMES "$R" bb --config /opt/nido/src/bb.edn nido:runtime:import :from "$X" :user "$(id -u):$(id -g)" :zone "$(readlink /etc/localtime | sed 's|.*zoneinfo/||')" :name "$n" :declarations "cutover/$c" :code "$CODE" :claude "$AGENT/.claude" :codex "$AGENT/.codex" :claude-json "$AGENT/.claude.json" :mothership '{:host "jaaps-macbook-pro.tail1c6c78.ts.net" :home "/nido/machine/homes/mothership"}' && docker exec "nido-$n-cli" nido core:status && docker exec "nido-$n-cli" ls /nido/secrets /nido/history
+   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$X:$X" -e NIDO_RUNTIME_VOLUMES "$R" bb --config /opt/nido/src/bb.edn nido:runtime:import :from "$X" :user "$(id -u):$(id -g)" :zone "$(readlink /etc/localtime | sed 's|.*zoneinfo/||')" :name "$n" :declarations "cutover/$c" :code "$CODE" :claude "$AGENT/.claude" :codex "$AGENT/.codex" :claude-json "$AGENT/.claude.json" :mothership '{:host "jaaps-macbook-pro.tail1c6c78.ts.net" :home "/nido/machine/homes/mothership"}' && docker exec "nido-$n-cli" nido core:status && docker exec "nido-$n-cli" sh -c 'nido-keep list && ls /nido/history'
    ```
 
    `:zone` is this host's own zone, which the clutch keeps (*The clutch's zone*): give another
@@ -1045,13 +1045,12 @@ docker exec -i nido-$c-cli nido runtime:secret:put nido-ssh-key < ~/.ssh/id_ed25
 ssh-keygen -F "${ka:-$hn}" | grep -v '^#' | docker exec -i nido-$c-cli nido runtime:secret:put nido-ssh-known-hosts
 ```
 
-The key goes by value on stdin, never in an argv, and is kept 0600 with its final newline. Check —
+The key goes by value on stdin, never in an argv, and is kept with its final newline. Check —
 the address reaches the remote's sshd, and ssh from the intake container as the clutch's uid:
 
 ```zsh
-docker exec nido-$c-intake ssh -F /nido/secrets/nido-ssh-config -i /nido/secrets/nido-ssh-key \
-  -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=/nido/secrets/nido-ssh-known-hosts $r true \
-  && echo ssh-ok
+docker exec -w /opt/nido/src nido-$c-intake bb --config bb.edn -e "(require '[nido.platform.phonehome]
+  '[nido.boot.launcher :as l]) (l/bind!) (prn (#'nido.platform.phonehome/ssh! \"$r\" \"echo ssh-ok\"))"
 ```
 
 A failure reading `No user exists for uid …` is an image without `nido-nss`; `Host key verification

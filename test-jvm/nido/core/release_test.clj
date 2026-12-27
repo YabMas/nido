@@ -58,6 +58,8 @@
         (is (thrown-with-msg? Exception #"stays stopped" (release/run! {:home home})))
         (is (= [[["docker" "x"] {:recorded :committed :position 0 :committed-at 5} :refused] [:every 300000] :store] @did)
             "the runtime is asked for the clutch's operator, whom the store's core recorded")
+        (with-open [ch (#'release/lock-of (release/paths home) "serving.lock")]
+          (is (some? ch) "it opened no store, so it holds none back from another core"))
         (testing "a look that fails keeps no core from starting"
           (reset! did [])
           (with-redefs-fn {#'runtime/recover-if-cut-off! (fn [_] (throw (ex-info "no runtime" {})))}

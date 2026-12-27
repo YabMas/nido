@@ -99,7 +99,8 @@
    [nido.platform.enclosure :as enclosure]
    [nido.platform.enclosure.container :as container]
    [nido.platform.host :as host]
-   [nido.platform.launch :as launch])
+   [nido.platform.launch :as launch]
+   [nido.platform.sealed :as sealed])
   (:import
    [java.io File]
    [java.nio.channels FileChannel]
@@ -564,7 +565,7 @@
   (locking lock-monitor
     (doseq [^File f (.listFiles (io/file (str (*root*))))
             :let [n (.getName f)
-                  [_ id kind] (re-matches #"(.+?)(\.lock|\.edn\.tmp|\.pool\.tmp)" n)]
+                  [_ id kind] (re-matches #"(.+?)(\.lock|\.(?:edn|pool)(?:\.[0-9a-f-]{36})?\.tmp)" n)]
             :when (and id (not= n "gate.lock") (not (contains? @locks id)) (not (described? id)))]
       (if (= ".lock" kind)
         (try (with-open [ch (FileChannel/open (.toPath f) (into-array OpenOption [StandardOpenOption/WRITE]))]
@@ -704,10 +705,8 @@
   "Replace `id`'s record in one rename, so a reader sees the old record or the new, never half. What
    a reader read of its container is not part of it."
   [{:keys [id] :as rec}]
-  (let [end (if (:pool rec) pool-suffix suffix)
-        tmp (record-file id (str end ".tmp"))]
-    (spit tmp (pr-str (dissoc rec ::reading ::aside)))
-    (move! tmp (record-file id end) StandardCopyOption/REPLACE_EXISTING)))
+  (let [end (if (:pool rec) pool-suffix suffix)]
+    (sealed/write-new! (record-file id end) (pr-str (dissoc rec ::reading ::aside)))))
 
 (defn- end-all!
   "Run every cleanup in `steps`, each a fn of no arguments, whatever any of them throws — eagerly,
@@ -736,9 +735,9 @@
         (throw t)))))
 
 (defn- forget! [id]
-  ;; The record's half-written copy too: a write that failed leaves it (`write-record!`).
-  (end-all! (conj (vec (for [end [suffix pool-suffix], f [end (str end ".tmp")]]
-                         #(delete-if-exists! (record-file id f))))
+  ;; A half-written copy, which a write killed midway leaves, goes with `drop-leftovers!`.
+  (end-all! (conj (vec (for [end [suffix pool-suffix]]
+                         #(delete-if-exists! (record-file id end))))
                   ;; Its own lock is let go through the channel that holds it, never by its path alone.
                   #(if (contains? @locks id) (drop-lock! id) (delete-if-exists! (lock-file id))))))
 

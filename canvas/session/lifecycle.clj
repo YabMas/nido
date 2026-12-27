@@ -67,6 +67,10 @@
     "Why a string cannot name a session, or nil when it can. The name becomes a directory, a jj
      bookmark and a revset pattern, so it admits only what all three accept."
     {:signature [:=> [:catn [:s :any]] [:maybe :string]]})
+  (Operation holding-session!
+    "Run a function under a session's lifecycle lock, which each of its verbs holds from beginning to
+     end; throws at once where a verb holds it."
+    {:signature [:=> [:catn [:key :string] [:verb :keyword] [:f [:=> [:cat] :any]]] :any]})
   (Operation up!
     "Bring a session up: worktree if missing, then its services. REFUSES a name
      `session-name-problem` rejects, before the start — so it is never kept as a failure.

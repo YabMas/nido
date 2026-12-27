@@ -159,6 +159,8 @@
   [{:keys [cli clutch user volumes image source env names token-args]} {:keys [chat role dir session]}]
   (let [n (container-name clutch chat)]
     (-> [cli "run" "-d" "--init" "--name" n "--hostname" n "--restart" "no" "--cap-drop" "NET_RAW"
+         ;; no program gives it another user: CI's root can leave a setuid one on the code volume
+         "--security-opt" "no-new-privileges"
          "--network" (str "nido-" clutch)
          "--label" (str "nido.clutch=" clutch) "--label" "nido.role=chat"
          "--label" (str "nido.chat.role=" (name role))]

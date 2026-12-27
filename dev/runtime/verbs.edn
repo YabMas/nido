@@ -14,7 +14,7 @@
    "boundary" "clutch:list" "commit:gate"
    "container:token:list" "coordinator:halt" "coordinator:resume" "coordinator:source:list"
    "coordinator:status" "core:install" "core:start" "core:stop" "deactivate" "design:affirm"
-   "design:diff" "design:readings" "drain:brief" "drain:census" "drain:start" "establish:start"
+   "design:diff" "design:readings" "drain:brief" "drain:census" "drain:claim" "drain:start" "establish:start"
    "fabric:retrace" "facets:refresh" "help" "init" "land" "land:check" "land:step" "land:upgrade" "machine:show"
    "metrology:show" "owed" "project:list" "project:remove" "queues:show" "rebase:step" "reclaim" "recovery:failures" "reentry:report"
    "release" "review:design" "review:loop" "review:trend" "runs:clean" "runs:import-loops" "runs:list"
@@ -70,7 +70,7 @@
   ["one read of, or one command to, the core about a record this script's clutch has none of (a recovery, a
     held fire, a cleared design, a drain's recipe, a proposal, a landing not nido:land's): it starts no Job and
     hands no path, and the suite, which nido:land runs in the runtime, tests it"
-   ["commit:gate:settings" "coordinator:source:reset" "design:accept" "drain:answer" "drain:approve" "drain:claim" "drain:clear"
+   ["commit:gate:settings" "coordinator:source:reset" "design:accept" "drain:answer" "drain:approve" "drain:clear"
     "drain:close" "drain:graduate" "drain:land" "drain:misfit" "drain:mode" "drain:move" "drain:plan"
     "drain:propose" "drain:reject" "drain:return" "drain:withdraw" "establish:confirm" "establish:propose"
     "establish:reject" "land:figures" "land:record" "phase:advance" "rebase:figures" "recovery:dismiss" "recovery:restore" "run:record"

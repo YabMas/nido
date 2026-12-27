@@ -2,18 +2,19 @@
   "The codex adapter, for `nido.coordinator.agent/launch!`'s one-shot call only: codex runs no Turn.
 
    A call given as nido's data — prompt, answer schema, a read-only tools profile — becomes one
-   `codex exec` command line in its read-only sandbox, and the log it streams is read back as the
-   call's report: its answer, why it could not run (quota, rate limit, credential, capacity, in
-   the vendor's words), whether a command it ran failed, its token usage, and the conversation codex
-   started, by the id its stream's `session id:` line prints. A run whose stream
-   degenerates — a whitespace run or a line past any answer's size — is stopped by launch!'s watch
+   `codex exec` command line, held to reading by the call's container or, where there is none, by
+   codex's own sandbox, and the log it streams is read back as the call's report: its answer,
+   why it could not run (quota, rate limit, credential, capacity, in the vendor's words), whether a
+   command it ran failed, its token usage, and the conversation codex started, by the id its
+   stream's `session id:` line prints. A run whose stream degenerates — a whitespace run or a line past any answer's size — is stopped by launch!'s watch
    on its output, which asks `degenerate` here.
 
    Everything codex-specific stays here: its flags and sandbox, its output-schema and last-message
    files, its log format — the `session id:` line among it — and the signatures of its vendor's refusals."
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [nido.platform.sealed :as sealed]))
 
 (defn- answer-file
   "Where codex writes a call's last message — its answer — beside the log at `log-path`."
@@ -36,14 +37,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} call-argv
   "What runs one one-shot call: {:argv :stdin :files :clears :line}, or {:refused <why>} for a call codex
-   cannot make. The prompt goes in on stdin, with `-` as the positional prompt. codex's sandbox is
-   read-only, and it reads the whole disk, so :readable needs no granting; a call that needs to
+   cannot make. The prompt goes in on stdin, with `-` as the positional prompt. Its commands run in
+   codex's own read-only sandbox — but where the call's container holds it to reading (:contained?),
+   in none: codex's makes a namespace, which a container of the runtime may not, so every command
+   would fail. There :reads-only says what the call writes all the same: its answer, and codex's own
+   home. Either way it reads the whole disk, so :readable needs no granting; a call that needs to
    write, one with no tools at all (its sandbox still runs commands), or a resume handle, is one
    it cannot make. Its last message goes to a file beside the
    log, the schema (when the call has one) to another, and both are cleared before it starts so
    an earlier attempt's answer is never read as this one's. :line is how each line of its stream
    is kept in the log (`stamp-line`)."
-  [{:keys [first-message system-prompt schema tools log-path session-id model bin]}]
+  [{:keys [first-message system-prompt schema tools log-path session-id model bin contained?]}]
   (cond
     (not= :read-only tools)
     {:refused (str "codex runs read-only calls only, not " (pr-str (or tools :full)))}
@@ -52,15 +56,21 @@
     {:refused "codex calls cannot be resumed"}
 
     :else
-    {:argv   (cond-> [(or bin "codex") "exec" "--skip-git-repo-check" "-s" "read-only"]
-               schema                (into ["--output-schema" (schema-file log-path)])
-               (string? model)       (into ["-m" model])
-               true                  (into ["-o" (answer-file log-path) "-"]))
-     ;; codex exec takes no system prompt of its own; one a call carries goes ahead of its prompt.
-     :stdin  (str (when system-prompt (str system-prompt "\n\n")) first-message)
-     :files  (cond-> {} schema (assoc (schema-file log-path) schema))
-     :clears [(answer-file log-path)]
-     :line   stamp-line}))
+    (cond->
+      {:argv   (cond-> [(or bin "codex") "exec" "--skip-git-repo-check"
+                        "-s" (if contained? "danger-full-access" "read-only")]
+                 schema                (into ["--output-schema" (schema-file log-path)])
+                 (string? model)       (into ["-m" model])
+                 true                  (into ["-o" (answer-file log-path) "-"]))
+       ;; codex exec takes no system prompt of its own; one a call carries goes ahead of its prompt.
+       :stdin  (str (when system-prompt (str system-prompt "\n\n")) first-message)
+       :files  (cond-> {} schema (assoc (schema-file log-path) schema))
+       :clears [(answer-file log-path)]
+       :line   stamp-line}
+      ;; an empty answer file is none (`read-call`); it is there because a container is given only
+      ;; what exists to write
+      contained? (-> (assoc-in [:files (answer-file log-path)] "")
+                     (assoc :reads-only {:agent-home "codex" :writes [(answer-file log-path)]})))))
 
 (def ^:private degenerate-whitespace-run
   "How many whitespace characters in a row end a reading as degenerate. A judge's answer is a few
@@ -117,12 +127,7 @@
   "The log at `log-path` from byte `from` on, as text; nil when it cannot be read."
   [log-path from]
   (try
-    (with-open [f (java.io.RandomAccessFile. (str log-path) "r")]
-      (let [n   (max 0 (- (.length f) from))
-            buf (byte-array n)]
-        (.seek f from)
-        (.readFully f buf)
-        (String. buf "UTF-8")))
+    (sealed/read-text log-path from)
     (catch Throwable _ nil)))
 
 (defn- log-tail [s n]
@@ -245,7 +250,7 @@
      :unavailable   {:signal :message :retry-at}
      :tool-calls    every command it ran (`tool-calls`)
      :tool-failed?  whether a command it ran exited non-zero
-     :refused-reads none — its read-only sandbox reads the whole disk
+     :refused-reads none — it reads the whole disk
      :usage         {:total n :estimate? true} from its rounded footer
      :tokens        that total under the model `codex` and the kind :estimate — all the footer
                     says, by no model or kind of its own
@@ -260,8 +265,7 @@
   (let [log    (log-text log-path from)
         tail   (log-tail log tail-chars)
         ;; codex leaves the file empty when it is refused before it answers: that is no answer
-        ans    (let [f (io/file (answer-file log-path))
-                     s (when (.exists f) (try (slurp f) (catch Throwable _ nil)))]
+        ans    (let [s (try (sealed/read-text (answer-file log-path)) (catch Throwable _ nil))]
                  (when-not (str/blank? s) s))
         u      (when-not ans (unavailability tail))
         total  (tokens-used log)

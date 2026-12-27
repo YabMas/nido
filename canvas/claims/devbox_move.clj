@@ -52,7 +52,7 @@
   {:evidence "round" :owner session-commands :reads [session-commands] :kind "guarantee" :source "judged"})
 
 (Claim secrets-one-door
-  "Notion and Slack credentials are read and stored only through platform-secrets; nothing in nido runs `security`, and they live in an owner-only file in the clutch's secrets directory — its secrets volume in nido's runtime."
+  "Notion and Slack credentials are read and stored only through platform-secrets; nothing in nido runs `security`, and they live in an owner-only file: the clutch's secrets directory on a host, in nido's runtime its secrets volume, whose owner is nido-keep's user."
   {:evidence "round" :owner platform-secrets :reads [platform-secrets] :kind "guarantee" :source "judged"})
 
 (Claim one-writer-across-cutover

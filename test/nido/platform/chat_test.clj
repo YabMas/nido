@@ -109,6 +109,11 @@
 
 (defn- runs [{:keys [argvs]}] (filter #(= "run" (second (first %))) @argvs))
 
+(deftest no-program-gives-a-chats-agent-another-user
+  (let [argv (chat/run-argv settings {:chat "x" :role :operator :dir "/nido/home/operator"})]
+    (is (= ["no-new-privileges"]
+           (keep (fn [[k v]] (when (= "--security-opt" k) v)) (partition 2 1 (take-while #(not= "sha256:rel" %) argv)))))))
+
 (deftest an-agent-is-started-with-neither-the-clutchs-secrets-nor-its-control-socket
   (let [r (runtime {}) a (ask r (operator))
         [[argv opts]] (runs r)

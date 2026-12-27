@@ -58,11 +58,19 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # own limit (170s in a release built for it) ends by itself, and what it had set aside is put back.
 # The rebase onto 95960ad7b728 adds: the readings' engine runs in the core's container, at the log's
 # end and with no failure, in the first core and again in the one an upgrade puts there.
+# Layer 13 adds: the readings' data is made beside the running core, by a container of the new release, one more
+# after a maker that was killed; another upgrade goes live meanwhile and is not taken back; the core restarted
+# meanwhile; a new core judged by its own words, never those of the one before it; a release that can make no
+# data stops nothing, and goes live only when asked for without.
 # Run from the checkout: sh dev/runtime/verify-clutch.sh   (KEEP=1 leaves everything up)
+# PART=A or PART=B runs one half, each on a clutch of its own it brings up and takes down: B is the releases that do
+# not serve, the upgrades cut off by them and the readings' data; A is all the rest. Without PART it is the whole.
 # FUKAN_SRC names the fukan pin to copy into the code volume (default ~/Code/fukan-pin, else ~/Code/fukan).
 set -eu
 cd "$(dirname "$0")/../.."
 { # read whole before any of it runs
+case "${PART:-}" in ""|A|B) ;; *) echo "PART is A, B or nothing, not $PART"; exit 2;; esac
+part() { [ -z "${PART:-}" ] || [ "$PART" = "$1" ]; }
 C=${C:-build-b}
 P=nido-$C
 UIDGID="$(id -u):$(id -g)"
@@ -71,9 +79,11 @@ R1=nido:${C}1
 R2=nido:${C}2
 RX=nido:$C-broken
 RXD=nido:$C-broken-dash
-RXN=nido:$C-new-op
+RXN=nido:$C-new-op; RXP=nido:$C-newer-op; RXH=nido:$C-held-op
 # releases whose core serves nothing, each its own way, and one whose upgrader has a short limit
 RXM=nido:$C-mute; RXR=nido:$C-mute-reads; RXE=nido:$C-ends; RXS=nido:$C-short
+# releases of layer 13: one whose readings are others, one that never says whether it has them, one that can make none
+RXO=nido:$C-other; RXQ=nido:$C-silent; RXU=nido:$C-no-data
 VOLS="machine=$P-machine,code=$P-code,claude=$P-claude,cache=$P-cache"
 # the zone the clutch runs in: one no host of ours is in, without summer time, so what reads it is seen to
 ZONE=Asia/Tokyo; ZSAYS="JST +0900"
@@ -116,17 +126,18 @@ engine() { # <which core, in words>
 clear_clutch() {
   docker rm -f $P-desk >/dev/null 2>&1 || true
   ids=$(docker ps -aq --filter label=nido.clutch=$C); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
-  ids=$(docker ps -aq --filter name=^/$P-); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
+  # what carries no label of the clutch's goes by its exact name: a prefix is a longer clutch's too
+  for x in gate ci-gate signer gate-prev ci-gate-prev signer-prev; do docker rm -f "$P-$x" >/dev/null 2>&1 || true; done
   for v in machine code claude cache ctl secrets signer signer-key; do docker volume rm -f $P-$v >/dev/null 2>&1 || true; done
   docker network rm $P $P-api $P-ci >/dev/null 2>&1 || true
 }
 cleanup() {
   [ "${KEEP:-}" = 1 ] && { echo "KEEP=1: left up"; return; }
   clear_clutch
-  docker image rm $R1 $R2 $RX $RXD $RXN $RXM $RXR $RXE $RXS >/dev/null 2>&1 || true
+  docker image rm $R1 $R2 $RX $RXD $RXH $RXP $RXN $RXM $RXR $RXE $RXS $RXO $RXQ $RXU >/dev/null 2>&1 || true
   for img in ${LANDIMG:-} ${BASEIMG:-} ${COREIMG:-} ${TIMG:-}; do docker image rm $img >/dev/null 2>&1 || true; done
   # each release's anchor (nido-pin:<id>), by the ids recorded as they were built
-  for id in ${PIN1:-} ${PIN2:-} ${PINX:-} ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
+  for id in ${PIN1:-} ${PIN2:-} ${PINX:-} ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
   docker image rm "nido-census@*" >/dev/null 2>&1 || true
   unplant
   docker image rm nido:$C-gr $P-plant >/dev/null 2>&1 || true
@@ -151,8 +162,14 @@ bb nido:runtime:image:build :commit ${C}1 > $T/img.out 2>&1 || { image_failed "n
 BASEID=$(sed -n 's/^built nido-runtime:[0-9a-f]* as \(sha256:[0-9a-f]*\)$/\1/p' $T/img.out | tail -1)
 BASETAG=$(sed -n 's/^built \(nido-runtime:[0-9a-f]*\) as sha256:.*$/\1/p' $T/img.out | tail -1)
 printf 'FROM %s\nENV NIDO_RELEASE=%s2\n' $R1 $C | image_build --label nido.build=$P -t $R2 - || { image_failed $R2; exit 1; }
-# a release whose core cannot start: its entry namespace is gone
-printf 'FROM %s\nENV NIDO_RELEASE=%s-broken\nRUN rm /opt/nido/src/src/nido/core/release.clj\n' $R1 $C \
+# a release whose core cannot start: its JVM reads this before anything of nido's. Its entry namespace stays:
+# the readings' data is made of the same release first, and one that cannot make it stops nothing
+cat > $T/no-core.clj <<'E'
+(ns user)
+(when (.contains (str (System/getProperty "sun.java.command")) "nido.core.release run")
+  (throw (ex-info "broken on purpose by verify-clutch.sh" {})))
+E
+printf 'FROM %s\nENV NIDO_RELEASE=%s-broken\nRUN echo %s | base64 -d > /opt/nido/src/resources/user.clj\n' $R1 $C "$(base64 < $T/no-core.clj | tr -d '\n')" \
   | image_build --label nido.build=$P -t $RX - || { image_failed $RX; exit 1; }
 # a release whose dashboard cannot start (the rebase carry of main e408cf53: a move that does not serve is put back)
 printf 'FROM %s\nENV NIDO_RELEASE=%s-broken-dash\nRUN rm /opt/nido/src/src/nido/ui/server.clj\n' $R1 $C \
@@ -167,6 +184,67 @@ done
 # what each runs as: its content, never its tag
 pin() { docker image inspect -f '{{.Id}}' $1; }
 PIN1=$(pin $R1); PIN2=$(pin $R2); PINX=$(pin $RX); PINXD=$(pin $RXD)
+
+# --- what both parts use
+A=/nido/ctl/upgrades/aside.edn   # on the control volume, which every role but the Jobs' mounts
+# an upgrade builds its runtime image and release with no cached layer (round 6, decision 2): minutes
+no_upgrader() { i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 2; done; }
+settled() { ! docker exec $P-core test -f $A 2>/dev/null; }
+# releases made of the first by editing its source, each its own way
+# mute: takes connections on its command socket and answers none, its store never opened; mute-reads:
+# the core whole, but its read socket takes connections and answers none; ends: exits before its store,
+# over and over. All three first look for a cut-off upgrade, as every core does. short: a release like
+# the first, but the upgraders it starts end after 170s: less than the 180s a new core has to serve.
+cat > $T/serves-nothing.clj <<'E'
+(defn edit! [f a b]
+  (let [s (slurp f)]
+    (assert (= 2 (count (clojure.string/split s (re-pattern (java.util.regex.Pattern/quote a)) -1))) (str f " does not hold " a " once"))
+    (spit f (clojure.string/replace s a b))))
+(def core "src/nido/core/release.clj")
+(def opens "(try ((req 'nido.core.store/open) (:db ps))")
+(defn with-mute! []
+  (edit! core "(defn- reaches-runtime?"
+         "(defn- mute! [path]
+  (java.nio.file.Files/deleteIfExists (java.nio.file.Path/of path (make-array String 0)))
+  (let [srv  (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
+               (.bind (java.net.UnixDomainSocketAddress/of ^String path)))
+        kept (atom [])]
+    (doto (Thread. ^Runnable (fn [] (loop [] (swap! kept conj (.accept srv)) (recur)))) (.setDaemon true) (.start))
+    (println \"stand-in: takes connections and answers none at\" path) (flush)))
+
+(defn- reaches-runtime?"))
+(case (first *command-line-args*)
+  "mute"       (do (with-mute!) (edit! core opens "(try (do (mute! (:socket ps)) @(promise))"))
+  "mute-reads" (do (with-mute!)
+                   ;; the call goes on over a line where the read socket is given what it follows too
+                   (edit! core "{:store s :socket (:read-socket ps)"
+                          "{:store s :socket (do (mute! (:read-socket ps)) (str (:read-socket ps) \".real\"))"))
+  "ends"       (edit! core opens "(try (do (println \"stand-in: ends before its store\") (flush) (System/exit 3))")
+  ;; one relation more, so none of the stores the others use is its own; its maker waits for $NIDO_HOME/verify-go
+  "other"      (do (edit! "src/nido/core/derived.clj" "   :core-closed {:select"
+                          "   :verify-closed {:select {:from :ws-state :where `aspects/closed-head?}}\n   :core-closed {:select")
+                   (edit! core "\"prepare\" (let [ps (paths)]"
+                          "\"prepare\" (let [ps (paths)
+                    _ (loop [n 0] (when-not (or (> n 900) (.exists (io/file (:home ps) \"verify-go\"))) (Thread/sleep 1000) (recur (inc n))))]"))
+  ;; its engine says what it does into another file, so what the core before it said stands there still
+  "silent"     (edit! "src/nido/core/derivation.clj" "f (io/file home \"core\" \"derivation.edn\")\n            tmp"
+                      "f (io/file home \"core\" \"derivation.silent.edn\")\n            tmp")
+  "no-data"    (edit! core "\"prepare\" (let [ps (paths)]"
+                      "\"prepare\" (let [ps (do (println \"stand-in: this release makes no data\") (flush) (System/exit 1))]")
+  "short"      (edit! "src/nido/platform/runtime.clj" "(* 85 60 1000))" "(* 170 1000))"))
+E
+# what an image says of its own source is written as it is built (release.Dockerfile): said again of the edited one, or
+# the dashboard's move and the readings' data would go by the first release's
+cat > $T/says-itself.clj <<'E'
+(require 'nido.core.release 'tasks.nido-container)
+(nido.core.release/record-release-facts! "/opt/nido/src" nil)
+(tasks.nido-container/record-outside-dashboard! "/opt/nido/src")
+E
+stand_in() { # <kind> <tag>
+  printf 'FROM %s\nENV NIDO_RELEASE=%s-%s\nWORKDIR /opt/nido/src\nRUN echo %s | base64 -d > /tmp/e.clj && bb /tmp/e.clj %s && rm /tmp/e.clj\nRUN echo %s | base64 -d > /tmp/r.clj && bb --config bb.edn /tmp/r.clj && rm /tmp/r.clj\n' \
+    $R1 $C $1 "$(base64 < $T/serves-nothing.clj | tr -d '\n')" $1 "$(base64 < $T/says-itself.clj | tr -d '\n')" | image_build --label nido.build=$P -t $2 - \
+    && ok "$2 built" || { image_failed $2; exit 1; }; }
+stand_in other $RXO; PINXO=$(pin $RXO)   # what other readings are, for the data's steps (B) and the dashboard's (A)
 
 step "a clutch that has no container comes up in no zone nobody named, nor in one the image does not know"
 clear_clutch
@@ -212,7 +290,20 @@ else
 fi
 i=0; until docker exec $P-cli sh -c 'test -S /nido/ctl/ctl.sock'; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 1; done
 docker exec $P-cli sh -c 'test -S /nido/ctl/ctl.sock' && ok "the core serves its control socket" || bad "no /nido/ctl/ctl.sock"
-[ "$(docker exec $P-cli stat -c %a /nido/secrets)" = 700 ] && ok "the secrets volume is its user's alone (0700)" || bad "secrets mode $(docker exec $P-cli stat -c %a /nido/secrets)"
+m=$(docker exec $P-cli sh -c 'stat -c "%a %u" /nido/secrets; ls /nido/secrets >/dev/null 2>&1 && echo listed; nido-keep get ui-key | wc -c | tr -d " "; test -s /nido/secrets/ui-key && echo seen; ln -s /nido/secrets/ui-key /tmp/l && cat /tmp/l 2>/dev/null; rm -f /tmp/l')
+[ "$m" = "700 970
+64" ] && ok "the secrets are their keeper's (970, 0700): nido-keep hands one out by name, and no path or link opens one" || bad "secrets: $(echo "$m" | sed -E 's/[0-9a-f]{64}/<a key>/' | tr '\n' ' ')"
+# the option a Job, a session and a chat are started with is never a role's: under it nido-keep reaches no credential
+r=$(docker exec $P-core sh -c 'grep NoNewPrivs /proc/self/status | tr -d "[:space:]"; echo; nido-keep list | grep -c "^ui-key$"' 2>&1 || true)
+[ "$r" = "NoNewPrivs:0
+1" ] && ok "the core runs without no-new-privileges, and nido-keep answers it" || bad "the core and nido-keep: $r"
+# each way a JVM is started where the image is read-only, by a user who owns nothing there: the core's, its setup's and
+# the readings' data's. decode-store says its line and exits 2, which shows the JVM and nido's namespaces loaded
+for j in "-J--enable-native-access=ALL-UNNAMED -J-Xmx4g -J-XX:G1PeriodicGCInterval=60000" "" "-J--enable-native-access=ALL-UNNAMED -J-Xmx4g"; do
+  x=0; r=$(docker run --rm --name $P-ro --read-only --tmpfs /tmp:mode=1777,exec --network none -u 12345:12345 -e HOME=/tmp -w /opt/nido/src $PIN1 clojure $j -M -m nido.core.release decode-store 2>&1) || x=$?
+  case "$x $r" in "2 "*"no earlier format"*) ok "a JVM starts from a read-only image: clojure ${j:+$j }-M -m";; *) bad "clojure $j under --read-only exits $x: $(echo "$r" | tail -3)";; esac
+done
+for r in core intake dashboard cli; do [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' $P-$r)" = true ] && ok "$P-$r runs from a read-only image" || bad "$P-$r can write its image"; done
 for r in core intake dashboard cli gate ci-gate; do
   m=$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' $P-$r)
   case "$m" in *"/nido/user/.m2"*) bad "$P-$r mounts the cache volume's ~/.m2: $m";; *) ;; esac
@@ -237,6 +328,7 @@ st=$(status)
 case "$st" in *"serving:  yes"*"service:  container $P-core"*) ok "answered from $P-cli";; *) bad "$st";; esac
 engine "the first core"
 
+if part A; then
 step "the dashboard on its published port, acting only for a holder of the clutch's key"
 i=0; until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/ || true)" = 200 ]; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 3; done
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/ || true)
@@ -436,7 +528,9 @@ st=$(status); case "$st" in *"running:  ${C}2"*"serving:  yes"*) ok "the clutch 
 
 step "a bring-up while an upgrade runs leaves the upgrade its own"
 (nido core:upgrade :image $PIN1 > $T/upgrade-r1.out 2>&1 &)
-i=0; until docker ps -q --filter name=^/$P-upgrade\$ | grep -q .; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 1; done
+# its data is made, or found standing, before its upgrader starts: up to ten minutes
+i=0; until docker ps -q --filter name=^/$P-upgrade\$ | grep -q . || grep -q "core upgraded\|REFUSED\|FAILED" $T/upgrade-r1.out; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 1; done
+docker ps -q --filter name=^/$P-upgrade\$ | grep -q . || bad "no upgrader was seen running: the bring-up below runs beside none"
 sleep 8
 boot $R2 nido:runtime:up :clutch $C :user $UIDGID :port $PORT :volumes $VOLS > $T/up-during.out 2>&1 || true
 sed 's/^/  | /' $T/up-during.out | grep -v launcher
@@ -452,10 +546,6 @@ done
 [ -z "$(docker ps -aq --filter name=-prev\$ --filter label=nido.clutch=$C)" ] && ok "nothing set aside is left" || bad "-prev containers left"
 
 step "an upgrade cut off at each point is put back (r2-core B4)"
-A=/nido/ctl/upgrades/aside.edn   # on the control volume, which every role but the Jobs' mounts
-# an upgrade builds its runtime image and release with no cached layer (round 6, decision 2): minutes
-no_upgrader() { i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 2; done; }
-settled() { ! docker exec $P-core test -f $A 2>/dev/null; }
 # each its own upgrade's, by its id: of one upgrade the core starts a second recovery no sooner than five
 # minutes after the first
 AN=0
@@ -511,6 +601,19 @@ i=0; until status | grep -q "serving:  yes"; do i=$((i+1)); [ $i -gt 60 ] && bre
 status | grep -q "serving:  yes" && ok "and it serves again" || bad "the core put back does not serve"
 put_back core "$img" && ok "and the core, serving, settled the record intake left it" || bad "the record of the core intake put back stays: $(docker exec $P-core cat $A 2>&1)"
 
+# 4b. the core recorded and stopped, the upgrade cut off before the rename: intake starts the same container again
+no_upgrader; docker rm -f $P-upgrade >/dev/null 2>&1 || true
+id0=$(docker inspect -f '{{.Id}}' $P-core)
+AN=$((AN+1)); docker exec $P-cli sh -c "printf '{:id \"cut-off-$AN\" :old \"$img\" :old-release \"${C}1\" :new \"$PIN2\" :roles [:core]}' > $A"
+docker stop -t 30 $P-core >/dev/null
+docker restart -t 10 $P-intake >/dev/null
+i=0; until [ "$(docker inspect -f '{{.State.Running}}' $P-core)" = true ]; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 2; done
+[ "$(docker inspect -f '{{.Id}} {{.State.Running}}' $P-core)" = "$id0 true" ] && ok "the core stopped and not yet renamed: intake started the same container again" || bad "core only stopped: $(docker inspect -f '{{.Id}} {{.State.Status}}' $P-core 2>&1), was $id0"
+i=0; until status | grep -q "serving:  yes"; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
+status | grep -q "serving:  yes" && ok "and it serves" || bad "the core started again does not serve"
+i=0; until settled; do i=$((i+1)); [ $i -gt 240 ] && break; sleep 2; done
+settled && [ "$(docker inspect -f '{{.Id}}' $P-core)" = "$id0" ] && ok "and, serving, settled the record, itself kept" || bad "the record of the core started again stays: $(docker exec $P-core cat $A 2>&1)"
+
 # 5. a role gone altogether — neither it nor a -prev: started again on the release before
 no_upgrader
 docker rm -f $P-dashboard >/dev/null
@@ -535,6 +638,9 @@ case "$r" in *"br-"*|*docker0*) pending "a build on the host's network still get
              *network.host*"not allowed"*|*network.host*entitlement*|*entitlement*network.host*) ok "no build gets the host's network";;
              *) bad "a build on the host's network was not refused by the builder: $(echo "$r" | tail -3 | tr '\n' ' ' | cut -c1-400)";; esac
 
+fi
+
+if part B; then
 step "a broken release fails the gate, and the previous core serves again"
 g0="$(docker inspect -f '{{.Image}}' $P-gate) $(docker inspect -f '{{.Image}}' $P-ci-gate)"
 t0=$(date +%s)
@@ -570,41 +676,9 @@ nido core:upgrade :image $PIN1 > $T/wayout.out 2>&1 || true
 grep -q "core upgraded: release ${C}1 is live" $T/wayout.out && ok "the way out it names works: the upgrade run again is live, intake and the dashboard with it" || bad "the way out: $(grep -v launcher $T/wayout.out | tail -3)"
 
 step "releases whose core serves nothing, each its own way, and one whose upgrader has a short limit"
-# mute: takes connections on its command socket and answers none, its store never opened; mute-reads:
-# the core whole, but its read socket takes connections and answers none; ends: exits before its store,
-# over and over. All three first look for a cut-off upgrade, as every core does. short: a release like
-# the first, but the upgraders it starts end after 170s: less than the 180s a new core has to serve.
-cat > $T/serves-nothing.clj <<'E'
-(defn edit! [f a b]
-  (let [s (slurp f)]
-    (assert (= 2 (count (clojure.string/split s (re-pattern (java.util.regex.Pattern/quote a)) -1))) (str f " does not hold " a " once"))
-    (spit f (clojure.string/replace s a b))))
-(def core "src/nido/core/release.clj")
-(def opens "(try ((req 'nido.core.store/open) (:db ps))")
-(defn with-mute! []
-  (edit! core "(defn- reaches-runtime?"
-         "(defn- mute! [path]
-  (java.nio.file.Files/deleteIfExists (java.nio.file.Path/of path (make-array String 0)))
-  (let [srv  (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
-               (.bind (java.net.UnixDomainSocketAddress/of ^String path)))
-        kept (atom [])]
-    (doto (Thread. ^Runnable (fn [] (loop [] (swap! kept conj (.accept srv)) (recur)))) (.setDaemon true) (.start))
-    (println \"stand-in: takes connections and answers none at\" path) (flush)))
-
-(defn- reaches-runtime?"))
-(case (first *command-line-args*)
-  "mute"       (do (with-mute!) (edit! core opens "(try (do (mute! (:socket ps)) @(promise))"))
-  "mute-reads" (do (with-mute!)
-                   (edit! core "rd ((req 'nido.core.read/serve!) {:store s :socket (:read-socket ps)})"
-                          "rd (do (mute! (:read-socket ps)) ((req 'nido.core.read/serve!) {:store s :socket (str (:read-socket ps) \".real\")}))"))
-  "ends"       (edit! core opens "(try (do (println \"stand-in: ends before its store\") (flush) (System/exit 3))")
-  "short"      (edit! "src/nido/platform/runtime.clj" "(* 85 60 1000))" "(* 170 1000))"))
-E
-stand_in() { # <kind> <tag>
-  printf 'FROM %s\nENV NIDO_RELEASE=%s-%s\nWORKDIR /opt/nido/src\nRUN echo %s | base64 -d > /tmp/e.clj && bb /tmp/e.clj %s && rm /tmp/e.clj\n' \
-    $R1 $C $1 "$(base64 < $T/serves-nothing.clj | tr -d '\n')" $1 | image_build --label nido.build=$P -t $2 - \
-    && ok "$2 built" || { image_failed $2; exit 1; }; }
 stand_in mute $RXM; stand_in mute-reads $RXR; stand_in ends $RXE; stand_in short $RXS
+stand_in silent $RXQ; stand_in no-data $RXU
+PINXQ=$(pin $RXQ); PINXU=$(pin $RXU)
 PINXM=$(pin $RXM); PINXR=$(pin $RXR); PINXE=$(pin $RXE); PINXS=$(pin $RXS)
 
 runs() { docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>/dev/null || echo none; }
@@ -635,7 +709,8 @@ until_new_core() { # <image> <file>
   no_upgrader
   (nido core:upgrade :image $1 > $2 2>&1 &)
   i=0; until [ "$(core_of)" = "$1" ] && docker inspect $P-core-prev >/dev/null 2>&1; do
-    i=$((i+1)); [ $i -gt 600 ] && { bad "the new core never took the old one's place: $(grep -v launcher $2 | tail -3)"; return 1; }; sleep 0.5; done; }
+    [ -n "$(upgrade_said $2)" ] && { bad "the upgrade ended before the new core was started: $(upgrade_said $2)"; return 1; }
+    i=$((i+1)); [ $i -gt 1800 ] && { bad "the new core never took the old one's place: $(grep -v launcher $2 | tail -3)"; return 1; }; sleep 0.5; done; }
 # the same, its upgrader then killed
 cut_with_new_core() { # <image> <file>
   until_new_core $1 $2 || return 1
@@ -714,7 +789,7 @@ nido core:upgrade :image $PINXS > $T/to-short.out 2>&1 || true
 if grep -q "core upgraded: release $C-short is live" $T/to-short.out && ok "the clutch runs $C-short, whose upgraders end after 170s" || { bad "onto $C-short: $(grep -v launcher $T/to-short.out | tail -3)"; false; }; then
   no_upgrader
   (nido core:upgrade :image $PINXE > $T/limit.out 2>&1 &)
-  i=0; until u=$(docker inspect -f '{{.Id}}' $P-upgrade 2>/dev/null); do i=$((i+1)); [ $i -gt 120 ] && break; sleep 0.5; done
+  i=0; until u=$(docker inspect -f '{{.Id}}' $P-upgrade 2>/dev/null) || [ -n "$(upgrade_said $T/limit.out)" ]; do i=$((i+1)); [ $i -gt 1200 ] && break; sleep 0.5; done
   t0=$(date +%s)
   (docker wait $u > $T/limit.code 2>&1 &)
   uid=$(docker inspect -f '{{json .Config.Cmd}}' $u 2>/dev/null | sed -n 's/.*":id","\([^"]*\)".*/\1/p')
@@ -741,10 +816,109 @@ done
 [ $n -gt 0 ] && echo "  | back onto ${C}1 in $n upgrade(s)"
 back_on $PIN1 ${C}1
 
+# --- the readings' data (layer 13), as review/layer13-must-hold.md settles it. What a unit test shows is not
+# asked here: a store half made gone on from, one deleted before the swap, room on the disk, the three verdicts.
+# Two containers make it: nido-<c>-make-<id>, of the release that runs, which builds, asks for the memory and then starts
+# the upgrader; and nido-<c>-data-<id>, of the new release, which makes the data and is what "maker" is here
+of_role() { docker ps -q --filter label=nido.clutch=$C --filter label=nido.role=$1 | head -1; }
+maker() { of_role data; }
+maker_not() { _i=0; until m=$(maker); [ -n "$m" ] && [ "$m" != "$1" ]; do _i=$((_i+1)); [ $_i -gt 240 ] || [ -n "$(upgrade_said $2)" ] && return 1; sleep 0.5; done; }  # <id> <file of the upgrade>
+HOME_IN=/nido/machine/homes/$C
+go() { docker exec $P-cli sh -c "touch $HOME_IN/verify-go"; }; hold() { docker exec $P-cli rm -f $HOME_IN/verify-go; }
+# the whole stores of groups in <readings|readings-next>
+whole_in() { docker exec $P-cli sh -c "cd $HOME_IN/core/$1 2>/dev/null && for f in *.whole; do [ -e \"\$f\" ] && [ -e \"\${f%.whole}\" ] && printf '%s ' \"\${f%.whole}\"; done" || true; }
+# <key> of the release record or of what the engine says
+says() { docker exec $P-cli bb -e "(println (get (clojure.edn/read-string (slurp \"$HOME_IN/core/$1.edn\")) $2))" 2>/dev/null | tail -1; }
+onto() { no_upgrader; nido core:upgrade :image $1 > $T/onto.out 2>&1 || true; back_on $1 $2; }   # <image> <release>
+
+step "an upgrade onto a release with other readings: their data is made beside the core that runs, a maker killed is followed by one more, and the new core goes on from it"
+hold; own=$(whole_in readings); id0=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core); no_upgrader
+(nido core:upgrade :image $PINXO > $T/other.out 2>&1 &)
+if maker_not none $T/other.out; then m1=$m
+  [ "$(docker inspect -f '{{.Image}}' $m1)" = "$PINXO" ] && ok "a container of the new release's image makes it" || bad "the maker runs $(docker inspect -f '{{.Image}}' $m1), not $PINXO"
+  ! docker inspect $P-upgrade >/dev/null 2>&1 && [ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)" = "$id0" ] && ok "with no upgrader yet, and the core that ran untouched" || bad "during the making: core $(runs), upgrader $(docker inspect -f '{{.State.Status}}' $P-upgrade 2>&1)"
+  engine "the core that runs meanwhile"
+  docker kill $m1 >/dev/null 2>&1 || bad "the maker had ended before it could be killed"; t0=$(date +%s)
+  maker_not $m1 $T/other.out && ok "the maker killed, another was started within $(( $(date +%s) - t0 ))s" || bad "no second maker: $(upgrade_said $T/other.out)"
+  [ -n "$own" ] && [ "$(whole_in readings)" = "$own" ] && ok "the running core's own store stands as it did" || bad "its stores were '$own' and are '$(whole_in readings)'"
+  go; follow $T/other.out 900 || true; v=$(upgrade_said $T/other.out); echo "  | $v"
+  case "$v" in "core upgraded: release $C-other is live"*) ok "the upgrade is live";; *) bad "verdict: ${v:-none}: $(grep -v launcher $T/other.out | tail -2)";; esac
+  back_on $PINXO $C-other; engine "the core with other readings"
+  [ "$(says derivation :making?)" = false ] && [ "$(says derivation :from)" -gt 0 ] 2>/dev/null && ok "it went on from position $(says derivation :from), and made nothing itself" || bad "its engine: making $(says derivation :making?), from $(says derivation :from)"
+  i=0; until new=$(whole_in readings); [ "$(echo $new | wc -w | tr -d ' ')" = 1 ] && [ "$new" != "$own" ] && [ -z "$(whole_in readings-next)" ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 5; done
+  [ $i -le 60 ] && ok "the upgrade over, its store alone is left" || bad "stores left: '$new' and, beside them, '$(whole_in readings-next)'"
+else bad "no maker was seen: $(upgrade_said $T/other.out)"; go; follow $T/other.out 900 || true; fi
+onto $PIN1 ${C}1
+
+step "two upgrades by hand at once: the making keeps no other out, and the one it held up takes nothing back"
+hold; (nido core:upgrade :image $PINXO > $T/late.out 2>&1 &)
+if maker_not none $T/late.out; then
+  nido core:upgrade :image $PIN2 > $T/early.out 2>&1 || true
+  grep -q "core upgraded: release ${C}2 is live" $T/early.out && [ -z "$(upgrade_said $T/late.out)" ] && ok "${C}2 went live while the other's data was being made" || bad "the upgrade beside the making: $(upgrade_said $T/early.out); the other: $(upgrade_said $T/late.out)"
+  go; follow $T/late.out 900 || true; v=$(upgrade_said $T/late.out); echo "  | $v"
+  case "$v" in "core upgrade REFUSED — "*"another upgrade moved the services meanwhile"*) ok "the later one is refused, and says why";; *) bad "verdict: ${v:-none}";; esac
+  back_on $PIN2 ${C}2
+else bad "no maker was seen: $(upgrade_said $T/late.out)"; go; follow $T/late.out 900 || true; fi
+onto $PIN1 ${C}1
+
+step "the container that has the data made killed: who asked is told so, and nothing was stopped"
+hold; id0=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core); (nido core:upgrade :image $PINXO > $T/lost.out 2>&1 &)
+if maker_not none $T/lost.out; then
+  mk=$(of_role make); t0=$(date +%s)
+  [ -n "$mk" ] && docker kill $mk >/dev/null 2>&1 && ok "killed while the data was being made" || bad "no container of role make to kill"
+  # it is taken for gone once it has said nothing for two minutes
+  follow $T/lost.out 300 || true; v=$(upgrade_said $T/lost.out); echo "  | $v"
+  case "$v" in "core upgrade REFUSED — "*"its maker ended without a word"*"nothing was stopped"*) ok "who asked is told, $(( $(date +%s) - t0 ))s after";; *) bad "verdict: ${v:-none}";; esac
+  [ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)" = "$id0" ] && [ -z "$(kept_aside)" ] && ! docker inspect $P-upgrade >/dev/null 2>&1 && ok "no upgrader was started, and the core is untouched" || bad "core $(runs), upgrader $(docker inspect -f '{{.State.Status}}' $P-upgrade 2>&1)"
+  # what it had started waits for this script's file, and would for a quarter of an hour
+  docker kill $m >/dev/null 2>&1 || true
+else bad "no maker was seen: $(upgrade_said $T/lost.out)"; go; follow $T/lost.out 900 || true; fi
+
+step "the core restarted while an upgrade's data is made: the making goes on, and the upgrade after it"
+hold; (nido core:upgrade :image $PINXO > $T/across.out 2>&1 &)
+if maker_not none $T/across.out; then
+  m1=$m; docker restart -t 10 $P-core >/dev/null
+  i=0; until status | grep -q "serving:  yes"; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
+  [ "$(maker)" = "$m1" ] && [ -n "$(of_role make)" ] && ok "the core serves again, and the same two containers are still at the making" || bad "of the making is left: $(docker ps --filter label=nido.clutch=$C --format '{{.Names}}' | grep -- '-make-\|-data-' | tr '\n' ' ')"
+  go; follow $T/across.out 900 || true; v=$(upgrade_said $T/across.out); echo "  | $v"
+  case "$v" in "core upgraded: release $C-other is live"*) ok "the upgrade went on after it, and is live"; back_on $PINXO $C-other;; *) bad "verdict: ${v:-none}: $(grep -v launcher $T/across.out | tail -2)";; esac
+else bad "no maker was seen: $(upgrade_said $T/across.out)"; go; follow $T/across.out 900 || true; fi
+onto $PIN1 ${C}1
+
+step "a new core that serves and never says whether it has its data: the words of the core before it are not taken for its own"
+no_upgrader; pid0=$(says release :pid); at0=$(says derivation :at)
+if until_new_core $PINXQ $T/silent.out; then
+  i=0; until [ "$(says release :rev)" = "$C-silent" ] || [ -n "$(upgrade_said $T/silent.out)" ]; do i=$((i+1)); [ $i -gt 180 ] && break; sleep 1; done
+  pid1=$(says release :pid); at1=$(says derivation :at)
+  [ -n "$pid1" ] && [ "$pid1" = "$pid0" ] && ok "the new core has the process number of the one before it, $pid1" || pending "the two cores' process numbers differ ($pid0, $pid1): the case where they are the same is not shown"
+  mk0=$(says derivation :mark); mk1=$(says release :mark)
+  [ -n "$mk0" ] && [ -n "$mk1" ] && [ "$mk0" != nil ] && [ "$mk0" != "$mk1" ] && ok "each start has a mark of its own" || bad "the marks: '$mk0' in what the engine said, '$mk1' in the release that runs"
+  [ "$(says derivation :pid)" = "$pid0" ] && [ -n "$at1" ] && ok "and what the core before it said stands in the file still" || bad "derivation.edn: $at0 before, $at1 now"
+  follow $T/silent.out 900 || true; v=$(upgrade_said $T/silent.out); echo "  | $v" | cut -c1-400
+  case "$v" in "core upgrade REFUSED — "*"release $C-silent did not say within 180 s whether it has the board's data"*" — restored ${C}1") ok "it is given up for saying nothing, and ${C}1 put back";; *) bad "verdict: ${v:-none}";; esac
+fi
+back_on $PIN1 ${C}1; engine "the core put back"
+
+step "a release that can make no data stops nothing; asked for without data, it goes live all the same"
+no_upgrader; id0=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)
+nido core:upgrade :image $PINXU > $T/no-data.out 2>&1 && bad "it exited 0" || ok "the upgrade exits non-zero"
+v=$(upgrade_said $T/no-data.out); echo "  | $v"
+case "$v" in "core upgrade REFUSED — "*"data could not be prepared: stand-in: this release makes no data"*"nothing was stopped"*) ok "refused in the maker's own words, and says nothing was stopped";; *) bad "verdict: ${v:-none}";; esac
+[ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)" = "$id0" ] && [ -z "$(kept_aside)" ] && ok "the core was never stopped" || bad "$P-core is another, or was started again"
+nido core:upgrade :image $PINXU :without-data true > $T/without.out 2>&1 || true
+grep -q "core upgraded: release $C-no-data is live" $T/without.out && ok "with :without-data true it is live" || bad "without data: $(grep -v launcher $T/without.out | tail -2)"
+back_on $PINXU $C-no-data; engine "the core that went without"
+onto $PIN1 ${C}1; hold
+
+fi
+
+if part A; then
 step "the dashboard alone moves onto a release, kept only once it serves; a move cut off is put back (rebase carry of main e408cf53)"
 no_upgrader
 ids0() { for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' '; }
 before=$(ids0)
+nido core:upgrade :only dashboard :image $PINXO > $T/dash-other.out 2>&1 || true
+grep -q "dashboard move REFUSED — release $C-other differs from the running core (${C}1) outside the dashboard: " $T/dash-other.out && [ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$PIN1" ] && ok "onto a release whose core is another than the one that runs it is refused, nothing moved" || bad "onto $C-other: $(grep -v launcher $T/dash-other.out | tail -2)"
 nido core:upgrade :only dashboard :image $PIN2 > $T/dash.out 2>&1 || true
 sed 's/^/  | /' $T/dash.out | grep -v launcher | tail -4
 grep -q "dashboard moved: release ${C}2 is live on the dashboard alone" $T/dash.out && ok "core:upgrade :only dashboard moved the dashboard alone" || bad "dashboard move: $(grep -v launcher $T/dash.out | tail -3)"
@@ -849,7 +1023,10 @@ docker exec $P-cli sh -c "grep -qs 'Published to main as 0123456789abcdef' $HIST
 docker exec $P-cli sh -c "rm -rf $GO $HIST $PUBS" || true
 
 step "old release images are pruned, never one the clutch runs or holds (decision 15)"
-r=$(docker exec $P-cli bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :prune-images {:reference \"nido:$C*\" :until \"1s\"}))" 2>&1 | grep -v launcher | tail -1)
+# asked for this run's own releases, each by its exact tag: a pattern would take in another clutch's whose
+# name begins with this one's
+own_tags="$R1 $R2 $RX $RXD $RXH $RXP $RXN $RXM $RXR $RXE $RXS $RXO $RXQ $RXU"
+r=$(docker exec -e TAGS="$own_tags" $P-cli bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c] '[clojure.string :as str]) (prn (vec (for [t (str/split (System/getenv \"TAGS\") #\" \")] (c/runtime! :prune-images {:reference t :until \"1s\"}))))" 2>&1 | grep -v launcher | tail -1)
 echo "  | $r"
 docker image inspect $R1 >/dev/null 2>&1 && ok "$R1, which runs, is kept" || bad "$R1 was pruned"
 docker image inspect $RX >/dev/null 2>&1 && bad "$RX, which nothing holds, is left" || ok "$RX, which nothing holds, is pruned"
@@ -868,8 +1045,8 @@ docker rm -f $P-desk >/dev/null
 
 step "a credential carried in by value on stdin lands on the secrets volume, which no Job mounts"
 printf 'not-a-real-token' | nido runtime:secret:put nido-notion 2>&1 | grep -v launcher | sed 's/^/  | /'
-m=$(docker exec $P-cli sh -c 'stat -c %a $NIDO_SECRETS/nido-notion 2>/dev/null || ls -l $NIDO_SECRETS')
-[ "$m" = 600 ] && ok "kept at 0600 on the secrets volume" || bad "secret file: $m"
+m=$(docker exec $P-cli nido-keep get nido-notion 2>&1)
+[ "$m" = not-a-real-token ] && ok "kept on the secrets volume, by its keeper" || bad "nido-notion: exit or value wrong ($(docker exec $P-cli nido-keep list 2>&1 | tr '\n' ' '))"
 docker exec $P-cli sh -c 'test ! -e $NIDO_HOME/secrets/nido-notion' && ok "nothing of it on the machine volume" || bad "a copy on the machine volume"
 
 step "a landing builds nido's main as fetched from the URL the release carries — never a checkout, its configuration or the projects registry (r4-core 1, decision 1)"
@@ -918,11 +1095,27 @@ gone_upgrader() { no_upgrader; i=0; while docker inspect $P-upgrade >/dev/null 2
 # an upgrade replaces the cli last (set aside, then started anew): read only once a cli runs again
 cli_back() { i=0; until [ "$(docker inspect -f '{{.State.Running}}' $P-cli 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 1; done; }
 verdict() { gone_upgrader; cli_back; docker exec $P-cli cat /nido/machine/homes/$C/core/upgrades/${1:-none}.edn 2>&1 || true; }
+# what a landing goes onto made first, and said to stand, as the verb of an owed upgrade does (tasks.nido-land/prepare-owed!):
+# the maker's verdict in $v, the name of its log in $mid
+cat > $T/stands.clj <<'E'
+(require '[nido.core.release :as r])
+(let [[f commit] *command-line-args*
+      {:keys [prepared groups onto image release stood?]} (clojure.edn/read-string (slurp f))]
+  (when prepared
+    (r/readings-prepared! (assoc (r/paths) :readings groups :onto onto :image image :release release :stood? stood?) commit)
+    (println "said")))
+E
+prepared() { # <commit>
+  r=$(land "{:commit \"$1\" :prepare? true}"); mid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1); up=/nido/machine/homes/$C/core/upgrades/${mid:-none}
+  [ -n "$mid" ] || { v="not started: $r"; return 1; }
+  i=0; until docker exec $P-cli test -e $up.exit; do i=$((i+1)); [ $i -gt 1200 ] && break; sleep 3; done
+  v=$(docker exec $P-cli cat $up.edn 2>&1 || true)
+  docker exec -i $P-cli sh -c 'cat > /tmp/stands.clj' < $T/stands.clj || true
+  docker exec $P-cli bb --config /opt/nido/src/bb.edn /tmp/stands.clj $up.edn $1 2>/dev/null | grep -q '^said'; }
 cid=$(docker inspect -f '{{.Id}}' $P-core)
 gates0="$(docker inspect -f '{{.Id}}' $P-gate) $(docker inspect -f '{{.Id}}' $P-ci-gate)"
 
-r=$(land "{:commit \"$EVIL\"}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1)
-v=$(verdict $lid); echo "  | $v"
+prepared $EVIL || true; echo "  | $v"
 case "$v" in *":failed"*"does not hold"*) ok "a landing of the tampered checkout's origin's commit upgrades nothing: nido's main does not hold it";; *) bad "landing of the tampered origin: $r / $v";; esac
 [ "$(docker inspect -f '{{.Id}}' $P-core)" = "$cid" ] && ok "and the core was not touched" || bad "the core was replaced"
 docker exec $P-cli git --git-dir=/nido/ctl/origin.git config --get-regexp '^remote\.' >/dev/null 2>&1 \
@@ -930,44 +1123,51 @@ docker exec $P-cli git --git-dir=/nido/ctl/origin.git config --get-regexp '^remo
   || ok "the upgrader's store is on the control volume (/nido/ctl/origin.git) and names no remote: it fetches the URL the image carries"
 docker exec $P-cli test -e /nido/code/EVIL-HOOK-RAN && bad "the hook planted in the checkout ran" || ok "the hook planted in the checkout never ran"
 
-# the clutch onto BASE first, whole: the core then runs a commit nido's main holds, which the next
-# landing's footprint is read against
+# the clutch onto BASE first, whole: the core then runs a commit nido's main holds, whose source the next
+# landing's is compared with
+r=$(land "{:commit \"$BASEC\"}"); echo "  | $r"
+case "$r" in *":refused"*"does not stand"*) ok "a landing whose release has no data made is refused, nothing started";; *) bad "a landing nothing was made for: $r";; esac
+prepared $BASEC && ok "the release of the base is built and its data made, by a maker a Job's token may ask for" || bad "making the base's data: $v"
+[ "$(docker inspect -f '{{.Id}}' $P-core)" = "$cid" ] && ok "which moved nothing" || bad "the core was replaced by it"
 r=$(land "{:commit \"$BASEC\"}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1)
 v=$(verdict $lid); echo "  | $v"
 case "$v" in *":upgraded"*) ok "a landing of the base upgraded the whole clutch onto $BASEIMG";; *) bad "base landing: $v";; esac
 BPIN=$(docker image inspect -f '{{.Id}}' $BASEIMG 2>/dev/null || echo none)
 gone_upgrader
 dcid0=$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' ')
-# no Surface-only word from the asker: the upgrader reads it off what the commit changes (core N3)
+# asked for the dashboard alone, as a Surface-only landing is: nothing is made first, and the upgrader compares the
+# release with the core's itself
 origin_main $LANDED
-r=$(land "{:commit \"$LANDED\" :dir \"/etc\"}"); echo "  | $r"
+r=$(land "{:commit \"$LANDED\" :surface-only? true :dir \"/etc\"}"); echo "  | $r"
 lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1)
 wd=$(docker inspect -f '{{.Config.WorkingDir}}' $P-upgrade 2>/dev/null || echo gone)
 case "$r" in *":started"*) ok "the core started it for a Job's token (the one move of a release core.sock is asked)";; *) bad "land-upgrade from a Job: $r";; esac
 [ "$wd" = /opt/nido/src ] || [ "$wd" = gone ] && ok "the upgrader works in its own release's source, not the /etc the asker named ($wd)" || bad "the upgrader works in $wd"
 v=$(verdict $lid); echo "  | $v"
 LPIN=$(docker image inspect -f '{{.Id}}' $LANDIMG 2>/dev/null || echo none)
-case "$v" in *":dashboard-moved"*) [ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$LPIN" ] && ok "a landing the upgrader read as Surface-only (asked with no such word) moved the dashboard alone onto nido's main ($LANDIMG), not the tampered checkout" || bad "dashboard runs $(docker inspect -f '{{.Config.Image}}' $P-dashboard), not $LPIN";; *) bad "surface landing: $v";; esac
-docker exec $P-cli grep -q "a Surface-only landing (" /nido/machine/homes/$C/core/upgrades/$lid.log 2>/dev/null \
-  && ok "the upgrader classified it itself: $(docker exec $P-cli grep -o 'a Surface-only landing ([^)]*)' /nido/machine/homes/$C/core/upgrades/$lid.log)" \
-  || bad "the upgrader's own reading: $(docker exec $P-cli grep -E 'Surface|whole' /nido/machine/homes/$C/core/upgrades/$lid.log)"
+case "$v" in *":dashboard-moved"*) [ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$LPIN" ] && ok "a Surface-only landing moved the dashboard alone onto nido's main ($LANDIMG), not the tampered checkout" || bad "dashboard runs $(docker inspect -f '{{.Config.Image}}' $P-dashboard), not $LPIN";; *) bad "surface landing: $v";; esac
 [ "$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' ')" = "$dcid0" ] && ok "and the core, intake and the cli kept running, untouched" || bad "a Surface-only landing replaced another role"
 [ -z "$(docker exec $P-cli ls /nido/ctl/exports 2>/dev/null)" ] && ok "its export is gone once built" || bad "exports left: $(docker exec $P-cli ls /nido/ctl/exports)"
 
 t0=$(date +%s)
 gone_upgrader
-# a core change, asked as Surface-only: the asker's word is not read, the whole clutch is upgraded
+# a core change, asked as Surface-only: the asker's word is not taken for it
+# SETTLE(widen): once an owed one is widened to a whole upgrade, whether this ask is, or is refused as here
 origin_main $CORECH
-r=$(land "{:commit \"$CORECH\" :surface-only? true}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1); echo "  | $r"
+r=$(land "{:commit \"$CORECH\" :surface-only? true}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1)
+v=$(verdict $lid); echo "  | $v"
+case "$v" in *":failed"*"differs from the running core"*"outside the dashboard: nido.core.release"*) ok "a core change asked as Surface-only is refused, by the upgrader's own comparison, which names it";; *) bad "a core change asked as Surface-only: $r / $v";; esac
+[ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$LPIN" ] && [ "$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' ')" = "$dcid0" ] && ok "and moved nothing" || bad "a role was moved by it"
+gone_upgrader
+prepared $CORECH && ok "its release is built and its data made" || bad "making the core change's data: $v"
+r=$(land "{:commit \"$CORECH\"}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1); echo "  | $r"
 [ -n "$lid" ] && ok "the core started it" || bad "the core started no upgrade for it (the asking Job: $(docker inspect -f '{{.State.Status}}' $aj 2>&1 | tail -1)): $r"
 i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 3; done
 v=$(docker exec $P-cli cat /nido/machine/homes/$C/core/upgrades/$lid.edn 2>&1 || true); echo "  | $v"
-docker exec $P-cli grep -E "fetching|exporting|building the release|core upgraded|REFUSED|FAILED" /nido/machine/homes/$C/core/upgrades/$lid.log 2>/dev/null | sed 's/^/  | /'
-case "$v" in *":upgraded"*) ok "a core change asked as Surface-only upgraded the whole clutch in $(( $(date +%s) - t0 ))s";; *) bad "landing upgrade: $v";; esac
-docker exec $P-cli grep -q "not Surface-only" /nido/machine/homes/$C/core/upgrades/$lid.log 2>/dev/null \
-  && ok "the upgrader read it as not Surface-only, whatever the asker said" || bad "its reading: $(docker exec $P-cli grep -E 'Surface|whole' /nido/machine/homes/$C/core/upgrades/$lid.log)"
-docker exec $P-cli grep -qE "fetching nido's main( and its release tags)? from /nido/ctl/verify-origin.git into /nido/ctl/origin.git" /nido/machine/homes/$C/core/upgrades/$lid.log \
-  && ok "it fetched from the URL the release carries, into the control volume's store" || bad "the fetch it logged: $(docker exec $P-cli grep fetching /nido/machine/homes/$C/core/upgrades/$lid.log)"
+docker exec $P-cli sh -c "cd /nido/machine/homes/$C/core/upgrades && grep -hE 'fetching|exporting|building the release|core upgraded|REFUSED|FAILED' ${mid:-none}.log ${lid:-none}.log" 2>/dev/null | sed 's/^/  | /' || true
+case "$v" in *":upgraded"*) ok "asked for whole, it upgraded the whole clutch, $(( $(date +%s) - t0 ))s after the first ask";; *) bad "landing upgrade: $v";; esac
+docker exec $P-cli grep -qE "fetching nido's main( and its release tags)? from /nido/ctl/verify-origin.git into /nido/ctl/origin.git" /nido/machine/homes/$C/core/upgrades/${mid:-none}.log \
+  && ok "its maker fetched from the URL the release carries, into the control volume's store" || bad "the fetch it logged: $(docker exec $P-cli grep fetching /nido/machine/homes/$C/core/upgrades/${mid:-none}.log)"
 CPIN=$(docker image inspect -f '{{.Id}}' $COREIMG 2>/dev/null || echo none)
 for r in core intake dashboard cli; do
   img=$(docker inspect -f '{{.Image}}' $P-$r 2>/dev/null || echo missing)
@@ -1067,10 +1267,123 @@ done
 st=$(status); case "$st" in *"serving:  yes"*) ok "the core serves";; *) bad "status: $st";; esac
 [ -z "$(docker ps -aq --filter name=^/$P-core-prev\$)" ] && settled && ok "no previous core kept to be put back, and the record settled" || bad "left: $(docker ps -a --filter name=-prev --format '{{.Names}}') / $(docker exec $P-core cat $A 2>&1)"
 # the way back is closed: the previous release's core refuses this store, says why, and does not loop
-nido core:upgrade :image $TPIN > $T/newop-back.out 2>&1 || true
+# without data, which that release could no more make of this store: it is its core that is asked here
+nido core:upgrade :image $TPIN :without-data true > $T/newop-back.out 2>&1 || true
 grep -v launcher $T/newop-back.out | tail -4 | cut -c1-900 | sed 's/^/  | /'
 grep -q "core upgrade REFUSED .* restored $C-new-op" $T/newop-back.out && ok "going back to the release before is refused and the new core serves again" || bad "back: $(tail -3 $T/newop-back.out)"
 grep "core upgrade REFUSED" $T/newop-back.out | grep -q "its log: .*peeked" && ok "and the verdict carries why that core did not serve" || bad "no reason in the verdict: $(grep 'core upgrade' $T/newop-back.out | cut -c1-600)"
+
+
+step "an upgrade killed after its core wrote what the previous one cannot read, and before it was seen to serve"
+# a release that writes one value more than the one that runs. Its upgrader is paused as soon as the new core's
+# container runs, so it never sees that core serve, and killed once that core serves: its start, and the value
+# with it, is in the log by then
+cat > $T/newer-op.clj <<'E'
+(defn edit! [f a b]
+  (let [s (slurp f)]
+    (assert (= 2 (count (clojure.string/split s (re-pattern (java.util.regex.Pattern/quote a)) -1))) (str f " does not hold " a " once"))
+    (spit f (clojure.string/replace s a b))))
+(edit! "src/nido/core/facts.clj" "[:review-claim {:op :peeked :claim {:loop (:release e)}}]"
+       "[:review-claim {:op :peeked :claim {:loop (:release e)}}] [:review-claim {:op :peered :claim {:loop (:release e)}}]")
+(edit! "src/nido/core/fold.clj" ":peeked (ev :running-release-recorded {:release (:loop (:claim r))})"
+       ":peeked (ev :running-release-recorded {:release (:loop (:claim r))}) :peered (ev :running-release-recorded {:release (:loop (:claim r))})")
+(edit! "resources/nido/core/fold-values.edn" ":review-claim [:peeked :lapsed" ":review-claim [:peeked :peered :lapsed")
+E
+{ printf 'FROM %s\nENV NIDO_RELEASE=%s-newer-op\nWORKDIR /opt/nido/src\nRUN echo %s | base64 -d > /tmp/e.clj && bb /tmp/e.clj && rm /tmp/e.clj\n' \
+    $RXN $C "$(base64 < $T/newer-op.clj | tr -d '\n')"; } | image_build --label nido.build=$P -t $RXP - \
+  || { image_failed "$RXP, the release with one value more"; exit 1; }
+PINXP=$(pin $RXP)
+gone_upgrader
+others() { for r in intake dashboard; do docker inspect -f '{{.Id}} {{.State.Running}}' $P-$r; done; }
+was=$(others)
+# without data: asked here is which core is left, not what its board shows
+nido core:upgrade :image $PINXP :without-data true > $T/newer-op.out 2>&1 &
+UP=$!
+i=0; until [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>/dev/null)" = "true $PINXP" ]; do i=$((i+1)); [ $i -gt 1500 ] && break; sleep 0.2; done
+docker pause $P-upgrade >/dev/null && ok "the upgrader is paused from when the new core's container runs" || bad "the upgrader was not held: $(tail -3 $T/newer-op.out)"
+i=0; until status | grep -q "serving:  yes"; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
+[ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXP" ] && status | grep -q "serving:  yes" && ok "the new core has written its start and serves, unseen by the upgrader" || bad "the new core: $(status | head -5)"
+rec=$(docker exec $P-core cat $A 2>&1)
+case "$rec" in *kept-core*) bad "the record already keeps the new core: $rec";; *":core"*) ok "the record holds the core set aside, and no word that the new one stays";; *) bad "the record: $rec";; esac
+docker kill $P-upgrade >/dev/null && ok "the upgrader is killed there" || bad "the upgrader was not killed"
+# the core looks for one cut off five minutes after it starts; the core put back then has three minutes to serve, and the new one three
+i=0; until grep -q "core upgrade [A-Z]" $T/newer-op.out; do i=$((i+1)); [ $i -gt 450 ] && break; sleep 2; done
+grep -v launcher $T/newer-op.out | tail -4 | cut -c1-900 | sed 's/^/  | /'
+grep "core upgrade MIXED" $T/newer-op.out | grep "it was cut off, and the core $C-new-op did not serve again" | grep -q "the core stays on $C-newer-op" \
+  && ok "the verdict is MIXED: the core before it did not serve, and the new one stays" || bad "verdict: $(grep 'core upgrade' $T/newer-op.out | cut -c1-600)"
+gone_upgrader; kill $UP 2>/dev/null || true; wait $UP 2>/dev/null || true
+[ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXP" ] && ok "the core runs the new release" || bad "$P-core: $(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>&1)"
+st=$(status); case "$st" in *"serving:  yes"*) ok "and serves";; *) bad "status: $st";; esac
+[ "$(others)" = "$was" ] && ok "intake and the dashboard, never replaced, are the containers they were" || bad "intake or the dashboard was replaced: $(others)"
+[ -z "$(docker ps -aq --filter name=^/$P-core-prev\$)" ] && settled && ok "nothing is kept to be put back, and the record settled" || bad "left: $(docker ps -a --filter name=-prev --format '{{.Names}}') / $(docker exec $P-core cat $A 2>&1)"
+
+step "an upgrader killed while it waits for a core it put back, which cannot read what the new one wrote"
+# a release that writes one value more again, and whose core, on its first start in this clutch, stops there: its value is in
+# the log and it never serves. Its upgrader puts the core before it back, which cannot read that log, and is killed in the
+# minutes it gives that core. The new release's core serves on its next start
+cat > $T/held-op.clj <<'E'
+(defn edit! [f a b]
+  (let [s (slurp f)]
+    (assert (= 2 (count (clojure.string/split s (re-pattern (java.util.regex.Pattern/quote a)) -1))) (str f " does not hold " a " once"))
+    (spit f (clojure.string/replace s a b))))
+(edit! "src/nido/core/facts.clj" "[:review-claim {:op :peered :claim {:loop (:release e)}}]"
+       "[:review-claim {:op :peered :claim {:loop (:release e)}}] [:review-claim {:op :pored :claim {:loop (:release e)}}]")
+(edit! "src/nido/core/fold.clj" ":peered (ev :running-release-recorded {:release (:loop (:claim r))})"
+       ":peered (ev :running-release-recorded {:release (:loop (:claim r))}) :pored (ev :running-release-recorded {:release (:loop (:claim r))})")
+(edit! "resources/nido/core/fold-values.edn" ":review-claim [:peeked :peered" ":review-claim [:peeked :peered :pored")
+(edit! "src/nido/core/release.clj" "(record-release! submit rev)"
+       "(record-release! submit rev)
+        (let [f (io/file (:home ps) \"core\" \"verify-held-once\")]
+          (when-not (.exists f) (spit f \"\") (log \"held on its first start by verify-clutch.sh\") @(promise)))")
+E
+{ printf 'FROM %s\nENV NIDO_RELEASE=%s-held-op\nWORKDIR /opt/nido/src\nRUN echo %s | base64 -d > /tmp/e.clj && bb /tmp/e.clj && rm /tmp/e.clj\n' \
+    $RXP $C "$(base64 < $T/held-op.clj | tr -d '\n')"; } | image_build --label nido.build=$P -t $RXH - \
+  || { image_failed "$RXH, the release whose core stops at its first start"; exit 1; }
+PINXH=$(pin $RXH)
+gone_upgrader
+was=$(others)
+nido core:upgrade :image $PINXH :without-data true > $T/held-op.out 2>&1 &
+UP=$!
+i=0; until docker logs $P-core 2>&1 | grep -q "held on its first start by verify-clutch.sh"; do i=$((i+1)); [ $i -gt 300 ] && break; sleep 1; done
+[ $i -le 300 ] && ok "the new core wrote its start and stopped there" || bad "the new core: $(docker logs --tail 3 $P-core 2>&1 | cut -c1-300)"
+# it has three minutes to serve; then the one before it is back, under its own name
+i=0; until [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>/dev/null)" = "true $PINXP" ]; do i=$((i+1)); [ $i -gt 300 ] && break; sleep 1; done
+i=0; until docker logs $P-core 2>&1 | grep -q "this core serves nothing"; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 1; done
+docker logs $P-core 2>&1 | grep -q "this core serves nothing" && ok "the core before it is back, and cannot read the log" || bad "the core put back: $(docker logs --tail 3 $P-core 2>&1 | cut -c1-300)"
+[ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ] && ! grep -q "core upgrade [A-Z]" $T/held-op.out && docker kill $P-upgrade >/dev/null \
+  && ok "the upgrader is killed while it waits for it" || bad "the upgrader was past its wait: $(tail -2 $T/held-op.out | cut -c1-300)"
+rec=$(docker exec $P-cli cat $A 2>&1)
+case "$rec" in *"$C-held-op"*) ok "the record still names the release it went onto";; *) bad "the record is gone, so nothing recovers this: $rec";; esac
+# the core put back looks every five minutes; the recovery gives that core three more, and then the new one
+i=0; until grep -q "core upgrade [A-Z]" $T/held-op.out; do i=$((i+1)); [ $i -gt 540 ] && break; sleep 2; done
+grep -v launcher $T/held-op.out | tail -4 | cut -c1-900 | sed 's/^/  | /'
+grep "core upgrade MIXED" $T/held-op.out | grep -q "the core stays on $C-held-op" && ok "it is recovered: the verdict is MIXED, and the new core stays" || bad "verdict: $(grep 'core upgrade' $T/held-op.out | cut -c1-600)"
+gone_upgrader; kill $UP 2>/dev/null || true; wait $UP 2>/dev/null || true
+[ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXH" ] && status | grep -q "serving:  yes" && ok "it runs and serves" || bad "$P-core: $(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>&1) $(status | head -3)"
+[ "$(others)" = "$was" ] && ok "intake and the dashboard are the containers they were" || bad "intake or the dashboard was replaced: $(others)"
+[ -z "$(docker ps -aq --filter name=^/$P-core-prev\$)" ] && settled && ok "nothing is kept to be put back, and the record settled" || bad "left: $(docker ps -a --filter name=-prev --format '{{.Names}}') / $(docker exec $P-core cat $A 2>&1)"
+
+step "two cores of the clutch at once: one alone has the store, and a bring-up makes no second"
+# the core that serves goes on under its -prev name, as intake leaves the old one where the new one cannot start
+c0=$(docker inspect -f '{{.Id}}' $P-core); docker rename $P-core $P-core-prev
+boot $R1 nido:runtime:up :clutch $C :user $UIDGID :port $PORT :volumes $VOLS > $T/up-prev.out 2>&1 || true
+docker container inspect $P-core >/dev/null 2>&1 && bad "the bring-up made a core beside $P-core-prev: $(grep -v launcher $T/up-prev.out | tail -3)" || ok "a bring-up makes no core beside one that runs as $P-core-prev"
+[ "$(docker inspect -f '{{.State.Running}} {{.Id}}' $P-core-prev 2>/dev/null)" = "true $c0" ] && ok "and leaves that one running" || bad "$P-core-prev: $(docker inspect -f '{{.State.Running}} {{.Id}}' $P-core-prev 2>&1)"
+# a second core all the same, by the argv nido starts one with
+docker rm -f $P-core >/dev/null 2>&1 || true
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$(idof $R1)" bb --config /opt/nido/src/bb.edn -e "(require '[nido.platform.runtime :as r] '[babashka.process :as p])
+  (let [call (fn [argv _] (apply p/sh argv)) o (call (r/role-argv (r/settings-of (r/inspect call \"$P-core-prev\")) :core) nil)] (println (:out o) (:err o)) (System/exit (:exit o)))" > $T/second.out 2>&1 \
+  || bad "no second core was started: $(tail -2 $T/second.out | cut -c1-300)"
+i=0; until docker logs $P-core 2>&1 | grep -q "this core waits until that one ends"; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 1; done
+[ $i -le 120 ] && ok "a second core says that it waits for the first" || bad "the second core: $(docker logs --tail 3 $P-core 2>&1 | cut -c1-300)"
+status | grep -q "serving:  yes" && ok "while the first serves" || bad "status: $(status | head -3)"
+docker kill $P-core-prev >/dev/null   # its lock goes with it, whichever container asks next
+i=0; until status | grep -q "serving:  yes"; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
+[ "$(docker inspect -f '{{.State.Running}}' $P-core-prev) $(docker inspect -f '{{.State.Running}}' $P-core)" = "false true" ] && status | grep -q "serving:  yes" \
+  && ok "the first killed, the second takes over and serves" || bad "after the kill: $(status | head -3) / $(docker logs --tail 3 $P-core 2>&1 | cut -c1-300)"
+docker rm -f $P-core-prev >/dev/null 2>&1 || true
+
+fi
 
 step "full teardown"
 # the toolchain anchor the landing's upgrader put on the runtime image it built
@@ -1080,8 +1393,8 @@ docker volume rm -f $P-machine >/dev/null 2>&1 || true  # the runtime's machine 
 grep -v launcher $T/down.out | tr '\n' ' ' | sed 's/^/  | /'; echo
 # each release's anchor (nido-pin:<id>) goes with it: nothing of this clutch runs any more
 # by the ids recorded at the start: pruning may have removed a release's tag already
-for id in $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${BASEID:-} ${NB:-} ${LBASE:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
-docker image rm $R1 $R2 $RX $RXD $RXN $RXM $RXR $RXE $RXS nido:$C-gr >/dev/null 2>&1 || true
+for id in $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-} ${BASEID:-} ${NB:-} ${LBASE:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
+docker image rm $R1 $R2 $RX $RXD $RXH $RXP $RXN $RXM $RXR $RXE $RXS $RXO $RXQ $RXU nido:$C-gr >/dev/null 2>&1 || true
 for img in ${LANDIMG:-} ${BASEIMG:-} ${COREIMG:-} ${TIMG:-}; do docker image rm $img >/dev/null 2>&1 || true; done
 trap - EXIT
 # this clutch's own: another nido-build- clutch may be running beside it
@@ -1089,9 +1402,9 @@ trap - EXIT
 [ -z "$(docker volume ls -q --filter name=$P-)" ] && ok "no $P- volume left" || bad "volumes left"
 [ -z "$(docker network ls -q --filter name=$P-)" ] && ok "no $P- network left" || bad "networks left"
 [ -z "$(docker images -q "nido:$C*")" ] && ok "no nido:$C image left" || bad "images left"
-left=""; for id in $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-}; do case "$id" in sha256:*) docker image inspect "nido-pin:${id#sha256:}" >/dev/null 2>&1 && left="$left $id";; esac; done
+left=""; for id in $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image inspect "nido-pin:${id#sha256:}" >/dev/null 2>&1 && left="$left $id";; esac; done
 [ -z "$left" ] && ok "no anchor of this run's releases left" || bad "anchors left:$left"
 rm -rf "$T"
-echo; echo "$(uname -n) $(uname -m): $pass passed, $fail failed, $pend pending"
+echo; echo "$(uname -n) $(uname -m)${PART:+ part $PART}: $pass passed, $fail failed, $pend pending"
 [ "$fail" = 0 ]
 }

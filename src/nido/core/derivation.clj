@@ -51,7 +51,8 @@
             [nido.libraries.murmur.serve :as serve]
             [nido.libraries.murmur.store :as store]
             [nido.libraries.murmur.vocab :as mvocab]
-            [nido.platform.clutch :as clutch])
+            [nido.platform.clutch :as clutch]
+            [nido.platform.sealed :as sealed])
   (:import (java.lang.management ManagementFactory)
            (java.nio.channels FileChannel OverlappingFileLockException)
            (java.nio.file CopyOption Files OpenOption StandardCopyOption StandardOpenOption)
@@ -455,8 +456,7 @@
     (try
       (let [at (now-ms)
             f (io/file home "core" "derivation.edn")
-            tmp (io/file home "core" "derivation.edn.tmp")]
-        (spit tmp (pr-str (merge s
+            text (pr-str (merge s
                                  {:at at
                                   :pid (.pid (java.lang.ProcessHandle/current))
                                   :mark mark
@@ -469,9 +469,8 @@
                                   :undeclared (some-> @life :parses parse/metrics :undeclared not-empty)
                                   ;; parses another process's lock kept from the disk, in this life
                                   :parses-not-kept (some-> @life :parses parse/metrics :not-kept (as-> n (when (pos? n) n)))}
-                                 (thread-figures (Thread/currentThread)))))
-        (Files/move (.toPath tmp) (.toPath f)
-                    (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))
+                                 (thread-figures (Thread/currentThread))))]
+        (sealed/write-new! f text)
         ;; the times it tells are of the last one or two of these
         (when (<= (+ @turned-at (policy/of [:derivation :times-ms])) at)
           (reset! turned-at at)

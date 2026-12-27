@@ -7,6 +7,7 @@
             [canvas.vocab.claim :refer [Claim]]
             [canvas.vocab.launch :refer [SpawnSeam]]
             [canvas.platform.enclosure :as enclosure]
+            [canvas.platform.test-slot :as test-slot]
             [fukan.common.typing.malli]))
 
 (Kind Recorded
@@ -153,7 +154,7 @@
   (Operation start-attempt!
     "Start a one-shot Job's admitted Attempt in its Enclosure once its record is durable, bound to the calling process as its Launcher; answers the Attempt's handle, or why nothing started."
     {:signature [:=> [:catn [:job :map] [:enclosure :map]] Started]
-     :delegates [enclosure/wrap enclosure/refused-start?]})
+     :delegates [enclosure/wrap enclosure/refused-start? test-slot/note-job!]})
   (Operation await-outcome!
     "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its committed start, the :started-at its Started carries, and sampling its Enclosure's usage as it lives and at its end for kept-record; its one Outcome. A silence its caller's predicate excuses — an agent composing an answer it does not stream — is left to start-to-close."
     {:signature [:=> [:catn [:started Started] [:opts [:? [:map [:quiet-excused? {:optional true} fn?]]]]] Outcome]}
@@ -217,6 +218,21 @@
     (Claim an-unanswered-start-is-over-only-once-gone
       "A Job container's start that was not plainly refused — it ran out its deadline, lost its connection, threw, or failed in words that do not say nothing was made — is answered :may-run, and end-unanswered! confirms it over only when three things hold, in this order: the call that made the start has returned or its process was ended; the container was then removed, or the runtime said there is none; and the runtime then said, asked again, that it holds no such container. An answer that did not come confirms none of them. Nothing of the Attempt runs after that: its program is started by a request the start's own call sends only once the request that makes the container is answered, so a container still made after that call is gone is never started. An Attempt no start was made for — thrown on before the start's own call, so neither its run directory nor the process that began it holds one — is not answered :may-run, and is confirmed over at once; a start that was made is still held where its run directory is gone, by what the process that made it holds."
       {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation still-held
+    "End what is left in an Enclosure, one try: nil once it is confirmed to hold no process, else
+     why it is not."
+    {:signature [:=> [:catn [:id :string]] [:maybe :string]]
+     :delegates [enclosure/members enclosure/end!]})
+  (Operation end-ended!
+    "End what is left of an Attempt that was ended rather than exited, one try, and whether it is
+     confirmed that nothing of it runs. The Enclosure is the caller's word for an Attempt no record
+     of which is kept."
+    {:signature [:=> [:catn [:job :string] [:attempt :int] [:enclosure [:maybe :string]]] StartOver]
+     :delegates [still-held]})
+  (Operation may-run?
+    "Whether a Job may still run in an Enclosure: it holds a process, or its driver did not say."
+    {:signature [:=> [:catn [:id :string]] :boolean]
+     :delegates [enclosure/members]})
   (Operation held-for
     "What to say of an Enclosure not confirmed gone: its id, why, and for a Job's container the
      command that removes it by hand."
@@ -262,4 +278,4 @@
    a start nobody answered for may have left."
   {:names      ["nido.platform.launch"]
    :launchers  [start-attempt! start-owned! start-tethered! exec!]
-   :tool-calls [call! end-unanswered!]})
+   :tool-calls [call! end-unanswered! still-held end-ended!]})

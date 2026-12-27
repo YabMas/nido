@@ -21,6 +21,18 @@
 (deftest a-call-runs-in-the-read-only-sandbox
   (is (= ["codex" "exec" "--skip-git-repo-check" "-s" "read-only"] (take 5 (:argv (argv {}))))))
 
+(deftest a-call-its-container-holds-to-reading-runs-in-no-sandbox-of-codexs
+  ;; codex's sandbox makes a namespace, which a container of nido's runtime may not: every command
+  ;; a judge ran there failed.
+  (let [{:keys [argv files clears reads-only]} (argv {:contained? true})]
+    (is (= ["codex" "exec" "--skip-git-repo-check" "-s" "danger-full-access"] (take 5 argv)))
+    (is (= {:agent-home "codex" :writes ["/r/l.log.answer"]} reads-only)
+        "and says what its container is to let it write")
+    (is (= {"/r/l.log.schema.json" "{}" "/r/l.log.answer" ""} files)
+        "the answer's file is there to be mounted, and empty, which is no answer")
+    (is (= ["/r/l.log.answer"] clears)))
+  (is (nil? (:reads-only (argv {}))) "where codex's own sandbox holds it, no container is asked to"))
+
 (deftest the-answer-and-schema-go-beside-the-log
   (let [{:keys [argv files clears]} (argv {})]
     (is (= "/r/l.log.answer" (second (drop-while #(not= "-o" %) argv))))

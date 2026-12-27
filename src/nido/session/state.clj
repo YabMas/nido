@@ -355,10 +355,10 @@
   "Every worktree an instance's state dir records a session of: those in its worktree record —
    the single :worktree of one written before it held several, too — and its session record's
    members'. Empty when it records none. The worktree record is written with the session record
-   and left when that is deleted, so a down session's state dir still says whose it is."
+   and left when that is deleted, so a down session's state dir still says whose it is. Throws where
+   either is there and could not be read: it may name one."
   [instance-id]
-  (let [read (fn [f] (try (io/read-edn f) (catch Exception _ nil)))
-        {:keys [worktree worktrees]} (read (worktree-record-file instance-id))]
+  (let [{:keys [worktree worktrees]} (io/read-edn (worktree-record-file instance-id))]
     (into [] (comp (filter string?) (remove clojure.string/blank?) (distinct))
           (concat worktrees [worktree]
-                  (keys (members (read (session-state-file instance-id))))))))
+                  (keys (members (io/read-edn (session-state-file instance-id))))))))

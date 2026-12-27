@@ -18,8 +18,9 @@
    agent ran except by the `:judged-by` it answers with. It names no provider: an agent is an
    opaque keyword, and every reading of a reviewer's output comes from the call's report.
 
-   Read-only is the call's tools profile, enforced by the adapter's CLI, never asked for in the
-   prompt; what a reviewer may read beyond its cwd is nido's policy, and is passed as the call's
+   Read-only is the call's tools profile, never asked for in the prompt: in nido's runtime the
+   container of the call's Job holds every reviewer to it, whichever agent it is, and Claude's own
+   CLI refuses beside it; outside the runtime the adapter's CLI alone does; what a reviewer may read beyond its cwd is nido's policy, and is passed as the call's
    readable dirs.
 
    It keeps no record of a launch itself: each launch it makes — a transient retry, a relaunch and

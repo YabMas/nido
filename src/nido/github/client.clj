@@ -1,16 +1,41 @@
 (ns nido.github.client
   "Thin wrappers over the `gh` CLI. `sh!` is a redef seam so tests stub
-   invocations. Uses the machine's existing `gh` auth (no nido-owned token)."
+   invocations. On a host it uses the machine's own `gh` login, and in a Job or a session the
+   GH_TOKEN the core gave that container. Intake, the core, the dashboard and the cli of nido's
+   runtime carry no token: each call there is handed the clutch's, in its own environment alone."
   (:require
    [cheshire.core :as json]
    [clojure.string :as str]
-   [nido.platform.launch :as launch]))
+   [nido.platform.launch :as launch]
+   [nido.platform.secrets :as secrets]
+   [nido.platform.vcs-guard :as vcs-guard]))
+
+(def ^:private no-config
+  "Where gh looks for its configuration when it is handed the clutch's token: nowhere, since one that
+   others may write could send its requests, and the token with them, elsewhere."
+  "/nonexistent")
+
+(defn- clutch-login
+  "What a gh call needs of the clutch's GitHub credential: {:env} to run it with, nil where this
+   process holds no credentials and gh finds its own login; or {:unasked} with why it has none."
+  []
+  (when (vcs-guard/holds-secrets?)
+    (try
+      (if-let [token (secrets/read-secret "nido-github")]
+        {:env {"GH_TOKEN" token "GH_CONFIG_DIR" no-config}}
+        {:unasked "no GitHub authentication: the clutch keeps no credential nido-github (bb nido:runtime:secret:put nido-github)"})
+      (catch Exception e {:unasked (ex-message e)}))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   sh!
-  "Shell out to gh. Returns {:exit :out :err}. Wrapped so tests can stub."
+  "Shell out to gh, with the clutch's token where this process holds it (`clutch-login`). Returns
+   {:exit :out :err}; without a token to be had there gh is not run, and that is a failed call.
+   Wrapped so tests can stub."
   [args]
-  (launch/sh! {:timeout-ms 120000} args))
+  (let [{:keys [env unasked]} (clutch-login)]
+    (if unasked
+      {:exit 1 :out "" :err unasked}
+      (launch/sh! (cond-> {:timeout-ms 120000} env (assoc :env env)) args))))
 
 (defn- auth-error? [err]
   (boolean (and err (re-find #"(?i)auth" err))))

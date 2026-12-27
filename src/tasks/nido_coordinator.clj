@@ -6,6 +6,7 @@
      bb nido:coordinator:status
      bb nido:halt [:note \"...\"] / bb nido:coordinator:resume"
   (:require
+   [clojure.string :as str]
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.daemon.held-fires :as held]
@@ -23,20 +24,31 @@
       (str "not connected (" (name state) ") since " since
            "; last connected " (or last-connected-at "never")))))
 
+(defn- unanswered
+  "What intake status says of a source whose last pass failed: that what it watches could not be
+   asked, with the error and the first line of why, or that what came could not be taken in. Nil
+   where the pass went well, or none was made."
+  [{:keys [last-poll-result]}]
+  (when-let [error (when (map? last-poll-result) (:error last-poll-result))]
+    (if (= :deliver-failed error)
+      "arrivals could not be taken in"
+      (str "could not be asked: " (name error)
+           (some->> (:detail last-poll-result) str str/split-lines (remove str/blank?) first (str " — "))))))
+
 (defn- source-health
   "One source's health, as intake status prints it. An open breaker, or live messages that do not
    arrive, is said beside a connection that is down, never instead of it."
   [s]
   (cond
     (= :open (:breaker s)) (str "breaker OPEN: "
-                                (name (or (-> s :last-poll-result :error) :unknown))
+                                (or (unanswered s) "unknown")
                                 (some->> (not-connected s) (str "; ")))
     (:live-messages-missing s)
     (str "live message events are not reaching it — message " (-> s :live-messages-missing :ts)
          " was read back by catch-up while the connection was open; subscribe the Slack app's bot"
          " to message.channels and message.groups"
          (some->> (not-connected s) (str "; ")))
-    :else (or (not-connected s) "OK")))
+    :else (or (not-empty (str/join "; " (keep #(% s) [unanswered not-connected]))) "OK")))
 
 (defn- refused-dispatch-lines
   "The lines intake status prints for each claimed envelope whose dispatch keeps throwing: its

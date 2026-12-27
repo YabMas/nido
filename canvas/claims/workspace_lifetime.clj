@@ -12,5 +12,5 @@
   {:evidence "round" :owner reap-ended! :reads [reap-ended!] :kind "guarantee" :source "judged"})
 
 (Claim forgetting-keeps-what-was-written
-  "forget-dangling-workspaces! never forgets the default workspace or a workspace whose directory exists, and issues no abandon: a forgotten workspace's working-copy commit is left to jj's forget, which drops an empty, undescribed one and keeps a non-empty one as a visible head."
+  "forget-dangling-workspaces! never forgets the default workspace or a workspace whose directory exists or cannot be told to be gone, as under a volume that is not mounted — such a one is said — nor drops the git worktree behind one, looked for again right before git is told to, a directory made there again between that look and git's own act alone excepted, and issues no abandon: a forgotten workspace's working-copy commit is left to jj's forget, which drops an empty, undescribed one and keeps a non-empty one as a visible head."
   {:evidence "round" :owner forget-dangling-workspaces! :reads [forget-dangling-workspaces!] :kind "guarantee" :source "judged"})

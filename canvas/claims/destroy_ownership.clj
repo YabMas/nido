@@ -21,7 +21,7 @@
   {:evidence "test" :owner destroy! :reads [destroy!] :kind "guarantee" :source "judged"})
 
 (Claim copies-stay-with-the-worktree
-  "destroy! stops the session's container, then removes its worktree, and only once nothing is at the worktree's path — a :lite session's removed link counts as gone — removes the container, releases the session's copies of its project's services from the record of them in its state directory, and deletes that directory, its links, profile, MCP config and home. Where anything is still at that path it does none of that and throws {:reason :worktree-left :path …}, saying what stayed and how to go on; run again once the cause is gone it finishes, a jj workspace only partly removed among them [stopped-destroy-finishes-on-its-record]."
+  "destroy! stops the session's container, then removes its worktree, and only once nothing is at the worktree's path — a :lite session's removed link counts as gone — removes the container, releases the session's copies of its project's services from the record of them in its state directory, and deletes that directory, its links, profile, MCP config and home. Where whether anything is at that path cannot be told, it throws having done none of that. Where anything is still at that path it does none of that and throws {:reason :worktree-left :path …}, saying what stayed and how to go on; run again once the cause is gone it finishes, a jj workspace only partly removed among them [stopped-destroy-finishes-on-its-record]."
   {:evidence "test" :owner destroy! :reads [destroy!] :kind "guarantee" :source "judged"})
 
 (Claim uncommitted-down-refuses-what-removes

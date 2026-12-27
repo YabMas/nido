@@ -20,7 +20,7 @@
    nido makes (`unreachable-programs`). The list is checked against `git help --config` by the
    tests, so a key a newer git documents fails them until it is read. jj gets the same environment
    — its fetch and push run git — and `--config` overrides of every jj setting that runs a
-   program. `nido.platform.launch/call!` applies it to every call whose program is git or jj, in
+   program, but the few of `jj-unreachable-programs`; the tests check both against `jj util config-schema`. `nido.platform.launch/call!` applies it to every call whose program is git or jj, in
    the runtime only: on a host the person's own configuration is theirs.
 
    A repository's configuration can change between that reading and the call. So the call reads
@@ -37,7 +37,8 @@
    container's argv and the gate name it too.
 
    HIDES which settings run programs, how each is overridden, and how a commit is signed."
-  (:require [clojure.string :as str])
+  (:require [clojure.string :as str]
+            [nido.platform.sealed :as sealed])
   (:import (java.nio.file Files LinkOption Path)
            (java.nio.file.attribute FileAttribute)))
 
@@ -240,6 +241,51 @@
    ["fsmonitor.backend" "\"none\""]
    ["git.executable-path" "\"git\""]])
 
+(def ^{:malli/schema [:map-of :string :string]} jj-unreachable-programs
+  "The settings `jj util config-schema` documents that name a program and that no override takes away,
+   each with why no call nido makes reaches it."
+  {"ui.default-command" "read before any override is, whatever gives it: a call without a subcommand is refused (`jj-subcommand`)"
+   "aliases.<x>" "jj runs its own subcommand before an alias of that name, and nido's calls name jj's own"
+   "merge-tools.<x>.program" "run only for a tool ui.diff-editor, ui.merge-editor or ui.diff-formatter names, each pinned to jj's own"
+   "fix.tools.<x>.command" "run only by `jj fix`, which nido never calls"})
+
+(defn- options-read
+  "How argv `argv` reads whose global options are `flags`, those that take a value `valued`, given as the next
+   argument or after a `=`, and `joined`, given after a `=` alone: {:sub :args}, the subcommand and what follows it,
+   or {:odd option}, the first option before one that is none of these."
+  [argv flags valued joined]
+  (loop [[a & xs] (rest argv)]
+    (let [[_ named] (re-matches #"(?s)(--[^=]+)=.*" (str a))]
+      (cond (nil? a) {}
+            (valued a) (recur (rest xs))
+            (or (flags a) (and named (or (valued named) (joined named)))) (recur xs)
+            (str/starts-with? a "-") {:odd a}
+            :else {:sub a :args xs}))))
+
+(defn- jj-read [argv]
+  (options-read argv #{"--ignore-working-copy" "--no-integrate-operation" "--ignore-immutable" "--debug" "--quiet" "--no-pager"
+                       "--version" "-V" "--help" "-h"}
+                #{"-R" "--repository" "--at-op" "--at-operation" "--config" "--config-file" "--color"} #{}))
+
+(defn- jj-subcommand
+  "The subcommand jj argv `argv` names, or nil."
+  [argv]
+  (:sub (jj-read argv)))
+
+(defn- unknown-option
+  "The option of call `argv` of `prog` that nido does not read as git or jj does, or nil: a global one it does not know,
+   whose value it could take for the subcommand, or a jj repository named otherwise than by `-R <path>` or
+   `--repository <path>`, wherever it stands: the look would be at another repository than jj's."
+  [prog argv]
+  (if (= "git" prog)
+    (:odd (options-read argv #{"-p" "--paginate" "-P" "--no-pager" "--no-replace-objects" "--no-lazy-fetch" "--no-optional-locks"
+                               "--no-advice" "--literal-pathspecs" "--glob-pathspecs" "--noglob-pathspecs" "--icase-pathspecs"
+                               "-v" "--version" "-h" "--help" "--exec-path" "--html-path" "--man-path" "--info-path"}
+                        #{"-C" "-c" "--git-dir" "--work-tree" "--namespace" "--config-env"} #{"--exec-path"}))
+    (or (:odd (jj-read argv))
+        (some #(when (and (not= "-R" %) (re-matches #"(?s)--repository=.*|-[A-Za-z]*R.*" %)) %)
+              (take-while #(not= "--" %) (rest argv))))))
+
 (def ^:private diff-subcommands
   "The git subcommands that run diff.external unless told not to."
   #{"diff" "log" "show" "whatchanged" "format-patch"})
@@ -321,7 +367,7 @@
 
 (def ^:private valued-options
   "git's global options that take the next argument as their value."
-  #{"-C" "-c" "--git-dir" "--work-tree" "--namespace" "--exec-path" "--config-env"})
+  #{"-C" "-c" "--git-dir" "--work-tree" "--namespace" "--config-env"})
 
 (defn- git-globals
   "The global options of git argv `argv` — every argument before its subcommand — and the index of
@@ -366,6 +412,28 @@
       (str "git " sub " may start programs that a repository nested in this one names, and this process holds "
            "the clutch's credentials: run it in the session instead, `" (str/join " " argv) "`"))))
 
+(def ^:private names-only
+  "The options of a call that compares files which leave its answer the files' names, or only whether they differ."
+  #"--(?:name-only|name-status|quiet|cached|staged|exit-code|no-renames|no-ext-diff|diff-filter=.*|ignore-submodules(?:=.*)?)|-z|-r")
+
+(defn- content-refusal
+  "Why git call `argv` may not run in a process that holds secrets, or nil: it would print what files of the
+   work tree, or the index, hold, and a Job decides what stands there — a link to a file of the clutch's, or a work tree
+   that is another directory. Names, and whether anything differs, may be asked for."
+  [argv]
+  (let [at   (second (git-globals argv))
+        sub  (some->> at (nth argv))
+        args (when at (take-while #(not= "--" %) (drop (inc at) argv)))
+        opts (filter #(str/starts-with? % "-") args)]
+    (when (case sub
+            ("diff" "diff-files" "diff-index") (not (and (every? #(re-matches names-only %) opts)
+                                                         (some #{"--name-only" "--name-status" "--quiet"} opts)))
+            "status" (some #(re-matches #"--verbose|-[a-z]*v[a-z]*" %) opts)
+            ("show" "cat-file") (some #(str/starts-with? % ":") args)
+            false)
+      (str "git " sub " would print what files hold, and this process holds the clutch's credentials: ask for "
+           "names alone (--name-only, --quiet), or run it in the session, `" (str/join " " argv) "`"))))
+
 (defn- outside-nested
   "Git subcommand call `argv`, its subcommand at `at`, told not to look into a nested repository: whether
    it is on another commit is still answered, what is changed in it is not."
@@ -393,10 +461,31 @@
             repo? (boolean (re-matches #"-C|--(git-dir|work-tree)(=.*)?" (str a)))]
         (recur (drop n xs) (cond-> acc (not= repo? (boolean rest?)) (into (take n xs))))))))
 
+(defn- unread! [why] (throw (ex-info why {::unread why})))
+
+(def ^:private ^:dynamic *left-ms*
+  "What is left of the call's deadline, in ms: how long one read of a repository's file may take."
+  (constantly 10000))
+
+(defn- pointer
+  "The text of `f`, a file of a repository's that names a place or an id. The call is refused, by the file's place
+   alone, where that is no ordinary file, a FIFO among them, holds more than such a file does, or is not read in time."
+  ^String [f]
+  (let [no! #(unread! (str f " could not be read as the file a repository keeps there: " %))]
+    (or (try (binding [sealed/*read-ms* (max 1 (*left-ms*))] (sealed/read-text f 0 8192))
+             (catch Exception e (no! (or (ex-message e) (str e)))))
+        (no! "it is gone"))))
+
 (defn- led-to
-  "The file the pointer `text`, read in directory `d`, leads to: an absolute path is itself, as jj reads one."
-  [^java.io.File d text]
-  (.toFile (.resolve (.toPath d) ^String (str/trim text))))
+  "The file the pointer `text`, which file `f` holds, leads to from directory `d`. git and jj each trim one in a way of
+   their own, so one either could read otherwise than nido refuses the call: any with more than printable ASCII, with a space at
+   an end, or with a line's end, but the one that ends what git writes (`git?`)."
+  ^java.io.File [f ^java.io.File d text git?]
+  (let [text (cond-> text git? (str/replace #"\n\z" ""))]
+    (when-not (re-matches #"[!-~]|[!-~][ -~]*[!-~]" text)
+      (unread! (str f " could not be read as the file a repository keeps there: it holds no plain path, and git and jj "
+                    "could be led elsewhere than nido looks")))
+    (.toFile (.resolve (.toPath d) ^String text))))
 
 (defn- jj-store
   "The git store behind the jj repository holding `dir` (its own or a workspace's `.jj`), read off
@@ -408,13 +497,11 @@
       (let [jjd (java.io.File. d ".jj")
             repo (java.io.File. jjd "repo")]
         (if (.exists repo)
-          (let [repo (if (.isDirectory repo) repo (led-to jjd (slurp repo)))
+          (let [repo (if (.isDirectory repo) repo (led-to repo jjd (pointer repo) false))
                 target (java.io.File. repo "store/git_target")]
             (when (.exists target)
-              [(str d) (str (.getCanonicalFile ^java.io.File (led-to (java.io.File. ^java.io.File repo "store") (slurp target))))]))
+              [(str d) (str (.getCanonicalFile ^java.io.File (led-to target (java.io.File. ^java.io.File repo "store") (pointer target) false)))]))
           (recur (.getParentFile d)))))))
-
-(defn- unread! [why] (throw (ex-info why {::unread why})))
 
 (def ^:private kept-settings
   "The settings of a repository's own that a guarded call still reads: those that say what the
@@ -461,6 +548,22 @@
   (for [e (str/split out #"\u0000") :when (seq e)] (let [[k v] (str/split e #"\n" 2)] [k v])))
 
 (defn- ^Path path-of [& parts] (Path/of (first parts) (into-array String (rest parts))))
+(defn- link? [^Path p] (Files/isSymbolicLink p))
+(defn- there? [^Path p] (Files/exists p (into-array LinkOption [])))
+
+(defn- starts-in
+  "The directory a git call with the global options `args`, made in `dir`, starts in."
+  ^Path [args dir]
+  (reduce (fn [^Path d x] (.resolve d ^String x)) (path-of (str (or dir (System/getProperty "user.dir"))))
+          (for [[a b] (partition 2 1 args) :when (= "-C" a)] b)))
+
+(defn- named
+  "The directory `args` names by global option `opt`, or `env` by `var`, made absolute from `from`; or nil."
+  ^Path [args env from opt var]
+  (when-let [n (or (some (fn [[a b]] (if (= opt a) b (when (str/starts-with? (str b) (str opt "=")) (subs b (inc (count opt))))))
+                         (partition 2 1 [nil] (cons nil args)))
+                   (get env var))]
+    (.toAbsolutePath (.resolve ^Path from ^String n))))
 
 (defn- repository
   "What git answers of the repository options `args` name from `dir`: {:git-dir :common :work-tree},
@@ -473,11 +576,8 @@
       ;; the last question alone fails outside a work tree, after the others were answered; one the call
       ;; names is its work tree wherever it is made from
       (and (= "false" in?) (int? (:exit res)))
-      (let [from  (reduce (fn [^Path d x] (.resolve d ^String x)) (path-of (str (or dir (System/getProperty "user.dir"))))
-                          (for [[a b] (partition 2 1 args) :when (= "-C" a)] b))
-            named (or (some (fn [[a b]] (if (= "--work-tree" a) b (second (re-matches #"--work-tree=(.*)" a)))) (partition 2 1 [""] args))
-                      (get env "GIT_WORK_TREE"))]
-        (cond-> {:git-dir git-dir :common common} named (assoc :work-tree (str (.toAbsolutePath (.resolve ^Path from ^String named))))))
+      (let [tree (named args env (starts-in args dir) "--work-tree" "GIT_WORK_TREE")]
+        (cond-> {:git-dir git-dir :common common} tree (assoc :work-tree (str tree))))
       (and (= 0 (:exit res)) (= "true" in?) top) {:git-dir git-dir :common common :work-tree top}
       :else (do (config-lines (constantly res) argv dir env)
                 (when (= 0 (:exit res)) (unread! (str "where the repository lies was not answered whole (" (str/join " " argv) ")")))
@@ -501,9 +601,6 @@
    them are made in the repository without a link."
   {:dirs ["objects" "refs" "logs" "info" "worktrees" "reftable" "rr-cache" "lost-found"]
    :files ["packed-refs" "shallow"]})
-
-(defn- link? [^Path p] (Files/isSymbolicLink p))
-(defn- there? [^Path p] (Files/exists p (into-array LinkOption [])))
 
 (def ^:private written-back
   "The settings a call may write that are the repository's from then on: a branch's upstream, set as its
@@ -586,6 +683,105 @@
       (unread! (str "the repository of " (or base dir git-dir) " keeps its refs in " common ", which is neither its own nor a "
                     "registered project's, and this process holds the clutch's credentials")))))
 
+;; ── a link where a repository keeps its own files ────────────────────────────
+
+(defn- entries
+  "What directory `d` holds, each under the very name it has; nothing where it is none, or a link. The call is refused where it
+   cannot be listed: git and jj open a name they know in a directory that may only be passed through."
+  [^Path d]
+  (when (Files/isDirectory d (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
+    (try (with-open [ds (Files/newDirectoryStream d)] (vec ds))
+         ;; gone since it was looked at, as git and jj take a ref's emptied directory away
+         (catch java.nio.file.NoSuchFileException _ nil)
+         (catch Exception e
+           (unread! (str d " could not be listed, so a link in it would go unseen: " (or (ex-message e) (str e))))))))
+
+(defn- below
+  "Everything below directory `d`, no link followed."
+  [d]
+  (mapcat #(cons % (below %)) (entries d)))
+
+(defn- no-link!
+  "Refuse the call where one of `places` is a link, by the place alone: neither what it leads to nor what that holds is read."
+  [places]
+  (when-let [p (some #(when (link? %) %) places)]
+    (unread! (str p " is a link, where a repository keeps a file or directory of its own, and this process holds the "
+                  "clutch's credentials: git and jj would read or write what it leads to"))))
+
+(defn- no-link-in-git!
+  "`no-link!` of the git directory `git-dir`, itself one of them, and the common directory it says it has: what lies in either, its
+   objects' and worktrees' directories, a rebase's under way, everything below its refs and, where the call may write a log, below its logs."
+  [^Path git-dir logs?]
+  (no-link! (cons git-dir (entries git-dir)))
+  (let [says   (.resolve git-dir "commondir")
+        common (if (there? says) (.toPath ^java.io.File (led-to says (.toFile git-dir) (pointer says) true)) git-dir)
+        at     #(.resolve ^Path common ^String %)
+        trees  (entries (at "worktrees"))]
+    (no-link! (concat (when-not (= common git-dir) (entries common))
+                      (mapcat (comp entries at) ["objects" "objects/info" "info" "reftable"])
+                      trees (mapcat entries trees) (below (at "refs"))
+                      (for [^Path d (cons git-dir trees) n ["rebase-merge" "rebase-apply"] e (entries (.resolve d ^String n))] e)))
+    (when logs? (no-link! (mapcat below (cons (at "logs") (map #(.resolve ^Path % "logs") trees)))))))
+
+(defn- found-git
+  "Where git call options `args`, from `dir`, find a repository, before git is asked: {:git-dir :work-tree}, each a
+   path; :git-dir a link where `.git` is one, which is not followed; nil where there is none."
+  [args dir env]
+  (let [from (.toAbsolutePath (starts-in args dir))
+        tree (named args env from "--work-tree" "GIT_WORK_TREE")]
+    (if-let [d (named args env from "--git-dir" "GIT_DIR")]
+      {:git-dir d :work-tree (or tree from)}
+      (loop [^Path d (.normalize from)]
+        (when d
+          (let [g (.resolve d ".git")]
+            (if (or (link? g) (there? g))
+              {:work-tree (or tree d)
+               :git-dir (or (when-not (or (link? g) (.isDirectory (.toFile g)))
+                              (when-let [[_ to] (re-matches #"(?s)gitdir: (.*)" (pointer g))] (.toPath ^java.io.File (led-to g (.toFile d) to true))))
+                            g)}
+              (recur (.getParent d)))))))))
+
+(def ^:private logs-nothing
+  "The git subcommands that move no ref, and so write no log of one."
+  #{"version" "rev-parse" "config" "log" "show" "rev-list" "cat-file" "diff-tree" "merge-base" "merge-tree" "commit-tree"
+    "ls-tree" "for-each-ref" "show-ref" "hash-object" "ls-files" "ls-remote" "read-tree" "write-tree" "update-index"
+    "check-ignore" "count-objects" "status" "diff" "diff-files" "diff-index" "archive"})
+
+(defn- may-log?
+  "Whether call `argv` may write the log of a ref: any but a git one that moves none, or a jj one that only
+   shows, told to leave the working copy alone."
+  [prog argv]
+  (if (= "git" prog)
+    (not (logs-nothing (some->> (second (git-globals argv)) (nth argv))))
+    (not (and (some #{"--ignore-working-copy"} argv)
+              (#{"log" "diff" "show" "file" "root"} (jj-subcommand argv))))))
+
+(defn- jj-files
+  "The `.jj` directory the jj repository holding `dir` is found by, and the entries of it and of the repository behind
+   it and of each directory in that, and `store/extra/heads`, each a path. The operations, commit records, views and index files those hold in turn are not among them:
+   there can be a hundred thousand. Read before `jj-store` follows any."
+  [dir]
+  (loop [d (some-> dir str java.io.File. .getAbsoluteFile .toPath)]
+    (when d
+      (let [jjd (.resolve ^Path d ".jj") repo (.resolve jjd "repo")]
+        (if (or (link? jjd) (link? repo) (there? repo))
+          (lazy-seq
+           (cons jjd (concat (entries jjd) (entries (.resolve jjd "working_copy"))
+                             (lazy-seq (let [r (if (.isDirectory (.toFile repo)) repo (.toPath ^java.io.File (led-to repo (.toFile jjd) (pointer repo) false)))]
+                                         (let [es (entries r)] (concat es [(.resolve ^Path r "store/extra/heads")] (mapcat entries es))))))))
+          (recur (.getParent ^Path d)))))))
+
+(defn- no-link-in-jj!
+  "`no-link!` of the `jj-files` of the repository holding `dir`, but for the one jj makes itself: `config.toml` in the
+   repository, left leading to where jj moved it, and read by no jj that finds `config-id` beside it. That id, and a workspace's,
+   which jj makes a path of, is refused unless it is one as jj writes it."
+  [dir]
+  (doseq [^Path p (jj-files dir) :let [n (str (.getFileName p)) id (.resolveSibling p "config-id")]]
+    (when-not (and (= "config.toml" n) (= "repo" (str (.getFileName (.getParent p)))) (.isFile (.toFile id)))
+      (no-link! [p]))
+    (when (and (#{"config-id" "workspace-config-id"} n) (not (re-matches #"[0-9a-f]{20}" (pointer p))))
+      (unread! (str p " holds no id as jj writes one")))))
+
 (def ^:private as-it-is
   "The git subcommands that run on the repository's own files: those that answer from its configuration
    or its refs and run no program, and those that make one where there is none. A clone also checks out
@@ -608,14 +804,25 @@
   (let [git?  (= "git" prog)
         [jj-root store]
         (when-not git?
-          (try (jj-store (or (some (fn [[a b]] (when (#{"-R" "--repository"} a) b)) (partition 2 1 argv)) dir))
+          (try (let [at (or (some (fn [[a b]] (when (#{"-R" "--repository"} a) b)) (partition 2 1 argv)) dir)]
+                 (when checkouts (no-link-in-jj! at))
+                 (jj-store at))
                (catch java.io.IOException e
                  (unread! (str "the git store behind the jj repository could not be read: " (or (ex-message e) (str e)))))))
         args  (if git? (git-repo-args argv) (when store ["--git-dir" store]))
+        looks? (and checkouts (or (not git?) (let [at (second (git-globals argv))] (and at (not (#{"init" "clone"} (nth argv at)))))))
+        look! (fn [g] (try (no-link-in-git! g (may-log? prog argv))
+                           (catch java.io.IOException e (unread! (str "the files of " g " could not be looked at: " (or (ex-message e) (str e)))))))
+        found (when (and looks? (or git? store)) (found-git args dir env))
+        _     (some-> (:git-dir found) look!)
         own!  (fn [repo]
                 (when (and checkouts repo)
                   (held-to-its-own! repo (if git? (:work-tree repo) jj-root) dir
-                                    (and git? (or (get env "GIT_DIR") (some #(re-matches #"--git-dir(=.*)?" %) args))) checkouts))
+                                    (and git? (or (get env "GIT_DIR") (some #(re-matches #"--git-dir(=.*)?" %) args))) checkouts)
+                  (when-not (= (real (:git-dir repo)) (some-> (:git-dir found) real)) (look! (path-of (:git-dir repo))))
+                  (when (and git? found (:work-tree repo) (not= (real (:work-tree repo)) (real (:work-tree found))))
+                    (unread! (str "the repository names " (:work-tree repo) " as its work tree (core.worktree), not " (:work-tree found)
+                                  ", which the call is for, and this process holds the clutch's credentials"))))
                 repo)
         plain (when git? (into [(first argv)] (concat (let [xs (git-repo-args argv)]
                                                         (mapcat (fn [[a b]] (when (= "-C" a) [a b])) (partition 2 1 xs)))
@@ -623,8 +830,7 @@
                                                       (when-let [at (second (git-globals argv))] (subvec argv at)))))]
     (cond
       (and git? (asks-only? argv))
-      (do (when-let [at (second (git-globals argv))]
-            (when (and checkouts (not (#{"init" "clone"} (nth argv at)))) (own! (repository read args dir env))))
+      (do (when looks? (own! (repository read args dir env)))
           {:env {"GIT_NO_LAZY_FETCH" "1"}})
       (and (not git?) (nil? args)) nil
       :else
@@ -633,6 +839,9 @@
               odd   (for [[k v] pairs :let [[_ x] (re-matches #"(?s)extensions\.(.+)" k)]
                           :when (and x (not (let [ok (kept-extensions x)] (or (= :any ok) (contains? ok (str/lower-case (str v)))))))]
                       (str k "=" v))
+              _     (when (and checkouts git? (nil? work-tree) (some (comp #{"core.worktree"} first) pairs))
+                      (unread! (str "the repository of " (:work-tree found) " names another directory as its work tree (core.worktree), "
+                                    "and this process holds the clutch's credentials")))
               _     (when (seq odd) (unread! (str "the repository names an extension nido does not know (" (str/join ", " odd) ")")))
               {d :dir done :done} (own-common! repo (filter (comp kept-setting? first) pairs)
                                                (if git? (some #{"worktree"} argv) (some #{"workspace"} argv)))]
@@ -658,19 +867,31 @@
    then finds none either. :secrets? says that the process holds the clutch's credentials: then a git call
    that could start a program in a nested repository is told to stay out of it, or refused by its kind, and
    any call on a repository that keeps its refs elsewhere than in its own or one of :checkouts, a function
-   answering the registered projects' directories, is refused (`held-to-its-own!`)."
-  [argv & [{:keys [dir env read secrets? checkouts]}]]
+   answering the registered projects' directories, is refused (`held-to-its-own!`), and so is one that would print
+   what files hold (`content-refusal`), one on a repository with a link among its own files (`no-link!`), and one
+   whose repository names another work tree than the call is for. :left-ms answers what is left of the call's deadline:
+   no file of the repository is read for longer."
+  [argv & [{:keys [dir env read secrets? checkouts left-ms]}]]
   (let [prog (some-> (first argv) str (str/split #"/") last)]
     (when (#{"git" "jj"} prog)
      (try
       ;; the image's own carried in after the empty credential.helper and every override; the
       ;; signing settings last, over the per-name pin of a gpg.ssh.program the repository names
       (let [argv  (mapv str argv)
-            _     (when-let [why (when (and secrets? (= "git" prog)) (nested-refusal argv))] (unread! why))
+            _     (when-let [o (unknown-option prog argv)]
+                    (unread! (str o " is an option nido does not read as " prog " does, so it could look at another repository or subcommand: `"
+                                  (str/join " " argv) "`")))
+            _     (when-let [why (when (and secrets? (= "git" prog)) (or (nested-refusal argv) (content-refusal argv)))] (unread! why))
+            _     (when (and (= "jj" prog) (nil? (jj-subcommand argv)) (not-any? #{"--version" "-V" "--help" "-h"} argv))
+                    (unread! (str "a jj call that names no subcommand runs what the repository's own ui.default-command names: `"
+                                  (str/join " " argv) "`")))
             image (when read (system-pairs read))
-            held  (when read (held-to read prog argv dir env (when secrets? (or checkouts (constantly nil)))))
+            held  (when read (binding [*left-ms* (or left-ms *left-ms*)]
+                               (held-to read prog argv dir env (when secrets? (or checkouts (constantly nil))))))
             pairs (concat git-fixed (program-keys (:names held)) image git-signing)
             env' (merge git-env (config-env pairs) (:env held)
+                        ;; a call that only reads then rewrites no index, through a link there or not
+                        (when secrets? {"GIT_OPTIONAL_LOCKS" "0"})
                         ;; the image's global ignores (nido-written worktree files): jj reads the
                         ;; excludes file from git's files alone, never from command-line config
                         (when (.exists (java.io.File. ^String nido-global-config))
@@ -685,10 +906,11 @@
                  (let [sub-at (second (git-globals argv))
                        sub    (some->> sub-at (nth argv))
                        argv   (if (and secrets? (told-to-stay-out sub)) (outside-nested argv sub-at) argv)
-                       told   (cond (diff-subcommands sub) "--no-ext-diff"
-                                    (= "fetch" sub) "--no-recurse-submodules")]
+                       ;; FETCH_HEAD is written through a link, and nido reads it nowhere
+                       told   (cond (diff-subcommands sub) ["--no-ext-diff"]
+                                    (= "fetch" sub) ["--no-recurse-submodules" "--no-write-fetch-head"])]
                    (if told
-                     (vec (concat (subvec argv 0 (inc sub-at)) [told] (subvec argv (inc sub-at))))
+                     (vec (concat (subvec argv 0 (inc sub-at)) told (subvec argv (inc sub-at))))
                      argv)))}
          (:done held) (assoc :done (:done held))))
       (catch clojure.lang.ExceptionInfo e

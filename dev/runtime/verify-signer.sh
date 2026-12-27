@@ -56,7 +56,8 @@ SIG='change_id.short() ++ " " ++ if(signature, signature.status(), "none") ++ " 
 
 clear_all() {
   ids=$(docker ps -aq --filter label=nido.clutch=$C); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
-  ids=$(docker ps -aq --filter name=^/$P-); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
+  # what carries no label of the clutch's goes by its exact name: a prefix is a longer clutch's too
+  for x in gate ci-gate signer gate-prev ci-gate-prev signer-prev; do docker rm -f "$P-$x" >/dev/null 2>&1 || true; done
   docker rm -f ci-$C >/dev/null 2>&1 || true
   for v in machine code claude cache ctl secrets signer signer-key demo-svc-data; do docker volume rm -f $P-$v >/dev/null 2>&1 || true; done
   # the volume Docker made for what the service's image declares and nobody mounts: a down leaves it

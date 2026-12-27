@@ -453,7 +453,7 @@
     (testing "an append that fails fails its action and leaves the log as it was"
       (let [id     (new-chat! "/domain")
             before (slurp (str (#'side-chat/log-file id)))]
-        (with-redefs [fs/move (fn [& _] (throw (java.io.IOException. "disk full")))]
+        (with-redefs [nido.platform.sealed/into-place! (fn [& _] (throw (java.io.IOException. "disk full")))]
           (is (thrown? java.io.IOException (post! (str "/_chat/unlink/" id) "/domain"))))
         (is (= before (slurp (str (#'side-chat/log-file id)))))))
     (testing "a closed chat takes no further entries"

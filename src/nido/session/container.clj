@@ -46,6 +46,7 @@
             [nido.platform.host :as host]
             [nido.platform.lock :as lock]
             [nido.platform.runtime :as runtime]
+            [nido.platform.sealed :as sealed]
             [nido.platform.secrets :as secrets]
             [nido.platform.vcs-guard :as vcs-guard]
             [nido.session.declared :as declared]
@@ -177,8 +178,31 @@
                 ["--network" network "-e" (str "DOCKER_HOST=" docker-host) "-e" (str "TMPDIR=" tmpdir)
                  "-e" (str "NIDO_CI_IMAGE=" image)]))
         (into (when memory ["--memory" (str memory) "--memory-swap" (str memory)]))
-        (into ["--oom-score-adj" (str session-oom-score) "--cgroup-parent" session-cgroup-parent
+        ;; no program gives it another user: CI's root can leave a setuid one in its worktree
+        (into ["--security-opt" "no-new-privileges"
+               "--oom-score-adj" (str session-oom-score) "--cgroup-parent" session-cgroup-parent
                "-w" worktree image "sh" script]))))
+
+(def ^:private token-retry-ms
+  "How long after a first try that said nothing the current token is asked for again."
+  1000)
+
+(defn- started-with
+  "The Claude token this container was given when it started, or nil."
+  []
+  (not-empty (System/getenv "CLAUDE_CODE_OAUTH_TOKEN")))
+
+(defn- current-account
+  "The account a call now would go to, as `accounts/for-call` answers, {} where there is none; or
+   {:why} where that could not be learnt."
+  []
+  (try
+    (if (container/delegated?)
+      (let [r (service-job/claude-token)]
+        (cond (or (nil? r) (:unread r) (:unavailable r)) {:why (or (:refused r) (:why r) "the core did not answer")}
+              :else (select-keys r [:account :token])))
+      (or (accounts/for-call (System/currentTimeMillis)) {}))
+    (catch Exception e {:why (or (ex-message e) (str e))})))
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
   claude-token
@@ -188,13 +212,18 @@
    itself (a session's container, a Job's); read directly where it reaches the secrets — else the
    token this container was given when it started. So a session that outlives a `token:use` or a
    spent account starts its next agent on the account in use now, not the one it was created
-   with (r2-sessions 8)."
+   with (r2-sessions 8). One that could not be learnt is asked for once more, and then the start's is
+   answered and stderr says so: it may be of an account the person has moved off."
   []
-  (or (if (container/delegated?)
-        (let [r (try (service-job/claude-token) (catch Exception _ nil))]
-          (when (map? r) (not-empty (str (:token r)))))
-        (:token (try (accounts/for-call (System/currentTimeMillis)) (catch Exception _ nil))))
-      (not-empty (System/getenv "CLAUDE_CODE_OAUTH_TOKEN"))))
+  (let [{:keys [token why]} (let [r (current-account)]
+                              (if (:why r) (do (Thread/sleep (long token-retry-ms)) (current-account)) r))]
+    (when why
+      (binding [*out* *err*]
+        (println (str "nido: the Claude account in use now could not be read (" why "): "
+                      (if (started-with) "going on with the token this container was started with, perhaps another account's"
+                                         "there is none")))
+        (flush)))
+    (or (not-empty (str token)) (started-with))))
 
 (defn- sq
   "`s` quoted for a POSIX shell."
@@ -303,7 +332,9 @@
                      img false)
       :else
       (let [df  (str (fs/path config-dir (:dockerfile img)))
-            txt (slurp df)
+            ;; a Job can write the home too: a link there would have the build read, and say, another
+            ;; file's text
+            txt (or (sealed/read-text df) (throw (ex-info (str "no session Dockerfile at " df) {:dockerfile df})))
             tag (image-tag project txt release-image)]
         ;; built once, FROM the release's content id by the classic builder, and run by the id the
         ;; build reported, recorded where no Job, session or CI writes (`runtime/record-image!`):
@@ -611,6 +642,39 @@
 
 (declare down!)
 
+(defn- own-id
+  "The id of the container that is session `ctx`'s by its labels (`declared/own-container`), nil
+   where there is none."
+  [call {:keys [clutch project session cli]}]
+  (declared/own-container call {:clutch clutch :cli cli} (container-name clutch project session)
+                          "session" (str project "/" session)))
+
+(defn- own-id-or-said
+  "`own-id`, but where the name is another's: then the session has no container, which is said, and nil."
+  [call {:keys [log] :or {log (fn [_])} :as ctx}]
+  (try (own-id call ctx)
+       (catch clojure.lang.ExceptionInfo e
+         (if (:another (ex-data e))
+           (do (log (str "warning: left alone: " (ex-message e))) nil)
+           (throw e)))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :map] [:sequential :map]] :any]}
+  refuse-a-taken-name!
+  "Throw, naming both, where session `ctx`'s container has the name of another's: a service its
+   project's `decl` declares, running yet or not, or another session of the registry `entries`. Pure."
+  [{:keys [clutch project session]} decl entries]
+  (let [n (container-name clutch project session)]
+    (when-let [whose (or (some #(when (= n (declared/container-name clutch project (name (:name %))))
+                                  (str "service " project "/" (name (:name %))))
+                               (declared/of-scope decl :project))
+                         (some (fn [{:keys [container project-name session-name]}]
+                                 (when (and (= n container) (not= [project session] [project-name session-name]))
+                                   (str "session " project-name "/" session-name)))
+                               entries))]
+      (throw (ex-info (str "session " project "/" session " and " whose " would both be container " n
+                           ": give the session another name")
+                      {:reason :another-s-container :container n :another whose})))))
+
 (defn ^{:malli/schema [:=> [:cat fn? :map] :any]}
   stop-failed!
   "Stop session `ctx`'s container after the bring-up that made or started it failed, and keep it,
@@ -632,7 +696,8 @@
    stored or under another memory cap (`outdated`), is made again, and its setup run again in the new
    one: what outlives it is on the clutch's volumes — its worktree, its state, its home. A running one
    is left, and the log says what a down and an up would take. One that fails stops the container it
-   made or started, kept with its log (`stop-failed!`), and leaves one that ran before alone. `ctx` is {:clutch :project :session :worktree
+   made or started, kept with its log (`stop-failed!`), and leaves one that ran before alone. A session whose container's
+   name is another's is refused before anything is made (`refuse-a-taken-name!`, `own-id`). `ctx` is {:clutch :project :session :worktree
    :state-dir :config-dir :release-image :user :volumes :cli :log}. Answers {:container :started?
    :host :image :vars :route}, :started? whether this made or started the container, :route {:host :port} of the service the dashboard serves, or nil."
   [call {:keys [clutch project session worktree state-dir user volumes cli memory log]
@@ -641,6 +706,8 @@
     (throw (ex-info (str project "'s session.edn declares " (str/join ", " bad)
                          " in a built-in kind; in nido's runtime every service is declared with a :scope")
                     {:services (vec bad)})))
+  (refuse-a-taken-name! ctx decl [])
+  (own-id call ctx)
   (let [docker (or cli "docker")
         n      (container-name clutch project session)
         where  {:clutch clutch :project project :cli cli :log log}]
@@ -682,9 +749,9 @@
                 (log (str n ": changed since it was made: " (str/join ", " old) " — a down and an up takes "
                           (if (next old) "them" "it")))))
           (or (seq old) (not (str/ends-with? st (str " " image))))
-          (do (must! call [docker "rm" "-f" n]) (make!)
+          (do (some->> (own-id call ctx) (conj [docker "rm" "-f" "-v"]) (must! call)) (make!)
               (log (str n ": made again on " image (when (seq old) (str ", for " (str/join ", " old))))))
-          :else (do (must! call [docker "start" n]) (log (str n ": started again"))))
+          :else (do (must! call [docker "start" (or (own-id call ctx) n)]) (log (str n ": started again"))))
         ;; Setup runs once — and again at every later up while a step that need not succeed
         ;; failed (a registry's transient refusal): `setup-incomplete` names them (r2-sessions 9).
         ;; Every step is idempotent, and a `:skip-if-exists` sentinel makes a done one cheap.
@@ -716,24 +783,25 @@
 (defn ^{:malli/schema [:=> [:cat fn? :map] :map]}
   down!
   "Stop session `ctx`'s container and keep it: its worktree, state and copies of its project's
-   services stay. The dashboard's chats in it end first (`end-chats!`). Answers {:container :did},
+   services stay. A container of that name that is another's is left, and the session has none. The dashboard's chats in it end first (`end-chats!`). Answers {:container :did},
    and :chats-left where one may be left: the container's stop does not wait on it."
   [call {:keys [clutch project session state-dir cli] :as ctx}]
   (let [n (container-name clutch project session)
         left (:why (end-chats! call ctx))
-        r (call [(or cli "docker") "stop" "-t" "30" n] {:timeout-ms 120000})]
+        id (own-id-or-said call ctx)
+        r (when id (call [(or cli "docker") "stop" "-t" "30" id] {:timeout-ms 120000}))]
     (when state-dir
       (fs/delete-if-exists (services-file state-dir))
       ;; read down at once, not a lease later
       (fs/delete-if-exists (heartbeat/file state-dir)))
     (cond-> (cond (ok? r) {:container n :did :stopped}
-                  (none? r) {:container n :did :absent}
+                  (or (nil? id) (none? r)) {:container n :did :absent}
                   :else (throw (ex-info (why (str "stopping " n) r) {})))
       left (assoc :chats-left left))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map :map] :map]}
   destroy!
-  "Remove session `ctx`'s container, release its copy of each of its project's services and forget
+  "Remove session `ctx`'s container (one of its name that is another's is left) with the anonymous volumes its image declares, release its copy of each of its project's services and forget
    its image, and remove what its CI runs kept in the directory the CI gate gave its worktree alone
    (`gate/ci-tmpdir`), their logs and any checkout, with the locks no run holds; a run that was going
    is said. The dashboard's chats in it end first (`end-chats!`). Answers {:container :released},
@@ -741,9 +809,10 @@
   [call {:keys [clutch project session worktree state-dir cli log] :or {log (fn [_])} :as ctx} decl]
   (let [n (container-name clutch project session)
         left (:why (end-chats! call ctx))
-        r (call [(or cli "docker") "rm" "-f" n] {:timeout-ms 120000})]
+        id (own-id-or-said call ctx)
+        r (when id (call [(or cli "docker") "rm" "-f" "-v" id] {:timeout-ms 120000}))]
     ;; one refused or not read may still run, on the copies released below
-    (when-not (or (ok? r) (none? r))
+    (when-not (or (nil? id) (ok? r) (none? r))
       (throw (ex-info (why (str "removing " n) r) {})))
     (when state-dir
       (fs/delete-if-exists (services-file state-dir))

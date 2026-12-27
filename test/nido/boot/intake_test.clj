@@ -734,6 +734,56 @@
             (#'intake/reconcile-sources! {:brian []})
             (#'intake/stop-sources! (keys @@#'intake/!sources) (fn []))))))))
 
+(deftest a-source-that-does-not-start-holds-up-no-other
+  (with-home
+    (fn [_]
+      (let [started (atom []) why (atom "credential nido-notion could not be reached: x") kept (atom nil)
+            err     (java.io.StringWriter.)
+            said    #(count (re-seq #"not starting test-push:" (str err)))
+            t       (fn [n x] {:name n :skill :fix :payload "{{event/id}}" :source {:type :test-push :x x} :limits {:budget "1h"}})
+            tbp     {:brian [(t :a 1) (t :b 2) (t :c 3)]}
+            pass!   #(binding [*err* err] (#'intake/reconcile-sources! tbp))]
+        (sources/register-source! {:type :test-push :schema [:map] :events [:map]
+                                   :start! (fn [sc deliver]
+                                             (when-let [w (and (= 2 (:x sc)) @why)]
+                                               (reset! kept [sc deliver])
+                                               (throw (ex-info w {})))
+                                             (swap! started conj (:x sc))
+                                             {:stop! (fn [])})})
+        (try
+          (pass!)
+          (is (= #{1 3} (set @started)) "the others start")
+          (is (= 1 (said)))
+          (let [[sc deliver] @kept]
+            (is (= :failed (deliver {:type :test-push :source-config sc :event-id "e" :payload {:id "BR-1"}}))
+                "nothing the failed one delivers is taken"))
+          (pass!)
+          (is (= 1 (said)) "the same reason is said once")
+          (reset! why "another")
+          (pass!)
+          (is (= 2 (said)) "another reason is said")
+          (reset! why nil)
+          (pass!)
+          (is (= [1 2 3] (sort @started)) "it is tried again at each pass, and the others started once")
+          (finally (#'intake/stop-sources! (keys @@#'intake/!sources) (fn []))))))))
+
+(deftest a-slack-source-of-another-clutchs-or-whose-token-is-unread-holds-up-no-other
+  (with-home
+    (fn [_]
+      (let [started (atom [])
+            source  (fn [type] {:type type :schema [:map] :events [:map]
+                                :start! (fn [sc _] (swap! started conj (:type sc)) {:stop! (fn [])})})
+            t       (fn [n type] {:name n :skill :fix :payload "{{event/id}}" :source {:type type :channel "C1"} :limits {:budget "1h"}})]
+        (try
+          (with-redefs [sources/lookup source
+                        nido.slack.socket/app-token (fn [] (throw (ex-info "credential nido-slack-app could not be reached" {})))
+                        nido.platform.clutch/claim-source! (fn [_] (throw (ex-info "it is another clutch's" {})))]
+            (binding [*err* (java.io.StringWriter.)]
+              (#'intake/reconcile-sources! {:brian [(t :a :slack-events) (t :b :slack-channel) (t :c :test-push)]})
+              (is (some #{:test-push} @started))
+              (is (not-any? #{:slack-events :slack-channel} @started))))
+          (finally (#'intake/stop-sources! (keys @@#'intake/!sources) (fn []))))))))
+
 (deftest an-event-watch-is-fired-by-the-source-it-names-and-starts-none
   (with-home
     (fn [c]

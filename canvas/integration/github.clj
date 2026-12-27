@@ -6,13 +6,17 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]))
+            [fukan.common.typing.malli]
+            [canvas.vocab.claim :refer [Claim]]))
 
 (Module github-client
   "Thin wrappers over the `gh` CLI.
 
-   Uses the machine's existing auth rather than a nido-owned token, which is the whole reason
-   this adapter needs no Keychain module of its own."
+   On a host it uses the machine's own login, and in a Job or a session the token the core gave
+   that container; the clutch's own processes hand each call the clutch's token."
+  (Claim gh-is-asked-with-the-clutchs-token-or-not-at-all
+    "In a process of nido's runtime that holds the clutch's credentials, intake's among them, every gh call is handed the clutch's GitHub token in its own environment alone, never in an argument and never in that process's, and reads no configuration another container could have written. Where the clutch keeps no such token, or it could not be read, gh is not run and the call answers an error saying which, never an empty listing."
+    {:evidence "test" :reads [github-client sh! list-merged-prs] :kind "guarantee" :source "judged"})
   (Operation sh! "Shell out to gh. A redef seam."
     {:signature [:=> [:catn [:args :any]] :map]})
   (Operation list-merged-prs

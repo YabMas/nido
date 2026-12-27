@@ -28,8 +28,8 @@
   {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/platform-test-slot test-slot/with-slot test-slot/SlotHold] :kind "guarantee" :source "judged"})
 
 (Claim slot-ends-with-its-process
-  "A hold or a wait lasts exactly as long as its process holds the OS file lock on its record: any reader that can take that lock removes the record, so a holder killed mid-run — SIGKILL included — frees the slot for the next waiter with no timeout, sweep or cleanup step."
-  {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/platform-test-slot] :kind "guarantee" :source "judged"})
+  "A wait lasts exactly as long as its process holds the OS file lock on its record. A hold lasts that long, and past it while a Job started under it in a container of its own may still run: that container holds a process, or what it holds could not be read. Each such Job is noted beside the record before its container is started. Any reader that can take the lock and finds none such removes the record, so a holder killed mid-run — SIGKILL included — frees the slot for the next waiter with no timeout, sweep or cleanup step, at the latest some ten seconds after its last such Job is over. Not covered: a holder killed after it noted a Job and before that Job's container ran, whose start goes on without it."
+  {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/platform-test-slot test-slot/note-job!] :kind "guarantee" :source "judged"})
 
 (Claim slot-fifo
   "Waiters are admitted strictly in arrival order: a waiter is admitted only when no earlier-arrived live waiter remains and fewer than capacity hold; no priority, kind, project or nesting reorders the line."

@@ -2012,7 +2012,8 @@
      (let [asked (System/nanoTime)]
        (test-slot/with-slot
          {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree (str cwd) :command "bb nido:land"}
-         {:on-wait (fn [{:keys [ahead place waited-ms]}]
+         {:may-run? launch/may-run?
+          :on-wait (fn [{:keys [ahead place waited-ms]}]
                      (step "queued for the test slot"
                            (when ahead
                              (str " behind " (:command ahead) " in " (:worktree ahead)

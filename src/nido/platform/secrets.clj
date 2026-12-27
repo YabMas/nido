@@ -1,42 +1,42 @@
 (ns nido.platform.secrets
   "Named credentials — the Notion and Slack tokens, the Claude accounts' tokens, the GitHub token —
-   kept for the clutch this process acts for: one file per service in its secrets directory,
-   NIDO_SECRETS where it is set, else its home's secrets/.
+   kept for the clutch this process acts for.
 
-   What protects them in nido's runtime is where that directory is, not its mode: it is the
-   clutch's secrets volume (nido-<c>-secrets, at /nido/secrets), which only the core, intake, the
-   dashboard and the cli mount (`nido.platform.runtime`). Every container of the clutch runs as the
-   same user, so the 0700 directory and 0600 files written here keep out no container that mounts
-   the volume; they keep out other users of a host. A Job or a session mounts no such volume and
-   reads no credential from a file: the core hands it the ones it needs by env when it starts its
-   container (`nido.platform.enclosure.container/credential-env`). Nothing in the runtime reads a
-   host's Keychain; the host carries a credential in once, by value on stdin
+   On a host each is an owner-only file in the clutch's home, under secrets/. In nido's runtime they
+   are on the clutch's secrets volume (nido-<c>-secrets, at /nido/secrets), which only the core,
+   intake, the dashboard, the cli and what upgrades them mount (`nido.platform.runtime`), and there
+   they belong to a user none of those runs as. Every container of the clutch runs as one user, and
+   those that mount the volume also read and write what every Job writes, where a Job can leave a
+   link: so none of nido's own processes can open a credential by any path. They ask `nido-keep`
+   (resources/runtime/keep), a small program with that user's setuid bit, by name. What it cannot
+   keep out is a program that runs in such a container and asks as nido does.
+
+   A Job or a session mounts no such volume: the core hands it the ones it needs by env when it
+   starts its container (`nido.platform.enclosure.container/credential-env`). Nothing in the runtime
+   reads a host's Keychain; the host carries a credential in once, by value on stdin
    (`bb nido:runtime:secret:put`)."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [nido.platform.core :as core]))
+   [nido.platform.core :as core]
+   [nido.platform.sealed :as sealed])
+  (:import
+   [java.nio.file Files OpenOption StandardOpenOption]))
 
 (defn- env [k] (System/getenv k))
 
-(defn- secrets-dir
-  "The directory this process keeps its clutch's credentials in, or nil where it reaches none: in
-   nido's runtime (NIDO_RUNTIME=1) only NIDO_SECRETS names one — never the home volume, which every
-   container mounts."
+(defn- kept?
+  "Whether this process asks `nido-keep`: one of the runtime's that mounts the secrets volume, which
+   NIDO_SECRETS says."
   []
-  (or (not-empty (env "NIDO_SECRETS"))
-      (when-not (= "1" (env "NIDO_RUNTIME"))
-        (str (fs/path (core/nido-root) "secrets")))))
+  (some? (not-empty (env "NIDO_SECRETS"))))
 
-(defn- secret-file [service] (some-> (secrets-dir) (fs/path service) str))
-
-(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
-  secret-path
-  "The file credential `service` is kept in, where this process reaches the clutch's secrets — for
-   a tool that reads a credential from a file (ssh's -i) — else nil. Whether the file exists is not
-   asked."
+(defn- secret-file
+  "The file a host keeps credential `service` in; nil in nido's runtime, where a process that mounts
+   no secrets volume reaches none — never the home's, which every container mounts."
   [service]
-  (secret-file service))
+  (when-not (= "1" (env "NIDO_RUNTIME"))
+    (str (fs/path (core/nido-root) "secrets" service))))
 
 (defn- trimmed [raw]
   (when raw (let [t (str/trim raw)] (when-not (str/blank? t) t))))
@@ -44,66 +44,130 @@
 (def ^:private owner-only-dir  (fs/str->posix "rwx------"))
 (def ^:private owner-only-file (fs/str->posix "rw-------"))
 
+(def ^:private keep-ms
+  "How long `nido-keep` is given: more than the 30 s it waits for the store before."
+  45000)
+
+(defn- run-keep
+  "Run `nido-keep` with `args`, and `in` on its stdin where given, as `nido.platform.launch/call!`
+   answers. The launcher reads the name commits are made under here, so it is resolved, not required."
+  [args in]
+  ((requiring-resolve 'nido.platform.launch/call!)
+   (into ["/usr/local/bin/nido-keep"] args) (cond-> {:timeout-ms keep-ms} in (assoc :in in))))
+
+(defn- ask!
+  "What `nido-keep` prints for `args` about credential `service`, or nil where there is none of that
+   name. Throws where it refuses what was asked (:credential :refused) and where the credential could
+   not be read or written (:credential :unreadable), each with why."
+  [service args in]
+  (let [{:keys [exit out err message timed-out]} (run-keep args in)
+        no! (fn [kind why] (throw (ex-info (str "credential " service " " why) {:credential kind :service service})))
+        said (or (trimmed err) message (str "nido-keep exited " exit))]
+    (cond
+      timed-out  (no! :unreadable (str "could not be reached: nido-keep did not end within " keep-ms " ms"))
+      (= 0 exit) out
+      (= 3 exit) nil
+      (= 4 exit) (no! :refused (str "was refused: " said))
+      :else      (no! :unreadable (str "could not be reached: " said)))))
+
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
   read-secret
-  "The current clutch's credential stored under `service`, trimmed, or nil when none is stored or
-   it is blank. Never another clutch's: each keeps its own under its home."
+  "The current clutch's credential stored under `service`, trimmed, or nil when none is stored, it is
+   blank, or this process reaches none. Never another clutch's. Throws where there may be one and it
+   could not be read, or the name is none a credential can have (`ask!`): that is not the same as
+   having none, and says why."
   [service]
-  (let [f (secret-file service)]
-    (trimmed (when (and f (fs/exists? f)) (slurp f)))))
+  (trimmed (if (kept?)
+             (ask! service ["get" service] nil)
+             (when-let [f (secret-file service)] (when (fs/exists? f) (slurp f))))))
+
+(defn- changes-dir [] (fs/path (core/nido-root) "credential-changes"))
 
 (defn- changed-file
   "The file saying when credential `service` last changed: under the clutch's home, which every
    container of the clutch reads. It holds a time alone."
   [service]
-  (str (fs/path (core/nido-root) "credential-changes" service)))
+  (str (fs/path (changes-dir) service)))
 
-(defn- note-changed! [service]
-  (let [f (changed-file service)]
-    (fs/create-dirs (fs/parent f))
-    (spit f (str (java.time.Instant/now)))))
+(defn- note-changed!
+  "Record that `service` changes now. Every container of the clutch writes where the record lies, so
+   nothing there is followed: a link in the record's place is replaced, by a file made beside it and
+   moved over it, and one in its directory's is refused. Throws where it is not recorded."
+  [service]
+  (let [dir (changes-dir)
+        tmp (fs/path dir (str "." service "." (random-uuid)))]
+    (when-not (fs/exists? dir {:nofollow-links true}) (fs/create-dirs dir))
+    (when-not (fs/directory? dir {:nofollow-links true})
+      (throw (ex-info (str dir " is " (if (fs/sym-link? dir) "a link" "no directory")
+                           ", so when the credential changes cannot be recorded: remove it and store again") {})))
+    (try
+      (Files/write tmp (.getBytes (str (java.time.Instant/now)))
+                   ^"[Ljava.nio.file.OpenOption;"
+                   (into-array OpenOption [StandardOpenOption/CREATE_NEW StandardOpenOption/WRITE]))
+      (fs/move tmp (changed-file service) {:replace-existing true :atomic-move true})
+      (finally (fs/delete-if-exists tmp)))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :int]]}
   changed-at
   "When the current clutch's credential `service` was last given another value or removed, in epoch
    milliseconds, read wherever the clutch's home is, whether or not this process reaches its
-   secrets; nil where no change is recorded."
+   secrets; nil where no change is recorded, or what lies there is no file: a Job writes there too, and a
+   pipe would hold up whoever reads it."
   [service]
-  (try (.toEpochMilli (java.time.Instant/parse (str/trim (slurp (changed-file service))))) (catch Exception _ nil)))
+  (try (.toEpochMilli (java.time.Instant/parse (str/trim (sealed/read-text (changed-file service))))) (catch Exception _ nil)))
 
-(defn ^{:malli/schema [:=> [:cat :string :string] :map]}
-  store-secret!
-  "Store `value` as the current clutch's credential under `service`, replacing any value already
-   there, and record when, where it is another value (`changed-at`). Answers {:exit :err}; a
-   non-zero exit means nothing was stored."
+(def ^:private store-monitor (Object.))
+
+(def ^:private unreached {:exit 1 :err "this process reaches no secrets of its clutch's (NIDO_SECRETS is unset)"})
+
+(defn- put!
+  "Make `value` the credential `service`, whole or not at all."
   [service value]
-  (try
-    (let [dir (or (secrets-dir) (throw (ex-info "this process reaches no secrets of its clutch's (NIDO_SECRETS is unset)" {})))
-          f   (secret-file service)
-          tmp (str f ".tmp")
-          new? (not= (trimmed value) (read-secret service))]
-      ;; recorded before the value is there and again after: whoever reads the old value in between
-      ;; has read it before the second, and a store that ends in between has recorded the first
-      (when new? (note-changed! service))
-      (when-not (fs/exists? dir)
-        (fs/create-dirs dir {:posix-file-permissions owner-only-dir}))
+  (if (kept?)
+    ;; its length is told, so a value cut short by this process's end is not stored
+    (ask! service ["put" service (str (alength (.getBytes (str value) "UTF-8")))] (str value))
+    (let [f   (secret-file service)
+          dir (fs/parent f)
+          tmp (str f ".tmp")]
+      (when-not (fs/exists? dir) (fs/create-dirs dir {:posix-file-permissions owner-only-dir}))
       (fs/set-posix-file-permissions dir owner-only-dir)
       (fs/delete-if-exists tmp)
       (fs/create-file tmp {:posix-file-permissions owner-only-file})
       (spit tmp value)
-      (fs/move tmp f {:replace-existing true :atomic-move true})
-      (when new? (try (note-changed! service) (catch Exception _ nil)))
-      {:exit 0 :err ""})
-    (catch Exception e
-      {:exit 1 :err (ex-message e)})))
+      (fs/move tmp f {:replace-existing true :atomic-move true}))))
+
+(defn ^{:malli/schema [:=> [:cat :string :string] :map]}
+  store-secret!
+  "Store `value` as the current clutch's credential under `service`, replacing any value already
+   there, and record when, where it is another value (`changed-at`). Answers {:exit :err}; a non-zero
+   exit means it was not stored, and why."
+  [service value]
+  (if-not (or (kept?) (secret-file service))
+    unreached
+    (try
+      (locking store-monitor
+        ;; one that cannot be read is replaced all the same, as another value
+        (let [new? (not= (trimmed value) (try (read-secret service) (catch Exception _ ::unread)))]
+          ;; recorded before the value is there and again after: whoever reads the old value in between
+          ;; has read it before the second, and a store that ends in between has recorded the first
+          (when new? (note-changed! service))
+          (put! service value)
+          (when new? (try (note-changed! service) (catch Exception _ nil)))))
+      {:exit 0 :err ""}
+      (catch Exception e {:exit 1 :err (or (ex-message e) (str e))}))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   delete-secret!
-  "Forget the current clutch's credential `service`: its file removed. Answers {:exit :err}; a
-   non-zero exit means it could not be removed."
+  "Forget the current clutch's credential `service`, and record when (`changed-at`). Answers
+   {:exit :err}, 0 where there was none; a non-zero exit means it was not removed, and why."
   [service]
-  (try
-    (if-let [f (secret-file service)]
-      (do (when (fs/delete-if-exists f) (note-changed! service)) {:exit 0 :err ""})
-      {:exit 1 :err "this process reaches no secrets of its clutch's (NIDO_SECRETS is unset)"})
-    (catch Exception e {:exit 1 :err (ex-message e)})))
+  (if-not (or (kept?) (secret-file service))
+    unreached
+    (try
+      (locking store-monitor
+        ;; recorded before and again after, as a store is
+        (note-changed! service)
+        (if (kept?) (ask! service ["forget" service] nil) (fs/delete-if-exists (secret-file service)))
+        (try (note-changed! service) (catch Exception _ nil)))
+      {:exit 0 :err ""}
+      (catch Exception e {:exit 1 :err (or (ex-message e) (str e))}))))

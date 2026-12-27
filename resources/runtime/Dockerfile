@@ -8,6 +8,14 @@
 # built on. Bump a tag and its digest together.
 # the runtime's CLI and its plugins, pinned to one release
 FROM docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS docker-cli
+# nido-keep, the one program that reads or writes a clutch's credentials (keep/keep.c), tried as
+# keep/test.sh says and then linked statically: it runs with the setuid bit of the credentials' user,
+# and takes nothing from its environment, no library either
+FROM gcc:15-bookworm@sha256:9ca91b05c7b07d2979f16413e8b2cd6ec8a7c80ffca4121ccab0aeba33f90460 AS keep
+COPY keep /keep
+RUN sh /keep/test.sh \
+ && gcc -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -static -o /nido-keep /keep/keep.c \
+ && ! readelf -d /nido-keep | grep -q NEEDED
 FROM eclipse-temurin:21-jdk-noble@sha256:a14f6874e06bff96fbb3eba067a30fdb3581cf6ec59e1666b0e32b8635242138
 # Every file fetched below is of a pinned version and checked against its SHA-256 for each architecture
 # before it is run or unpacked; bump a version and its sums together. npm's packages are checked against
@@ -131,6 +139,9 @@ RUN git init -q /opt/nido/tools/clj-nrepl-eval && cd /opt/nido/tools/clj-nrepl-e
  && chmod 0755 /opt/nido/bin/clj-nrepl-eval && clj-nrepl-eval --help > /dev/null
 # the runtime's CLI, with BuildKit (buildx) for the image builds nido runs through its gate
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+# what it hands a container by name (a Job's token to the core, a chat's key) is in its own
+# environment: of a program its user may run and not read, the kernel shows that to root alone
+RUN chmod 0711 /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
 # any uid a container is run as trusts the checkouts it did not create, and finds a HOME to make
 RUN git config --system --add safe.directory '*' && mkdir -p /nido/user && chmod 1777 /nido/user
@@ -160,7 +171,7 @@ COPY nido-shellrc /etc/profile.d/nido.sh
 # Mac's 501) gets one, for the command alone, through nss_wrapper (nido-nss) — the mothership's
 # intake fetches a remote's phonehome outbox over ssh (nido.platform.phonehome).
 COPY nido-nss /usr/local/bin/nido-nss
-RUN for t in ssh scp sftp ssh-keygen; do ln -s nido-nss /usr/local/bin/$t; done
+RUN for t in ssh scp sftp ssh-keygen ssh-add; do ln -s nido-nss /usr/local/bin/$t; done
 # Commits are signed over ssh by the clutch's signer: nido-signer is what its container runs, nido-sign
 # what git and jj sign with everywhere else, and jj-signing.toml jj's configuration there (JJ_CONFIG,
 # which the runtime sets; git's comes by environment, nido.platform.vcs-guard).
@@ -169,6 +180,9 @@ COPY jj-signing.toml /etc/nido/jj-signing.toml
 # `nido <verb>`: nido's tasks from the cwd, as the host's `nido` shell function runs them
 COPY nido /usr/local/bin/nido
 RUN printf '\n. /etc/profile.d/nido.sh\n' >> /etc/bash.bashrc
+# the credentials' keeper: 970 is its KEEP_UID (keep/keep.c, nido.platform.runtime/keep-uid)
+COPY --from=keep /nido-keep /usr/local/bin/nido-keep
+RUN chown 970:970 /usr/local/bin/nido-keep && chmod 4755 /usr/local/bin/nido-keep
 # the container's own ~/.claude.json, copied from the claude volume's nido-claude.json when absent
 COPY nido-home /usr/local/bin/nido-home
 ENV NIDO_RUNTIME=1 HOME=/nido/user

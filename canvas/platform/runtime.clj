@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
             [canvas.platform.occupancy :as occupancy]
+            [canvas.platform.secrets :as secrets]
             [canvas.platform.vcs-guard :as vcs-guard]
             [canvas.vocab.claim :refer [Claim]]))
 
@@ -24,9 +25,10 @@
    dashboard, kept only once they serve; then the cli. The gates are never an upgrade's: their code
    never comes from inside the clutch, and only the person replaces them, from the runtime's host,
    onto a release built from a checkout they name. On any failure every container is put back
-   as it was; each container is recorded set aside before it is stopped, so an upgrade cut off is
+   as it was, but for a core that does not serve once put back: it gives way, once, to the new
+   release's, which may have written what it cannot read; each container is recorded set aside before it is stopped, so an upgrade cut off is
    put back by whoever finds it — the next bring-up, a recovery in the upgrader's container the
-   core starts, or, where no core runs, the core put back by intake; a decided upgrade settles its
+   core starts, or, where no core runs, the core put back or started again by intake; a decided upgrade settles its
    record before it removes what it kept. Job containers are never touched: the core that serves afterwards takes them back.
    A person's session verbs in the cli are run by the core, which reaches the gate; on the core's
    socket a container is answered session verbs of its own session and its workstream's alone
@@ -118,13 +120,11 @@
      resolves a local id and is one request the gate reads whole, told the base image's platform
      as TARGETARCH and its kin, answering the id the build reported."
     {:signature [:=> [:catn [:call fn?] [:opts :map]] :string]})
-  (Operation ui-key-file
-    "Where the clutch's dashboard key is kept, on the control volume; nil without one."
-    {:signature [:=> [:catn] [:maybe :string]]})
   (Operation ui-key
-    "The clutch's dashboard key, made once by the first holder of the control volume to ask; nil
-     where this process mounts none."
-    {:signature [:=> [:catn] [:maybe :string]]})
+    "The clutch's dashboard key, made once by a bring-up and kept with its credentials; nil where this
+     process reaches none; throws where it could not be read."
+    {:signature [:=> [:catn] [:maybe :string]]
+     :delegates [secrets/read-secret]})
   (Operation releases-file
     "Where the clutch records the release it runs, the one before it and the one a dashboard-only
      upgrade moved the dashboard onto, which pruning keeps."
@@ -144,11 +144,12 @@
     {:signature [:=> [:catn [:call fn?]] :any]})
   (Operation watch-cut-off-upgrades!
     "Look for a cut-off upgrade after a first wait and every five minutes after, on a daemon thread:
-     the core recovers it whole; intake only puts back a core one left set aside."
+     the core recovers it whole; intake only puts back, or starts, a core one left set aside or stopped."
     {:signature [:=> [:catn [:call fn?] [:first-ms :int] [:opts [:? :map]]] :any]})
   (Operation restore-cut-off-core!
-    "Where a cut-off upgrade left the core set aside and none runs under its name, rename it back
-     and start it: what intake, which starts no upgrader, does. Its record stays, for the core to
+    "Where a cut-off upgrade recorded the core set aside and none runs, rename it back, where it was
+     renamed, and start it: what intake, which starts no upgrader, does. Where the new release's core was
+     made and cannot start, the one kept is started under its -prev name. Its record stays, for the core to
      settle once it serves."
     {:signature [:=> [:catn [:call fn?] [:clutch [:? [:maybe :string]]]] [:maybe :keyword]]})
   (Operation image-id
@@ -307,9 +308,13 @@
     "The data volumes a clutch's projects declare, each by its exact name. Pure."
     {:signature [:=> [:catn [:clutch :string] [:declarations [:map-of :string :any]]] [:vector :string]]
      :delegates [service-volume]})
+  (Operation short-name
+    "A name of its own for a container of a clutch that is removed once it ends."
+    {:signature [:=> [:catn [:clutch :string] [:what :string]] :string]})
   (Operation down!
-    "Take a clutch down: every container labelled for it, its gates and its signer, and where asked
-     its networks, its signing key, its declared services' data volumes, its home and its own volumes — never one the runtime's
+    "Take a clutch down: every container labelled for it and named as nido names its own — one with
+     the label alone, as a step of another clutch's build may be, is kept and said — its gates and its signer, what its CIs made
+     of containers, and where asked of networks and volumes too, its networks, its signing key, its declared services' data volumes, its home and its own volumes — never one the runtime's
      clutches share. The home stays while a data volume it names is left, so a run again finishes."
     {:signature [:=> [:catn [:call fn?] [:settings :map] [:volumes? :boolean]] [:sequential :map]]
      :delegates [data-volumes inspect]})
@@ -325,7 +330,8 @@
      serves, else removed and the old one renamed back; no Job or session touched."
     {:signature [:=> [:catn [:call fn?] [:clutch :string] [:image :string]] :map]})
   (Operation start-upgrader!
-    "Start the clutch's upgrade in its own container; one already running is a refusal."
+    "Start the clutch's upgrade in its own container; one already running is a refusal, one
+     that ended is removed by its id, never by the name another may have taken."
     {:signature [:=> [:catn [:call fn?] [:opts :map]] :map]})
   (Operation core-image
     "The content id of the image the clutch's core runs, or nil where it is not read."
@@ -371,7 +377,8 @@
     {:signature [:=> [:catn] :string]})
   (Operation recover!
     "Put back every container an upgrade recorded as set aside and never settled: recovered, with
-     what does not serve again where something does not, failed (the record kept), or none."
+     what does not serve again where something does not and the new release where its core serves in
+     place of one put back that does not, failed (the record kept), or none."
     {:signature [:=> [:catn [:call fn?] [:opts :map]] :map]})
   (Operation recover-if-cut-off!
     "Where an upgrade of this clutch was cut off, start a recovery in the upgrader's container —

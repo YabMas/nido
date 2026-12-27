@@ -7,7 +7,7 @@
 # command under nss_wrapper (libnss-wrapper) — the command alone, never the container: /etc/passwd
 # stays the image's and unwritable.
 #
-# Installed as /usr/local/bin/nido-nss and linked as ssh, scp, sftp and ssh-keygen there, ahead of
+# Installed as /usr/local/bin/nido-nss and linked as ssh, scp, sftp, ssh-keygen and ssh-add there, ahead of
 # /usr/bin on PATH: called by one of those names it runs /usr/bin/<name>; as nido-nss, its arguments.
 set -e
 name=$(basename "$0")

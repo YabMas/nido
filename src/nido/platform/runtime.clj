@@ -82,9 +82,12 @@
             [nido.platform.chat :as chat]
             [nido.platform.config :as config]
             [nido.platform.core :as core]
+            [nido.platform.docker-gate :as gate]
             [nido.platform.enclosure.container :as container]
             [nido.platform.host :as host]
             [nido.platform.occupancy :as occupancy]
+            [nido.platform.sealed :as sealed]
+            [nido.platform.secrets :as secrets]
             [nido.platform.vcs-guard :as vcs-guard]))
 
 ;; ── what a clutch is ─────────────────────────────────────────────────────────
@@ -281,12 +284,8 @@
   "Record content id `id` for image key `k`, where `recorded-image` reads it back."
   [k id]
   (when-not (pinned? id) (throw (ex-info (str "not a content id: " id) {:id id})))
-  (let [f (record-file k)
-        t (java.io.File. (str f ".tmp"))]
-    (.mkdirs (.getParentFile f))
-    (spit t id)
-    (.renameTo t f)
-    id))
+  (sealed/store! (record-file k) id)
+  id)
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :string]]}
   platform-args
@@ -447,40 +446,19 @@
   [clutch]
   (str machine-root "/homes/" clutch))
 
-(defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
-  ui-key-file
-  "Where the clutch's dashboard key is kept: beside the control socket, on the control volume only
-   the core, intake, the dashboard, the cli and the upgrader mount; nil in a process that mounts no
-   control volume."
-  []
-  (some-> (System/getenv "NIDO_CTL_SOCKET") not-empty java.io.File. .getParent (str "/ui-key")))
+(def ^:private !ui-key (atom nil))
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
   ui-key
   "The clutch's dashboard key — what a request that acts through the dashboard carries, as the
-   person's browser does once `nido ui:open` handed it the key — made once, owner-only, by whichever
-   holder of the control volume asks first; nil where this process mounts none. A Job or a
+   person's browser does once `nido ui:open` handed it the key — made once, by the bring-up that finds
+   none (`volume-init-argv`), and kept with the clutch's credentials; nil where this process reaches
+   none of those. Throws where it could not be read. Read once: it never changes. A Job or a
    session reaches the dashboard's port (on a Mac even through the host: OrbStack lets a container
    reach the Mac's loopback), so it is the key, not the network, that keeps their requests from
    acting there."
   []
-  (when-let [f (some-> (ui-key-file) java.io.File.)]
-    (let [read #(try (not-empty (str/trim (slurp f))) (catch Exception _ nil))]
-      (or (read)
-          (let [b (byte-array 32)
-                _ (.nextBytes (java.security.SecureRandom.) b)
-                k (apply str (map #(format "%02x" %) b))
-                tmp (java.io.File. (str f ".tmp-" (subs (str (random-uuid)) 0 8)))]
-            (try
-              (.mkdirs (.getParentFile f))
-              (spit tmp k)
-              (.setReadable tmp false false) (.setReadable tmp true true)
-              (.setWritable tmp false false) (.setWritable tmp true true)
-              ;; never over one another holder made meanwhile: that one stands
-              (java.nio.file.Files/move (.toPath tmp) (.toPath f) (make-array java.nio.file.CopyOption 0))
-              (catch Exception _ nil)
-              (finally (.delete tmp)))
-            (read))))))
+  (or @!ui-key (reset! !ui-key (secrets/read-secret "ui-key"))))
 
 (defn- volume-mount [src dst & [subpath]]
   (str "type=volume,src=" src ",dst=" dst (when subpath (str ",volume-subpath=" subpath))))
@@ -544,6 +522,12 @@
             zone (conj ["nido.zone" zone])
             (seq history) (conj ["nido.history" (history-spec history)]))))
 
+(def ^:private read-only-root
+  "What a container that holds the clutch's credentials is started with so that none of what it runs
+   can be written over: its image's own files read-only, its temporary files in memory, where what
+   the JVM unpacks a library to can be loaded."
+  ["--read-only" "--tmpfs" "/tmp:mode=1777,exec"])
+
 (defn- role-command [role]
   (case role
     :core      ["clojure" "-J--enable-native-access=ALL-UNNAMED" "-J-Xmx4g" "-J-XX:G1PeriodicGCInterval=60000"
@@ -570,6 +554,7 @@
         (into (labels settings role))
         (into (if api? ["--network" (:api-network ns) "--network" (:network ns)] ["--network" (:network ns)]))
         (into ["-u" user])
+        (into read-only-root)
         (into (clutch-mounts settings true))
         (into (mapcat (fn [[k v]] ["-e" (str k "=" v)]) (sort (merge (dissoc env ::gate) (privileged-env settings)))))
         (into (when api? ["-e" (str "DOCKER_HOST=" (::gate env))]))
@@ -665,6 +650,7 @@
     (-> [(cli) "run" "-d" "--rm" "--init" "--name" n "--hostname" n "--cap-drop" "NET_RAW"]
         (into (labels settings (if make :make :upgrade)))
         (into ["--network" (:api-network ns) "--network" (:network ns) "-u" user])
+        (into read-only-root)
         (into (clutch-mounts settings true))
         (into (mapcat (fn [[k v]] ["-e" (str k "=" v)]) (sort (merge (dissoc env ::gate) (privileged-env settings)))))
         (into ["-e" (str "DOCKER_HOST=" (::gate env)) "-w" release-src image
@@ -772,11 +758,24 @@
 
 (defn- prev-name [n] (str n "-prev"))
 
+(defn ^{:malli/schema [:=> [:cat :string :string] :string]}
+  short-name
+  "A name of its own for a container of clutch `clutch` that does `what` and is removed once it ends:
+   one of the clutch's, so a clutch taken down while it runs takes it with it (`down!`)."
+  [clutch what]
+  (str "nido-" clutch "-" what "-" (subs (str/replace (str (random-uuid)) "-" "") 0 12)))
+
+(def ^:private keep-uid
+  "The user a clutch's credentials belong to in the runtime, whose setuid bit `nido-keep` has
+   (resources/runtime/Dockerfile, keep.c's KEEP_UID): no container runs as it."
+  970)
+
 (defn- volume-init-argv
   "The argv that makes clutch `settings`' volumes ready for its user: the directories the
-   subpath mounts name, and each volume's root and those directories owned by the user."
+   subpath mounts name, and each volume's root and those directories owned by the user — but the
+   secrets', which is their keeper's (`keep-uid`) and gets the dashboard's key where it holds none."
   [{:keys [clutch image user volumes] :as settings}]
-  [(cli) "run" "--rm" "-u" "0" "--label" (str "nido.clutch=" clutch) "--label" "nido.role=volume-init"
+  [(cli) "run" "--rm" "--name" (short-name clutch "volume-init") "-u" "0" "--label" (str "nido.clutch=" clutch) "--label" "nido.role=volume-init"
    "--mount" (volume-mount (:machine volumes) "/v/machine") "--mount" (volume-mount (:code volumes) "/v/code")
    "--mount" (volume-mount (:claude volumes) "/v/claude") "--mount" (volume-mount (:cache volumes) "/v/cache")
    "--mount" (volume-mount (:ctl volumes) "/v/ctl") "--mount" (volume-mount (:secrets volumes) "/v/secrets")
@@ -786,8 +785,16 @@
         ;; clutch that finds them new (root's), as ~/.nido is the person's; a clutch's home is its user's
         "for d in /v/machine /v/machine/homes; do [ \"$(stat -c %u $d)\" = 0 ] && chown " user " $d; done; "
         "chown " user " /v/machine/homes/" clutch
-        " /v/code /v/claude /v/claude/claude /v/claude/codex /v/cache /v/cache/m2 /v/ctl /v/secrets"
-        " && chmod 0700 /v/secrets /v/ctl"
+        " /v/code /v/claude /v/claude/claude /v/claude/codex /v/cache /v/cache/m2 /v/ctl"
+        " && chmod 0700 /v/ctl"
+        ;; what an older release left there writable, sealed as this one keeps it (`nido.platform.sealed`)
+        " && { cd /v/ctl && for p in images upgrades exports/* claude-accounts/handed origin.git; do"
+        " [ ! -e \"$p\" ] || chmod -R u-w \"$p\" || exit 1; done; cd /; }"
+        ;; the credentials are their keeper's alone (`nido.platform.secrets`), the dashboard's key among
+        ;; them, made here where there is none
+        " && { [ -s /v/secrets/ui-key ] || { head -c 32 /dev/urandom | od -An -vtx1 | tr -d ' \\n' > /v/secrets/.key"
+        " && [ $(wc -c < /v/secrets/.key) -eq 64 ] && mv /v/secrets/.key /v/secrets/ui-key; }; }"
+        " && chown -R " keep-uid ":" keep-uid " /v/secrets && chmod -R u=rX,go= /v/secrets && chmod 0700 /v/secrets"
         ;; a CI Job's temporary files, on the code volume where the CI gate can mount them
         " && mkdir -p /v/code/.ci-tmp && chmod 1777 /v/code/.ci-tmp")])
 
@@ -824,7 +831,7 @@
    that is removed once it ends, as its user. A
    clutch a machine's list does not name resolves no home, so this comes before any of its roles."
   [{:keys [clutch image user port] :as settings}]
-  (-> [(cli) "run" "--rm" "--label" (str "nido.clutch=" clutch) "--label" "nido.role=register" "-u" user]
+  (-> [(cli) "run" "--rm" "--name" (short-name clutch "register") "--label" (str "nido.clutch=" clutch) "--label" "nido.role=register" "-u" user]
       (into (clutch-mounts settings))
       (into ["-e" (str "HOME=/nido/user") "-w" release-src image
              "bb" "--config" (str release-src "/bb.edn") "-e"
@@ -833,12 +840,38 @@
                                              {:name ~clutch :band ~(band-of port)} ~machine-root)
                                             [:name :band :mothership?]))))])))
 
+(defn- keep-check-argv
+  "The argv that asks for clutch `settings`' dashboard key as the clutch's user, in a container
+   mounting its secrets alone, removed once it ends. It prints no key. Pure."
+  [{:keys [clutch image user volumes]}]
+  [(cli) "run" "--rm" "--name" (short-name clutch "keep-check") "--label" (str "nido.clutch=" clutch) "--label" "nido.role=keep-check"
+   "--network" "none" "-u" (str user) "--mount" (volume-mount (:secrets volumes) secrets-root)
+   "--entrypoint" "sh" image "-c" "nido-keep get ui-key > /dev/null"])
+
+(defn- must-keep!
+  "Throw, saying why, where a process of clutch `settings`' user cannot ask for a credential: a
+   runtime that starts every container with no-new-privileges, or an image whose `nido-keep` lost its
+   setuid bit, would leave the clutch up and without any."
+  [call settings]
+  (let [r (call (keep-check-argv settings) {:timeout-ms call-ms})]
+    (when-not (ok? r)
+      (throw (ex-info (str "clutch " (:clutch settings) " could not read its credentials, so it is not brought up: "
+                           (why "nido-keep get" r)) {:refused :no-credentials})))))
+
 (defn ^{:malli/schema [:=> [:cat fn? :map] :any]}
   prepare!
   "Make clutch `settings`' networks and volumes where missing and its volumes ready for its user —
    its home among them, an empty directory on the machine volume — and nothing more: what `up!`
    begins with, and what an import into the runtime needs before it moves a home in."
   [call settings]
+  (let [uid (some-> (re-matches #"(\d+)(?::\d+)?" (str (:user settings))) second parse-long)]
+    (when (contains? #{nil 0 keep-uid} uid)
+      (throw (ex-info (str "no clutch runs as user " (pr-str (:user settings)) ": "
+                           (condp = uid
+                             nil "name it by its number, :user <uid>:<gid>"
+                             0   "root opens every file, so nothing would keep a Job's link from its credentials"
+                             "its credentials are kept from it by being that user's"))
+                      {:refused :keeper}))))
   (let [ns (names (:clutch settings))]
     (doseq [net [(:network ns) (:api-network ns) (:ci-network ns)] :when net]
       (when-not (ok? (call [(cli) "network" "inspect" net] {:timeout-ms call-ms}))
@@ -846,6 +879,7 @@
     (doseq [v (vals (:volumes settings))]
       (must! call [(cli) "volume" "create" v]))
     (must! call (volume-init-argv settings) 300000)
+    (must-keep! call settings)
     nil))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:vector :string]]}
@@ -954,7 +988,7 @@
    vanishes while it is copied — a lock a running jj or git held a moment (rsync's exit 24) — is no
    failure: what the checkout holds is copied. Pure."
   [{:keys [clutch image user volumes]} from to]
-  [(cli) "run" "--rm" "--label" (str "nido.clutch=" clutch) "--label" "nido.role=copy-in" "-u" user
+  [(cli) "run" "--rm" "--name" (short-name clutch "copy-in") "--label" (str "nido.clutch=" clutch) "--label" "nido.role=copy-in" "-u" user
    "--mount" (str "type=bind,src=" from ",dst=/nido/from,readonly")
    "--mount" (volume-mount (:code volumes) "/nido/code")
    "--entrypoint" "sh" image "-c"
@@ -972,7 +1006,7 @@
    does where it found none at all, a reading of nothing being no answer. A
    workspace or git worktree, whose store is another directory's, is not read apart. Pure."
   [{:keys [clutch image user volumes]} names]
-  (into [(cli) "run" "--rm" "--label" (str "nido.clutch=" clutch) "--label" "nido.role=copy-in" "-u" user
+  (into [(cli) "run" "--rm" "--name" (short-name clutch "copy-in") "--label" (str "nido.clutch=" clutch) "--label" "nido.role=copy-in" "-u" user
          "--mount" (volume-mount (:code volumes) "/nido/code")
          "--entrypoint" "sh" image "-c"
          (str "bad=0; n=0; e=$(mktemp); l=$(mktemp); "
@@ -1018,8 +1052,11 @@
    containers — where whoever finds an upgrade cut off puts it back: the next upgrade, the core or
    intake as each starts and every five minutes after (`watch-cut-off-upgrades!`). {:old image
    :new image :roles [role …]}, and :kept-core {:image :release} once a new core has served that
-   the previous one is never put back over (`upgrade!`); gone once the verdict is in and nothing is set
-   aside any longer.
+   the previous one is never put back over (`upgrade!`); gone once nothing is set aside any longer and
+   what was put back was asked whether it serves. :core stays among the roles after its container is put
+   back, until that core serves and the others were asked, or it has given way (`serve-again!`): put back
+   over a log it cannot read it never serves, and whoever is cut off waiting leaves the record that says
+   what to go on with. The verdict is said right after; whoever is cut off just between leaves none.
    Outside the runtime (no control socket), under the home's core/upgrades/."
   []
   (if-let [ctl (some-> (System/getenv "NIDO_CTL_SOCKET") not-empty java.io.File. .getParent)]
@@ -1046,13 +1083,10 @@
   (try (clojure.edn/read-string (slurp (str f))) (catch Exception _ nil)))
 
 (defn- write-whole!
-  "Write `v` to `f` by moving it into place, so a reader sees the old value or the new one whole."
+  "Write `v` to `f` by moving it into place, so a reader sees the old value or the new one whole, in
+   a directory kept sealed on the control volume (`sealed/store!`)."
   [f v]
-  (let [f (java.io.File. (str f)) tmp (java.io.File. (str f ".tmp"))]
-    (.mkdirs (.getParentFile f))
-    (spit tmp (pr-str v))
-    (when-not (.renameTo tmp f) (throw (ex-info (str "could not record " f) {})))
-    nil))
+  (sealed/store! f (pr-str v)))
 
 (defn- read-releases [] (read-edn (releases-file)))
 
@@ -1073,7 +1107,7 @@
 
 (defn- write-aside! [m]
   (if (and (empty? (:roles m)) (not (:kept-core m)))
-    (do (.delete (java.io.File. (str (aside-file)))) nil)
+    (sealed/forget! (aside-file))
     (write-whole! (aside-file) m)))
 
 (defn- settle-aside!
@@ -1114,15 +1148,20 @@
 
 (defn- cut-off-line
   "The verdict of an upgrade found cut off: put back on `old` — but for its core, where `kept` names
-   the release that one stays on — or not, and why: `:failed`, what could not be put back, or
-   `:unserved`, what is back and does not serve. Pure."
-  [old kept {:keys [failed unserved]}]
+   the release that one stays on, since it had served, `:went-on`, since the one put back did not, or
+   `:neither`, since it was put there from neither of the upgrade's two —
+   or not, and why: `:failed`, what could not be put back, or `:unserved`, what is back and does not
+   serve. Pure."
+  [old kept {:keys [failed unserved went-on neither]}]
   (cond
     (and failed kept)
     (str "core upgrade FAILED — it was cut off, and " failed "; the core stays on " kept
          " — previous " (or old "none") " not restored")
     kept (mixed-line {:mixed kept :others old
-                      :why (cond-> "it was cut off once its core had served" unserved (str "; and " unserved))})
+                      :why (cond-> (cond went-on (str "it was cut off, and " went-on)
+                                         neither (str "it was cut off, and its core was since brought up on " kept)
+                                         :else   "it was cut off once its core had served")
+                             unserved (str "; and " unserved))})
     (or failed unserved)
     (str "core upgrade FAILED — it was cut off, and " (or failed unserved) " — previous " (or old "none") " not restored")
     :else (str "core upgrade REFUSED — it was cut off — restored " old)))
@@ -1190,7 +1229,8 @@
    which no upgrade replaces); one missing is started from
    `role-argv` — a missing core after its store is set up, which a set-up store leaves as it is, a
    missing dashboard on the release a dashboard-only upgrade moved it onto (`dashboard-release`) —
-   one stopped is started again, one running is left as it is — whatever image it runs. An image not named by its content id is
+   one stopped is started again, one running is left as it is — whatever image it runs, and a core that runs
+   under its -prev name is the clutch's core: none is started beside it. An image not named by its content id is
    refused before anything is made (`pinned-settings`), and so is a clutch whose zone nobody names
    (`settled-zone`). Answers what it did, one {:name :did} each, a zone asked for and not applied last."
   [call settings {:keys [gate?]}]
@@ -1221,9 +1261,14 @@
                   ;; the gates are never the upgrade's — and it needs the gate to make progress
                   (and upgrading? (not (#{:gate :ci-gate} role)) (or aside (nil? i) (not (running? i))))
                   {:name n :did :upgrading}
+                  ;; intake had the old core run under its -prev name (`restore-cut-off-core!`): that is the
+                  ;; clutch's core, and its recovery gives it its own; another would write to the same store
+                  (and (= :core role) (not (running? i)) (running? (or aside (inspect call (prev-name n)))))
+                  {:name (prev-name n) :did :running}
                   aside (do (must! call [(cli) "rename" (prev-name n) n])
                             (must! call [(cli) "start" n])
-                            (settle-aside! role)
+                            ;; the core settles its own once it is seen to serve (`aside-file`)
+                            (when-not (= :core role) (settle-aside! role))
                             {:name n :did :put-back})
                   (nil? i) (do (when (= :core role) (must! call (setup-argv settings) 600000))
                                (must! call (if-let [d (and (= :dashboard role) (dashboard-release call))]
@@ -1342,30 +1387,71 @@
                   {:timeout-ms 600000})]
     (if (ok? res) {:name n :did :removed} {:name n :did :left :why (why (str "removing " n) res)})))
 
+(defn- made-by-ci
+  "What the CIs of clutch `clutch` made and the runtime holds, of `kind` (\"container\", \"network\" or
+   \"volume\"), as the CI gate labelled it (`gate/owner-label`, <clutch>:<worktree>) and named it
+   (ci-*): what each is removed by. Such a one carries no nido.clutch. Throws where the runtime did not
+   say."
+  [call clutch kind]
+  (let [owner (str "{{.Label \"" gate/owner-label "\"}}")
+        [argv fmt] (case kind
+                     "container" [["ps" "-a"] (str "{{.Names}}\t" owner "\t{{.ID}}")]
+                     "network"   [["network" "ls"] (str "{{.Name}}\t" owner "\t{{.ID}}")]
+                     "volume"    [["volume" "ls"] (str "{{.Name}}\t" owner)])]
+    (vec (for [l (str/split-lines (str (:out (must! call (-> [(cli)] (into argv)
+                                                             (into ["--filter" (str "label=" gate/owner-label) "--format" fmt]))))))
+               :let [[n by id] (str/split (str/trim l) #"\t")]
+               :when (and (str/starts-with? (str n) "ci-") (str/starts-with? (str by) (str clutch ":")))]
+           (or (not-empty id) n)))))
+
 (defn ^{:malli/schema [:=> [:cat fn? :map :boolean] [:sequential :map]]}
   down!
-  "Take clutch `settings` down: every container labelled for it removed — its Jobs' too — and
-   the gates and the signer; with `volumes?`, its networks, its signing key with its signer's
+  "Take clutch `settings` down: every container labelled for it and named as nido names its own
+   (`gate/names-its-own?`) removed — its Jobs' too; one that carries the label alone is kept, and
+   said — and the gates and the signer, then what its CIs' containers left running (`made-by-ci`), once no gate
+   makes more, each with its anonymous volumes; with `volumes?`, what its CIs made of networks and volumes, its networks, its signing key with its signer's
    volumes, the data volume of each service its projects declare
    (`data-volumes`), its home on the machine volume, and its own volumes (nido-<c>-…) — never one
    shared by the runtime's clutches. A data volume is known only by what the home declares, so the
    home stays while one is left, and running this again finishes. Answers one {:name :did} each.
-   Throws, removing nothing, where the runtime did not say which containers there are."
+   Throws, removing nothing, where the runtime did not say which containers there are, or what a CI
+   made; where it does not say so again once the gates are gone, that is left, and no volume is
+   touched."
   [call {:keys [clutch volumes image]} volumes?]
   (let [ns (names clutch)
         {:keys [socket key]} (vcs-guard/signer-volumes clutch)
         ;; unread is not none: the home would go from under a core that runs
-        ids (->> (str/split-lines (str (:out (must! call [(cli) "ps" "-aq" "--filter" (str "label=nido.clutch=" clutch)]))))
-                 (remove str/blank?))]
+        labelled (for [l (str/split-lines (str (:out (must! call [(cli) "ps" "-a" "--filter" (str "label=nido.clutch=" clutch)
+                                                                  "--format" "{{.ID}}\t{{.Names}}"]))))
+                       :when (not (str/blank? l))]
+                   (str/split (str/trim l) #"\t"))
+        ;; the label is anyone's to write in a Dockerfile: a step of another clutch's build carries it
+        {own true others false} (group-by (fn [[_ n]] (gate/names-its-own? clutch n)) labelled)
+        ids (map first own)
+        theirs (mapv (fn [[id n]] {:name (str (or n id)) :did :kept
+                                   :why "it carries the clutch's label under no name of the clutch's: a build's step, not the clutch's own"})
+                     others)
+        rm  (fn [c] (gone call [(cli) "rm" "-f" "-v" c] c))
+        ci  (fn [kind] (try {:made (made-by-ci call clutch kind)}
+                            (catch clojure.lang.ExceptionInfo e
+                              {:unread {:name (str "what the clutch's CIs made (" kind "s)") :did :left :why (ex-message e)}})))]
+    (doseq [kind (cond-> ["container"] volumes? (conj "network" "volume"))] (made-by-ci call clutch kind))
     ;; each step is made whole before the next — the containers before the volumes they hold — and
     ;; inside whatever binding its caller made it under: no step is left to a lazy sequence
-    (let [containers (mapv (fn [c] (gone call [(cli) "rm" "-f" c] c))
-                           (concat ids [(:gate ns) (:ci-gate ns) (:signer ns)]))]
-      (if-not volumes?
-        containers
+    (let [nidos (into theirs (mapv rm (concat ids [(:gate ns) (:ci-gate ns) (:signer ns)])))
+          ;; read again: until the CI gate was gone, a CI could make another
+          cis   (ci "container")
+          containers (into nidos (if-let [u (:unread cis)] [u] (mapv rm (:made cis))))
+          [ci-nets ci-vols] (when (and volumes? (not (:unread cis))) [(ci "network") (ci "volume")])
+          unread (keep :unread [ci-nets ci-vols])]
+      (cond
+        (or (not volumes?) (:unread cis)) containers
+        (seq unread) (into containers unread)
+        :else
         (let [networks (mapv (fn [net] (gone call [(cli) "network" "rm" net] net))
-                             [(:network ns) (:api-network ns) (:ci-network ns)])
+                             (concat (:made ci-nets) [(:network ns) (:api-network ns) (:ci-network ns)]))
               gone-volume #(gone call [(cli) "volume" "rm" "-f" %] %)
+              ci-data  (mapv gone-volume (:made ci-vols))
               key?     (ok? (call [(cli) "volume" "inspect" key] {:timeout-ms call-ms}))
               row      (gone-volume key)
               signer   [(gone-volume socket)
@@ -1386,7 +1472,7 @@
               ;; cache volumes (nido-machine, nido-claude, nido-cache) are every clutch's
               own      (mapv gone-volume
                              (filter #(str/starts-with? (str %) (str "nido-" clutch "-")) (distinct (vals volumes))))]
-          (vec (concat containers networks signer data [home-row] own)))))))
+          (vec (concat containers networks ci-data signer data [home-row] own)))))))
 
 ;; ── the upgrade ──────────────────────────────────────────────────────────────
 
@@ -1397,12 +1483,13 @@
    an earlier upgrade's, cut off: it is never removed here (`recover!` puts it back first). The record
    names the upgrade (`id`) and, per role, the image and release that role itself ran (`:by-role`), so a role a
    dashboard-only move left on a release of its own is started again on that one, never on the
-   core's."
-  [call role n old-image new-image & [old-release id]]
+   core's; `new-release` names the one the upgrade goes onto."
+  [call role n old-image new-image & [old-release id new-release]]
   (when (inspect call (prev-name n))
     (throw (ex-info (str (prev-name n) " is still kept from an earlier upgrade; put it back first") {})))
   (write-aside! (-> (or (read-aside) (cond-> {:old old-image :new new-image :old-release old-release :roles []}
-                                           id (assoc :id id)))
+                                           id (assoc :id id)
+                                           new-release (assoc :new-release new-release)))
                     (update :roles #(vec (distinct (conj (vec %) role))))
                     (assoc-in [:by-role role] {:old old-image :old-release old-release})))
   (must! call [(cli) "stop" "-t" "30" n] 120000)
@@ -1456,54 +1543,173 @@
   "How long a core has to serve once started, a new release's and one put back alike."
   180000)
 
-(defn- not-serving-again
-  "Why the clutch does not serve again once what an upgrade set aside is put back, or nil: its core
-   as release `core-tag` (`serving?`, within `core-serve-ms`), then intake and the dashboard
+(defn- asked-of
+  "What `f` answers, or that `what` could not be read where it throws."
+  [f what]
+  (try (f) (catch Exception e {:unread (str "whether " what " could not be read: " (or (ex-message e) (class e)))})))
+
+(defn- put-right
+  "What a person does about containers `ns` an upgrade put back that do not serve. Where the core is one
+   of them (`core-down?`) nothing answers a nido core:upgrade, so what is named needs no core."
+  [ns & [core-down?]]
+  (if core-down?
+    (str "on the runtime's host read `docker logs " (:core ns) "`; once what it names is gone, docker restart " (:core ns)
+         " starts it again; onto a repaired release, docker rm -f " (:core ns) " and bb nido:runtime:up with :image sha256:<its id>")
+    (str "read `docker logs` of " (:core ns) ", " (:intake ns) " and " (:dashboard ns)
+         " on the runtime's host, then run nido core:upgrade again")))
+
+(defn- core-stays!
+  "Settle that the core on `new` ({:image :release}) stays and the one set aside for it, of `old`, goes:
+   recorded before that one is removed, so nothing that finds this cut off puts it back."
+  [call ns new old]
+  (keep-core-aside! new)
+  ;; one that is not removed here is what a decided upgrade may leave (`drop-stale-prev!`)
+  (call [(cli) "rm" "-f" (prev-name (:core ns))] {:timeout-ms call-ms})
+  (record-kept-core! call new old)
+  (apply settle-upgrade! (:roles (read-aside))))
+
+(declare folds-of unfoldable)
+
+(defn- go-on-with-new!
+  "Start the new release's core once more in place of the one put back, which does not serve: the new one
+   may have written to the log what the one before cannot read, and then only it opens that log. The one
+   put back is set aside for it as an upgrade sets it aside, so one cut off here is found and put back too.
+   `successor` is {:settings the clutch's, :old and :new each {:image :release}, :id the upgrade's}. Answers
+   {:serves true}, or {:why} where it does not serve either or did not start: then the core left is the
+   new one where the old may not read what it writes (`unfoldable`), else the old one. One that could not be
+   started, a full disk say, was not tried: where only it may read the log, the core stays recorded set
+   aside, and the next recovery tries it again. Throws where no container says how to start one."
+  [call ns {:keys [serving? clutch]} {:keys [settings old new id]}]
+  (when-not settings
+    (throw (ex-info (str "no container of the clutch says how to start " (:release new)) {})))
+  (let [n     (:core ns)
+        stays (fn [] (some? (unfoldable (folds-of call clutch (:image old)) (folds-of call clutch (:image new)))))
+        back! (fn [] (put-back! call n) (settle-aside! :core))
+        tried (try (set-aside! call :core n (:image old) (:image new) (:release old) id (:release new))
+                   (must! call (role-argv (assoc settings :image (:image new) :release (:release new)) :core))
+                   nil
+                   (catch Exception e (ex-message e)))]
+    (if tried
+      (let [again? (stays)]
+        {:why (str "the core " (:release new) " could not be started in its place: " tried
+                   (try (if again? (put-back! call n) (back!)) nil
+                        (catch Exception e (str "; putting " (:release old) "'s back: " (ex-message e))))
+                   (when again? (str "; only that one may read what it wrote, so the next recovery tries it again")))})
+      (let [answer (asked-of #(boolean (serving? (:release new) core-serve-ms)) "the new core serves")
+            tail   (when-not (true? answer) (logs-tail call n))]
+        (if (true? answer)
+          (do (core-stays! call ns new old) {:serves true})
+          (let [stays? (stays)]
+            (if stays? (core-stays! call ns new old) (back!))
+            {:why (str "the core " (:release new) ", tried again in its place, "
+                       (or (:unread answer) (str "did not serve either within " (quot core-serve-ms 1000) "s"))
+                       (when (seq tail) (str " (its log: " tail ")"))
+                       "; the core left is " (if stays? (:release new) (:release old)) "'s")}))))))
+
+(defn- serve-again!
+  "Whether the clutch serves again once what an upgrade set aside is put back: its core as release
+   `core-tag` (`serving?`, within `core-serve-ms`), then intake and the dashboard
    (`others-serve`, within its own bound), asked only of a core that serves. Asked once every
    container is back, so a heartbeat the replaced intake wrote does not count. What an upgrade says
    is restored rests on this alone: a check that throws, or that nobody handed over, is not an
-   answer that it serves."
-  [call ns {:keys [serving? others-serve]} core-tag]
-  (let [asked (fn [f what] (try (f) (catch Exception e (str "whether " what " could not be read: " (or (ex-message e) (class e))))))]
-    (if-not (and serving? others-serve)
-      "whether it serves again was not asked"
-      (let [since (System/currentTimeMillis)
-            core  (asked #(when-not (serving? core-tag core-serve-ms)
-                            (let [t (logs-tail call (:core ns))]
-                              (str "the core " core-tag " did not serve again within " (quot core-serve-ms 1000) "s"
-                                   (when (seq t) (str " (its log: " t ")"))
-                                   ", so intake and the dashboard were not asked")))
-                         "the core serves again")]
-        (or core
-            (when-let [why (asked #(others-serve since) "intake and the dashboard serve again")]
-              (str "the core serves " core-tag " again, but " why)))))))
+   answer that it serves. A core that was asked and does not serve gives way, once, to the new release's
+   (`go-on-with-new!`) where `successor` names that. Only at the end is the core set aside no longer
+   (`aside-file`): once it serves and intake and the dashboard were asked, or it was asked, does not and
+   nothing is left to go on with. One nobody could ask stays recorded, for another recovery. Answers {:unserved why, and what to do, or nil}, with
+   :went-on why where the core now serves as the new release."
+  [call ns {:keys [serving? others-serve log] :as opts} core-tag successor]
+  (if-not (and serving? others-serve)
+    {:unserved (str "whether it serves again was not asked — " (put-right ns))}
+    (let [since  (System/currentTimeMillis)
+          answer (asked-of #(boolean (serving? core-tag core-serve-ms)) "the core serves again")
+          down   (or (:unread answer)
+                     (when-not answer
+                       (let [t (logs-tail call (:core ns))]
+                         (str "the core " core-tag " did not serve again within " (quot core-serve-ms 1000) "s"
+                              (when (seq t) (str " (its log: " t ")"))))))
+          went   (when (and down successor (not (:unread answer)))
+                   (when log (log (str down "; going on with the core of " (get-in successor [:new :release]))))
+                   (try (go-on-with-new! call ns opts successor)
+                        (catch Exception e {:why (str "going on with the new core failed: " (ex-message e))})))
+          ;; one that went on settled its own
+          settled! (fn [ended] (when-not (or (:unread answer) went) (settle-aside! :core)) ended)]
+      (settled!
+       (if (and down (not (:serves went)))
+        {:unserved (str down (when went (str "; " (:why went)))
+                        ", so intake and the dashboard were not asked — " (put-right ns (not (:unread answer))))}
+        (let [others (asked-of #(others-serve since) "intake and the dashboard serve again")
+              why    (if (map? others) (:unread others) others)]
+          (cond-> {:unserved (when why (str "the core serves " (if went (get-in successor [:new :release]) core-tag) " again, but " why
+                                            " — " (put-right ns)))}
+            went (assoc :went-on down))))))))
 
-(defn- put-right
-  "What a person does about containers `ns` an upgrade put back that do not serve."
-  [ns]
-  (str "read `docker logs` of " (:core ns) ", " (:intake ns) " and " (:dashboard ns)
-       " on the runtime's host, then run nido core:upgrade again"))
+(defn- leave-a-core-of-neither!
+  "Where the clutch's core was made from an image that is neither the old nor the new one of the upgrade
+   recorded cut off, whoever put it there decided for it: settle the core and leave that one alone,
+   giving the upgrade its verdict where nothing else is set aside. Answers it as {:image :release}, or nil,
+   also where the upgrade did not set the core aside or its record does not name both its images. The
+   container is read before the record, so a later upgrade's record is never held against an earlier core."
+  [call ns]
+  (let [i (when (read-aside) (inspect call (:core ns)))
+        {:keys [id roles by-role old new] :as m} (read-aside)
+        ran (into #{} (remove nil?) [(get i "Image") (get-in i ["Config" "Image"])])]
+    (when (and (seq ran) old new (or (some #{:core} roles) (:core by-role))
+               (not-any? ran [old new (get-in by-role [:core :old]) (get-in m [:kept-core :image])]))
+      (let [tag (or (:release (settings-of i)) (release-of call (get i "Image")) (tag-of (str (get i "Image"))))]
+        (when (some #{:core} roles)
+          (settle-aside! :core)
+          (when-not (read-aside)
+            (say-cut-off! id (or (:old-release m) old) tag {:neither true})))
+        {:image (get i "Image") :release tag}))))
+
+(defn- keep-new-core-that-serves!
+  "Where the upgrade recorded set the core aside, the new release's runs in its place, may have written what
+   the old one cannot read (`unfoldable`) and serves, or comes to within `core-serve-ms`: record that it
+   stays, as an upgrade does once it has seen it serve. So nothing takes down a core that serves to try one
+   that may not open the log. One whose log the old one reads is left to be put back. Throws where the core
+   could not be read: that is not that it is another's, and the record stands for the next look."
+  [call ns clutch {:keys [serving? log] :or {log (fn [_])}}]
+  (let [{:keys [new new-release old roles]} (read-aside)
+        core (when (and serving? new (not= new old) (some #{:core} roles))
+               (inspect call (:core ns)))]
+    (when (and (running? core) (= new (get core "Image"))
+               (unfoldable (folds-of call clutch old) (folds-of call clutch new)))
+      (let [tag (or new-release (release-of call new) (tag-of (str new)))]
+        (when (true? (asked-of #(boolean (serving? tag core-serve-ms)) "the new core serves"))
+          (log (str "the core " tag " serves, and may have written what the one before it cannot read"))
+          (keep-core-aside! {:image new :release tag}))))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map] :map]}
   recover!
   "Put back every container an upgrade of the clutch recorded as set aside and never settled
    (`aside-file`) — one cut off by a kill, a reboot, a stop that succeeded and a rename that did
    not — so the release that ran before it serves again; its core stays where the record says it
-   served and may have written what the one before cannot read (:kept-core), and the verdict then says
-   so. The verdict says restored only once the core, intake and the dashboard all serve again
-   (`:serving?` and `:others-serve`, as `upgrade!` takes them). Answers {:recovered [role …]}, with
-   :unserved why where one of the three does not serve, {:failed
-   why} naming what could not be put back (the record kept, for another try), or {:none true}."
+   served and may have written what the one before cannot read (:kept-core), or where it is found so now
+   (`keep-new-core-that-serves!`), and the verdict then says
+   so. The core stays recorded set aside until it is seen to serve or has given way (`serve-again!`), so a
+   recovery cut off as it waits is done again by the next. A core put back that does not serve gives way, once, to the new release's (`serve-again!`): the
+   upgrade may have been cut off after that one wrote and before it was seen to serve. A core of a third
+   release, neither the old nor the new, is left alone (`leave-a-core-of-neither!`). The verdict says
+   restored only once the core, intake and the dashboard all serve again (`:serving?` and `:others-serve`, as `upgrade!` takes them). Answers {:recovered [role …]}, with
+   :core the release its core stays on where that is not the one before, :unserved why where one of
+   the three does not serve, {:failed
+   why} naming what could not be put back (the record kept, for another try), or {:none true}. Throws,
+   nothing touched, where the core could not be read."
   [call {:keys [clutch log] :or {log (fn [_])} :as opts}]
-  (let [ns (names (str (or clutch (System/getenv "NIDO_CLUTCH"))))]
-    (if-let [{:keys [id old old-release kept-core] aside-roles :roles} (read-aside)]
-      (let [failed (atom [])
+  (let [clutch (str (or clutch (System/getenv "NIDO_CLUTCH")))
+        ns     (names clutch)
+        third  (leave-a-core-of-neither! call ns)]
+    (when third (log (str "the core runs " (:release third) ", which this upgrade neither came from nor went to: it is left as it is")))
+    (keep-new-core-that-serves! call ns clutch opts)
+    (if-let [{:keys [id old old-release new new-release kept-core] aside-roles :roles} (read-aside)]
+      (let [kept-core (if (and kept-core third) third kept-core)
+            failed (atom [])
             ;; the settings a missing role is started again with: any role's labels, kept or not
             settings (delay (some #(try (settings-of (inspect call %)) (catch Exception _ nil))
                                   (mapcat (fn [r] [(get ns r) (prev-name (get ns r))]) roles)))]
         (log (str "an upgrade was cut off; "
                   (if (seq aside-roles) (str "putting back " (str/join ", " (map name aside-roles)) " on " old) "nothing is set aside")
-                  (when kept-core (str "; its core stays on " (:release kept-core) ", which served"))))
+                  (when kept-core (str "; its core stays on " (:release kept-core)))))
         (doseq [r (reverse aside-roles)]
           (try (when (= :missing (put-back! call (get ns r)))
                  (if-let [st @settings]
@@ -1514,7 +1720,8 @@
                          rel (or (when r-old r-rel) old-release)]
                      (must! call (role-argv (assoc st :image img :release (or rel (tag-of (str img)))) r)))
                    (throw (ex-info (str (get ns r) " is gone and no container of the clutch says how to start it") {}))))
-               (settle-aside! r)
+               ;; the core's once it is seen to serve, or has given way
+               (when-not (= :core r) (settle-aside! r))
                (catch Exception e (swap! failed conj (str (name r) ": " (ex-message e))))))
         (doseq [r roles] (try (drop-stale-prev! call r (get ns r)) (catch Exception _ nil)))
         (when kept-core
@@ -1527,17 +1734,26 @@
                            (try (let [s (settings-of (inspect call (:core ns)))] (or (:release s) (some-> (:image s) tag-of)))
                                 (catch Exception _ nil))
                            old-release (tag-of (str old)))
-              unserved (when (empty? @failed)
-                         (log "what was set aside is back; waiting for the core, intake and the dashboard to serve")
-                         (not-serving-again call ns opts core-tag))]
-          (say-cut-off! id (or old-release old) (:release kept-core)
-                        {:failed   (when (seq @failed) (str "putting it back failed: " (str/join "; " @failed)))
-                         :unserved (when unserved (str unserved " — " (put-right ns)))})
+              successor (when (and (some #{:core} aside-roles) new (not= new old))
+                          {:settings @settings :id id :old {:image old :release core-tag}
+                           :new {:image new :release (or new-release (release-of call new) (tag-of (str new)))}})
+              {:keys [unserved went-on]}
+              (when (empty? @failed)
+                (log "what was set aside is back; waiting for the core, intake and the dashboard to serve")
+                (serve-again! call ns (assoc opts :clutch clutch :log log) core-tag successor))
+              new-core (or (:release third) (:release kept-core) (when went-on (get-in successor [:new :release])))]
+          (say-cut-off! id (or old-release old) new-core
+                        (cond-> {:failed   (when (seq @failed) (str "putting it back failed: " (str/join "; " @failed)))
+                                 :unserved unserved}
+                          went-on (assoc :went-on went-on)
+                          third   (assoc :neither true)))
           (if (seq @failed)
             {:failed (str "could not put back " (str/join "; " @failed))}
-            (cond-> {:recovered (vec aside-roles)} unserved (assoc :unserved unserved)))))
+            (cond-> {:recovered (vec (if new-core (remove #{:core} aside-roles) aside-roles))}
+              new-core (assoc :core new-core)
+              unserved (assoc :unserved unserved)))))
       (do (doseq [r roles] (try (drop-stale-prev! call r (get ns r)) (catch Exception _ nil)))
-          {:none true}))))
+          (cond-> {:none true} third (assoc :core (:release third)))))))
 
 (def ^:private gate-serve-ms
   "How long a new gate has to say it serves before it is put back."
@@ -1625,7 +1841,7 @@
   "The map release image `image` holds in `file`, read through `call` in a
    container of it on no network; nil where it says nothing readable."
   [call clutch image file]
-  (let [r (call [(cli) "run" "--rm" "--network" "none" "--memory" "256m" "--label" (str "nido.clutch=" clutch)
+  (let [r (call [(cli) "run" "--rm" "--name" (short-name clutch "read") "--network" "none" "--memory" "256m" "--label" (str "nido.clutch=" clutch)
                  "--entrypoint" "cat" image file]
                 {:timeout-ms call-ms})
         v (when (ok? r) (try (clojure.edn/read-string (str (:out r))) (catch Exception _ nil)))]
@@ -1712,7 +1928,9 @@
                     person's verb follows the upgrade — is replaced last
    A release whose core does not go on from its data is put back like one that does not serve, but where
    the previous core may not be: then it stays, and the board shows no rows until it has made them. The
-   previous release is started again whether or not its own data still stands.
+   previous release is started again whether or not its own data still stands. Where its core, put back,
+   does not serve, the new release's core, which may have written what it cannot read, is started once
+   more and stays where it serves (`serve-again!`).
    Answers {:live tag :cli what-became-of-it}, {:refused why} where nothing was stopped (with
    `:unprepared?` where the data is what is missing, and `:again?` where what refused it says nothing of the release and may be gone at the next try), {:restored
    tag :why} where the previous release serves again, {:mixed tag :others tag :why} where the core
@@ -1738,8 +1956,9 @@
                       :refused (str "an earlier upgrade was cut off with " was "; "
                                     (cond
                                       (:failed rec)   (str "putting it back failed (" (:failed rec) ")")
-                                      (:unserved rec) (str "its containers are put back now, but do not all serve: " (:unserved rec)
-                                                           " — " (put-right ns))
+                                      (:unserved rec) (str "its containers are put back now, but do not all serve: " (:unserved rec))
+                                      (:core rec)     (str "it is put back now, but for its core, which stays on " (:core rec)
+                                                           ": run the upgrade again")
                                       :else           "it is put back now, so run the upgrade again"))})
       (nil? old) {:refused (str "no core of clutch " clutch " carries the settings an upgrade replaces it with")}
       (nil? pinned) {:refused (str "there is no image " image " to upgrade onto")}
@@ -1765,7 +1984,8 @@
                        (let [failed (atom [])]
                          (doseq [r (reverse @set-aside)]
                            (try (put-back! call (get ns r))
-                                (settle-aside! r)
+                                ;; the core's once it is seen to serve, or has given way
+                                (when-not (= :core r) (settle-aside! r))
                                 (catch Exception e (swap! failed conj (str "putting back " (name r) ": " (ex-message e))))))
                          ;; its core is gone, and what it could not go on from is no other's
                          (when @dataless
@@ -1773,10 +1993,17 @@
                                 (catch Exception e (log (str "the board's data it could not go on from was not deleted: " (ex-message e))))))
                          (when (empty? @failed)
                            (log (str old-tag "'s containers are back; waiting for the core, intake and the dashboard to serve")))
-                         (if-let [not-back (or (not-empty (str/join "; " @failed))
-                                               (not-serving-again call ns opts old-tag))]
-                           {:unrestored old-tag :why (str why "; " not-back " — " (put-right ns))}
-                           {:restored old-tag :why why})))
+                         (let [{:keys [unserved went-on]}
+                               (if (seq @failed)
+                                 {:unserved (str (str/join "; " @failed) " — " (put-right ns))}
+                                 (serve-again! call ns (assoc opts :clutch clutch) old-tag
+                                               (when (and (some #{:core} @set-aside) (not= pinned (:image old)))
+                                                 {:settings old :id (:id opts) :old {:image (:image old) :release old-tag}
+                                                  :new {:image pinned :release new-tag}})))]
+                           (cond
+                             went-on  {:mixed new-tag :others old-tag :why (cond-> (str why "; " went-on) unserved (str "; " unserved))}
+                             unserved {:unrestored old-tag :why (str why "; " unserved)}
+                             :else    {:restored old-tag :why why}))))
             ;; the core stays: what was set aside besides it is put back on the release it ran
             keep-core! (fn [why]
                          (log (str "keeping the core on " new-tag " and putting intake and the dashboard back: " why))
@@ -1804,7 +2031,7 @@
                        ;; move left it on a release of its own, as that one, not the core's
                        (let [own (when (= :dashboard r) (dashboard-release call))]
                          (set-aside! call r (get ns r) (or (:image own) (:image old)) pinned
-                                     (or (:release own) old-tag) (:id opts)))
+                                     (or (:release own) old-tag) (:id opts) new-tag))
                        (swap! stopped-at assoc r (System/currentTimeMillis))
                        (must! call (role-argv new r)))]
         (log (str "upgrading clutch " clutch " from " old-tag " to " new-tag))
@@ -1955,13 +2182,16 @@
                 {:live new-tag :only :dashboard :core core-tag}))))))))
 
 (defn- free-name!
-  "Remove container `n`, which has ended or is ending, and wait up to ten seconds for its name to be free."
-  [call n]
-  (call [(cli) "rm" "-f" n] {:timeout-ms call-ms})
-  (loop [i 0]
-    (when (and (< i 40) (inspect call n))
-      (Thread/sleep 250)
-      (recur (inc i)))))
+  "Remove the container read as `held`, which has ended or is ending, and wait up to ten seconds for its
+   name `n` to be free of it. It is removed by its id: under the name another asker may have started its own
+   since `held` was read. Unless `force?`, one that runs by now is left running."
+  [call n held & [force?]]
+  (let [id (get held "Id")]
+    (call (cond-> [(cli) "rm"] force? (conj "-f") true (conj id)) {:timeout-ms call-ms})
+    (loop [i 0]
+      (when (and (< i 40) (when-let [now (inspect call n)] (and (= id (get now "Id")) (not (running? now)))))
+        (Thread/sleep 250)
+        (recur (inc i))))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map] :map]}
   start-upgrader!
@@ -1972,6 +2202,7 @@
   [call opts]
   (let [own (own-settings)
         ns  (names (str (:clutch own)))
+        runs {:running true :refused (str "an upgrade of clutch " (:clutch own) " runs (" (:upgrade ns) ")")}
         ;; the core's labels — or, where an upgrade cut off left it set aside, its -prev's
         old (try (or (settings-of (inspect call (:core ns))) (settings-of (inspect call (prev-name (:core ns)))))
                  (catch Exception _ nil))
@@ -1980,16 +2211,21 @@
       (nil? own) {:refused "this process runs in no clutch of the runtime"}
       (nil? old) {:refused "the running core carries no settings to upgrade it with"}
       ;; the upgrader's container is the upgrade's lock: one runs while it runs
-      (and up (running? up)) {:running true
-                              :refused (str "an upgrade of clutch " (:clutch own) " runs (" (:upgrade ns) ")")}
+      (and up (running? up)) runs
       :else
       (do
         ;; one left by a runtime that stopped before it removed it holds nothing; one that just
         ;; ended may still be being removed (--rm), so its name is awaited free
         (when up
-          (free-name! call (:upgrade ns)))
+          (free-name! call (:upgrade ns) up))
         (let [res (call (upgrader-argv (assoc old :image (:image own) :release (:release own)) opts) {:timeout-ms call-ms})]
-          (if (ok? res) {:started (:upgrade ns)} {:refused (why "starting the upgrade" res)}))))))
+          (cond
+            (ok? res) {:started (:upgrade ns)}
+            ;; the name went to another asker's upgrader since it was looked at
+            (when-let [now (try (inspect call (:upgrade ns)) (catch Exception _ nil))]
+              (or (running? now)
+                  (and (not= (get now "Id") (get up "Id")) (re-find #"(?i)already in use" (str (:err res)))))) runs
+            :else {:refused (why "starting the upgrade" res)}))))))
 
 (defn ^{:malli/schema [:=> [:cat fn?] [:maybe :string]]}
   core-image
@@ -2054,7 +2290,7 @@
       (nil? old) {:refused "the running core carries no settings to upgrade it with"}
       :else
       (let [n (making-name (:clutch own) "make" id)]
-        (when (try (inspect call n) (catch Exception _ nil)) (free-name! call n))
+        (when-let [held (try (inspect call n) (catch Exception _ nil))] (free-name! call n held true))
         (if-let [left (end-orphaned-makings! call (str (:clutch own)))]
           {:refused left}
           (let [res (call (upgrader-argv (assoc old :image (:image own) :release (:release own)) (assoc opts :make true))
@@ -2206,11 +2442,24 @@
                   (say! "a recovery did not start: " (:refused r))))
             r))))))
 
+(defn- start-refused?
+  "Whether `e`, thrown starting a container, says that the runtime refused to: its own words, not a
+   deadline or a lost connection, after which that start may still come through."
+  [e]
+  (let [{:keys [timed-out not-started err]} (:res (ex-data e))]
+    (boolean (and (not timed-out) (not not-started)
+                  (re-find #"(?i)daemon: (?!nido gate:)" (str err))))))
+
 (defn ^{:malli/schema [:=> [:cat fn? [:? [:maybe :string]]] [:maybe :keyword]]}
   restore-cut-off-core!
-  "Where an upgrade cut off left the clutch's core set aside — recorded so (`aside-file`), kept
-   under its -prev name, and no core under its own — put it back as it ran: renamed back and
-   started; not while an upgrade runs, which is replacing it. What intake runs, which may start no upgrader: the core,
+  "Where an upgrade cut off left the clutch's core set aside — recorded so (`aside-file`) — and none
+   runs, have one run: kept under its -prev name with no core under its own, it is renamed back and
+   started; stopped under its own name, cut off before the rename, it is started. Where the one under its
+   own name is the new release's, made and refused by the runtime as it starts (`start-refused?`), the one kept is started under its -prev name:
+   intake may remove no core, so none can take the name, and the old core as it starts finds the record and
+   have the recovery put it in its place. After a start that was not answered nothing else is started: it may
+   come through yet. A core of neither of the upgrade's releases is left alone. Not while an upgrade runs,
+   which is replacing it, and never a core no upgrade recorded, which a person stopped. What intake runs, which may start no upgrader: the core,
    serving again, recovers what the record names (`recover-if-cut-off!`) and gives the upgrade its
    verdict, so the record stays — of the core alone too: starting it is not seeing it serve. Answers
    :restored, or nil where there was nothing of the core's to put back. `clutch` is this
@@ -2220,18 +2469,27 @@
         n  (:core ns)]
     (when (and (some #{:core} (:roles (read-aside)))
                (not (some-> (inspect call (:upgrade ns)) running?))
-               (nil? (inspect call n))
-               (inspect call (prev-name n)))
-      (must! call [(cli) "rename" (prev-name n) n])
-      (must! call [(cli) "start" n])
-      :restored)))
+               (not (leave-a-core-of-neither! call ns)))
+      (let [core (inspect call n)
+            prev (inspect call (prev-name n))]
+        (cond
+          (or (running? core) (running? prev)) nil
+          core (do (try (must! call [(cli) "start" n])
+                        (catch Exception e
+                          (if (and prev (start-refused? e) (not (running? (inspect call n))))
+                            (must! call [(cli) "start" (prev-name n)])
+                            (throw e))))
+                   :restored)
+          prev (do (must! call [(cli) "rename" (prev-name n) n])
+                   (must! call [(cli) "start" n])
+                   :restored))))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :int [:? :map]] :any]}
   watch-cut-off-upgrades!
   "Look for an upgrade of the clutch cut off `first-ms` after now and every five minutes after, on a
    daemon thread, for as long as this process runs. The core runs it whole (`recover-if-cut-off!`);
    intake, with `opts` {:core-only? true}, only puts back a core one left set aside
-   (`restore-cut-off-core!`) — an upgrade sets the core aside first, so a cut-off one that left no
+   or only stopped (`restore-cut-off-core!`) — an upgrade sets the core aside first, so a cut-off one that left no
    core running is recovered by intake, and the core, serving again, recovers the rest. The cli
    reaches no runtime and runs none."
   [call first-ms & [{:keys [core-only?]}]]
@@ -2307,15 +2565,16 @@
   "Fetch nido's main and its release tags (`release/*`, as origin holds them, pruned of any origin
    no longer holds) from `origin-url` into `origin-store` (made where missing), through the
    bounded call `call`, one fetch at a time across the clutch's containers (`with-store-lock`),
-   recording when it started and, once it succeeded, when (`origin-fetched`): nil, or why not."
+   recording when it started and, once it succeeded, when (`origin-fetched`): nil, or why not. The
+   store can be written for as long as the fetch takes alone (`sealed/repository-unsealed`)."
   [call]
-  (with-store-lock #(fetch-origin-locked! call)))
+  (with-store-lock (fn [] (sealed/repository-unsealed origin-store #(fetch-origin-locked! call)))))
 
 (defn- fetch-origin-locked!
   [call]
   (let [url (origin-url)
         out #(or (:message %) (when (:timed-out %) "out of time") (last (str/split-lines (str/trim (str (:err %))))))
-        mark! #(try (spit (fetch-mark %) (str (System/currentTimeMillis))) (catch Exception _ nil))]
+        mark! #(try (sealed/write-new! (fetch-mark %) (str (System/currentTimeMillis))) (catch Exception _ nil))]
     (cond
       (nil? url) "this release carries no origin to fetch nido's main from (resources/runtime/release.origin)"
       :else
@@ -2328,7 +2587,7 @@
               ;; refuses every transport to a local path (`nido.platform.vcs-guard`), and this
               ;; store and its URL are nothing a Job writes
               (let [local? (or (str/starts-with? url "/") (str/starts-with? url "file:"))
-                    r (git-in-store call (cond->> ["fetch" "-q" "--no-tags" "--force" "--prune" url "+refs/heads/main:refs/heads/main"
+                    r (git-in-store call (cond->> ["fetch" "-q" "--no-write-fetch-head" "--no-tags" "--force" "--prune" url "+refs/heads/main:refs/heads/main"
                                                    "+refs/tags/release/*:refs/tags/release/*"]
                                            local? (into ["-c" "protocol.file.allow=always"]))
                                     600000)]
@@ -2484,13 +2743,15 @@
 (defn ^{:malli/schema [:=> [:cat fn? :string :string] [:maybe :string]]}
   export-origin!
   "Write commit `commit`'s tree, as committed in `origin-store`, into directory `dest`: what a
-   release is built from and a Surface-only landing reloads. nil, or why not."
+   release is built from and a Surface-only landing reloads, sealed once written
+   (`sealed/seal-tree!`). nil, or why not."
   [call commit dest]
   (.mkdirs (java.io.File. (str dest)))
   (let [tar (str dest ".tar")
         r (git-in-store call ["archive" "--format=tar" "-o" tar commit] 600000)
         x (when (ok? r) (call ["tar" "-x" "-f" tar "-C" (str dest)] {:timeout-ms 600000}))]
     (.delete (java.io.File. tar))
+    (sealed/seal-tree! dest)
     (when-not (and (ok? r) (ok? x) (.exists (java.io.File. (str dest "/bb.edn"))))
       (str "exporting " commit " from " origin-store " failed: "
            (str/trim (str (:err r) " " (:err x) " " (:message r) " " (:message x)))))))
@@ -2591,7 +2852,7 @@
    of any clutch, running or not, was created from; one younger than a day may be built and not yet
    run. Where what is to be kept cannot be told — a clutch's record that cannot be read, a release
    named by a tag the runtime no longer resolves — nothing is removed, and :why says so; a clutch
-   listed with no home at all keeps nothing. Each tag is
+   listed whose home is known to be gone keeps nothing. Each tag is
    removed without force. `opts` {:keep #{id …} :reference glob :until age} adds ids to keep and
    narrows the images looked at. Answers {:removed [tag …] :kept [tag …] :why}."
   [call & [{extra :keep reference :reference until :until :or {until "24h"}}]]
@@ -2601,7 +2862,7 @@
         own    (cons (System/getenv "NIDO_CONTAINER_IMAGE") (vals (select-keys (read-releases) [:current :previous :dashboard])))
         others (for [{:keys [name home]} ((requiring-resolve 'nido.platform.clutch/clutches))
                      :when (and (not= name (System/getenv "NIDO_CLUTCH"))
-                                (not ((requiring-resolve 'nido.platform.presence/absent?) home)))]
+                                (not ((requiring-resolve 'nido.platform.presence/gone?) home)))]
                  {:clutch name :record (read-edn (kept-releases-file home))})
         named  (remove str/blank? (concat own (mapcat #(vals (select-keys (:record %) [:running :current :previous :dashboard])) others)))
         ids    (into {} (for [n (distinct named)] [n (if (pinned? n) n (let [i (inspected "{{.Id}}" n)] (when (pinned? i) i)))]))
@@ -2677,7 +2938,8 @@
                               (str/split-lines (str (:out verbs)))))
         files (atom 0)
         rm-tree! (fn [^java.io.File f]
-                   (doseq [x (reverse (file-seq f))] (.delete ^java.io.File x))
+                   ;; a Job writes there: what a link of its leads to is not swept
+                   (try (babashka.fs/delete-tree f) (catch Exception _ nil))
                    (swap! files inc))]
     (doseq [^java.io.File d (when (ok? verbs) (.listFiles (java.io.File. (str home "/runtime/verbs"))))
             :when (and (.isDirectory d) (older-than? d (* 7 day)) (not (live-verbs (.getName d))))]
@@ -2692,7 +2954,8 @@
     (when (System/getenv "NIDO_CTL_SOCKET")
       (doseq [^java.io.File d (.listFiles (java.io.File. ^String export-root))
               :when (older-than? d day)]
-        (rm-tree! d)))
+        ;; sealed as it was written
+        (try (babashka.fs/delete-tree d {:force true}) (swap! files inc) (catch Exception _ nil))))
     {:containers removed :files @files}))
 
 (defn ^{:malli/schema [:=> [:cat fn?] :any]}
@@ -3192,10 +3455,10 @@
        ;; the Claude account a call now would run under: what the asker was started with, as it
        ;; stands now (`token:use`, a spent account) — parity with its env, read again
        (= :claude-token verb)
-       (if-let [{:keys [account token]} (try ((requiring-resolve 'nido.platform.claude-accounts/for-call)
-                                              (System/currentTimeMillis))
-                                            (catch Exception _ nil))]
-         {:account account :token token}
-         {:refused "no Claude account is listed, or every one is spent"})
+       (try (if-let [{:keys [account token]} ((requiring-resolve 'nido.platform.claude-accounts/for-call)
+                                              (System/currentTimeMillis))]
+              {:account account :token token}
+              {:refused "no Claude account is listed, or every one is spent"})
+            (catch Exception e {:unread true :refused (str "the Claude account could not be read: " (ex-message e))}))
        :else (container/answer-delegated call req {:privileged? (boolean privileged?) :asker asker
                                                    :asker-labels (when-not privileged? @labels)})))))

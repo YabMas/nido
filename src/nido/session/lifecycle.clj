@@ -50,6 +50,7 @@
    [nido.platform.vcs-guard :as vcs-guard]
             [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
+   [nido.platform.presence :as presence]
    [nido.platform.process :as proc]
    [nido.platform.runtime :as runtime]
    [nido.session.container :as csession]
@@ -254,9 +255,10 @@
       (git! project-dir ["worktree" "add" wt-path "-b" branch base]))))
 
 (defn- present?
-  "Whether anything is at `path` itself, a symlink whose target is gone included."
+  "Whether anything is at `path` itself, a symlink whose target is gone included. Throws where that
+   cannot be told: what goes with a worktree goes only once it is known to be gone."
   [path]
-  (fs/exists? path {:nofollow-links true}))
+  (or (fs/sym-link? path) (presence/present? path)))
 
 (defn ^{:malli/schema [:=> [:cat :Path :Path] :any]}
   create-symlink-worktree!
@@ -755,7 +757,7 @@
   (let [proved (kept-work ctx)
         {:keys [kept at problem]}
         (cond
-          (not (fs/exists? wt-path))           nil
+          (not (present? wt-path))             nil
           (and proved (emptied? wt-path))      nil
           (jj-workspace? wt-path)              (set-aside! name wt-path workstream proved)
           :else                                {:problem (git-work-problem wt-path)})]
@@ -1127,13 +1129,22 @@
           f))
       (finally (.unlock l)))))
 
+(defn- session-lock [key] (str "session-" (state/file-safe key)))
+
+(defn ^{:malli/schema [:=> [:cat :string :keyword [:=> [:cat] :any]] :any]}
+  holding-session!
+  "Run `f` holding the lifecycle lock of the session of key `key` (`state/session-key`), which each
+   of its verbs holds from beginning to end; throws at once where a verb holds it."
+  [key verb f]
+  (with-verb-lock (session-lock key) key verb f {:wait-ms 0}))
+
 (defn- with-session
   "Run `(f ctx)` holding session `name`'s lifecycle lock, `ctx` read under it — so a verb that
    waited reads what the one before it left."
   [name opts verb f]
   (let [{:keys [project-name]} (with-context name opts)]
     (let [key (state/session-key project-name name)]
-      (with-verb-lock (str "session-" (state/file-safe key)) key verb
+      (with-verb-lock (session-lock key) key verb
         #(f (with-context name opts))))))
 
 (defn- with-runtime-stop
@@ -1747,8 +1758,10 @@
 
 (defn- remove-worktree!
   "Remove session `ctx`'s worktree by what is at its path. Throws {:reason :worktree-left :path …}
-   where anything is still there, saying what stayed and how to go on."
+   where anything is still there, saying what stayed and how to go on, and throws, having removed
+   nothing, where whether anything is there cannot be told."
   [{:keys [project-dir wt-path branch name] :as ctx} link? delete-branch?]
+  (present? wt-path)
   (let [kept (when-not link? (kept-work ctx))
         jj?  (and (not link?) (fs/exists? wt-path)
                   (or (jj-workspace? wt-path) (boolean (and kept (emptied? wt-path)))))

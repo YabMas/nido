@@ -28,7 +28,8 @@
    [clojure.string :as str]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
-   [nido.platform.presence :as presence]))
+   [nido.platform.presence :as presence]
+   [nido.platform.sealed :as sealed]))
 
 (def ^:private minute 60000)
 (def ^:private hour (* 60 minute))
@@ -587,11 +588,9 @@
    all: :paths, the log files whose read had failed as of the newest pass the store holds, and
    :failed, while the passes fail outright, when the first of them failed and why the newest did."
   [root {:keys [paths failed]}]
-  (let [f (agents-unread-file root)
-        tmp (str f ".tmp")]
-    (fs/create-dirs root)
-    (spit tmp (pr-str (cond-> {:paths (into (sorted-set) paths)} failed (assoc :failed failed))))
-    (fs/move tmp f {:replace-existing true :atomic-move true})))
+  (fs/create-dirs root)
+  (sealed/write-new! (agents-unread-file root)
+                     (pr-str (cond-> {:paths (into (sorted-set) paths)} failed (assoc :failed failed)))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:map [:paths [:set :string]] [:failed {:optional true} [:maybe [:map [:at :int] [:why :string]]]]]]]}
   agents-unread

@@ -389,6 +389,14 @@
     (is (= big stdin)))
   (is (nil? (:stdin (call-argv {})))))
 
+(deftest a-read-only-call-says-what-its-container-is-to-let-it-write
+  (let [call {:first-message "p" :tools :read-only :commands ["grep"]}]
+    (is (= {:agent-home "claude" :writes []} (:reads-only (call-argv (assoc call :contained? true)))))
+    (is (= (:argv (call-argv call)) (:argv (call-argv (assoc call :contained? true))))
+        "the CLI refuses in it what it refuses anywhere")
+    (is (nil? (:reads-only (call-argv call))))
+    (is (nil? (:reads-only (call-argv {:first-message "p" :contained? true}))) "no other call is held to reading")))
+
 (deftest a-read-only-prompt-goes-on-stdin-with-the-tool-limits-after-it
   (let [{:keys [argv stdin]} (call-argv {:first-message "review this" :tools :read-only
                                          :commands ["grep"] :readable ["/Code/svc"]})]

@@ -60,10 +60,10 @@
   open
   "Print the address that hands this browser the clutch's dashboard key (`runtime/ui-key`), on the
    port the clutch's dashboard is published at: opened once, it lets the browser act on the
-   dashboard. Runs where the control volume is mounted — the clutch's cli: `nido ui:open` from the
+   dashboard. Runs where the clutch's credentials are reached — the clutch's cli: `nido ui:open` from the
    host. Exits 1 elsewhere."
   [& _]
   (if-let [k (runtime/ui-key)]
     (println (str "http://localhost:" (or (not-empty (System/getenv "NIDO_PORT")) runtime/ui-port) "/_enter?key=" k))
-    (do (println "nido:ui:open REFUSED · this container mounts no control volume; run it in the clutch's cli (`nido ui:open` from the host)")
+    (do (println "nido:ui:open REFUSED · this container reaches no credentials of the clutch's; run it in the clutch's cli (`nido ui:open` from the host)")
         (System/exit 1))))

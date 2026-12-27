@@ -32,15 +32,18 @@ mkdir -p "$dst/state" "$dst/core"
 [ -f "$src/state/sessions.edn" ] && cp "$src/state/sessions.edn" "$dst/state/"
 for e in "$src"/core/*; do
   [ -e "$e" ] || continue
-  case "$(basename "$e")" in releases|current|previous|core.db*|murmur.db*|control.db*|*.sock|*.log|*.lock*|readings|derivation.edn) continue;; esac
+  case "$(basename "$e")" in releases|current|previous|core.db*|murmur.db*|control.db*|*.sock|*.log|*.lock*|readings|readings-next|derivation.edn) continue;; esac
   clone "$e" "$dst/core/" 2>>"$dst.copy-errors" || true
 done
 for db in murmur control; do
   [ -f "$src/core/$db.db" ] || continue
-  if command -v sqlite3 >/dev/null; then sqlite3 -readonly "$src/core/$db.db" ".backup '$dst/core/$db.db'"
-  else  # a machine without the sqlite3 CLI: python's sqlite3, the same online backup, read only
+  # python's online backup takes the whole file in one read: the core goes on writing (its log is in WAL),
+  # and the copy is one moment of it. The sqlite3 CLI's .backup reads 100 pages at a time and starts over
+  # at every commit of another process, so beside a busy core it may never end
+  if command -v python3 >/dev/null; then
     python3 -c 'import sqlite3,sys; s=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' \
       "$src/core/$db.db" "$dst/core/$db.db"
+  else sqlite3 -readonly "$src/core/$db.db" ".backup '$dst/core/$db.db'"
   fi
 done
 # blobs are written once, before the log names them: copied again after the backup, the copy holds

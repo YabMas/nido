@@ -85,7 +85,7 @@
   (when resp (update resp :headers merge guest-headers)))
 
 (defonce ^:private process-secret
-  ;; what guest addresses are made from where no control volume holds a key: a page left open across
+  ;; what guest addresses are made from where no key is reached: a page left open across
   ;; a restart of such a dashboard is loaded again
   (delay (str (random-uuid) (random-uuid))))
 

@@ -1166,7 +1166,7 @@
    "core/releases" "core/current" "core/previous" "core/upgrade.lock" "core/upgrade.lock.guard"
    "state" "shared" "templates" "test-pg" "snapshots" "handed"
    "landings/judged" "core/landing-upgrades" "core/landing-settles" "core/landing-prepares" "chat-runtimes.edn"
-   "core/readings" "core/readings-next" "core/derivation.edn" "core/swap.lock" "core/prepared.lock"])
+   "core/readings" "core/readings-next" "core/derivation.edn" "core/swap.lock" "core/prepared.lock" "core/serving.lock"])
 
 (def ^:private dropped-beside-log
   "What of a home whose core runs on its Murmur log export also leaves behind: the store the log
@@ -1615,7 +1615,9 @@
               creds    (merge (into (sorted-map) (keep (fn [svc] (some->> (secrets/read-secret svc) (vector svc)))) carried-secrets)
                               (into (sorted-map)
                                     (for [f (when (fs/directory? (fs/path home "secrets")) (fs/list-dir (fs/path home "secrets")))
-                                          :when (and (fs/regular-file? f) (not (str/ends-with? (str f) ".tmp")))
+                                          :when (and (fs/regular-file? f) (not (str/ends-with? (str f) ".tmp"))
+                                                     ;; what stores keep beside the credentials, none itself
+                                                     (not (str/starts-with? (str (fs/file-name f)) ".")))
                                           :let [svc (str (fs/file-name f)) v (slurp (str f))] :when (not (str/blank? v))
                                           :let [_ (when-not (java.util.Arrays/equals (fs/read-all-bytes f) (.getBytes ^String v "UTF-8"))
                                                     (refuse! (str "the credential " svc " is not text, and would not be carried as it is: " f)))]]
@@ -2761,7 +2763,7 @@
   [{:keys [clutch image user volumes]} from-home export need]
   (let [st  (import-staging clutch)
         [ran short] (home-checks clutch need)]
-    [(or (System/getenv "NIDO_CONTAINER_RUNTIME") "docker") "run" "--rm" "-u" user "--label" (str "nido.clutch=" clutch)
+    [(or (System/getenv "NIDO_CONTAINER_RUNTIME") "docker") "run" "--rm" "--name" ((requiring-resolve 'nido.platform.runtime/short-name) clutch "import-home") "-u" user "--label" (str "nido.clutch=" clutch)
      "--label" "nido.role=import-home"
      "--mount" (str "type=bind,src=" from-home ",dst=/nido/from-home,readonly")
      "--mount" (str "type=bind,src=" export ",dst=/nido/export,readonly")

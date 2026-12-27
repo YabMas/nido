@@ -4,11 +4,16 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
+            [canvas.session.lifecycle :as lifecycle]
             [canvas.session.state :as sstate]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module session-run
   "Running a project-declared command inside a session's worktree."
+  (Claim no-project-command-runs-beside-the-credentials
+    "In a container that holds the clutch's credentials, the cli's, a command a project declares is not started, nor a checkout made for it: it is refused, naming the session to run it in. The project's declared test suite and its CI are asked for there all the same, since each runs as a Job, in a container of its own that mounts no credentials."
+    {:evidence "test" :reads [session-run run-command-in-session!] :kind "guarantee" :source "judged"})
   (Operation session-context "The substitution context for a session-scoped command."
     {:signature [:=> [:catn [:project-name :project/id] [:project-dir Path] [:session-name :string]
                             [:worktree Path]] :map]})
@@ -69,26 +74,33 @@
    is down, not gone — a graceful down and a host boot both clear the registry entry and leave the
    dir — so it is kept. The worktree is read from the instance's worktree record, which a start writes and a
    down leaves, or — for a dir written before that record existed — from the :project-dir of the
-   session.edn still in it. Only a dir whose worktree is gone, or that names none, is garbage.
+   session.edn still in it. Only a dir whose worktrees are all known to be gone, or that names
+   none, is garbage.
 
    It also forgets the jj registrations whose directories are gone. Deleting a directory is
    every remover's business and forgetting its workspace is meant to go with it, but reclaim
    deletes runtime checkouts with their state dirs and other paths delete theirs without the
    forget — so the sweep asks the one question that covers all of them: does a registered
    workspace still have a directory."
+  (Claim only-what-is-known-gone-is-reclaimed
+    "A state dir is taken for garbage by its worktrees only where each one it records was looked for and is not there: the directory it lay in was read and does not hold it. Where that directory denies reading or is itself not there, as under a volume that is not mounted, or where the dir's record of its worktrees does not read, the dir is kept, with its container and its copies of its project's services. One whose record of the session does not read, or that records copies of services and not whose they are, is kept too. Each kept so is said, by the sweep and by the reclaim a person runs, and looked at again at every reclaim; one that is kept because a worktree of its is there is kept without a word."
+    {:evidence "test" :reads [reclaim-orphans! reclaim!] :kind "guarantee" :source "judged"})
+  (Claim an-orphan-is-reclaimed-under-its-sessions-lock
+    "What a state dir holds is released, and the dir deleted, only under the lifecycle lock of the session it records and only where, asked again under that lock, no registry entry names it or that session, on whatever runtime, and its worktrees are still known to be gone. So a session brought up again while other dirs were being reclaimed keeps its container, its copies and its state, and one whose session a verb is at work on is kept for the next reclaim."
+    {:evidence "test" :reads [reclaim-orphans! reclaim!] :kind "guarantee" :source "judged"})
   (Operation reclaim-orphans!
     "Remove orphaned instance state older than the grace window, sparing any with a recorded
-     worktree that still exists, and return what it removed."
+     worktree not known to be gone, and return what it removed."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [sstate/state-dir sstate/read-registry sstate/read-instance-worktrees]})
+     :delegates [sstate/state-dir sstate/read-registry sstate/read-instance-worktrees lifecycle/holding-session!]})
   (Operation reclaim!
-    "List orphaned state directories, or delete the ones whose recorded worktrees are all gone."
+    "List orphaned state directories, or delete the ones whose recorded worktrees are all known to be gone."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]
-     :delegates [sstate/read-instance-worktrees]})
+     :delegates [sstate/read-instance-worktrees lifecycle/holding-session!]})
   (Operation forget-dangling-workspaces!
-    "Forget every non-default workspace a repo lists whose directory is gone, keeping its
-     working-copy commit, and prune the git worktrees behind them in a colocated repo. Nil when
-     jj will not list or forget them."
+    "Forget every non-default workspace a repo lists whose directory is known to be gone, keeping its
+     working-copy commit, and drop the git worktrees known to be gone behind them in a
+     colocated repo, each looked for again right before. Nil when jj will not list or forget them."
     {:signature [:=> [:catn [:repo-dir Path]] [:maybe [:sequential :string]]]})
   (Operation forget-dangling-everywhere!
     "forget-dangling-workspaces! over every registered project whose directory is a jj repo, by

@@ -970,7 +970,8 @@
               "the reading tree is forgotten by the repository that records it")
           (is (not (fs/exists? (fs/path parent ".nido" "homes" "mothership" "runs" "review-1" "tree")))
               "and not moved with the home")
-          (is (not (str/includes? (:out (sh gsrc "git" "worktree" "list")) "r1"))
+          (is (= ["gone-git"] (keep #(when-let [[_ d] (re-find #"^worktree (.*)" %)] (fs/file-name d))
+                                    (str/split-lines (:out (sh gsrc "git" "worktree" "list" "--porcelain")))))
               "the git worktree is pruned from its repository")
           (is (not (fs/exists? (fs/path parent ".nido" "homes" "mothership" "run-checkouts" "x" "r1")))))))))
 

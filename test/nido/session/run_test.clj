@@ -7,6 +7,8 @@
    [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core]
+   [nido.platform.vcs-guard :as vcs-guard]
+   [nido.session.commands :as commands]
    [nido.session.run :as run]
    [nido.session.engine :as engine]
    [nido.session.lifecycle :as lifecycle]
@@ -195,6 +197,30 @@
       (is (not (fs/exists? (fs/path wt "results" "stale.txt"))) "replaced, not merged")
       (is (not (fs/exists? (fs/path wt "never-written"))))
       (is (= "" (str/trim (:out (sh wt "jj" "diff" "-s")))) "ignored, so the next run is not gated"))))
+
+(deftest a-projects-command-does-not-run-beside-the-credentials
+  ;; `nido run` typed in the cli started the project's own program in the container that mounts the
+  ;; clutch's credentials, where it can ask nido-keep for them as nido does
+  (let [tmp (fs/create-temp-dir) ran (atom [])]
+    (try
+      (with-redefs [config/read-projects    (constantly {"p" {:directory (str tmp) :test-command {:project-command :suite}}})
+                    lifecycle/worktree-path (constantly (str tmp))
+                    vcs-guard/holds-secrets? (constantly true)
+                    run/with-committed-checkout* (fn [& _] (swap! ran conj :checkout) {:exit 0})
+                    commands/run-command!   (fn [_ ref _ _] (swap! ran conj ref) {:exit 0})
+                    engine/load-session-edn (constantly {:project-commands {:suite {:cmd "true"} :other {:cmd "true"}
+                                                                            :tip {:cmd "true" :checkout :committed}
+                                                                            :ci {:cmd "true" :ci-gate true}}})]
+        (binding [service-job/*port* {:runner (fn [_] (fn [_ _] {:exit 0}))}]
+          (doseq [ref [:other :tip]]
+            (let [e (try (run/run-command-in-session! "p" "feat" ref) nil (catch Exception e e))]
+              (is (= :beside-credentials (:reason (ex-data e))))
+              (is (re-find #"nido shell :project p feat" (str (ex-message e))) "it names the session to run it in")))
+          (is (= [] @ran) "nothing of it ran, nor was a checkout made for it")
+          (is (zero? (:exit (run/run-command-in-session! "p" "feat" :suite))))
+          (is (zero? (:exit (run/run-command-in-session! "p" "feat" :ci))))
+          (is (= [:suite :ci] @ran) "the declared suite and the CI run as the Jobs they are, in containers of their own")))
+      (finally (fs/delete-tree tmp)))))
 
 (deftest the-declared-test-suite-runs-as-its-job
   (let [tmp  (fs/create-temp-dir)

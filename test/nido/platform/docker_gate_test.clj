@@ -13,7 +13,7 @@
 (def ^:private clutch-cfg {:mode :clutch :clutch "c1" :binds ["/nido/home"]})
 (def ^:private ci-cfg {:mode :ci :clutch "c1" :code-volume "nido-c1-code" :code-root "/nido/code"
                        :root "/nido/code/brian-worktrees/w1" :owner "c1:/nido/code/brian-worktrees/w1"
-                       :owners {"ci-pgdata" {:exists? false}}})
+                       :owners {"volumes" {"ci-pgdata" {:exists? false}}}})
 
 (defn- job-create [& [hc labels]]
   {"Image" "nido:abc" "Labels" (merge {"nido.enclosure" "nido-ctr-0123456789abcdef" "nido.clutch" "c1"} labels)
@@ -236,6 +236,21 @@
     (is (= [] (gate/create-refusals clutch-cfg (job-create {"SecurityOpt" ["no-new-privileges"]}) {})))
     (is (= [] (gate/create-refusals clutch-cfg (job-create {"Runtime" "runc"}) {})))))
 
+(deftest a-volumes-path-does-not-climb
+  (doseq [[cfg body q v] [[clutch-cfg (job-create) {} "nido-c1-code"]
+                          [(assoc clutch-cfg :privileged? true) (job-create) {} "nido-c1-code"]
+                          [(assoc ci-cfg :owner "c1:/w" :owners {"volumes" {"ci-v" {:exists? true :owner "c1:/w"}}})
+                           {"Image" "alpine" "HostConfig" {}} {"name" "ci-x"} "ci-v"]]
+          :let [why (fn [sub & [t]] (gate/create-refusals
+                                     cfg (assoc-in body ["HostConfig" "Mounts"]
+                                                   [{"Type" (or t "volume") "Source" v "Target" "/x" "VolumeOptions" {"Subpath" sub}}]) q))]]
+    (doseq [sub [".." "../" "../../nido-c1-secrets/_data" "a/.." "a/../" "a/../.." "a/../b" "/../x" "a//..//b" "./.."]]
+      (is (some #(str/includes? % "climbs") (why sub)) (pr-str (:mode cfg) sub)))
+    (is (some #(str/includes? % "climbs") (why "../x" "")) "whatever type the mount says it is")
+    (doseq [sub ["a" "a/b" "a..b/c" "..." ".ci-tmp/w" ""]]
+      (is (not-any? #(str/includes? % "climbs") (why sub)) (pr-str (:mode cfg) sub)))
+    (is (= [] (why "a/b")) (str (:mode cfg) ": a plain path passes"))))
+
 (deftest a-port-is-published-only-on-loopback
   (doseq [[cfg body q] [[clutch-cfg (job-create) {}] [ci-cfg {"Image" "alpine" "HostConfig" {}} {"name" "ci-x"}]]]
     (is (= [] (gate/create-refusals (assoc cfg :dashboards #{8800}) (assoc-in body ["HostConfig" "PortBindings"] {"5432/tcp" [{"HostIp" "127.0.0.1" "HostPort" "5432"}]}) q))
@@ -272,12 +287,12 @@
 
 (deftest what-ci-creates-says-nothing-the-gates-or-the-runtime-read
   (doseq [k ["nido.clutch" "nido.role" "nido.port" "nido.anything" "dev.orbstack.domains" "dev.orbstack.http-port" gate/owner-label]
-          :let [body {"Labels" {k "x"}} cfg (assoc ci-cfg :owners {"ci-n" {:exists? false}})]]
+          :let [body {"Labels" {k "x"}} cfg (assoc ci-cfg :owners {"volumes" {"ci-n" {:exists? false}} "networks" {"ci-n" {:exists? false}}})]]
     (is (seq (gate/create-refusals cfg body {"name" "ci-x"})) (str "a container " k))
     (is (seq (gate/volume-create-refusals cfg (assoc body "Name" "ci-n"))) (str "a volume " k))
     (is (seq (gate/network-create-refusals cfg (assoc body "Name" "ci-n"))) (str "a network " k))
     (is (seq (gate/query-refusals ci-cfg "POST" "/v1.47/build" {"t" "ci-x" "labels" (json/generate-string {k "x"})})) (str "a build " k)))
-  (let [ok {"com.docker.compose.project" "p" "nidoish" "x"} cfg (assoc ci-cfg :owners {"ci-n" {:exists? false}})]
+  (let [ok {"com.docker.compose.project" "p" "nidoish" "x"} cfg (assoc ci-cfg :owners {"volumes" {"ci-n" {:exists? false}} "networks" {"ci-n" {:exists? false}}})]
     (is (= [] (gate/create-refusals cfg {"Labels" ok} {"name" "ci-x"})))
     (is (= [] (gate/volume-create-refusals cfg {"Name" "ci-n" "Labels" ok})))
     (is (= [] (gate/network-create-refusals cfg {"Name" "ci-n" "Labels" ok})))
@@ -339,7 +354,7 @@
       "a Job the core starts from a session's image")
   (is (= "core" (get-in (gate/without-image-roles (assoc clutch-cfg :privileged? true) (job-create nil {"nido.role" "core"})) ["Labels" "nido.role"])))
   (testing "and the short containers of a bring-up, which hold the secrets, are the core's to act on alone"
-    (doseq [role ["volume-init" "register" "copy-in" "import-home"]
+    (doseq [role ["volume-init" "keep-check" "register" "copy-in" "import-home"]
             :let [i {"Name" "/x" "Config" {"Labels" {"nido.clutch" "c1" "nido.role" role}}}]]
       (is (seq (gate/act-refusals (assoc clutch-cfg :privileged? false) i "exec" {})) role)
       (is (= [] (gate/act-refusals (assoc clutch-cfg :privileged? true) i "exec" {})) role))))
@@ -523,12 +538,13 @@
   (testing "no caller sets the owner label"
     (is (seq (gate/create-refusals ci-cfg {"Labels" {gate/owner-label "c1:/nido/code/brian-worktrees/w2"}} {"name" "ci-x"})))
     (is (seq (gate/volume-create-refusals ci-cfg {"Name" "ci-pgdata" "Labels" {gate/owner-label "x"}})))
-    (is (seq (gate/network-create-refusals (assoc ci-cfg :owners {"ci-n" {:exists? false}}) {"Name" "ci-n" "Labels" {gate/owner-label "x"}}))))
+    (is (seq (gate/network-create-refusals (assoc ci-cfg :owners {"volumes" {"ci-n" {:exists? false}} "networks" {"ci-n" {:exists? false}}}) {"Name" "ci-n" "Labels" {gate/owner-label "x"}}))))
   (testing "volumes and networks are the asker's, or new"
-    (let [cfg (assoc ci-cfg :owners {"ci-mine" {:exists? true :owner (:owner ci-cfg)}
-                                     "ci-theirs" {:exists? true :owner "c1:/nido/code/brian-worktrees/w2"}
-                                     "ci-unlabelled" {:exists? true :owner nil}
-                                     "ci-new" {:exists? false}})]
+    (let [read {"ci-mine" {:exists? true :owner (:owner ci-cfg)}
+                "ci-theirs" {:exists? true :owner "c1:/nido/code/brian-worktrees/w2"}
+                "ci-unlabelled" {:exists? true :owner nil}
+                "ci-new" {:exists? false}}
+          cfg (assoc ci-cfg :owners {"volumes" read "networks" read})]
       (is (gate/own-volume? cfg "ci-mine"))
       (is (gate/own-volume? cfg "ci-new"))
       (is (not (gate/own-volume? cfg "ci-theirs")))
@@ -1178,6 +1194,8 @@
     (testing "putting back what an upgrade set aside: X-prev renamed to X, and started"
       (is (= [] (gate/act-refusals other (assoc core "Name" "/nido-c1-core-prev") "rename" {"name" "nido-c1-core"})))
       (is (= [] (gate/act-refusals other core "start" {})))
+      (is (= [] (gate/act-refusals other (assoc core "Name" "/nido-c1-core-prev") "start" {}))
+          "under its -prev name too, where a new one that cannot start holds its own")
       (is (seq (gate/act-refusals other job "rename" {"name" "nido-c1-core"})) "never a container of its own made a role")
       (is (seq (gate/act-refusals other (assoc job "Name" "/nido-c1-core-prev") "rename" {"name" "nido-c1-core"}))
           "nor one that only carries the name")
@@ -1243,11 +1261,12 @@
                                            sub (assoc "VolumeOptions" {"Subpath" sub}))]})
         bind (fn [src] {"Mounts" [{"Type" "bind" "Source" src "Target" "/nido/history/x" "ReadOnly" true}]})]
     (testing "the secrets and the control volume: the core's and the upgrader's to mount"
-      (doseq [hc [(vol "nido-c1-secrets") (vol "nido-c1-ctl") (vol "nido-c1-ctl" "ctl") (vol "nido-c1-ctl" "images/..")
+      (doseq [hc [(vol "nido-c1-secrets") (vol "nido-c1-ctl") (vol "nido-c1-ctl" "ctl")
                   {"Binds" ["nido-c1-secrets:/s"]} {"Binds" ["nido-c1-ctl:/c"]}]]
         (is (seq (gate/create-refusals other (job-create hc) {})) (str "a verb's or intake's: " (pr-str hc)))
         (is (= [] (gate/create-refusals priv (job-create hc) {})) (str "the core's: " (pr-str hc)))))
     (testing "a verb's container mounts the control volume's images/ alone"
+      (is (some #(str/includes? % "only the clutch's core") (gate/create-refusals other (job-create (vol "nido-c1-ctl" "images/..")) {})))
       (is (= [] (gate/create-refusals other (job-create (vol "nido-c1-ctl" "images")) {}))))
     (testing "renamed volumes are read from the gate's settings"
       (is (seq (gate/create-refusals (assoc other :secrets-volume "s-other") (job-create (vol "s-other")) {}))))
@@ -1291,7 +1310,7 @@
             (is (some #(str/includes? % "signing key") (why (body labels hc) nil)) (pr-str labels hc))))))
     (testing "a container made through the CI gate gets neither: no volume of the clutch's is a CI one"
       (let [cfg {:mode :ci :clutch "c1" :code-root "/nido/code" :root "/nido/code/w" :owner "c1:/nido/code/w"
-                 :owners {socket {:exists? true :owner "c1:/nido/code/w"} key {:exists? true :owner "c1:/nido/code/w"}}}]
+                 :owners {"volumes" {socket {:exists? true :owner "c1:/nido/code/w"} key {:exists? true :owner "c1:/nido/code/w"}}}}]
         (doseq [v [socket key] hc [(mount v) {"Binds" [(str v ":/s")]}]]
           (is (some #(str/includes? % (str "volume " v " is not one of the CI's"))
                     (gate/create-refusals cfg {"HostConfig" hc} {"name" "ci-x"})) (pr-str hc)))))))
@@ -1318,6 +1337,8 @@
   (doseq [mode ["host" "container:other"]]
     (is (seq (gate/create-refusals ci-cfg {"Image" "alpine" "HostConfig" {"PidMode" mode}} {})) mode)))
 
+(def ^:private net-id "The id of a network a CI made." (apply str (repeat 64 "d")))
+
 (deftest the-core-alone-clears-what-a-ci-of-its-clutch-left
   (let [core {:mode :clutch :clutch "c1" :privileged? true}
         mine "c1:/nido/code/w1"]
@@ -1328,7 +1349,10 @@
     (is (not (gate/clears-ci? core "ci-db" nil)) "one no CI gate made")
     (is (not (gate/clears-ci? core "db" mine))))
   (doseq [role ["core" "verb"]
-          [path of] [["/containers/ci-db?force=1&v=1" "/containers/"] ["/volumes/ci-v" "/volumes/"] ["/networks/ci-n" "/networks/"]]]
+          ;; by its name or its id, judged alike by what the runtime says it is
+          [path of] [["/containers/ci-db?force=1&v=1" "/containers/"] [(str "/containers/" mine-id "?force=1&v=1") "/containers/"]
+                     ["/volumes/ci-v" "/volumes/"]
+                     ["/networks/ci-n" "/networks/"] [(str "/networks/" net-id) "/networks/"]]]
     (let [dir  (str (fs/create-temp-dir))
           seen (atom [])
           l    {gate/owner-label "c1:/nido/code/w1" gate/maker-label "nido-ctr-0123456789abcdef"}
@@ -1338,10 +1362,11 @@
                              (str/starts-with? line "DELETE") "HTTP/1.1 204 No Content\r\n\r\n"
                              (str/includes? line asker-id)
                              (json-answer 200 {"Id" asker-id "Name" "/x" "Config" {"Labels" {"nido.clutch" "c1" "nido.role" role}}})
-                             (str/starts-with? line "GET /containers/ci-db/json")
+                             (re-find (re-pattern (str "^GET /containers/(ci-db|" mine-id ")/json")) line)
                              (json-answer 200 {"Id" mine-id "Name" "/ci-db" "Config" {"Labels" l}})
                              (str/starts-with? line "GET /volumes/ci-v") (json-answer 200 {"Name" "ci-v" "Labels" l})
-                             (str/starts-with? line "GET /networks/ci-n") (json-answer 200 {"Name" "ci-n" "Id" "dd" "Labels" l})
+                             (re-find (re-pattern (str "^GET /networks/(ci-n|" net-id ")")) line)
+                             (json-answer 200 {"Name" "ci-n" "Id" net-id "Labels" l})
                              :else (or (known :clutch line) (json-answer 404 {"message" "none"})))))
           {:keys [server port]} (gate/serve! {:port 0 :bind "127.0.0.1" :socket (str dir "/s") :mode :clutch :clutch "c1"})]
       (try
@@ -1387,3 +1412,168 @@
     (testing "no container CI makes says one, and an image's own is blanked on what the clutch makes"
       (is (seq (gate/create-refusals ci-cfg {"Labels" twenty} {"name" "ci-x"})))
       (is (= "" (get-in (gate/without-image-roles {:mode :clutch} {}) ["Labels" gate/ci-memory-label]))))))
+
+(defn- during
+  "What the runtime was asked while it still worked on the first request whose line starts with `slow`:
+   `first-ask` is sent to a CI gate, and `then` once the runtime has that line, which it answers when
+   `then`'s own request has reached it, or 700 ms later. Answers {:meanwhile [line …] :answers [a b]}."
+  [slow answer first-ask then]
+  (let [working (promise) reached (promise) open? (atom false) meanwhile (atom [])
+        act? #(not (str/starts-with? % "GET "))]
+    (with-gate :ci
+      (fn [line head body]
+        (cond
+          (and (str/starts-with? line slow) (compare-and-set! open? false true))
+          (do (deliver working true) (deref reached 700 nil) (reset! open? :over) (answer line head body))
+          :else (do (when (and (= true @open?) (act? line)) (swap! meanwhile conj line) (deliver reached true))
+                    (answer line head body))))
+      (fn [port _]
+        (let [a (future (ask port first-ask))]
+          (deref working 5000 nil)
+          (let [b (ask port then)] {:answers [@a b] :meanwhile @meanwhile}))))))
+
+(deftest whose-a-name-is-holds-until-the-runtime-has-acted-on-it
+  ;; codex finding 4: a volume has no id, so a removal by name takes whichever bears it by then
+  (let [mine   {gate/owner-label "c1:/nido/code/w1"}
+        delete #(str "DELETE /volumes/" % " HTTP/1.1\r\nHost: d\r\n\r\n")
+        make   #(post "/volumes/create" (json/generate-string {"Name" %}))
+        make-net #(post "/networks/create" (json/generate-string {"Name" %}))
+        run    (fn [v] (post "/containers/create?name=ci-x" (json/generate-string {"Image" "alpine" "HostConfig" {"Binds" [(str v ":/d")] "NetworkMode" "ci-net"}})))
+        answer (fn [line _ _]
+                 (cond (str/starts-with? line "DELETE") "HTTP/1.1 204 No Content\r\n\r\n"
+                       (str/includes? line "/start") "HTTP/1.1 204 No Content\r\n\r\n"
+                       (str/starts-with? line "POST /volumes/create") (json-answer 201 {"Name" "v" "Labels" mine})
+                       :else (json-answer 201 {"Id" "f0"})))]
+    ;; the volume is there, and the asker's
+    (with-redefs-fn {#'known (let [k @#'known] (fn [mode line] (if (str/starts-with? line "GET /volumes/ci-data") (json-answer 200 {"Name" "ci-data" "Labels" mine}) (k mode line))))}
+      #(do
+         (testing "none makes a volume of a name one is being removed by"
+           (let [{:keys [meanwhile answers]} (during "DELETE /volumes/ci-data" answer (delete "ci-data") (make "ci-data"))]
+             (is (= [] meanwhile))
+             (is (= ["HTTP/1.1 204" "HTTP/1.1 201"] (map (fn [a] (subs a 0 12)) answers)) "both are done, one after the other")))
+         (testing "nor removes one a container is being made with, nor makes a network of the name it joins"
+           (is (= [] (:meanwhile (during "POST /containers/create" answer (run "ci-data") (delete "ci-data")))))
+           (is (= [] (:meanwhile (during "POST /containers/create" answer (run "ci-data") (make-net "ci-net"))))))
+         (testing "another name waits for nothing"
+           (is (= ["POST /volumes/create HTTP/1.1"] (:meanwhile (during "DELETE /volumes/ci-data" answer (delete "ci-data") (make "ci-other"))))))
+         (testing "nor do two containers of one stack wait for each other"
+           (is (= 1 (count (:meanwhile (during "POST /containers/create" answer (run "ci-data") (run "ci-data")))))))
+         (testing "a request refused, or whose client left, holds its names no longer"
+           (with-gate :ci answer
+             (fn [port _]
+               (is (str/starts-with? (ask port (post "/volumes/create" (json/generate-string {"Name" "ci-data" "Driver" "x"}))) "HTTP/1.1 403"))
+               (is (str/starts-with? (ask port (delete "ci-data")) "HTTP/1.1 204")))))))))
+
+(deftest a-ci-container-starts-on-no-network-another-has-taken-the-name-of
+  ;; the runtime keeps a created container's network by name, and looks it up as it starts
+  (doseq [[owner status] {"c1:/nido/code/w1" "204" "c1:/nido/code/w2" "403"}
+          verb ["start" "restart"]]
+    (with-redefs-fn {#'known (let [k @#'known]
+                               (fn [mode line]
+                                 (cond
+                                   (re-find #"^GET /containers/(mine|b{64})/json" line)
+                                   (json-answer 200 {"Id" mine-id "Name" "/ci-mine" "Config" {"Labels" {gate/owner-label "c1:/nido/code/w1"}}
+                                                     "HostConfig" {"NetworkMode" "ci-net"} "NetworkSettings" {"Networks" {"ci-net" {"NetworkID" ""}}}})
+                                   (str/starts-with? line "GET /networks/ci-net") (json-answer 200 {"Name" "ci-net" "Id" "dd" "Labels" {gate/owner-label owner}})
+                                   :else (k mode line))))}
+      #(with-gate :ci (constantly "HTTP/1.1 204 No Content\r\n\r\n")
+         (fn [port _]
+           (is (str/starts-with? (ask port (post (str "/containers/mine/" verb) nil)) (str "HTTP/1.1 " status)) (str owner " " verb)))))))
+
+(deftest a-build-joins-the-network-its-name-was-read-as
+  (with-gate :ci (constantly (json-answer 200 {}))
+    (fn [port seen]
+      (ask port "POST /build?networkmode=ci-net HTTP/1.1\r\nHost: d\r\nContent-Type: application/x-tar\r\nContent-Length: 0\r\n\r\n")
+      (is (re-find #"[?&]networkmode=dd( |&)" (:line (first (seen)))) "by its id, however long the build runs"))))
+
+(deftest a-volume-is-not-the-askers-for-a-network-of-its-name
+  ;; codex re-check 2: a volume and a network may bear one name, each made by another
+  (let [mine {gate/owner-label "c1:/nido/code/w1"} theirs {gate/owner-label "c1:/nido/code/w2"}
+        create (fn [hc] (post "/containers/create?name=ci-x" (json/generate-string {"Image" "alpine" "HostConfig" hc})))
+        asked (fn [volume network hc]
+                (with-redefs-fn {#'known (let [k @#'known]
+                                           (fn [mode line]
+                                             (cond (str/starts-with? line "GET /volumes/ci-data") (json-answer 200 {"Name" "ci-data" "Labels" volume})
+                                                   (str/starts-with? line "GET /networks/ci-data") (json-answer 200 {"Name" "ci-data" "Id" "dd" "Labels" network})
+                                                   :else (k mode line))))}
+                  #(with-gate :ci (constantly (json-answer 201 {"Id" "f0"})) (fn [port _] (subs (ask port (create hc)) 9 12)))))
+        both {"Binds" ["ci-data:/loot"] "NetworkMode" "ci-data"}]
+    (is (= "403" (asked theirs mine both)) "another's volume, under a network of the asker's")
+    (is (= "403" (asked mine theirs both)) "another's network, under a volume of the asker's")
+    (is (= "403" (asked theirs mine {"Mounts" [{"Type" "volume" "Source" "ci-data" "Target" "/loot"}] "NetworkMode" "ci-data"})))
+    (is (= "201" (asked mine mine both)))
+    (is (= "201" (asked theirs mine {"NetworkMode" "ci-data"})) "what is not asked for refuses nothing")))
+
+(deftest a-stop-or-a-restart-waits-no-longer-than-the-gate-lets-it
+  ;; codex re-check 7: a negative wait has no end, and a restart holds the networks it joins meanwhile
+  (doseq [mode [:ci :clutch] action ["stop" "restart"]
+          [own query want] [[nil "?t=-1" "300"] [nil "?t=99999999" "300"] [nil "?t=10" "10"] [nil "?t=0" "0"]
+                            [-1 "" "300"] [-1 "?t=5" "5"] [7200 "" "300"] [30 "" nil] [nil "" nil]]]
+    (with-redefs-fn {#'known (let [k @#'known]
+                               (fn [mode line]
+                                 (if (re-find #"^GET /containers/(mine|b{64})/json" line)
+                                   (json-answer 200 {"Id" mine-id "Name" (if (= :ci mode) "/ci-mine" "/nido-ctr-0123456789abcdef")
+                                                     "Config" (cond-> {"Labels" (if (= :ci mode) {gate/owner-label "c1:/nido/code/w1"} {"nido.clutch" "c1"})}
+                                                                own (assoc "StopTimeout" own))})
+                                   (k mode line))))}
+      #(with-gate mode (constantly "HTTP/1.1 204 No Content\r\n\r\n")
+         (fn [port _]
+           ;; what the runtime is asked, at once: the stand-in's own record comes 400 ms later
+           (let [line (promise)]
+             (with-redefs-fn {#'gate/head-bytes (let [h @#'gate/head-bytes] (fn [req pass] (let [b (h req pass)] (deliver line (first (str/split-lines (String. ^bytes b "ISO-8859-1")))) b)))}
+               (fn []
+                 (is (str/starts-with? (ask port (post (str "/containers/mine/" action query) nil)) "HTTP/1.1 204"))
+                 (is (= want (second (re-find #"[?&]t=(-?\d+)" (deref line 1000 "")))) (pr-str mode action own query))))))))))
+
+(deftest a-client-that-does-not-read-its-answer-holds-no-name-for-ever
+  ;; codex-keep finding 6: the deadline closed the runtime's side alone, and the gate's write to a client
+  ;; that reads nothing went on, its hold with it
+  (let [asked (atom 0)
+        ;; more than the sockets between take up, and at hand before the deadline
+        long-answer (json-answer 201 {"Pad" (String. (byte-array 40000000 (byte 120)) "ISO-8859-1")})
+        make  (post "/volumes/create" (json/generate-string {"Name" "ci-held"}))]
+    (with-redefs-fn {(resolve 'nido.platform.docker-gate/held-ms) 500 (resolve 'nido.platform.docker-gate/let-go-ms) 300}
+      #(with-gate :ci (fn [line _ _]
+                        (if (and (str/includes? line "/volumes/create") (= 1 (swap! asked inc)))
+                          long-answer
+                          (json-answer 201 {"Name" "ci-held"})))
+         (fn [port _]
+           (with-open [s (java.net.Socket. "127.0.0.1" (int port))]
+             (.write (.getOutputStream s) (.getBytes ^String make "ISO-8859-1"))
+             (Thread/sleep 300)
+             ;; the name is let go: asked again, it is made, not refused as still acted on
+             (let [t0 (System/currentTimeMillis)]
+               (is (str/starts-with? (ask port make) "HTTP/1.1 201"))
+               ;; macOS lets a stuck write on by itself after five seconds; Linux never does
+               (is (< (- (System/currentTimeMillis) t0) 4000)))))))))
+
+(deftest a-runtime-that-does-not-answer-holds-no-name-for-ever
+  (let [stuck (promise)
+        joined {"Id" mine-id "Name" "/ci-mine" "Config" {"Labels" {gate/owner-label "c1:/nido/code/w1"}}
+                "HostConfig" {"NetworkMode" "ci-net"} "NetworkSettings" {"Networks" {"ci-net" {"NetworkID" "dd"}}}}]
+    (with-redefs-fn {(resolve 'nido.platform.docker-gate/held-ms) 700
+                     #'known (let [k @#'known]
+                               (fn [mode line] (if (re-find #"^GET /containers/(mine|b{64})/json" line) (json-answer 200 joined) (k mode line))))}
+      #(with-gate :ci (fn [line _ _] (when (str/includes? line "/restart") (deref stuck 6000 nil)) (json-answer 201 {"Id" "f0"}))
+         (fn [port _]
+           (let [t0 (System/currentTimeMillis)
+                 restart (future (ask port (post "/containers/mine/restart" nil)))]
+             (Thread/sleep 200)
+             (is (str/starts-with? (ask port (post "/networks/create" (json/generate-string {"Name" "ci-net"}))) "HTTP/1.1 201"))
+             (is (< 400 (- (System/currentTimeMillis) t0) 4000) "once the hold's deadline has passed")
+             (is (str/starts-with? @restart "HTTP/1.1 502"))
+             (deliver stuck true)))))))
+
+(deftest the-gate-passes-a-job-that-only-reads
+  ;; as docker sends what `nido.platform.enclosure.container/run-argv` makes for one
+  (let [vol (fn [src dst & [sub ro?]]
+              (cond-> {"Type" "volume" "Source" src "Target" dst}
+                sub (assoc "VolumeOptions" {"Subpath" sub})
+                ro? (assoc "ReadOnly" true)))
+        job (job-create {"NetworkMode" "default" "SecurityOpt" ["no-new-privileges"]
+                         "Tmpfs" {"/nido/user" "mode=0755,exec" "/nido/home/core" "mode=0555,size=4k"}
+                         "Mounts" [(vol "nido-c1-home" "/nido/home" nil true)
+                                   (vol "nido-c1-code" "/nido/code" nil true)
+                                   (vol "nido-c1-home" "/nido/home/r/l.log.answer" "r/l.log.answer")
+                                   (vol "nido-c1-home" "/nido/home/launch/jobs/a/attempt-1" "launch/jobs/a/attempt-1")]})]
+    (is (empty? (gate/create-refusals clutch-cfg job {})))))

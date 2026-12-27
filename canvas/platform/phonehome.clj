@@ -40,11 +40,18 @@
     {:signature [:=> [:catn [:id :string]] :any]
      :delegates [clutch/current]})
   (Operation ssh-argv
-    "The argv that runs a command on an ssh host, never prompting — with the clutch's ssh config
-     (credential nido-ssh-config, where a host alias resolves), its ssh key (nido-ssh-key) and the
-     host keys it learned (nido-ssh-known-hosts), each where the clutch keeps one."
-    {:signature [:=> [:catn [:host :string] [:command :string]] [:vector :string]]
-     :delegates [secrets/secret-path]})
+    "The argv that runs a command on an ssh host, never prompting — with the ssh config, the public
+     half of the one identity and the files of known host keys it is given. Pure."
+    {:signature [:=> [:catn [:host :string] [:command :string] [:given [:map [:config {:optional true} [:maybe :string]] [:pub {:optional true} [:maybe :string]] [:known {:optional true} [:sequential :string]]]]] [:vector :string]]})
+  (Operation agent-argv
+    "An argv run beside an ssh-agent of its own that holds the private key read from stdin and ends
+     within seconds of it: the key is in no file and no argv. Pure."
+    {:signature [:=> [:catn [:pub :string] [:argv [:sequential :string]]] [:vector :string]]})
+  (Operation with-ssh!
+    "What a function does that is handed the argv of a command on an ssh host and the way to run a
+     program using such, with the clutch's own ssh config, key and known host keys."
+    {:signature [:=> [:catn [:f fn?]] :any]
+     :delegates [secrets/read-secret]})
   (Operation remote-command
     "The command line that runs a POSIX shell script on a remote machine's machine directory —
      in a short container holding its machine volume where the remote runs nido's runtime."

@@ -1633,7 +1633,7 @@
    which no cookie stands in for. A guest's request (`person-key/guest?`) goes to its own app and to
    nothing of the dashboard's, and a scene's post to the catalog's dead end does nothing: neither acts
    on nido, and neither is asked for it. A read asks for none and acts on nothing, though opening a chat's stream
-   or an explorer by GET can start its agent's container, held to its memory cap; no other GET starts one. Outside the runtime, where no control volume holds a key, nothing is asked. In
+   or an explorer by GET can start its agent's container, held to its memory cap; no other GET starts one. Outside the runtime, where there is no key, nothing is asked. In
    it, a key that cannot be read refuses every such request. Pure."
   [{:keys [request-method headers] :as req} the-key]
   (when (and (not (#{:get :head} request-method))
@@ -1664,10 +1664,13 @@
   wrap-person-key
   "Wrap a handler so a request that acts goes on only with the clutch's dashboard key
    (`person-key-refusal`), /_enter hands a browser that key (`enter-route`), and a cookie an earlier
-   release kept it in is cleared (`without-old-cookie`). The key is read at each request (`runtime/ui-key`), made on first use."
+   release kept it in is cleared (`without-old-cookie`). A key that could not be read (`runtime/ui-key`)
+   lets nothing act, and why is printed."
   [handler]
   (fn [req]
-    (let [k (when (container/runtime?) (runtime/ui-key))]
+    (let [k (when (container/runtime?)
+              (try (runtime/ui-key)
+                   (catch Exception e (binding [*out* *err*] (println "[nido] the dashboard's key:" (ex-message e))) nil)))]
       (without-old-cookie req
                           (or (enter-route req k)
                               (person-key-refusal req k)

@@ -35,7 +35,9 @@
             [nido.platform.config :as config]
             [nido.platform.core :as core]
             [nido.platform.enclosure :as enclosure]
+            [nido.platform.sealed :as sealed]
             [nido.platform.secrets :as secrets]
+            [nido.platform.test-slot :as test-slot]
             [nido.platform.vcs-guard :as vcs-guard])
   (:import (java.io File)
            (java.lang ProcessBuilder$Redirect)
@@ -283,7 +285,7 @@
   (history-file (file-in dir name)))
 
 (defn- read-trimmed [^File f]
-  (when (.exists f) (some-> (slurp f) str/trim not-empty)))
+  (some-> (sealed/read-text f) str/trim not-empty))
 
 ;; ── the host and this process ────────────────────────────────────────────────
 
@@ -399,12 +401,18 @@
   [^Process p]
   (try (some-> p .toHandle .info .startInstant (.orElse nil) .toEpochMilli) (catch Exception _ nil)))
 
+(defn- keep-pid-refusals!
+  "Keep in run directory `dir`, as `name`, how many forks were refused so far (`cgroup-pid-refusals`);
+   nothing where that is not known. What a Job put in its place is replaced, never written through."
+  [^File dir name]
+  (when-let [n (cgroup-pid-refusals)] (sealed/write-new! (file-in dir name) (str n))))
+
 (defn- note-spawned!
   "Keep in run directory `dir` the pid the wrapper of the just started Process `p` runs as, and when:
    what tells it runs until it has kept its own (`wrapper-alive?`), which it does only once its
    driver and its interpreter are up."
   [^File dir ^Process p]
-  (spit (file-in dir "spawned") (str (.pid p) " " (System/currentTimeMillis))))
+  (sealed/write-new! (file-in dir "spawned") (str (.pid p) " " (System/currentTimeMillis))))
 
 (def ^:private detached-start-ms
   "How long a detached start — the runtime creating and starting a Job's container — may take: five
@@ -441,7 +449,7 @@
    process that takes the Attempt back knows the start may still make its container (`unanswered?`)."
   [^File dir enc ^java.lang.ProcessHandle ph]
   (swap! open-starts assoc (str dir) {:enclosure enc :process ph})
-  (spit (file-in dir "unanswered")
+  (sealed/write-new! (file-in dir "unanswered")
         (pr-str (cond-> {:host @host-name :enclosure enc}
                   ph (assoc :pid (.pid ph)
                             :start (some-> ph .info .startInstant (.orElse nil) .toEpochMilli))))))
@@ -450,7 +458,7 @@
   "What `note-open-start!` kept of the Attempt in run directory `dir`, read back; nil where nothing
    readable is there."
   [^File dir]
-  (let [m (try (edn/read-string (slurp (file-in dir "unanswered"))) (catch Exception _ nil))]
+  (let [m (try (edn/read-string (sealed/read-text (file-in dir "unanswered"))) (catch Exception _ nil))]
     (when (map? m) m)))
 
 (defn- forget-open-start! [^File dir]
@@ -493,11 +501,15 @@
                      (or (some-> (:reason rec) name) (:cause rec) (pr-str rec)))}
       (let [rdir (attempt-dir id attempt)]
         (.mkdirs rdir)
-        (spit (file-in rdir "spec.edn")
+        (sealed/write-new! (file-in rdir "spec.edn")
               (pr-str {:enclosure enc :timeouts (or timeouts {}) :started-at (:committed-at rec)}))
-        (when-let [n (cgroup-pid-refusals)] (spit (file-in rdir "pid-refusals-before") (str n)))
+        (keep-pid-refusals! rdir "pid-refusals-before")
         (let [detached (apart? enc)
-              wrapped (try (enclosure/wrap enc (wrapper-argv (str rdir)
+              ;; a Job that only reads writes its own record all the same
+              wrapped (try (enclosure/wrap (cond-> enc
+                                             (get-in enc [:caps :reads-only])
+                                             (update-in [:caps :reads-only :writes] (fnil conj []) (str rdir)))
+                                           (wrapper-argv (str rdir)
                                                              {:lock 1 :piddir 0 :tether 0
                                                               :refusals 1
                                                               :in (if (string? stdin) (if detached :file :given) :kept)
@@ -515,9 +527,10 @@
             ;; it, so no connection is held that its end could cut. Its lease holds while its
             ;; Enclosure or its awaiter lives: no process of this host's is its top process.
             (:detached wrapped)
-            (do (when (string? stdin) (spit (file-in rdir "stdin") stdin))
+            (do (when (string? stdin) (sealed/write-below! (core/nido-root) (file-in rdir "stdin") stdin))
                 ;; Not kept, no start is made: thrown on, with nothing left that says one was.
-                (try (note-open-start! rdir enc nil)
+                (try (test-slot/note-job! env (:id enc))
+                     (note-open-start! rdir enc nil)
                      (catch Throwable t (forget-open-start! rdir) (throw t)))
                 (let [r (try
                           (binding [*starting-recorded* true]
@@ -553,7 +566,7 @@
 
             :else
             ;; Given a standard input, the wrapper reads it from the file kept beside the record.
-            (let [in (if (string? stdin) (doto (file-in rdir "stdin") (spit stdin)) :kept)
+            (let [in (if (string? stdin) (let [f (file-in rdir "stdin")] (sealed/write-below! (core/nido-root) f stdin) f) :kept)
                   p  (spawn! (:argv wrapped) (merge env {enclosure-var (:id enc)} (:env wrapped)) dir
                              {:in in :out :kept :err :kept})]
               (if-let [why (:host-refused p)]
@@ -1215,6 +1228,11 @@
                      (try (.close ^java.io.Closeable s) (catch Exception _ nil)))
                    (when (= :inherit in) (uninterrupted! take-terminal-back!))))))))
 
+(defn- named-committer?
+  "Whether this process was started with the name its commits are made under."
+  []
+  (some? (System/getenv "JJ_USER")))
+
 (defn- run-call
   "A bounded call of `argv` under `opts`, as `call!` describes it, placed as `placed` says — its
    `placement`, or {} for the host probe. Whatever cuts the wait short once it has started — an
@@ -1233,6 +1251,7 @@
           (when (vcs-guard/active?)
             (vcs-guard/guard argv {:dir dir :env env :secrets? (vcs-guard/holds-secrets?)
                                    :checkouts #(keep :directory (vals (config/read-projects)))
+                                   :left-ms #(- deadline (System/currentTimeMillis))
                                    :read #(config-read %1 %2 %3 (min 10000 (- deadline (System/currentTimeMillis))))}))
           left (delay (when done
                         (uninterrupted! #(try (done (fn [a d e] (config-read a d e 10000)))
@@ -1245,9 +1264,14 @@
         (try
           ;; a commit nido makes itself is made under the clutch's name, where this process — the
           ;; core's or another that mounts the secrets — was not started with it, as a Job's is
-          (let [who (when-not (System/getenv "JJ_USER")
-                      (vcs-guard/identity-env (secrets/read-secret vcs-guard/identity-service)))
-                res (run-until (:argv guarded) (assoc opts :env (merge who env (:env guarded))) placed deadline)]
+          (let [who (when-not (named-committer?)
+                      (try (vcs-guard/identity-env (secrets/read-secret vcs-guard/identity-service))
+                           ;; there may be a name, so nothing is committed under another
+                           (catch clojure.lang.ExceptionInfo e
+                             (if (:credential (ex-data e)) {::unread (ex-message e)} (throw e)))))
+                res (if-let [why (::unread who)]
+                      {:not-started true :message (str "the name commits are made under is not known: " why)}
+                      (run-until (:argv guarded) (assoc opts :env (merge who env (:env guarded))) placed deadline))]
             (if-let [why @left]
               (cond-> res (:exit res) (-> (update :exit #(if (zero? %) 1 %)) (update :err str "\nnido: " why)))
               res))
@@ -1321,7 +1345,7 @@
   "The Enclosure the Attempt or owned process in `dir` was started in, from its record; nil where
    none is kept (an owned process's directory keeps none)."
   [^File dir]
-  (try (:enclosure (edn/read-string (slurp (file-in dir "spec.edn")))) (catch Exception _ nil)))
+  (try (:enclosure (edn/read-string (sealed/read-text (file-in dir "spec.edn")))) (catch Exception _ nil)))
 
 (defn- members-live?
   "Whether Enclosure `enc` still has a member, as its driver reads it: an Unavailable reading is
@@ -1329,6 +1353,12 @@
   [enc]
   (let [m (try (enclosure/members call! (:id enc)) (catch Exception _ nil))]
     (if (contains? m :members) (boolean (seq (:members m))) true)))
+
+(defn ^{:malli/schema [:=> [:cat :string] :boolean]}
+  may-run?
+  "Whether a Job may still run in Enclosure `id`: it holds a process, or its driver did not say."
+  [id]
+  (members-live? {:id id}))
 
 (defn- wrapper-alive?
   "Whether the wrapper of run directory `dir` still runs, by the pid it recorded or, until it has
@@ -1438,6 +1468,28 @@
 
 (declare uninterrupted!)
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
+  still-held
+  "End what is left in Enclosure `id`: nil once it is confirmed to hold no process, else why it is
+   not — a reading or an end not answered confirms nothing."
+  [id]
+  (try (let [m (enclosure/members call! id)]
+         (when-not (and (not (:unavailable m)) (empty? (:members m)))
+           (let [e (enclosure/end! call! id)]
+             (when-not (true? (:ended e)) (str (or (:why e) "its end was not confirmed"))))))
+       (catch Throwable t (or (ex-message t) (str t)))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int [:maybe :string]] :StartOver]}
+  end-ended!
+  "End what is left of Attempt `attempt` of Job `job`, which was ended rather than exited, one try, and
+   whether it is confirmed that nothing of it runs (`still-held`): answers as `end-unanswered!` does.
+   `enclosure` is its Enclosure's id where no record of it is kept; with neither, there is nothing to
+   wait for."
+  [job attempt enclosure]
+  (let [id  (or (:id (started-in (attempt-dir job attempt))) enclosure)
+        why (when id (uninterrupted! #(still-held id)))]
+    (if why {:over false :enclosure id :why why} {:over true})))
+
 (defn ^{:malli/schema [:=> [:cat :string :int [:maybe :string]] :StartOver]}
   end-unanswered!
   "End and remove what the start of Attempt `attempt` of Job `job` may have started, one try, and
@@ -1503,8 +1555,8 @@
                (try (f (file-in dir name))
                     (catch Throwable t (swap! bad conj {:file name :why (or (ex-message t) (str t))}) nil)))
         num  (fn [name] (safe name #(some-> (read-trimmed %) parse-long)))
-        err  (safe "err" (fn [_] (let [^File f (kept-file dir "err")] (when (.exists f) (slurp f)))))
-        out  (safe "out" (fn [_] (let [^File f (kept-file dir "out")] (when (.exists f) (slurp f)))))
+        err  (safe "err" (fn [_] (sealed/read-text (kept-file dir "err"))))
+        out  (safe "out" (fn [_] (sealed/read-text (kept-file dir "out"))))
         mt   (fn [name] (safe name #(when (.exists ^File %) (.lastModified ^File %))))
         own  (num "pid-refusals")
         before (num "pid-refusals-before")
@@ -1516,7 +1568,7 @@
      :stderr-tail   (tail err 1500)
      :stderr        err
      :forks-refused (when (or (and own (pos? own)) shared) (+ (or own 0) (or shared 0)))
-     :usage         (or (safe "usage.edn" #(when (.exists ^File %) (edn/read-string (slurp %)))) {})
+     :usage         (or (safe "usage.edn" #(some-> (sealed/read-text %) edn/read-string)) {})
      :unreadable    @bad}))
 
 ;; ── expiring ─────────────────────────────────────────────────────────────────
@@ -1717,12 +1769,12 @@
    of the awaiting thread is never swallowed here: it is what ends the Attempt on request."
   [^File dir enc]
   (let [f    (file-in dir "usage.edn")
-        kept (try (edn/read-string (slurp f)) (catch Exception _ nil))
+        kept (try (edn/read-string (sealed/read-text f)) (catch Exception _ nil))
         now  (try (:usage (enclosure/sample call! (:id enc)))
                   (catch InterruptedException e (throw e))
                   (catch Exception _ nil))
         u    (merge-with larger-figure (or kept {}) (or now {}))]
-    (when (seq u) (spit f (pr-str u)))
+    (when (seq u) (sealed/write-new! f (pr-str u)))
     u))
 
 (defn ^{:malli/schema [:=> [:cat :Started [:? [:map [:quiet-excused? {:optional true} fn?]]]] :Outcome]}
@@ -1740,11 +1792,11 @@
   [{:keys [job attempt started-at]} & [{:keys [quiet-excused?]}]]
   (let [k     [job attempt]
         dir   (attempt-dir job attempt)
-        spec  (try (edn/read-string (slurp (file-in dir "spec.edn"))) (catch Exception _ {}))
+        spec  (try (edn/read-string (sealed/read-text (file-in dir "spec.edn"))) (catch Exception _ {}))
         {:keys [start-to-close heartbeat]} (:timeouts spec)
         enc   (:enclosure spec)
         done! (fn [outcome]
-                (when-let [n (cgroup-pid-refusals)] (spit (file-in dir "pid-refusals-after") (str n)))
+                (keep-pid-refusals! dir "pid-refusals-after")
                 ;; an Attempt ended on request is not sampled again: the interrupt is kept
                 (when (and enc (not (.isInterrupted (Thread/currentThread)))) (retain-usage! dir enc))
                 (swap! live-attempts dissoc k)

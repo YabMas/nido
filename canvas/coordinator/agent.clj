@@ -91,7 +91,10 @@
      its caller's cuts it. A Job owned by another Job is bounded by its owner instead: it ends when
      the Job owning it ends."
     {:signature [:=> [:catn [:opts :map]] JobAnswer]
-     :delegates [parse-budget-ms launch/launcher launch/start-attempt! launch/await-outcome! launch/end-unanswered! launch/start-open? launch/held-for]}
+     :delegates [parse-budget-ms launch/launcher launch/start-attempt! launch/await-outcome! launch/end-unanswered! launch/end-ended! launch/start-open? launch/held-for]}
+    (Claim an-ended-attempt-is-waited-out-by-its-call
+      "A call whose Attempt was ended rather than exited — its deadline or heartbeat ran out, it was ended on request, or its await threw — records its Job ended, and answers, only once end-ended! confirms that its Enclosure holds no process; a container the runtime did not say has ended confirms nothing. Until then it asks again, bounded by no budget, reports the Attempt :record-stuck once when the first try does not confirm it, and says its Enclosure and the reason then and whenever the reason changes."
+      {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim an-unanswered-start-is-waited-out-by-its-call
       "A call whose Attempt's start platform-launch answered :may-run, or that threw while that start was not answered for, records its Job ended, and answers, only once end-unanswered! confirms that nothing of the Attempt runs or will. It asks again until it is confirmed, bounded by no budget, reports the Attempt :record-stuck once when the first try does not confirm it, and says its Enclosure and the reason then and whenever the reason changes. It waits on the thread that made the call."
       {:evidence "test" :kind "guarantee" :source "judged"}))

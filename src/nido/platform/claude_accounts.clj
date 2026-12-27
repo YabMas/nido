@@ -96,13 +96,15 @@
   [account]
   (if-not (some #{account} (:accounts (read-state)))
     {:refused (str "no account " account)}
-    (do (secrets/delete-secret! (service account))
-        (update-state! (fn [st]
-                         (-> st
-                             (update :accounts #(vec (remove #{account} %)))
-                             (update :current #(when-not (= % account) %))
-                             (update :spent dissoc account))))
-        {:removed account})))
+    (let [{:keys [exit err]} (secrets/delete-secret! (service account))]
+      (if-not (zero? exit)
+        {:refused (str "could not forget the token: " err)}
+        (do (update-state! (fn [st]
+                             (-> st
+                                 (update :accounts #(vec (remove #{account} %)))
+                                 (update :current #(when-not (= % account) %))
+                                 (update :spent dissoc account))))
+            {:removed account})))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:or [:map [:current :string]] [:map [:refused :string]]]]}
   use!
@@ -127,7 +129,8 @@
    else the first unspent account in the order they were added — with its token where this process
    reaches the clutch's secrets (the core, which starts every Job's container); nil where none is
    listed or all are spent. A process that reaches no secrets names the account alone, and the core
-   hands its token to the container it starts (`token-of`)."
+   hands its token to the container it starts (`token-of`). Throws where the token is there and could
+   not be read: that is no spent account, and no other is taken for it."
   [now]
   (let [st (read-state)]
     (when-let [a (pick st now)]
@@ -138,7 +141,7 @@
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
   token-of
   "Listed account `account`'s token, where this process reaches the clutch's secrets; nil for an
-   account not listed, or none readable."
+   account not listed, or with none. Throws where it could not be read."
   [account]
   (when (some #{account} (:accounts (read-state)))
     (secrets/read-secret (service account))))

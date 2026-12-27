@@ -278,11 +278,12 @@
        (str/starts-with? n "nido-")))))
 
 (defn- ci-owned?
-  "Whether ci-* resource `n` is the asker's under `cfg`: its owner as the gate read it
-   (`:owners`, name → {:exists? :owner}) names the asker, or it does not exist yet. A name the
-   gate read nothing of is not. Pure."
-  [{:keys [owner owners]} n]
-  (let [r (get owners (str n))]
+  "Whether ci-* resource `n` of `kind` (\"volumes\" or \"networks\") is the asker's under `cfg`: its
+   owner as the gate read it (`:owners`, kind → name → {:exists? :owner}) names the asker, or it does
+   not exist yet. A volume and a network may bear one name, each its own maker's. A name the gate
+   read nothing of under that kind is not. Pure."
+  [{:keys [owner owners]} kind n]
+  (let [r (get-in owners [kind (str n)])]
     (boolean (and (seq owner) r (or (not (:exists? r)) (= owner (:owner r)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :string]] :boolean]}
@@ -296,7 +297,7 @@
     (boolean
      (and (seq v)
           (if (= :ci mode)
-            (and (str/starts-with? v "ci-") (ci-owned? cfg v))
+            (and (str/starts-with? v "ci-") (ci-owned? cfg "volumes" v))
             (or (some #{v} volumes)
                 (and (own-name? clutch others v)
                      ;; a clutch may be named <c>-signer: its volumes are then named as another's signer's are
@@ -312,7 +313,7 @@
     (boolean
      (or (#{"" "default" "bridge" "none"} n)
          (if (= :ci mode)
-           (and (str/starts-with? n "ci-") (ci-owned? cfg n))
+           (and (str/starts-with? n "ci-") (ci-owned? cfg "networks" n))
            (own-name? clutch others n))))))
 
 (defn- joins?
@@ -321,7 +322,7 @@
    runtime looks."
   [{:keys [mode owners] :as cfg} n]
   (and (own-network? cfg n)
-       (or (not= :ci mode) (not (str/starts-with? (str n) "ci-")) (boolean (:exists? (get owners (str n)))))))
+       (or (not= :ci mode) (not (str/starts-with? (str n) "ci-")) (boolean (:exists? (get-in owners ["networks" (str n)]))))))
 
 (defn- named-binds
   "The named volumes a create's Binds mount (`name:/path`), each Binds entry whose source is no path."
@@ -330,13 +331,18 @@
 
 (defn- volume-refusals
   "Why a create's volume mounts are refused under `cfg`: a volume driver's configuration (which
-   can bind any host path), labels CI gives nothing (`label-refusals`) on the volume a mount makes,
-   or a named volume not its own (`own-volume?`)."
+   can bind any host path), a path inside a volume that climbs with .., labels CI gives nothing
+   (`label-refusals`) on the volume a mount makes, or a named volume not its own (`own-volume?`)."
   [cfg hc]
   (concat
    (for [m (get hc "Mounts") :when (= "volume" (get m "Type"))
          :when (seq (get-in m ["VolumeOptions" "DriverConfig"]))]
      (str "a volume mount's driver configuration is refused (" (get m "Target") ")"))
+   ;; the runtime refuses one that leaves the volume; which volume is mounted is not left to it
+   (for [m (get hc "Mounts")
+         :let [sub (str (get-in m ["VolumeOptions" "Subpath"]))]
+         :when (some #{".."} (str/split sub #"/"))]
+     (str "a volume's path " sub " climbs with .. and is refused (" (get m "Target") ")"))
    (for [m (get hc "Mounts")
          :let [labels (get-in m ["VolumeOptions" "Labels"])]
          why (label-refusals "a mount's volume" (cond-> labels (not= :ci (:mode cfg)) (select-keys gates-own)))]
@@ -460,7 +466,7 @@
   "The nido.role labels of a clutch's own containers (`role-names`), of the short ones a bring-up,
    an upgrade (its maker and that one's data container among them) or an import runs, which hold the clutch's volumes whole — its secrets among them — and
    of a chat's agent's."
-  #{"core" "intake" "dashboard" "cli" "upgrade" "setup" "import" "volume-init" "register" "copy-in" "import-home"
+  #{"core" "intake" "dashboard" "cli" "upgrade" "setup" "import" "volume-init" "keep-check" "register" "copy-in" "import-home"
     "make" "data" chat-role})
 
 (def ^:private read-actions
@@ -521,6 +527,16 @@
             role (and (role-names role) (= n (str pre role)))
             encl (and (= encl n) (re-matches job-name n))
             :else false)))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:maybe :string]] :boolean]}
+  names-its-own?
+  "Whether `n` is a name only nido and the callers of clutch `clutch`'s gate give a container: one of
+   the clutch's own (nido-<clutch>-…), or a Job's. A container that carries the clutch's label under
+   any other is not known to be the clutch's: a classic build's step carries what its Dockerfile
+   says, whichever clutch's build it is, under a name the runtime makes up. Pure."
+  [clutch n]
+  (let [n (str/replace (str n) #"^/" "")]
+    (boolean (and (seq clutch) (or (str/starts-with? n (str "nido-" clutch "-")) (re-matches job-name n))))))
 
 (defn- nameable?
   "Whether a caller of clutch `clutch`'s gate may give a container name `n`, at its create or by a
@@ -1306,14 +1322,48 @@
            (reset! why (:refused (ex-data e)))
            (try (.close up) (catch Exception _ nil))))))
 
+(def ^:private stop-wait-s
+  "The longest, in seconds, a container is given to end once told to, when a caller of the gate stops
+   or restarts it."
+  300)
+
+(def ^:private held-ms
+  "How long the runtime is given to answer a request that holds names: past any wait the gate passes
+   on (`stop-wait-s`), so only a runtime that does not answer reaches it."
+  (* 1000 (+ stop-wait-s 60)))
+
+(def ^:private let-go-ms
+  "How long, once a request that holds names has run out of time, its client is given to take the
+   answer that says so."
+  5000)
+
+(defn- ended-after
+  "What ends connection `up` once `ms` have passed, and `client` `let-go-ms` after that, which may hold
+   up the request by not reading its answer — unless it is closed first; nothing where `ms` is nil."
+  ^java.io.Closeable [^SocketChannel up ^Socket client ms]
+  (let [done (java.util.concurrent.CountDownLatch. 1)
+        over? #(not (.await done (long %) java.util.concurrent.TimeUnit/MILLISECONDS))]
+    (when ms
+      (doto (Thread. ^Runnable (fn [] (when (over? ms)
+                                        (try (.close up) (catch Exception _ nil))
+                                        (when (over? let-go-ms)
+                                          (try (.close client) (catch Exception _ nil)))))
+                     "nido-gate-hold-deadline")
+        (.setDaemon true) (.start)))
+    (reify java.io.Closeable (close [_] (.countDown done)))))
+
 (defn- relay!
   "Pass request `req` on as `pass` says ({:path :params :body :framing :hijack? :bytes}, :bytes the
    body the gate wrote, else its body streams from `in`) and its answer back. The one place a
    client's bytes reach the runtime: its declared body, and after it nothing, until the runtime's
    answer has taken the connection over (`taken-over?`) — only then do both sides stream. Any other
-   answer is passed back whole, and both connections end."
+   answer is passed back whole, and both connections end. One that holds names (`hold!`) ends after
+   `held-ms` unanswered, as one the runtime closed does, and lets the names go then though its client
+   takes no answer. Its client leaving does not end it: the runtime goes on with
+   what it was asked, and by the names it was asked it for."
   [cfg ^Socket client ^InputStream in ^OutputStream out req {:keys [framing hijack? bytes] :as pass}]
-  (with-open [up (open-upstream (:socket cfg))]
+  (with-open [up (open-upstream (:socket cfg))
+              _held (ended-after up client (when (seq @(:holds req)) held-ms))]
     ;; a runtime that takes no more may have answered already: its answer, or none, is read below
     (try (write-all! up (head-bytes req pass)) (catch java.io.IOException _ nil))
     (let [why    (atom nil)
@@ -1399,13 +1449,61 @@
 
 (defn- owners-of
   "Each ci-* name in `names`, as the runtime reads it under `kind` (\"volumes\" or \"networks\"):
-   {name {:exists? :owner}}. A name the runtime does not answer for at all is left out, so it
+   {kind {name {:exists? :owner}}}. A name the runtime does not answer for at all is left out, so it
    reads as no one's (`ci-owned?`)."
   [socket kind names]
-  (into {} (for [n (distinct names) :when (re-matches #"ci-[a-zA-Z0-9_.-]+" (str n))
+  {kind
+   (into {} (for [n (distinct names) :when (re-matches #"ci-[a-zA-Z0-9_.-]+" (str n))
                  :let [{:keys [status body]} (upstream! socket "GET" (str "/" kind "/" (enc n)))]
                  :when (#{"200" "404"} status)]
-             [n {:exists? (= "200" status) :owner (get-in body ["Labels" owner-label])}])))
+             [n {:exists? (= "200" status) :owner (get-in body ["Labels" owner-label]) :id (get body "Id")}]))})
+
+(def ^:private hold-ms
+  "How long a request waits for a name another one is acted on by."
+  60000)
+
+(defn- wait-capped
+  "Parameters `params` of a stop or a restart (`action`) of the container inspected as `i`, its wait no longer
+   than `stop-wait-s`: to the runtime a negative one is no end. One the caller does not give is the
+   container's own (its StopTimeout), which its maker chose, so it is given where it would be past
+   that. Any other action's as they are. Pure."
+  [action i params]
+  (if-not (#{"stop" "restart"} action)
+    params
+    (let [asked (not-empty (str (get params "t")))
+          t     (or (some-> asked parse-long) (get-in i ["Config" "StopTimeout"]))]
+      (if (and (or asked t) (not (and (int? t) (<= 0 t stop-wait-s))))
+        (assoc params "t" (str stop-wait-s))
+        params))))
+
+(defn- hold!
+  "Hold every ci-* name of `names`, \"<kind>/<name>\" each, for the request that keeps what it holds in
+   `mine`, until `let-go!`: whose a name is, read once they are held, stays so until the runtime has
+   answered what is passed on by it, for whatever comes through this gate. `alone?` for a request that
+   makes or removes what the names name; those that only use it hold it together, as the containers of
+   one stack started at once do. All of them at once or none, so no two requests wait for each other.
+   Refuses the request past `hold-ms`."
+  [{:keys [held]} mine alone? names]
+  (let [names (into #{} (filter #(re-matches #"(volumes|networks)/ci-.+" (str %))) names)
+        until (+ (System/currentTimeMillis) hold-ms)
+        ;; how many hold a name, or :alone
+        free? (fn [h n] (if alone? (nil? (get h n)) (not= :alone (get h n))))
+        take-it (fn [h n] (if alone? (assoc h n :alone) (update h n (fnil inc 0))))]
+    (loop []
+      (let [h @held]
+        (cond
+          (empty? names) nil
+          (and (every? #(free? h %) names) (compare-and-set! held h (reduce take-it h names))) (swap! mine into names)
+          (< until (System/currentTimeMillis))
+          (http/refuse! (str (str/join ", " (sort names)) " is still being acted on by another request: ask again"))
+          :else (do (Thread/sleep 20) (recur)))))))
+
+(defn- let-go!
+  "Hold none of the names the request of `mine` held any longer."
+  [{:keys [held]} mine]
+  (let [names @mine]
+    (reset! mine #{})
+    (swap! held (fn [h] (reduce (fn [h n] (let [c (get h n)] (if (and (int? c) (< 1 c)) (assoc h n (dec c)) (dissoc h n)))) h names)))))
 
 (defn- create-names
   "The named volumes and networks a create's body uses: [volumes networks]."
@@ -1494,6 +1592,12 @@
   "What a gate answers before it knows who asks: the CLI's handshake."
   #{"/_ping" "/version"})
 
+(defn- joined-networks
+  "The networks container `inspect` joins as it starts, by name."
+  [inspect]
+  (distinct (concat (keys (get-in inspect ["NetworkSettings" "Networks"]))
+                    (let [m (str (get-in inspect ["HostConfig" "NetworkMode"]))] (when-not (host-ns? m) [m])))))
+
 (defn- judge
   "What to do with request `req` (`http/parse-head`'s) under `cfg`, its body on `in`: {:pass …}
    (`relay!`'s) or {:status :body} to answer. A body it must read is read here, once all else of
@@ -1524,6 +1628,8 @@
                   (assoc :privileged? (clutch-privileged? (:clutch cfg) caller))
                   (and ci? asker (= "/build" p))
                   (assoc :owners (owners-of socket "networks" [(get params "networkmode")])))
+            ;; once a request: what it acts on by name is read only while it holds the names
+            hold (fn [alone? vols nets] (hold! cfg (:holds req) alone? (concat (map #(str "volumes/" %) vols) (map #(str "networks/" %) nets))))
             json-body (fn []
                         ((:before-body! req))
                         (let [{:keys [value refused]} (api/read-json (http/read-body in framing json-limit))]
@@ -1600,6 +1706,7 @@
                 m (cond-> m peer (assoc-in ["HostConfig" "NetworkMode"] (str "container:" peer)))
                 cfg (if (and ci? typed?)
                       (let [[vols nets] (create-names m)]
+                        (hold false vols nets)
                         (assoc cfg :joinable (when peer [peer])
                                :dashboards (when (seq (get-in m ["HostConfig" "PortBindings"])) (dashboard-ports socket))
                                :owners (merge (owners-of socket "volumes" vols) (owners-of socket "networks" nets))))
@@ -1615,7 +1722,7 @@
                 (send (without-raw-sockets (without-image-roles cfg m)) :params params)
                 ;; a volume a create names that does not exist yet the runtime would make
                 ;; unlabelled: the gate makes it the asker's first, and reads whose it then is
-                (let [new (for [[n r] (:owners cfg) :when (and (not (:exists? r)) (some #{n} (first (create-names m))))] n)
+                (let [new (for [[n r] (get-in cfg [:owners "volumes"]) :when (not (:exists? r))] n)
                       taken (vec (for [n new
                                        :let [r (upstream! socket "POST" "/volumes/create" (labelled {"Name" n} cfg))]
                                        :when (not= (:owner cfg) (get-in r [:body "Labels" owner-label]))]
@@ -1629,6 +1736,7 @@
           (or volume-create network-create)
           (let [m (json-body)
                 [kind why-of] (if volume-create ["volumes" volume-create-refusals] ["networks" network-create-refusals])
+                _ (when ci? (if volume-create (hold true [(get m "Name")] nil) (hold true nil [(get m "Name")])))
                 cfg (cond-> cfg ci? (assoc :owners (owners-of socket kind [(get m "Name")])))]
             (if-let [w (seq (why-of cfg m))]
               (apply refuse w)
@@ -1664,11 +1772,12 @@
           ;; what the clutch's CI made (`clears-ci?`)
           volume-delete
           (let [v (str volume-delete)
+                _ (hold true [v] nil)
                 ;; one named CI's is judged by whose the runtime says it is
                 vol (when (re-matches #"ci-[a-zA-Z0-9_.-]+" v) (looked (str "/volumes/" (enc v))))
                 owner (get-in vol ["Labels" owner-label])
                 cfg (cond-> cfg ci? (assoc :owners (when (and vol (not (::unread vol)))
-                                                     {v {:exists? (not (::absent vol)) :owner owner}})))]
+                                                     {"volumes" {v {:exists? (not (::absent vol)) :owner owner}}})))]
             (cond
               (::unread vol) (unread (str "volume " v) (::unread vol))
               ;; gone, to the one that clears what CI left
@@ -1701,13 +1810,29 @@
                               (apply refuse w)
                               (send m :path (str "/containers/" (get i "Id") "/exec"))))))
 
-          (= "/build" p) (pass :params (build-capped (:memory cfg) params))
+          ;; on the network its name was read as: a build looks it up by what it is given at each step
+          (= "/build" p)
+          (let [id (when ci? (:id (get-in cfg [:owners "networks" (str (get params "networkmode"))])))]
+            (pass :params (build-capped (:memory cfg) (cond-> params (seq (str id)) (assoc "networkmode" id)))))
 
           list (if ci? (pass :params (ci-list-params params (:owner cfg))) (pass))
 
           container
           (on-own container action
-                  (fn [i] (pass :path (str "/containers/" (get i "Id") (when (not= "delete" action) (str "/" action))))))
+                  (fn [i]
+                    (let [go (fn [] (pass :path (str "/containers/" (get i "Id") (when (not= "delete" action) (str "/" action)))
+                                          :params (wait-capped action i params)))
+                          ;; the runtime looks a network up by its name as the container starts, however
+                          ;; long after the create it was judged at
+                          nets (when (and ci? (#{"start" "restart"} action))
+                                 (filter #(str/starts-with? (str %) "ci-") (joined-networks i)))]
+                      (if (empty? nets)
+                        (go)
+                        (do (hold false nil nets)
+                            (let [cfg (assoc cfg :owners (owners-of socket "networks" nets))]
+                              (if-let [n (first (remove #(own-network? cfg %) nets))]
+                                (refuse (str "network " n " is not one the gate lets a container join"))
+                                (go))))))))
 
           exec
           (let [e (looked (str "/exec/" exec "/json"))
@@ -1750,20 +1875,25 @@
           (say! out 403 w)
           (let [;; a client that waits to be told to send its body is told so when it is first read
                 told (atom (nil? (http/header req "expect")))
-                req (assoc req :before-body! #(when (compare-and-set! told false true)
+                ;; the names this request is acted on by, held until it is answered
+                holds (atom #{})
+                req (assoc req :holds holds :before-body! #(when (compare-and-set! told false true)
                                                 (.write out (ascii "HTTP/1.1 100 Continue\r\n\r\n"))
                                                 (.flush out)))
-                {:keys [pass status body]}
-                (try (judge cfg req in (address-of client))
-                     (catch clojure.lang.ExceptionInfo e
-                       (cond
-                         (:refused (ex-data e)) {:status 403 :body {"message" (str "nido gate: " (:refused (ex-data e)))}}
-                         ;; the client left before its body was whole: there is no one to answer
-                         (:cut (ex-data e)) nil
-                         :else (throw e))))]
-            (cond
-              pass (relay! cfg client in out req pass)
-              status (respond! out status body))))
+                judged
+                #(try (judge cfg req in (address-of client))
+                      (catch clojure.lang.ExceptionInfo e
+                        (cond
+                          (:refused (ex-data e)) {:status 403 :body {"message" (str "nido gate: " (:refused (ex-data e)))}}
+                          ;; the client left before its body was whole: there is no one to answer
+                          (:cut (ex-data e)) nil
+                          :else (throw e))))]
+            (try
+              (let [{:keys [pass status body]} (judged)]
+                (cond
+                  pass (relay! cfg client in out req pass)
+                  status (respond! out status body)))
+              (finally (let-go! cfg holds)))))
         (linger! client in)))))
 
 (defn ^{:malli/schema [:=> [:cat :int [:maybe :string]] :keyword]}
@@ -1843,7 +1973,7 @@
   (let [ss (doto (ServerSocket.) (.setReuseAddress true)
              (.bind (InetSocketAddress. (str (or bind "0.0.0.0")) (int port))))
         builder (atom :unknown)
-        cfg (assoc cfg :builder-state builder :others-cache (atom nil))
+        cfg (assoc cfg :builder-state builder :others-cache (atom nil) :held (atom {}))
         room (Semaphore. max-connections)
         ;; address → how many of its connections are open
         held (atom {})]

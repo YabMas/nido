@@ -103,6 +103,16 @@
     (is (= {:account "work"} (accounts/for-call 1000)))
     (is (nil? (accounts/token-of "work")))))
 
+(deftest an-account-whose-token-cannot-be-forgotten-or-read-is-not-taken-for-one-without
+  (accounts/add! "work" "t1")
+  (with-redefs [secrets/delete-secret! (constantly {:exit 1 :err "disk full"})]
+    (is (re-find #"disk full" (:refused (accounts/remove! "work")))))
+  (is (= "t1" (accounts/token-of "work")) "it is still listed")
+  (accounts/add! "home" "t2")
+  (with-redefs [secrets/read-secret (fn [_] (throw (ex-info "credential claude-token-work could not be reached: x" {:credential :unreadable})))]
+    (is (thrown-with-msg? Exception #"could not be reached" (accounts/for-call 1)))
+    (is (thrown-with-msg? Exception #"could not be reached" (accounts/token-of "work")))))
+
 (deftest a-removed-account-leaves-no-token-behind
   ;; r2-core N4: forgetting an account removed nothing — its token stayed on, blank
   (accounts/add! "work" "t-work")

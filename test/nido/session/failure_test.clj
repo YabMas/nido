@@ -7,7 +7,8 @@
    [nido.session.container :as csession]
    [nido.session.declared :as declared]
    [nido.session.failure :as failure]
-   [nido.session.state :as state]))
+   [nido.session.state :as state]
+   [nido.test.containers :as containers]))
 
 (defn- with-homes
   "Call `f` with failures kept under one temp dir and instance state under another."
@@ -156,7 +157,7 @@
                "nido: repl starting " (.truncatedTo (java.time.Instant/now) java.time.temporal.ChronoUnit/SECONDS) "\n"))
     (try
       (with-redefs [nido.platform.runtime/image-id (fn [_ i] i)]
-        (csession/up! call {:clutch "b" :project "brian" :session session :worktree wt :state-dir state-dir
+        (csession/up! (containers/owned call "session" (str "brian/" session)) {:clutch "b" :project "brian" :session session :worktree wt :state-dir state-dir
                             :config-dir state-dir :release-image "nido:1" :user "1:1"
                             :volumes {:machine "m" :code "c" :claude "cl" :cache "ca"}}
                       {:services [{:name :repl :scope :session :command "clojure -M:dev" :port 7888

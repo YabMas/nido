@@ -3,7 +3,39 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.github.client :as gh]))
+   [nido.github.client :as gh]
+   [nido.platform.launch :as launch]
+   [nido.platform.secrets :as secrets]
+   [nido.platform.vcs-guard :as vcs-guard]))
+
+(deftest gh-is-handed-the-clutchs-token-where-the-process-holds-it
+  ;; intake's container carries no GH_TOKEN, on purpose, and gh has no login of its own there
+  (let [calls (atom [])
+        ask (fn [held? read]
+              (reset! calls [])
+              (with-redefs [vcs-guard/holds-secrets? (constantly held?)
+                            secrets/read-secret (fn [n] (is (= "nido-github" n)) (read))
+                            launch/sh! (fn [opts args] (swap! calls conj [opts args]) {:exit 0 :out "[]" :err ""})]
+                (gh/list-merged-prs "o/r")))]
+    (testing "in that one call's environment, with no configuration a Job could have written"
+      (is (= :ok (:status (ask true (constantly "stand-in")))))
+      (let [[[opts args]] @calls]
+        (is (= "stand-in" (get-in opts [:env "GH_TOKEN"])))
+        (is (not (str/starts-with? (str (get-in opts [:env "GH_CONFIG_DIR"])) "/nido/")))
+        (is (some? (get-in opts [:env "GH_CONFIG_DIR"])))
+        (is (not-any? #(str/includes? (str %) "stand-in") args) "never an argument")))
+    (testing "elsewhere — a host, a Job, a session — gh finds its own, and no credential is read"
+      (is (= :ok (:status (ask false #(throw (ex-info "read" {}))))))
+      (is (nil? (:env (ffirst @calls)))))
+    (testing "without one, or where it cannot be read, GitHub is not asked, and that is no empty answer"
+      (let [r (ask true (constantly nil))]
+        (is (= :auth (:error r)))
+        (is (re-find #"nido-github" (:detail r)))
+        (is (not (contains? r :prs))))
+      (let [r (ask true #(throw (ex-info "credential nido-github could not be reached: x" {})))]
+        (is (= :gh (:error r)))
+        (is (re-find #"could not be reached" (:detail r))))
+      (is (= [] @calls)))))
 
 (deftest list-merged-parses-json
   (with-redefs [gh/sh! (fn [args]

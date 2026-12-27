@@ -6,10 +6,12 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [nido.platform.config :as config]
             [nido.platform.core :as core]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.enclosure.container :as container]
             [nido.platform.launch :as launch]
+            [nido.platform.secrets :as secrets]
             [nido.platform.vcs-guard :as vcs-guard]
             [nido.test.enclosure-driver :as harness]))
 
@@ -64,6 +66,21 @@
             (is (= 1 (count @given)))
             (is (<= (first @given) 300))))))))
 
+(deftest a-git-call-whose-committer-could-not-be-read-is-answered-and-does-not-run
+  (let [r (str *root* "/r") ran (str *root* "/ran")
+        call! #(launch/call! ["git" "-c" (str "alias.planted=!touch " ran) "planted"] {:dir r :timeout-ms 20000})]
+    (is (= 0 (:exit (launch/call! ["git" "init" "-q" r] {:timeout-ms 20000}))))
+    (with-redefs [vcs-guard/active? (constantly true) launch/named-committer? (constantly false)]
+      (with-redefs [secrets/read-secret (fn [s] (throw (ex-info (str "credential " s " could not be reached: x") {:credential :unreadable})))]
+        (let [a (call!)]
+          (is (true? (:not-started a)))
+          (is (str/includes? (str (:message a)) "nido-committer could not be reached"))
+          (is (not (fs/exists? ran)))))
+      (testing "a clutch that keeps none has its calls run"
+        (with-redefs [secrets/read-secret (constantly nil)]
+          (is (= 0 (:exit (call!))))
+          (is (fs/exists? ran)))))))
+
 (deftest a-git-call-that-could-enter-a-nested-repository-does-not-run-beside-the-credentials
   (let [r (str *root* "/r")]
     (is (= 0 (:exit (launch/call! ["git" "init" "-q" r] {:timeout-ms 20000}))))
@@ -73,6 +90,80 @@
           (let [a (launch/call! ["git" "add" "--all"] {:dir r :timeout-ms 20000})]
             (is (= held? (boolean (:not-started a))))
             (is (= held? (str/includes? (str (:message a)) "run it in the session instead")))))))))
+
+;; ── a FIFO where a repository keeps a file: opened to be read, it holds its reader until someone writes ──
+
+(defn- timed
+  "What bounded call `argv` answers under `opts`, and the ms it took; :held where it is not over after 12 s."
+  [argv opts]
+  (let [from (System/currentTimeMillis)]
+    (deref (future [(try (launch/call! argv opts) (catch Throwable t {:threw t})) (- (System/currentTimeMillis) from)]) 12000 [:held 12000])))
+
+(defn- with-repositories
+  "Call `f` with a git repository, a worktree of it, and a jj repository with its git store inside, below a new
+   directory, while calls are guarded as they are beside the credentials."
+  [f]
+  (let [d (str *root* "/" (random-uuid)) git (str d "/git") wt (str d "/wt") jj (str d "/jj")
+        ok! (fn [& argv] (let [r (launch/call! (vec argv) {:dir d :timeout-ms 20000 :env {"XDG_CONFIG_HOME" (str d "/xdg") "JJ_CONFIG" "/dev/null"}})]
+                           (assert (= 0 (:exit r)) (str argv r))))]
+    (fs/create-dirs d)
+    (ok! "git" "init" "-q" "-b" "main" git)
+    (ok! "git" "-C" git "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "--allow-empty" "-m" "a")
+    (ok! "git" "-C" git "worktree" "add" "-q" wt "-b" "w")
+    (ok! "jj" "git" "init" "--no-colocate" jj)
+    (with-redefs [vcs-guard/active? (constantly true) vcs-guard/holds-secrets? (constantly true)
+                  config/read-projects (constantly {"p" {:directory git}})]
+      (f {:git git :wt wt :jj jj}))))
+
+(defn- fifo! [f]
+  (fs/delete-tree f)
+  (assert (= 0 (:exit (launch/call! ["mkfifo" (str f)] {:timeout-ms 5000})))))
+
+(deftest a-pipe-where-nido-reads-a-repository-s-file-refuses-the-call-at-once
+  (doseq [[at place & argv] [[:git ".git/commondir" "git" "log" "-1"] [:wt ".git" "git" "status"] [:wt "../git/.git/worktrees/wt/commondir" "git" "status"]
+                             [:jj ".jj/repo" "jj" "log"] [:jj ".jj/repo/config-id" "jj" "log"] [:jj ".jj/workspace-config-id" "jj" "log"]
+                             [:jj ".jj/repo/store/git_target" "jj" "log"]]]
+    (testing place
+      (with-repositories
+        (fn [at-of]
+          (let [f    (fs/normalize (fs/path (at-of at) place))
+                call #(timed (vec argv) {:dir (at-of at) :timeout-ms 11000})
+                refused? (fn [[r ms]]
+                           (is (:not-started r))
+                           (is (str/includes? (str (:message r)) (str f)))
+                           (is (> 9000 ms) "at once, and not by its deadline"))]
+            (fifo! f)
+            (refused? (call))
+            (when-not (str/ends-with? place "-id")     ; which a process without the credentials does not read
+              (with-redefs [vcs-guard/holds-secrets? (constantly false)]
+                (is (not= :held (first (call))))))
+            (testing "nor is one longer than such a file is read"
+              (fs/delete f)
+              (with-open [o (java.io.RandomAccessFile. (str f) "rw")] (.setLength o 100000000))
+              (refused? (call))))))))
+  (testing "one put there right after the look at it is waited for to the call's deadline"
+    (with-repositories
+      (fn [{:keys [git]}]
+        (fifo! (str git "/.git/commondir"))
+        (with-redefs [fs/regular-file? (constantly true)]
+          (let [[r ms] (timed ["git" "log" "-1"] {:dir git :timeout-ms 1000})]
+            (is (:not-started r))
+            (is (> 6000 ms))))))))
+
+(deftest a-pipe-where-git-or-jj-reads-a-file-of-its-own-holds-the-call-to-its-deadline
+  (doseq [[at place & argv] [[:git ".git/index" "git" "status"] [:git ".git/packed-refs" "git" "log" "-1"] [:git ".git/HEAD" "git" "rev-parse" "HEAD"]
+                             [:git ".git/config" "git" "log" "-1"] [:git ".git/config" "git" "config" "--list"] [:git ".git/refs/heads/main" "git" "log" "-1"]
+                             [:git ".git/objects/info/alternates" "git" "log" "-1"] [:git ".git/logs/HEAD" "git" "update-ref" "HEAD" "HEAD"]
+                             [:wt ".gitignore" "git" "status"]
+                             [:jj ".jj/repo/config.toml" "jj" "log"] [:jj ".jj/working_copy/checkout" "jj" "log"]
+                             [:jj ".jj/repo/store/git/config" "jj" "log"] [:jj ".jj/repo/store/git/packed-refs" "jj" "git" "export"]]]
+    (testing (str place " " argv)
+      (with-repositories
+        (fn [at-of]
+          (fifo! (str (at-of at) "/" place))
+          (let [[r ms] (timed (vec argv) {:dir (at-of at) :timeout-ms 1000})]
+            (is (or (:timed-out r) (:not-started r)) (pr-str r))
+            (is (> 9000 ms))))))))
 
 (deftest the-files-a-git-call-was-given-go-with-it-however-it-ended
   (let [r     (str *root* "/r2")

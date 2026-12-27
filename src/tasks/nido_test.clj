@@ -1265,7 +1265,7 @@
   [w f]
   (admission/stand-aside
    (fn [resume!]
-     (test-slot/with-slot w {}
+     (test-slot/with-slot w {:may-run? launch/may-run?}
        (fn [hold]
          (resume!)
          (binding [*out* *err*]

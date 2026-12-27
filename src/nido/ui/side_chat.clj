@@ -86,6 +86,7 @@
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
             [nido.platform.project :as project]
+            [nido.platform.sealed :as sealed]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
             [nido.session.preview :as preview]
@@ -444,13 +445,11 @@ consequence of a chat message.")))
    (locking store-lock
      (when (or (= :started event) (live-chat? id))
        (let [f    (log-file id)
-             next (fs/path (fs/parent f) "anchor.log.next")
              kept (if (fs/exists? f) (slurp (str f)) "")]
          (fs/create-dirs (fs/parent f))
-         (spit (str next)
+         (sealed/write-new! f
                (str kept (when-not (or (= "" kept) (str/ends-with? kept "\n")) "\n")
-                    (pr-str (merge {:event event :anchor anchor :at (System/currentTimeMillis)} more)) "\n"))
-         (fs/move next f {:replace-existing true :atomic-move true}))))))
+                    (pr-str (merge {:event event :anchor anchor :at (System/currentTimeMillis)} more)) "\n")))))))
 
 (defn- explore-anchor
   "The anchor of project `p`'s Explore tab, where every Explorer on `p` is pinned."

@@ -37,12 +37,19 @@
    language, how an image is built from a pinned commit and how health is read."
   (:require [babashka.fs :as fs]
             [clojure.edn]
+            [clojure.set :as set]
             [clojure.string :as str]
             [nido.platform.core :as core]
+            [nido.platform.io :as io]
             [nido.platform.lock :as lock]
+            [nido.platform.presence :as presence]
             [nido.platform.enclosure.container :as container]
             [nido.platform.runtime :as runtime]
-            [nido.session.service-job :as service-job]))
+            [nido.platform.sealed :as sealed]
+            [nido.session.service-job :as service-job])
+  (:import [java.nio.channels FileChannel]
+           [java.nio.file OpenOption Path StandardOpenOption]
+           [java.util.concurrent.locks ReentrantLock]))
 
 ;; ── the declaration, pure ────────────────────────────────────────────────────
 
@@ -192,7 +199,9 @@
    relative to it. A file there nido did not write — a person's own `local.edn` — is first moved
    aside to `<path>.nido-backup`, or, where an earlier backup is there already (the person edited
    it again since), to the next free `<path>.nido-backup.<n>` — never over a backup — so no up
-   loses any of a person's edits; renaming one back restores it (r6-sessions N3). What nido wrote is known by the marker an EDN file carries, and — a string
+   loses any of a person's edits; renaming one back restores it (r6-sessions N3). A Job writes the
+   worktree and may choose the text, so no link there is followed (`nido.platform.sealed/write-below!`):
+   a path that passes one is refused. What nido wrote is known by the marker an EDN file carries, and — a string
    file carries none — by the text nido last rendered there, recorded under `record-dir` (the
    session's state directory) where one is given (r4-sessions N5). Answers the paths written."
   ([decl vars worktree] (write-config! decl vars worktree nil))
@@ -201,7 +210,7 @@
              :let [f   (fs/path worktree (str path))
                    bak (fs/path worktree (str path ".nido-backup"))
                    rec (rendered-file record-dir f)]]
-         (do (some-> (fs/parent f) fs/create-dirs)
+         (do (sealed/make-parents-below! worktree f)
              (let [text (config-text data vars)
                    was  (when (fs/exists? f) (try (slurp (str f)) (catch Exception _ "")))
                    ours (when (and rec (fs/exists? rec)) (try (slurp (str rec)) (catch Exception _ nil)))]
@@ -212,10 +221,8 @@
                                    (remove fs/exists?)
                                    first)
                               bak)))
-               (spit (str f) text)
-               (when rec
-                 (fs/create-dirs (fs/parent rec))
-                 (spit (str rec) text)))
+               (sealed/write-below! worktree f text)
+               (when rec (sealed/write-below! record-dir rec text)))
              (str f))))))
 
 ;; ── the runtime, through the caller's bounded call ───────────────────────────
@@ -241,9 +248,11 @@
   600000)
 
 (defn- call-own!
-  "Run a service's own command `argv` in its container `n`."
-  [call where n argv]
-  (call (container/own-exec :works (cli where) n argv {}) {:timeout-ms own-ms}))
+  "Run a service's own command `argv` in its container `n`, to the end of `where`'s `:until` (epoch ms)
+   where it has one."
+  [call {:keys [until] :as where} n argv]
+  (call (container/own-exec :works (cli where) n argv {})
+        {:timeout-ms (if until (max 1000 (- until (System/currentTimeMillis))) own-ms)}))
 
 (defn- must-own!
   "`call-own!`, thrown where it fails."
@@ -253,18 +262,48 @@
       (throw (ex-info (why (str (cli where) " exec " n " " (first argv)) r) {:argv (vec argv) :container n})))
     r))
 
-(defn- state-of
-  "\"<running> <image>\" of container `n`, or nil where the runtime answered, in its own words, that
-   it holds none. Throws, its data's `::unread` saying why, where it could not be read: a service that
-   runs is never taken for one that is stopped or gone."
-  [call where n]
-  (let [r (call [(cli where) "inspect" "--type" "container" "-f" "{{.State.Running}} {{.Config.Image}}" n]
-                {:timeout-ms call-ms})]
+(defn- read-of
+  "What the runtime's inspect of container `n` answers in `format`, or nil where the runtime answered, in
+   its own words, that it holds none. Throws, its data's `::unread` saying why, where it could not be
+   read: a service that runs is never taken for one that is stopped or gone."
+  [call where n format]
+  (let [r (call [(cli where) "inspect" "--type" "container" "-f" format n] {:timeout-ms call-ms})]
     (cond (ok? r) (str/trim (str (:out r)))
           (and (not (:timed-out r))
                (re-find #"(?i)no such (container|object)" (str (:err r) " " (:out r)))) nil
           :else (let [w (why (str "inspecting " n) r)]
                   (throw (ex-info (str n " could not be read — " w) {:container n ::unread w}))))))
+
+(defn- state-of
+  "\"<running> <image>\" of container `n`, as `read-of` reads it."
+  [call where n]
+  (read-of call where n "{{.State.Running}} {{.Config.Image}}"))
+
+(def ^:private owner-format
+  "What names a container's own id and whose it is, by the labels nido starts each with."
+  (str "{{.Id}}\t" (str/join "\t" (for [l ["clutch" "role" "session" "service"]] (str "{{index .Config.Labels \"nido." l "\"}}")))))
+
+(defn ^{:malli/schema [:=> [:cat fn? :map :string [:enum "session" "service"] :string] [:maybe :string]]}
+  own-container
+  "The id of container `n` where its labels say it is `role` `of` (`<project>/<name>`) of `where`'s
+   clutch; nil where the runtime holds none by that name. A name alone says nothing: project `p`'s
+   service `pg` and its session `pg` would be named alike, as would `p-q`/`r` and `p`/`q-r`. Throws, naming both,
+   where it is another's (its data's `:another`, who), and where it could not be read."
+  [call {:keys [clutch] :as where} n role of]
+  (let [r (call [(cli where) "inspect" "--type" "container" "-f" owner-format n] {:timeout-ms call-ms})]
+    (cond
+      (ok? r)
+      (let [[id c r' session service] (map str/trim (str/split (str/trim (str (:out r))) #"\t" -1))
+            its (if (= "session" r') session service)]
+        (if (= [clutch role of] [c r' its])
+          id
+          (let [who (if (some str/blank? [c r' its]) "no session's or service's of nido's" (str r' " " its " of clutch " c))]
+            (throw (ex-info (str "container " n " is " who ", not " role " " of "'s: the two would have one name, so one of them needs another")
+                            {:reason :another-s-container :container n :another who ::unread "it is another's"})))))
+      (and (not (:timed-out r))
+           (re-find #"(?i)no such (container|object)" (str (:err r) " " (:out r)))) nil
+      :else (let [w (why (str "inspecting " n) r)]
+              (throw (ex-info (str n " could not be read — " w) {:container n ::unread w}))))))
 
 (defn- image-present? [call where image]
   (ok? (call [(cli where) "image" "inspect" image] {:timeout-ms call-ms})))
@@ -488,39 +527,150 @@
 (defn- owed-dir [{:keys [clutch project]}]
   (str (fs/path (core/nido-home) "runtime" "owed-releases" (str clutch) (str project))))
 
-(defn- owe-release!
-  "Record that session `sid`'s copy of service `svc` is still to be released by `argvs` in
-   container `n`: its service could not be reached when its session was released. The next
-   bring-up of that service makes it (`pay-owed-releases!`)."
-  [where svc sid n argvs]
-  (let [d (owed-dir where)]
-    (fs/create-dirs d)
-    (spit (str (fs/path d (str svc "--" sid ".edn"))) (pr-str {:service svc :session-id sid :container n :release argvs}))))
-
 (defn- owed-file [where svc sid] (str (fs/path (owed-dir where) (str svc "--" sid ".edn"))))
 
-(defn- pay-owed-release!
-  "Make the release owed of session id `sid`'s copy of service `svc`, if one is: true where none
-   is owed or it was made now (its record gone), false where it failed (it stays owed)."
-  [call where svc sid]
+(defonce ^:private owed-locks (atom {}))
+
+(defn- with-owed
+  "Run `f` holding the record of what is owed of session `sid`'s copy of service `svc`, from reading it until
+   the releases it names were run and it says what is left: so none is made over a copy a provision makes
+   meanwhile. Only where there is such a record, since only its own session, one verb at a time, ever makes
+   one: with nothing owed nobody else touches that copy. Held by another process or thread, it is waited
+   for, or, `:unless-held?`, left: nil."
+  [where svc sid {:keys [unless-held?]} f]
+  (if-not (presence/present? (owed-file where svc sid))
+    (f)
+    (let [p (fs/path (str (owed-dir where) ".locks") (str svc "--" sid))
+          ^ReentrantLock l (get (swap! owed-locks update (str p) #(or % (ReentrantLock.))) (str p))]
+      (when (if unless-held? (.tryLock l) (do (.lock l) true))
+        (try
+          (fs/create-dirs (fs/parent p))
+          (with-open [ch (FileChannel/open ^Path p (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+            (loop []
+              (cond (.tryLock ch) (f)
+                    unless-held? nil
+                    :else (do (Thread/sleep 200) (recur)))))
+          (finally (.unlock l)))))))
+
+(defn- owed-release
+  "The release record `f` holds: {:service :session-id :container :releases [[argv …] …] :held}, nil
+   where it does not read as one. `:held` where its session has a copy again."
+  [f]
+  (try (let [{:keys [container release releases] :as o} (clojure.edn/read-string (slurp (str f)))]
+         (when container
+           (assoc (dissoc o :release) :releases (or releases (when (seq release) [release])))))
+       (catch Exception _ nil)))
+
+(defn- owe-releases!
+  "Record that `releases` are what is still to be made for session `sid`'s copy of service `svc` in
+   container `n`, in place of what was recorded; none, and nothing is owed. The next bring-up of that
+   service makes them (`pay-owed-releases!`), unless they are `held?`: owed of a copy made before the
+   one the session has now, which they could take with them, so they wait for that one's release."
+  [where svc sid n releases held?]
   (let [f (owed-file where svc sid)]
-    (or (not (fs/exists? f))
-        (let [{:keys [container release]} (try (clojure.edn/read-string (slurp f)) (catch Exception _ nil))]
-          (when (and container (every? #(ok? (call-own! call where container %)) release))
-            (fs/delete-if-exists f)
-            true)))))
+    (if (empty? releases)
+      (fs/delete-if-exists f)
+      (do (fs/create-dirs (owed-dir where))
+          (io/write-edn! f (cond-> {:service svc :session-id sid :container n :releases (vec releases)}
+                             held? (assoc :held true)))))))
+
+(defn- look-at
+  "Which run of container `n` this is (`:start`: that it runs, its id and when it was started) and the commands
+   the runtime has under way in it (`:execs`, their ids: it lists one from before it starts until it exited; nil
+   where the answer is neither a list of ids nor the `null` that stands for none); nil where it holds no such container. Throws as `read-of` does."
+  [call where n]
+  (when-let [o (read-of call where n "{{.State.Running}} {{.Id}} {{.State.StartedAt}}\t{{json .ExecIDs}}")]
+    (let [[start execs] (str/split o #"\t" 2)]
+      {:start (str/trim start)
+       :execs (when (re-matches #"null|\[\]|\[\"[0-9a-f]{64}\"(,\"[0-9a-f]{64}\")*\]" (str/trim (str execs)))
+                (set (re-seq #"[0-9a-f]{64}" execs)))})))
+
+(defn- may-run
+  "Why a command run on session `sid`'s copy of service `svc` may still be running, or nil. `run-on-copy!`
+   records one before it starts and takes the record away once it saw the end, so a record left is of one
+   that outlived its caller: the client's end does not end what it started in the container. It is over once
+   that run of the container is, or once none of the commands under way there at the first look since is still."
+  [call where svc sid]
+  (let [f (str (owed-file where svc sid) ".running")]
+    (when (presence/present? f)
+      (let [{:keys [container start execs] :as was} (try (clojure.edn/read-string (slurp f)) (catch Exception _ nil))
+            now  (when container
+                   (try (look-at call where container)
+                        (catch clojure.lang.ExceptionInfo e (if (::unread (ex-data e)) e (throw e)))))
+            left (when-let [es (:execs now)] (cond->> es execs (set/intersection execs)))]
+        (if (and container (not (instance? Throwable now)) (or (not= start (:start now)) (and left (empty? left))))
+          (do (fs/delete-if-exists f) nil)
+          (do (when left (io/write-edn! f (assoc was :execs left)))
+              (str "a command run on that copy before was not seen to end and may still run"
+                   (if container (str " in " container ": wait for it, or end it with " (cli where) " restart " container) "")
+                   " (" f (when (instance? Throwable now) (str "; " (ex-message now))) ")")))))))
+
+(defn- seen-to-end?
+  "Whether result `r` of a command says that it ended, or never began: not where its client was ended, by its
+   deadline or a signal, or lost the runtime."
+  [r]
+  (or (:not-started r)
+      (and (int? (:exit r)) (<= 0 (:exit r) 127)
+           (not (and (pos? (:exit r))
+                     (re-find #"(?i)error during connect|cannot connect to the docker daemon|unexpected eof|connection reset|broken pipe"
+                              (str (:err r))))))))
+
+(defn- run-on-copy!
+  "Run `argvs` in container `n`, on session `sid`'s copy of service `svc`, in order, up to one that fails: nil
+   where each exited 0, else the failing one's result with its `:argv`, and `:may-run` where it may run on.
+   Where an earlier one may still run (`may-run`), none is run."
+  [call where svc sid n argvs]
+  (when (seq argvs)
+    (let [before (may-run call where svc sid)
+          now    (when-not before
+                   (try (look-at call where n)
+                        (catch clojure.lang.ExceptionInfo e (if (::unread (ex-data e)) e (throw e)))))]
+      (if-not (:start now)
+        {:not-started true :argv (first argvs)
+         :message (or before (some-> now ex-message) (str "there is no container " n))}
+        (let [f (str (owed-file where svc sid) ".running")]
+          (fs/create-dirs (owed-dir where))
+          (io/write-edn! f {:container n :start (:start now)})
+          (let [bad (some #(let [r (call-own! call where n %)] (when-not (ok? r) (assoc r :argv (vec %)))) argvs)]
+            (if (or (nil? bad) (seen-to-end? bad))
+              (do (fs/delete-if-exists f) bad)
+              (assoc bad :may-run (may-run call where svc sid)))))))))
+
+(defn- failed-releases
+  "Run each of `releases` of session `sid`'s copy of `svc` in container `n`, whatever the others did, and
+   answer those that failed. One is made where each of its argvs exited 0."
+  [call where svc sid n releases]
+  (filterv #(run-on-copy! call where svc sid n %) releases))
+
+(defn- if-never [f]
+  (str "; if it never can be made, clear by hand what that copy left and remove " f))
+
+(def ^:private pay-ms
+  "How long one bring-up of a service may spend on the releases owed of it, which are other sessions'."
+  10000)
 
 (defn- pay-owed-releases!
-  "Make every release owed of service `svc` of `where`'s project, now that it answers: answers the
-   session ids released; one that fails stays owed."
-  [call where svc]
-  (let [d (owed-dir where)]
-    (vec (for [f (when (fs/exists? d) (fs/list-dir d (str svc "--*.edn")))
-               :let [{:keys [container release session-id]} (try (clojure.edn/read-string (slurp (str f)))
-                                                                   (catch Exception _ nil))]
-               :when (and container
-                          (every? #(ok? (call-own! call where container %)) release))]
-           (do (fs/delete-if-exists f) session-id)))))
+  "Make the releases owed of service `svc` of `where`'s project, now that it answers, for as long as `pay-ms`:
+   answers the session ids whose every one was made; one that fails stays owed, and is said. A record another
+   is at work on is left to it, and what outlasts the time is left running and settled at a later look
+   (`may-run`): no session's bring-up waits for another's release longer than that."
+  [call {:keys [log] :or {log (fn [_])} :as where} svc]
+  (let [d     (owed-dir where)
+        where (assoc where :until (+ (System/currentTimeMillis) pay-ms))]
+    (vec (for [f     (when (fs/exists? d) (fs/list-dir d (str svc "--*.edn")))
+               :let  [sid (subs (str (fs/file-name f)) (count (str svc "--")) (- (count (str (fs/file-name f))) 4))]
+               :when (and (< (System/currentTimeMillis) (:until where))
+                          (with-owed where svc sid {:unless-held? true}
+                            #(let [{:keys [container releases session-id held]} (owed-release f)]
+                               (when (and container (= sid session-id) (not held))
+                                 (let [failed (failed-releases call where svc sid container releases)
+                                       still  (may-run call where svc sid)]
+                                   (owe-releases! where svc sid container failed false)
+                                   (when (seq failed)
+                                     (log (str "warning: " svc ": a release owed of " sid " failed again and stays owed"
+                                               (when still (str "; " still)) (if-never f))))
+                                   (empty? failed))))))]
+           sid))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map :map] [:sequential :map]]}
   services-up!
@@ -528,16 +678,18 @@
    idempotently: its image pulled or built where missing and run by the content id first resolved
    for it (`resolve-image!`), its container started where missing or
    stopped, left where it runs, then awaited healthy and its `:init` run. A container running
-   another image than the declaration's is refused, naming `nido:service:advance`. Answers one
+   another image than the declaration's is refused, naming `nido:service:advance`; so is one that is
+   not this service's (`own-container`). Answers one
    {:name :did} each."
   [call {:keys [clutch project log] :or {log (fn [_])} :as where} decl]
-  (with-services-lock where
+  (let [up (with-services-lock where
    #(vec
    (for [s (of-scope decl :project)
          :let [image (image-of project s)
                n     (container-name clutch project (svc-name s))
                t0    (System/currentTimeMillis)]]
      (let [id (service-image! call where s image log false)
+           _  (own-container call where n "service" (str project "/" (svc-name s)))
            st (state-of call where n)
            did (cond
                  (nil? st) (do (must! call (service-argv where s id)) :started)
@@ -552,11 +704,14 @@
                        (or (:ready-timeout-ms s) 300000))
        (doseq [argv (:init s)]
          (must-own! call where n (map str (render-all argv (base-vars project s)))))
-       (doseq [r (pay-owed-releases! call where (svc-name s))]
-         (log (str (svc-name s) ": the release owed of " r " made")))
        (log (str (svc-name s) ": " (name did) ", healthy as " (host-of project (svc-name s))
                  " in " (- (System/currentTimeMillis) t0) " ms"))
-       {:name n :did did})))))
+       {:name n :did did}))))]
+    ;; outside the lock: a release is one session's, and no other's bring-up waits for it
+    (doseq [s (of-scope decl :project)
+            r (pay-owed-releases! call where (svc-name s))]
+      (log (str (svc-name s) ": the release owed of " r " made")))
+    up))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map :map :string] :map]}
   advance!
@@ -568,13 +723,15 @@
               (throw (ex-info (str project " declares no project service " svc) {})))
         image (image-of project s)
         n (container-name clutch project svc)]
+    (own-container call where n "service" (str project "/" svc))
     ;; made before the lock is taken: a build runs in a Job that waits to be admitted, and a start
     ;; already admitted waits on the lock
     (ensure-image! call where s image (or (:log where) (fn [_])))
     (with-services-lock where
       (fn []
         (let [id (service-image! call where s image (or (:log where) (fn [_])) true)]
-          (call [(cli where) "rm" "-f" n] {:timeout-ms call-ms})
+          (when-let [old (own-container call where n "service" (str project "/" svc))]
+            (call [(cli where) "rm" "-f" old] {:timeout-ms call-ms}))
           (must! call (service-argv where s id))
           (await-healthy! call where (awaited project s n) (or (:ready-timeout-ms s) 300000))
           {:name n :image image :id id})))))
@@ -595,10 +752,39 @@
 (defn- session-vars [project s session]
   (merge (base-vars project s) {"session.id" (session-id session) "session.name" session}))
 
-(defn- run-release!
-  "Run a copy's `release` argvs in container `n`: true where each exited 0."
-  [call where n release]
-  (every? #(ok? (call-own! call where n %)) release))
+(defn- undo-previous!
+  "Undo what an earlier copy of session `session`'s of service `svc` left in container `n`, before
+   one is made over it: each release owed of it, and that of a provision that did not finish, which
+   `marker` records. One that fails stays owed. It refuses the new copy, unless it is another than
+   `declared`, the release declared now, and that one was made: what the declaration makes is then
+   undone, and a release that can no longer run holds no session back. It is then held. One that may still be
+   running (`may-run`) holds the new copy back whatever else was made: it could take that copy with it."
+  [call {:keys [log] :or {log (fn [_])} :as where} svc n session declared marker state-dir]
+  (let [sid    (session-id session)
+        f      (owed-file where svc sid)
+        owed   (when (presence/present? f)
+                 (or (owed-release f)
+                     (throw (ex-info (str svc ": the release owed of " session "'s previous copy does not read" (if-never f))
+                                     {:service svc :owed f}))))
+        before (vec (distinct (concat (:releases owed) (when marker [(or (:release marker) declared)]))))]
+    (when marker (log (str svc ": a provision of " session " that did not finish is undone first")))
+    (when (seq before)
+      (let [failed (failed-releases call where svc sid n before)
+            made?  (or (empty? failed)
+                       (and (seq declared)
+                            (not-any? #{declared} failed)
+                            (or (some #{declared} before) (nil? (run-on-copy! call where svc sid n declared)))))
+            still  (may-run call where svc sid)
+            undone? (and made? (not still))]
+        (owe-releases! where svc sid n failed (boolean undone?))
+        (when marker (fs/delete-if-exists (marker-file state-dir svc)))
+        (when (seq failed)
+          (if undone?
+            (log (str "warning: " svc ": an earlier release of " session "'s previous copy failed and stays owed, and the "
+                      "one declared now was made, so its copy is made again" (if-never f)))
+            (throw (ex-info (str svc ": the release of " session "'s previous copy is owed and failed again — "
+                                 (or still "fix what it trips on, then up again") (if-never f))
+                            {:service svc :owed f}))))))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map :map :string :string] [:vector :string]]}
   provision!
@@ -607,13 +793,15 @@
    session's state directory `state-dir` records the copy as started, with the release that undoes
    it rendered; once every step succeeded, as done, and a later up makes none. A step that fails
    undoes what the steps before it made (the release) and throws; one a kill interrupted is undone
-   by the next up before it provisions again — so a provision that failed partway never leaves a
-   copy the next one trips on. Answers the services provisioned now."
+   by the next up before it provisions again (`undo-previous!`) — so a provision that failed partway
+   never leaves a copy the next one trips on. A step not seen to end is not undone beside itself: that waits
+   until it is over (`may-run`). Answers the services provisioned now."
   [call {:keys [clutch project log] :or {log (fn [_])} :as where} decl session state-dir]
   (fs/create-dirs state-dir)
   (vec (for [s (of-scope decl :project)
              :let [pv (get-in s [:session :provision])
                    svc (svc-name s)
+                   sid (session-id session)
                    m  (read-marker state-dir svc)]
              :when (and pv (not= :done (:state m)))]
          (let [vars (session-vars project s session)
@@ -624,22 +812,14 @@
                                       (pr-str {:state st :container n :release rel :at (str (java.time.Instant/now))})))]
            ;; A copy whose release is still owed is undone before it is made again: a new copy
            ;; over an old one's leftovers (its databases, its role) fails, or worse, works on them.
-           (when-not (pay-owed-release! call where svc (session-id session))
-             (throw (ex-info (str svc ": the release of " session "'s previous copy is owed and failed again — "
-                                  "fix what it trips on, then up again")
-                             {:service svc :owed (owed-file where svc (session-id session))})))
-           (when m
-             (log (str svc ": a provision of " session " that did not finish is undone first"))
-             (when-not (run-release! call where (:container m n) (or (:release m) rel))
-               (throw (ex-info (str svc ": undoing the unfinished provision of " session " failed") {:service svc}))))
+           (with-owed where svc sid {} #(undo-previous! call where svc n session rel m state-dir))
            (record! :started)
-           (try
-             (doseq [argv (steps pv)]
-               (must-own! call where n (map str (render-all argv vars))))
-             (catch Exception e
-               (when (run-release! call where n rel)
-                 (fs/delete-if-exists (marker-file state-dir svc)))
-               (throw e)))
+           (when-let [{:keys [argv may-run] :as r}
+                      (run-on-copy! call where svc sid n (map #(mapv str (render-all % vars)) (steps pv)))]
+             (when-not (run-on-copy! call where svc sid n rel)
+               (fs/delete-if-exists (marker-file state-dir svc)))
+             (throw (ex-info (str (why (str (cli where) " exec " n " " (first argv)) r) (when may-run (str "; " may-run)))
+                             {:argv argv :container n})))
            (record! :done)
            svc))))
 
@@ -647,46 +827,76 @@
   release!
   "Release session `session`'s copy of every project service `decl` declares a `:session
    :release` for, and of every one its state directory `state-dir` records a copy of — a service
-   since renamed or dropped is released by the release recorded when its copy was made. Each
-   release must be idempotent: it runs whether or not a copy was made, so a session whose
-   provision failed partway, or whose record is gone, leaks nothing. A service whose container does
-   not run or could not be read, or a release that fails, is owed — made at the service's next bring-up
-   (`services-up!`) and before the session's next provision — never thrown; either way the copy's
-   record goes, so no later up takes the copy as made.
+   since renamed or dropped is released by the release recorded when its copy was made, and one
+   declared otherwise since by both, the recorded first: a copy made as declared then is not undone
+   by what is declared now. With them goes what is owed of the session's earlier copies. Each is
+   tried whatever the others did, and only one that failed stays owed. Each release must be
+   idempotent: it runs whether or not a copy was made, so a session whose provision failed partway,
+   or whose record is gone, leaks nothing. A service whose container does not run, could not be read
+   or is another's (`own-container`), or a release that fails, is owed — made at the service's next
+   bring-up (`services-up!`) and before the session's next provision — never thrown; either way the
+   copy's record goes, so no later up takes the copy as made. A record of what is owed that does not read is
+   kept as it is, and said, with what else could not be made.
    Answers the services released or owed."
   [call {:keys [clutch project log] :or {log (fn [_])} :as where} decl session state-dir]
   (let [declared (into {} (for [s (of-scope decl :project)
                                 :when (get-in s [:session :release])]
                             [(svc-name s) {:container (container-name clutch project (svc-name s))
-                                           :release (mapv #(mapv str (render-all % (session-vars project s session)))
-                                                          (steps (get-in s [:session :release])))}]))
+                                           :releases [(mapv #(mapv str (render-all % (session-vars project s session)))
+                                                            (steps (get-in s [:session :release])))]}]))
         recorded (into {} (for [f (when (and state-dir (fs/exists? state-dir))
                                     (fs/list-dir state-dir "provisioned-*"))
                                 :let [svc (subs (str (fs/file-name f)) (count "provisioned-"))
                                       m (read-marker state-dir svc)]
                                 :when (seq (:release m))]
-                            [svc (select-keys m [:container :release])]))
-        all (merge recorded declared)]
-    (vec (for [[svc {:keys [container release]}] (sort-by key all)]
-           (let [st (try (state-of call where container)
-                         (catch clojure.lang.ExceptionInfo e
-                           (if (::unread (ex-data e)) e (throw e))))]
-             (cond
-               ;; not known to be stopped: nothing is run in it, and nothing says it does not run
-               (instance? Throwable st)
-               (do (owe-release! where svc (session-id session) container release)
-                   (log (str "warning: " svc ": " (ex-message st) " — " session "'s release is owed to the next "
-                             "bring-up of " svc ", and to " session "'s next provision")))
-               (not (str/starts-with? (str st) "true"))
-               (do (owe-release! where svc (session-id session) container release)
-                   (log (str svc ": " container " does not run — " session "'s release is owed to its next up")))
-               ;; A release that fails part-way stays owed, like one whose service did not answer:
-               ;; the copy is no longer the session's (its record goes, so the next up provisions
-               ;; again, paying the release first), and the verb that released it is not wedged.
-               (not (run-release! call where container release))
-               (do (owe-release! where svc (session-id session) container release)
-                   (log (str "warning: " svc ": releasing " session "'s copy failed — the release is owed "
-                             "to the next bring-up of " svc ", and to " session "'s next provision")))
-               :else nil)
-             (when state-dir (fs/delete-if-exists (marker-file state-dir svc)))
-             svc)))))
+                            [svc {:container (:container m) :releases [(:release m)]}]))
+        sid   (session-id session)
+        end   (str "--" sid ".edn")
+        owed  (for [f (when (fs/exists? (owed-dir where)) (fs/list-dir (owed-dir where) (str "*" end)))]
+                (str/replace (str (fs/file-name f)) end ""))]
+    (vec (for [svc (sort (distinct (concat owed (keys recorded) (keys declared))))]
+           (with-owed where svc sid {}
+             (fn []
+               (let [f    (owed-file where svc sid)
+                     was  (owed-release f)
+                     lost (and (nil? was) (presence/present? f))
+                     ;; one service's container has one name, today's where it is still declared
+                     of   (keep #(get % svc) [{svc was} recorded declared])
+                     container (:container (last of))
+                     releases  (distinct (mapcat :releases of))
+                     st (when container
+                          (try (own-container call where container "service" (str project "/" svc))
+                               (state-of call where container)
+                               (catch clojure.lang.ExceptionInfo e
+                                 (if (::unread (ex-data e)) e (throw e)))))
+                     owe! #(if lost
+                             (log (str "warning: " svc ": the release owed of " session "'s previous copy does not read"
+                                       (if-never f)
+                                       (when (seq %) (str " — nor is it recorded there that these are still to be made: " (pr-str (vec %))))))
+                             (owe-releases! where svc sid container % false))]
+                 ;; a copy half released when nido is stopped is one to undo, never one that was made
+                 (when-let [m (and state-dir (read-marker state-dir svc))]
+                   (spit (marker-file state-dir svc) (pr-str (assoc m :state :started))))
+                 (cond
+                   (nil? container) (owe! nil)
+                   ;; not known to be stopped: nothing is run in it, and nothing says it does not run
+                   (instance? Throwable st)
+                   (do (owe! releases)
+                       (log (str "warning: " svc ": " (ex-message st) " — " session "'s release is owed to the next "
+                                 "bring-up of " svc ", and to " session "'s next provision")))
+                   (not (str/starts-with? (str st) "true"))
+                   (do (owe! releases)
+                       (log (str svc ": " container " does not run — " session "'s release is owed to its next up")))
+                   ;; A release that fails stays owed, like one whose service did not answer: the copy
+                   ;; is no longer the session's (its record goes, so the next up provisions again,
+                   ;; paying the release first), and the verb that released it is not wedged.
+                   :else
+                   (let [failed (failed-releases call where svc sid container releases)
+                         still  (when (seq failed) (may-run call where svc sid))]
+                     (owe! failed)
+                     (when (seq failed)
+                       (log (str "warning: " svc ": releasing " session "'s copy failed — the release is owed "
+                                 "to the next bring-up of " svc ", and to " session "'s next provision"
+                                 (when still (str "; " still)) (if-never f))))))
+                 (when state-dir (fs/delete-if-exists (marker-file state-dir svc)))
+                 svc)))))))

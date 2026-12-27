@@ -57,7 +57,9 @@
             [nido.platform.lock :as lock]
             [nido.platform.secrets :as secrets]
             [nido.platform.vcs-guard :as vcs-guard])
-  (:import [java.nio.file Files LinkOption Paths]))
+  (:import [java.nio.file Files LinkOption Paths]
+           [java.util.concurrent TimeUnit]
+           [java.util.concurrent.locks ReentrantLock]))
 
 (def ^:private capabilities
   {:enforcement :kernel :measures #{:mem-peak :cpu} :membership :exact})
@@ -457,6 +459,61 @@
      "--mount" (volume-mount (:claude volumes) (str home-dir "/.codex") "codex")
      "--mount" (volume-mount (:cache volumes) (str home-dir "/.m2") "m2")]))
 
+(defn- on-volume
+  "Where absolute path `p` lies on the clutch's volumes, [:machine|:code <subpath>], or nil: outside
+   them or a volume's root, with a segment that is . or .. or empty, or holding what a --mount reads
+   as its own (a comma, a quote) or no name holds."
+  [p]
+  (let [p (str p)]
+    (when-not (re-find #"[,\"\p{Cntrl}]" p)
+      (some (fn [k]
+              (let [root (str (mount-points k) "/")]
+                (when (str/starts-with? p root)
+                  (let [sub (subs p (count root))]
+                    (when-not (some #{"" "." ".."} (str/split sub #"/" -1)) [k sub])))))
+            [:machine :code]))))
+
+(defn- reads-only-refusal
+  "Why `r`, what a Job that only reads is started with ({:writes [<absolute path> …] :agent-home
+   \"claude\"|\"codex\"}), is refused, or nil: a path that is on no volume of the clutch's (`on-volume`),
+   or an agent's directory there is none of. A Job asked for so is never started able to write more
+   instead. Pure."
+  [r]
+  (cond
+    (not (map? r)) "a Job that only reads says what it writes and whose agent it runs"
+    (not (#{"claude" "codex"} (:agent-home r))) (str "no agent keeps its home in " (pr-str (:agent-home r)))
+    (not (sequential? (:writes r))) "a Job that only reads names the paths it writes"
+    :else (when-let [p (some #(when-not (on-volume %) (str "path " (pr-str %))) (:writes r))]
+            (str p " a Job that only reads would write is on no volume of its clutch's"))))
+
+(defn- reading-mounts
+  "What the container of a Job that only reads mounts in place of `work-mounts`: the machine, code
+   and cache `volumes` read-only, and on them, writable, only `:writes`, each a directory or a file
+   that is there; the home of the agent it runs (`:agent-home`), writable, and no other agent's; and
+   an empty directory over each of `:hide`."
+  [user volumes {:keys [writes agent-home hide]}]
+  (let [[uid gid] (some-> user (str/split #":"))
+        ro #(str % ",readonly")]
+    (-> ["--tmpfs" (str home-dir ":" (when (and uid gid) (str "uid=" uid ",gid=" gid ",")) "mode=0755,exec")]
+        (into (mapcat (fn [k] ["--mount" (ro (volume-mount (k volumes) (k mount-points)))])) [:machine :code :cache])
+        (into ["--mount" (volume-mount (:claude volumes) (str home-dir "/." agent-home) agent-home)
+               "--mount" (ro (volume-mount (:cache volumes) (str home-dir "/.m2") "m2"))])
+        (into (mapcat (fn [p] (let [[k sub] (on-volume p)] ["--mount" (volume-mount (k volumes) p sub)]))) (distinct writes))
+        (into (mapcat (fn [d] ["--tmpfs" (str d ":mode=0555,size=4k")])) hide))))
+
+(def ^:private kept-from-readers
+  "The variables a Job that only reads is not given: the token it would ask the core for a Job that
+   writes with, and the credentials it could write elsewhere under."
+  #{"NIDO_JOB_TOKEN" "NIDO_GITHUB_TOKEN" "GH_TOKEN" "GITHUB_TOKEN" "NOTION_TOKEN" "NOTION_API_TOKEN"})
+
+(defn- given-to?
+  "Whether a Job started with `reads-only` (nil for one that writes) is given variable `k`: a Claude
+   account's token only where it runs Claude."
+  [reads-only k]
+  (not (and reads-only
+            (or (kept-from-readers k)
+                (and (= "CLAUDE_CODE_OAUTH_TOKEN" k) (not= "claude" (:agent-home reads-only)))))))
+
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :string] :map] [:vector :string]]}
   run-argv
   "The detached run argv of `argv` in Job container `id`: run as `user` (\"uid:gid\") with a HOME of
@@ -470,15 +527,16 @@
    ({:network :docker-host :tmpdir}): the CI gate's network, it as DOCKER_HOST and TMPDIR; the
    clutch's signer, and the environment jj and git sign through it under, for every Job but a CI
    one, which is given jj's alone: what jj would commit there fails, naming why; `image`,
-   then the program. Pure."
-  [{:keys [id caps user clutch attempt volumes image network labels ci]} argv {:keys [dir env]}]
+   then the program. A Job that only reads (`reads-only`) mounts what `reading-mounts` says, is given
+   no signer and none of `kept-from-readers`. Pure."
+  [{:keys [id caps user clutch attempt volumes image network labels ci reads-only]} argv {:keys [dir env]}]
   (let [heap  (when (:memory caps) (heap-opts caps (get env "JAVA_OPTS")))
-        names (sort (distinct (concat (keep (fn [[k v]] (when (and (some? v) (not (host-only? (str k)))
+        names (filter #(given-to? reads-only %) (sort (distinct (concat (keep (fn [[k v]] (when (and (some? v) (not (host-only? (str k)))
                                                                     (not= "NIDO_ENCLOSURE" (str k))
                                                                     (not (and heap (= "JAVA_OPTS" (str k)))))
                                                            (str k)))
                                             env)
-                                      ["CLAUDE_CODE_OAUTH_TOKEN"])))]
+                                      ["CLAUDE_CODE_OAUTH_TOKEN"]))))]
     (-> [(runtime) "run" "-d" "--init" "--name" id
          "--label" (str label "=" id) "--label" (str "nido.clutch=" clutch)]
         (into (when attempt ["--label" (str "nido.attempt=" attempt)]))
@@ -494,13 +552,13 @@
         ;; its Enclosure by value, which every process in it carries: what admission finds a
         ;; process inside a Job's allocation by (`nido.platform.admission/*own-tag*`)
         (into ["-e" (str "NIDO_ENCLOSURE=" id) "-e" (str "HOME=" home-dir)])
-        (into (work-mounts user volumes))
+        (into (if reads-only (reading-mounts user volumes reads-only) (work-mounts user volumes)))
         ;; what a Job commits is signed by the clutch's signer; a CI Job commits nothing: it gets
         ;; no socket, and its git, which its tests' own repositories use, asks for no signature
-        (into (when (and clutch (not ci)) (vcs-guard/signer-mount clutch)))
+        (into (when (and clutch (not ci) (not reads-only)) (vcs-guard/signer-mount clutch)))
         (into (when clutch
                 (mapcat (fn [[k v]] ["-e" (str k "=" v)])
-                        (sort (if ci (select-keys vcs-guard/signing-env ["JJ_CONFIG"]) vcs-guard/signing-env)))))
+                        (sort (if (or ci reads-only) (select-keys vcs-guard/signing-env ["JJ_CONFIG"]) vcs-guard/signing-env)))))
         ;; the runtime's cgroup tree, read-only: admission in a Job reads the runtime's pressure
         (into host/runtime-cgroup-mount)
         (into (when-let [m (:memory caps)] ["--memory" (str m) "--memory-swap" (str m)]))
@@ -510,6 +568,8 @@
         ;; its Clojure CLI's jars on the cache volume, where the Job names no config of its own
         (into (mapcat (fn [[k v]] (when-not (contains? env k) ["-e" (str k "=" v)]))) (sort work-clojure-env))
         (into ["--oom-score-adj" (str job-oom-score) "--cgroup-parent" job-cgroup-parent])
+        ;; no program gives it another user: CI's root can leave a setuid one on the code volume
+        (into ["--security-opt" "no-new-privileges"])
         (into (mapcat (fn [k] ["-e" k])) names)
         (conj image)
         ;; a CI Job's temporary directory is its own, below the code volume: made before it runs
@@ -611,9 +671,10 @@
   "The credentials a session's container is handed when it starts, by name — their values in the
    starting process's environment, never in an argv: the clutch's carried ones (`credential-env`)
    and the token of the Claude account a call now would run under (`accounts/for-call`), where this
-   process reads them. Called by the core, which holds the secrets, as it starts a verb container."
+   process reads them. Called by the core, which holds the secrets, as it starts a verb container.
+   Throws where one is there and could not be read, so nothing starts as if the clutch had none."
   []
-  (let [acct (try (accounts/for-call (System/currentTimeMillis)) (catch Exception _ nil))]
+  (let [acct (accounts/for-call (System/currentTimeMillis))]
     (cond-> (credential-env)
       (:token acct) (assoc "CLAUDE_CODE_OAUTH_TOKEN" (:token acct)))))
 
@@ -661,6 +722,16 @@
   [env tz]
   (when (and (seq tz) (empty? (get env "TZ"))) {"TZ" tz}))
 
+(defn- core-dirs
+  "The directory each clutch of this machine keeps its core's sockets and store in, its own first."
+  []
+  (when-let [home (own-home)]
+    (let [beside (.listFiles (.getParentFile (io/file home)))]
+      (vec (distinct (for [h (cons (io/file home) beside)
+                           :let [d (io/file h "core")]
+                           :when (and (on-volume (str d)) (.isDirectory d))]
+                       (str d)))))))
+
 (defn- job-run
   "The detached run of `argv` in Job container `id` (`run-argv`), as this process's runtime starts
    one: the image `caps` asks for (`asked-image`) by the content id its name holds now, else its
@@ -670,6 +741,11 @@
    where another container asked for it and with the turn `scope` says it is of (`scope-labels`;
    `env` where absent), and on the CI gate's network where `caps` says :ci, then labelled with the
    most memory one container its CI creates may take, where its command declares one (`ci-cap`).
+   Where `caps` says it only reads (:reads-only), it is handed no way to the clutch: it is on the
+   runtime's default network, not the clutch's, and the directories of the cores' sockets are hidden from
+   it (`core-dirs`). That holds what its own container writes, not what a session's nREPL does for whoever
+   asks: on OrbStack a container on any network reaches one. Docker on Linux documents that it does not,
+   which is not checked.
    Answers {:argv :env}: :env the values its argv names, for the runtime CLI's environment."
   [{:keys [id caps]} argv {:keys [dir env scope attempt opener image-id]}]
   (let [asked (asked-image caps)
@@ -679,12 +755,16 @@
         asker (asker-args)
         added (merge (zone-env env (System/getenv "TZ")) (injected-env env) (:env asker))
         tok   (get-in asker [:env "NIDO_JOB_TOKEN"])
-        cap   (when (:ci caps) (ci-cap (:ci-command caps)))]
+        cap   (when (:ci caps) (ci-cap (:ci-command caps)))
+        reads (:reads-only caps)]
+    (when-let [why (when (some? reads) (reads-only-refusal reads))]
+      (throw (ex-info why {:enclosure id})))
     (when (str/blank? image)
       (throw (ex-info "NIDO_CONTAINER_IMAGE names no image for a Job's container" {:enclosure id})))
     {:argv (run-argv {:id id :caps caps :user (own-user) :clutch c
                       :attempt attempt :volumes (volumes (System/getenv "NIDO_RUNTIME_VOLUMES") c)
-                      :image image :network (str "nido-" c)
+                      :image image :network (when-not reads (str "nido-" c))
+                      :reads-only (some-> reads (select-keys [:writes :agent-home]) (assoc :hide (core-dirs)))
                       :labels (cond-> (merge (scope-labels (merge (or scope env) added)) {token-label (sha256 tok)})
                                 (seq opener) (assoc opener-label opener)
                                 cap          (assoc gate/ci-memory-label (str cap)))
@@ -1207,58 +1287,97 @@
         (lock/release! (checkout-lock run))))
     (when (seq held) (str "the run of checkout " (first held) " of " worktree " has not ended"))))
 
+(defonce ^:private ci-turns
+  ;; {worktree ReentrantLock}: whose turn it is with what the CI of a worktree made
+  (atom {}))
+
+(defn- in-ci-turn
+  "The answer of `f`, run while no CI Job of `worktree` is being started here and nothing of its CI is
+   being removed; that of `busy` where that does not come within `wait-ms`. A CI takes over what an
+   earlier one of its worktree left by its names, so a start and a removal of it may not cross. One
+   process makes both, for every CI Job: the clutch's core."
+  [worktree wait-ms f busy]
+  (let [k (str/replace (str worktree) #"/+$" "")
+        ^ReentrantLock l (get (swap! ci-turns update k #(or % (ReentrantLock.))) k)]
+    (if (.tryLock l (long wait-ms) TimeUnit/MILLISECONDS)
+      (try (f) (finally (.unlock l)))
+      (busy))))
+
+(defn- clear-worktrees-ci!
+  "`clear-ci!`'s work, for the ended CI Job `id` of worktree `wt`, in that worktree's turn. A container
+   and a network go by the id that was listed, so one made since under the same name stays; a volume,
+   which has only its name, goes while that name is still the Job's it was listed as."
+  [call id wt]
+  (let [others (live-ci-jobs call id wt)
+        of-jobs (fn [argv]
+                  (let [res (call (into [(runtime)] (concat argv ["--filter" (str "label=" gate/owner-label "=" (clutch-name) ":" wt)]))
+                                  {:timeout-ms call-ms})]
+                    (if-let [why (why-not (str/join " " (take 2 argv)) res)]
+                      {:why why}
+                      (let [made (vec (for [l (str/split-lines (str (:out res)))
+                                            :let [[ref n by] (str/split (str/trim l) #"\t" 3)]
+                                            :when (and (str/starts-with? (str n) "ci-") (re-matches job-id-pattern (str by)))]
+                                        [ref by]))
+                            ;; again: a start whose call ran out of time may have made its container since
+                            live (if (seq made) (live-ci-jobs call id wt) #{})]
+                        (if (:why live) live {:made (when (empty? live) made)})))))
+        by     (str "{{.Label \"" gate/maker-label "\"}}")
+        clear  (fn [what list-argv rm-argv still?]
+                 (let [{:keys [why made]} (of-jobs list-argv)
+                       asked (map (juxt first still?) made)]
+                   (or why
+                       (some (comp :why second) asked)
+                       (when-let [refs (seq (keep (fn [[ref still]] (when still ref)) asked))]
+                         (let [res (call (into [(runtime)] (concat rm-argv refs)) {:timeout-ms 120000})
+                               err (str (:err res))]
+                           (when-not (re-find #"(?i)in use|active endpoints|no such|not found" err)
+                             (why-not (str "removing the CI's " what) res)))))))
+        ;; a volume has no id: asked again, right before, whether that name is still that Job's
+        still-made (fn [[n maker]]
+                     (let [res (call [(runtime) "volume" "inspect" "--format"
+                                      (str "{{index .Labels \"" gate/owner-label "\"}}\t{{index .Labels \"" gate/maker-label "\"}}")
+                                      n]
+                                     {:timeout-ms call-ms})]
+                       (when-not (re-find #"(?i)no such volume" (str (:err res)))
+                         (if-let [why (why-not "volume inspect" res)]
+                           {:why why}
+                           (= (str (clutch-name) ":" wt "\t" maker) (str/trim (str (:out res))))))))]
+    (cond
+      (:why others) (:why others)
+      (seq others) nil
+      :else
+      (or (clear "containers" ["ps" "-a" "--no-trunc" "--format" (str "{{.ID}}\t{{.Names}}\t" by)] ["rm" "-f" "-v"] any?)
+          (clear "networks" ["network" "ls" "--no-trunc" "--format" (str "{{.ID}}\t{{.Name}}\t" by)] ["network" "rm"] any?)
+          (clear "volumes" ["volume" "ls" "--format" (str "{{.Name}}\t{{.Name}}\t" by)] ["volume" "rm"] still-made)
+          (clear-checkouts! call wt)))))
+
 (defn- clear-ci!
   "Remove what the CI of the ended CI Job `id` made and left — a run killed before its own teardown —
    its ci-* containers with their anonymous volumes, then its networks and volumes: those the CI gate
    labelled as this worktree's (`gate/owner-label`) and as asked for by a Job (`gate/maker-label`),
-   never by the session, whose own CI containers are its own, nor by a Job that has not ended once they
-   were listed: one that started meanwhile. Last, the committed checkouts its run left
-   (`clear-checkouts!`). Nothing while another CI Job of the worktree has not ended: they share names,
-   so the last to end clears for all. One still in use by a container that is not theirs is left. Answers nil, or why something was left to be tried again."
+   never by the session, whose own CI containers are its own. Last, the committed checkouts its run left
+   (`clear-checkouts!`). Nothing while another CI Job of the worktree has not ended, whoever made it: they
+   share names, and one takes over the containers another made as they are, their label with them, so
+   the last to end clears for all; and none starts meanwhile (`in-ci-turn`). One still in use by a
+   container that is not theirs is left. Answers nil, or why something was left to be tried again."
   [call id]
   (let [wt (ci-worktree call id)]
     (cond
       (nil? wt) nil
       (:why wt) (:why wt)
       :else
-      (let [others (live-ci-jobs call id wt)
-            of-jobs (fn [argv]
-                      (let [res (call (into [(runtime)] (concat argv ["--filter" (str "label=" gate/owner-label "=" (clutch-name) ":" wt)]))
-                                      {:timeout-ms call-ms})]
-                        (if-let [why (why-not (str/join " " (take 2 argv)) res)]
-                          {:why why}
-                          (let [made (vec (for [l (str/split-lines (str (:out res)))
-                                                :let [[n by] (str/split (str/trim l) #"\t" 2)]
-                                                :when (and (str/starts-with? (str n) "ci-") (re-matches job-id-pattern (str by)))]
-                                            [n by]))
-                                ;; read after the listing, so whoever made what it holds and is not here has ended
-                                live (if (seq made) (live-ci-jobs call id wt) #{})]
-                            (if (:why live) live {:names (vec (for [[n by] made :when (not (live by))] n))})))))
-            by     (str "{{.Label \"" gate/maker-label "\"}}")
-            clear  (fn [what list-argv rm-argv]
-                     (let [{:keys [why names]} (of-jobs list-argv)]
-                       (or why
-                           (when (seq names)
-                             (let [res (call (into [(runtime)] (concat rm-argv names)) {:timeout-ms 120000})
-                                   err (str (:err res))]
-                               (when-not (re-find #"(?i)in use|active endpoints|no such|not found" err)
-                                 (why-not (str "removing the CI's " what) res)))))))]
-        (cond
-          (:why others) (:why others)
-          (seq others) nil
-          :else
-          (or (clear "containers" ["ps" "-a" "--format" (str "{{.Names}}\t" by)] ["rm" "-f" "-v"])
-              (clear "networks" ["network" "ls" "--format" (str "{{.Name}}\t" by)] ["network" "rm"])
-              (clear "volumes" ["volume" "ls" "--format" (str "{{.Name}}\t" by)] ["volume" "rm"])
-              (clear-checkouts! call wt)))))))
+      (in-ci-turn wt 2000
+       #(clear-worktrees-ci! call id wt)
+       (fn [] (str "a CI Job of " wt " is being started, which may take over what this one left"))))))
 
 (defn- remove-container!
-  "Remove container `id` in a process that reaches the runtime, once what its CI left is gone: while
-   that fails the container stays, and the next pass tries again."
+  "Remove container `id` in a process that reaches the runtime, with the anonymous volumes its image
+   declares — a named one stays — once what its CI left is gone: while that fails the container stays,
+   and the next pass tries again."
   [call id]
   (if-let [why (clear-ci! call id)]
     {:removed false :why why}
-    (let [rm (call [(runtime) "rm" "-f" id] {:timeout-ms 60000})]
+    (let [rm (call [(runtime) "rm" "-f" "-v" id] {:timeout-ms 60000})]
       (if-let [why (when-not (no-such? rm) (why-not "container rm" rm))]
         {:removed false :why why}
         {:removed true}))))
@@ -1526,13 +1645,15 @@
   job-caps
   "The caps a Job's container another process asked for is started with: the Job class's own
    (`default-caps`), lowered where `asked` names less, never raised, never absent; :ci kept, with
-   the project command it runs (:ci-command, whose declaration says what its containers may take), and
-   :image where it names an image a Job may ask for (`asked-image`), any other dropped. Pure."
+   the project command it runs (:ci-command, whose declaration says what its containers may take),
+   :reads-only kept whatever it says, so that one that cannot be met is refused (`reads-only-refusal`)
+   and never dropped, and :image where it names an image a Job may ask for (`asked-image`), any other dropped. Pure."
   [asked]
   (let [{:keys [memory tasks]} (default-caps :job)
         lower (fn [cap v] (if (and (int? v) (pos? v)) (min cap v) cap))]
     (cond-> {:memory (lower memory (:memory asked)) :tasks (lower tasks (:tasks asked))}
       (true? (:ci asked)) (assoc :ci true)
+      (some? (:reads-only asked)) (assoc :reads-only (:reads-only asked))
       (and (true? (:ci asked)) (ci-command? (:ci-command asked))) (assoc :ci-command (:ci-command asked))
       (asked-image asked) (assoc :image (asked-image asked)))))
 
@@ -1673,16 +1794,22 @@
            ;; an image asked by its nido name is run by the id the name holds now
            (and (asked-image caps) (nil? (image-id-of call (asked-image caps))))
            {:refused (str "there is no image " (asked-image caps))}
+           (and (some? (:reads-only caps)) (reads-only-refusal (:reads-only caps)))
+           {:refused (reads-only-refusal (:reads-only caps))}
            :else
            (let [{run :argv added :env} (job-run {:id id :caps (job-caps caps)} argv
                                                  {:dir dir :env env :scope scope :attempt (some-> attempt str)
                                                   :image-id (some->> (asked-image caps) (image-id-of call))
-                                                  :opener (when-not privileged? asker)})]
+                                                  :opener (when-not privileged? asker)})
+                 start #(let [res (call run {:timeout-ms delegated-start-ms :env (merge env added)})]
+                          {:exit (or (:exit res) -1)
+                           :err (str/trim (str (:err res) (when (:timed-out res) " the start did not end within its deadline")
+                                               (:message res)))})]
              (made! call id asker
-                    #(let [res (call run {:timeout-ms delegated-start-ms :env (merge env added)})]
-                       {:exit (or (:exit res) -1)
-                        :err (str/trim (str (:err res) (when (:timed-out res) " the start did not end within its deadline")
-                                            (:message res)))})))))
+                    (if (true? (:ci caps))
+                      #(in-ci-turn dir delegated-start-ms start
+                                   (fn [] {:exit -1 :err (str "what an earlier CI Job of " dir " left is still being removed")}))
+                      start)))))
 
        (not (#{:members :exit-status :end! :remove!} verb))
        {:refused (str "no runtime command " (pr-str verb))}

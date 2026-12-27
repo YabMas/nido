@@ -30,7 +30,7 @@
     "Start an executor that starts the Attempts committed state says the dispatcher started, after
      the commit, each through platform-launch, and submits each one's outcome."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [launch/start-attempt! launch/await-outcome! launch/kept-record launch/end-unanswered! launch/start-open? launch/held-for]})
+     :delegates [launch/start-attempt! launch/await-outcome! launch/kept-record launch/still-held launch/end-unanswered! launch/start-open? launch/held-for]})
   (Operation launcher-gone-outcome
     "The outcome of a Job's Attempt whose Launcher went before its end was seen: failed, its actions
      unknown but for a landing step's."
@@ -52,7 +52,10 @@
      this process now awaits it; false where its Attempt is no such one, for the reaper to fail. One
      whose start was never answered for is held until nothing of it is left, then failed."
     {:signature [:=> [:catn [:runner :map] [:ws :string] [:job :map]] :boolean]
-     :delegates [launch/apart-attempt? launch/unanswered? launch/end-unanswered! launch/await-outcome! launch/release! launch/held-for]})
+     :delegates [launch/apart-attempt? launch/unanswered? launch/end-unanswered! launch/await-outcome! launch/still-held launch/release! launch/held-for]}
+    (Claim a-client-attempt-taken-back-is-over-only-once-its-enclosure-is-empty
+      "The Outcome of a client Job's Attempt that core-turn took back, its opener gone, and that was ended rather than exited is recorded only once its Enclosure is confirmed to hold no process; an answer that did not come confirms nothing. Until then it is asked again every reaper :retry-ms and reported :record-stuck once when the first try does not confirm it."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation stop!
     "Stop executing; a Job whose Attempt this process launched is ended by the reaper once this
      process no longer runs."

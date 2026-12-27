@@ -21,6 +21,7 @@
    [nido.platform.enclosure.container :as container]
    [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
+   [nido.platform.vcs-guard :as vcs-guard]
    [nido.session.commands :as commands]
    [nido.platform.config :as config]
    [nido.session.engine :as engine]
@@ -268,6 +269,8 @@
    containers have room for that much, which this process then holds until it ends (`reserve!`):
    a process runs one such command.
    Returns the command's result map (:exit ...).
+   Throws, running nothing, in a container that holds the clutch's credentials — the cli's — unless
+   the command is the suite or the CI, whose Job is a container of its own.
    Throws if the project is unregistered, the worktree is missing, or the ref
    is not a declared command. A command with `:checkout :committed` runs with
    {{session.checkout}} bound to a checkout of the committed tip, and copies
@@ -289,6 +292,11 @@
           cmd-def     (commands/resolve-command commands ref)
           runner      (command-runner project-name ref cmd-def worktree)
           context     (session-context project-name project-dir session-name worktree)
+          _           (when (and (nil? runner) (vcs-guard/holds-secrets?))
+                        (throw (ex-info (str "`" (name ref) "` runs the project's own programs, which none does beside the"
+                                             " clutch's credentials, as here: run it in the session — `nido shell :project "
+                                             project-name " " session-name "`, then `nido run " (name ref) "`")
+                                        {:reason :beside-credentials :project project-name :session session-name :ref ref})))
           run!        (fn [ctx]
                         (reserve! ref cmd-def)
                         (commands/run-command! commands ref ctx

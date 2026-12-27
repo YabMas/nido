@@ -174,6 +174,37 @@
         (deliver rb true) @b)
       (finally (p/destroy-tree holder)))))
 
+(deftest a-killed-holders-slot-stands-while-the-suite-it-started-runs
+  (let [root   (core/nido-source-dir)
+        holder (p/process {:dir root :env (proc-env) :err :inherit}
+                          "bb" "--classpath" (str (fs/path root "src") ":" (fs/path root "resources")) "-e"
+                          (str "(require '[nido.platform.test-slot :as s])"
+                               "(s/with-slot {:worktree \"/w/killed\" :command \"held\"} {}"
+                               "  (fn [h] (s/note-job! (s/hold-env h) \"nido-ctr-x\") (println \"held\") (flush) (Thread/sleep 600000)))"))
+        reads  (atom (constantly true)) asked (atom #{})]
+    (try
+      (is (= "held" (str/trim (str (.readLine (io/reader (:out holder)))))))
+      (let [admitted (promise)
+            w (future (slot/with-slot {:worktree "/w/b" :command "run b"}
+                                      {:on-wait (fn [_]) :may-run? (fn [id] (swap! asked conj id) (@reads id))}
+                                      (fn [_] (deliver admitted true))))]
+        (is (wait-until 5000 #(= 1 (waiting-count))))
+        (p/shell "kill" "-KILL" (str (.pid ^Process (:proc holder))))
+        (is (wait-until 5000 #(not (.isAlive ^Process (:proc holder)))))
+        (reset! @#'slot/ran-at {})
+        (is (= :waits (deref admitted 1500 :waits)) "its caller is gone and the suite is not")
+        (is (= #{"nido-ctr-x"} @asked))
+        (testing "a start inside that suite still runs under its hold"
+          (reset! env (slot/hold-env (first (filter #(= "/w/killed" (:worktree %)) (records)))))
+          (is (= "/w/killed" (slot/with-slot {:worktree "/w/in" :command "in"} {} :worktree)))
+          (reset! env {}))
+        (reset! reads (constantly false))
+        (reset! @#'slot/ran-at {})
+        (is (true? (deref admitted 5000 :waits)) "it ended, and the next is admitted")
+        @w
+        (is (= [] (filter #(str/includes? (fs/file-name %) ".job-") (fs/list-dir (fs/path @dir "slot"))))))
+      (finally (p/destroy-tree holder)))))
+
 (deftest a-relative-slot-root-reaches-a-child-in-another-cwd
   ;; The holder names its slot relatively; its child starts in another directory, where the same
   ;; name would be another slot — one where the lease names no live hold, so the child would start

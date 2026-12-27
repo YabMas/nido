@@ -18,7 +18,13 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 #     own ~/.claude.json, where it has none;
 #   - `nido runtime:secret:put` keeps an ssh key loadable (its final newline), and an ssh config
 #     kept as nido-ssh-config resolves a host alias for phonehome's argv (`ssh -G`, no network).
-# With REMOTE=<ssh host> (run it where that host is the mothership's remote — the Mac, REMOTE=devbox):
+#   - without REMOTE, the whole fetch over ssh from a far machine of this run's own: a container that runs
+#     sshd on a scratch network, its host key made in it, the key that opens it made for the run, its user's
+#     login shell zsh. One poll fetches from a plain machine directory there and from its runtime's volume, whose
+#     `docker` is a stand-in that runs the script handed to it, so that machine reaches no Docker of this one's;
+#     what is no message is set aside; a far machine under another host key is refused and keeps its message.
+#     Not shown by it: the network between two real machines. Nothing of the person's ~/.ssh is read.
+# With REMOTE=<ssh host> (reads the person's key: only where they said so; run it where that host is the mothership's remote — the Mac, REMOTE=devbox):
 #   - a mothership-like clutch of the runtime — its home on a machine volume whose clutches.edn lists
 #     REMOTE twice under :remotes, once as a plain machine directory (/tmp/nido-<C>/machine there)
 #     and once as that machine's runtime volume nido-<C>-machine — runs the :phonehome source's
@@ -49,7 +55,9 @@ step() { STEP="$*"; echo; echo "== $*"; }
 cleanup() {
   [ "${KEEP:-}" = 1 ] && { echo "KEEP=1: left $P-* in place"; return 0; }
   [ -n "${SNAP:-}" ] && rm -rf "$SNAP"
-  docker rm -f $P-far-core >/dev/null 2>&1 || true
+  docker rm -f $P-far-core $P-sshd >/dev/null 2>&1 || true
+  docker network rm $P-net >/dev/null 2>&1 || true
+  docker image rm -f $P-sshd:latest >/dev/null 2>&1 || true
   docker volume rm -f $P-secrets $P-machine $P-cache $P-claude $P-far >/dev/null 2>&1 || true
   docker image rm -f "$IMG" >/dev/null 2>&1 || true
   if [ -n "$REMOTE" ]; then
@@ -95,7 +103,7 @@ out=$(docker run --rm -u 4242:4242 --tmpfs "/nido/user:uid=4242,gid=4242,mode=07
 step "the ssh credentials on a secrets volume"
 docker volume create $P-secrets >/dev/null; docker volume create $P-machine >/dev/null; docker volume create $P-cache >/dev/null
 docker run --rm -u 0 -v $P-secrets:/nido/secrets -v $P-machine:/nido/machine -v $P-cache:/nido/cache "$IMG" sh -c \
-  "mkdir -p /nido/cache/m2 /nido/cache/gitlibs /nido/cache/deps.clj /nido/machine/homes/$C && chown -R $UID_:$GID_ /nido/secrets /nido/machine /nido/cache && chmod 700 /nido/secrets"
+  "mkdir -p /nido/cache/m2 /nido/cache/gitlibs /nido/cache/deps.clj /nido/machine/homes/$C && chown -R $UID_:$GID_ /nido/machine /nido/cache && chown 970:970 /nido/secrets && chmod 700 /nido/secrets"
 # nido's source: one snapshot of this checkout, copied again into each container (bb writes beside
 # its bb.edn) — a snapshot, so an edit made meanwhile in the checkout is never read half-written
 SNAP=$(mktemp -d)
@@ -103,7 +111,7 @@ tar cf - --exclude=./.jj --exclude=./.cpcache . | (cd "$SNAP" && tar xf -)
 SRC="-v $SNAP:/src:ro"
 CACHE="--mount type=volume,src=$P-cache,dst=/nido/user/.m2,volume-subpath=m2 --mount type=volume,src=$P-cache,dst=/nido/user/.gitlibs,volume-subpath=gitlibs --mount type=volume,src=$P-cache,dst=/nido/user/.deps.clj,volume-subpath=deps.clj"
 nido_in() { # a mothership-like role container of clutch $C, running `$1` (sh) with nido's source at /w
-  docker run --rm -i -u "$UID_:$GID_" --tmpfs "/nido/user:uid=$UID_,gid=$GID_,mode=0755,exec" $CACHE $SRC \
+  docker run --rm -i -u "$UID_:$GID_" --tmpfs "/nido/user:uid=$UID_,gid=$GID_,mode=0755,exec" $CACHE $SRC ${NET:-} \
     -e NIDO_RUNTIME=1 -e NIDO_SECRETS=/nido/secrets -e NIDO_MACHINE=/nido/machine -e NIDO_HOME=/nido/machine/homes/$C \
     -e NIDO_ENCLOSURE=$P-intake-probe \
     -v $P-secrets:/nido/secrets -v $P-machine:/nido/machine "$IMG" \
@@ -115,23 +123,25 @@ TK=$(docker run --rm "$IMG" sh -c 'ssh-keygen -q -t ed25519 -N "" -C nido-verify
 printf '%s\n' "$TK" | put nido-ssh-key && unset TK
 printf 'Host far-alias\n  HostName 192.0.2.7\n  User farer\n  Port 2222\n' | put nido-ssh-config
 out=$(docker run --rm -u "$UID_:$GID_" --tmpfs "/nido/user:uid=$UID_,gid=$GID_,mode=0755,exec" -v $P-secrets:/nido/secrets "$IMG" sh -c \
-  'ssh-keygen -y -f /nido/secrets/nido-ssh-key >/dev/null && echo key-loads; stat -c %a /nido/secrets/nido-ssh-key')
-[ "$out" = "key-loads
-600" ] && ok "the key carried in by stdin loads, 0600" || bad "carried key: $out"
+  'nido-keep get nido-ssh-key | ssh-agent sh -c "ssh-add -q - && echo key-loads"; ssh-keygen -y -f /nido/secrets/nido-ssh-key >/dev/null 2>&1 && echo opened')
+[ "$out" = "key-loads" ] && ok "the key carried in by stdin loads in an agent, and no path opens it" || bad "carried key: $out"
 out=$(nido_in 'bb -e "$(cat)"' 2>&1 <<'CLJ' || true
 (require '[nido.platform.phonehome :as p] '[babashka.process :as proc])
-(let [a (p/ssh-argv "far-alias" "true")]
+(let [config "/tmp/ssh-config"
+      _ (spit config (str (:out (proc/shell {:out :string} "nido-keep get nido-ssh-config")) "\n"))
+      a (p/ssh-argv "far-alias" "true" {:config config})]
   (println (pr-str a))
+  (println (pr-str (p/agent-argv "/tmp/key.pub" (p/ssh-argv "far-alias" "true" {:config config :pub "/tmp/key.pub"}))))
   (proc/shell (concat ["ssh" "-G"] (rest (butlast a)))))
 CLJ
 )
 case "$out" in
-  *'"-F" "/nido/secrets/nido-ssh-config"'*) ok "phonehome's argv names the clutch's ssh config" ;;
+  *'"-F" "/tmp/ssh-config"'*) ok "phonehome's argv names the clutch's ssh config" ;;
   *) bad "argv: $(echo "$out" | head -3)" ;;
 esac
 echo "$out" | grep -qx "hostname 192.0.2.7" && echo "$out" | grep -qx "user farer" && echo "$out" | grep -qx "port 2222" \
   && ok "the host alias resolves from the config (hostname, user, port)" || bad "ssh -G: $(echo "$out" | grep -E '^(hostname|user|port) ' | tr '\n' ' ')"
-echo "$out" | grep -qx "identityfile /nido/secrets/nido-ssh-key" && ok "the clutch's key is the identity" || bad "identityfile not the clutch's"
+echo "$out" | grep -q '"ssh-agent".*"-i" "/tmp/key.pub"' && ok "the clutch's key is the identity, by its public half; the key itself goes to an agent" || bad "the clutch's key is not the identity"
 
 step "the command for a remote whose machine directory is its runtime's volume"
 docker volume create $P-far >/dev/null
@@ -151,6 +161,16 @@ gone=$(remote_command 'rm /nido/machine/homes/far/phonehome/outbox/m1.edn')
 sh -c "$gone" && [ -z "$(sh -c "$(remote_command 'ls /nido/machine/homes/far/phonehome/outbox')")" ] \
   && ok "and deletes a message there" || bad "the message is still in the outbox"
 
+# one message, and one pass of the mothership's intake over its remotes
+msg() { printf '{:id "%s" :kind :defect :body "# Defect: verify %s\\nline two" :origin "far" :sent-at "2026-12-19T00:00:00Z"}' "$1" "$1"; }
+poll() { nido_in 'bb -e "$(cat)"' 2>&1 <<'CLJ' || true
+(require '[nido.coordinator.source.phonehome :as s])
+(let [got (atom [])]
+  (s/poll-once! {:type :phonehome} (fn [e] (swap! got conj e) :ok))
+  (doseq [e @got] (println "EMITTED" (:id e) "|" (:title e))))
+CLJ
+}
+
 if [ -n "$REMOTE" ]; then
   step "a mothership-like clutch's intake fetches $REMOTE's outboxes over ssh"
   [ -r "$KEY" ] || { bad "no key at $KEY"; exit 1; }
@@ -166,7 +186,6 @@ if [ -n "$REMOTE" ]; then
   ssh-keygen -F "${ka:-$hn}" 2>/dev/null | grep -v '^#' | put nido-ssh-known-hosts || true
   # seed: a plain machine directory and the remote runtime's machine volume, one message each
   ID1="vp-plain-$$-$(date +%s)"; ID2="vp-vol-$$-$(date +%s)"
-  msg() { printf '{:id "%s" :kind :defect :body "# Defect: verify %s\\nline two" :origin "far" :sent-at "2026-12-19T00:00:00Z"}' "$1" "$1"; }
   msg "$ID1" | ssh -o BatchMode=yes "$REMOTE" "mkdir -p $RDIR/machine/homes/far/phonehome/outbox && cat > $RDIR/machine/homes/far/phonehome/outbox/$ID1.edn"
   msg "$ID2" | ssh -o BatchMode=yes "$REMOTE" "docker volume create $P-machine >/dev/null && docker create --name $P-far-core --label nido.role=core -v $P-machine:/nido/machine $RIMG true >/dev/null && docker run --rm -i -u 0 -v $P-machine:/nido/machine --entrypoint sh $RIMG -c 'mkdir -p /nido/machine/homes/far/phonehome/outbox && cat > /nido/machine/homes/far/phonehome/outbox/$ID2.edn'"
   nido_in "cat > /nido/machine/clutches.edn" <<EOF
@@ -174,13 +193,6 @@ if [ -n "$REMOTE" ]; then
  :remotes [{:host "$REMOTE" :machine "$RDIR/machine"}
            {:host "$REMOTE" :machine "/nido/machine" :volume "$P-machine"}]}
 EOF
-  poll() { nido_in 'bb -e "$(cat)"' 2>&1 <<'CLJ' || true
-(require '[nido.coordinator.source.phonehome :as s])
-(let [got (atom [])]
-  (s/poll-once! {:type :phonehome} (fn [e] (swap! got conj e) :ok))
-  (doseq [e @got] (println "EMITTED" (:id e) "|" (:title e))))
-CLJ
-  }
   out=$(poll)
   echo "$out" | grep -q "EMITTED $ID1 | verify $ID1" && ok "fetched from the plain machine directory, emitted with its title" || bad "plain: $(echo "$out" | tail -3)"
   echo "$out" | grep -q "EMITTED $ID2 " && ok "fetched from the remote runtime's machine volume" || bad "volume: $(echo "$out" | tail -3)"
@@ -193,8 +205,62 @@ CLJ
   out=$(poll)
   echo "$out" | grep -q EMITTED && bad "a second pass emitted again" || ok "a second pass emits nothing"
 else
-  step "a mothership-like clutch's intake fetches a remote's outboxes over ssh"
-  skipped=1; echo "  SKIPPED  the whole fetch over ssh: no REMOTE names a host to fetch from (REMOTE=<ssh host>)"
+  step "a mothership-like clutch's intake fetches the outboxes of a far machine over ssh (a container of this run's)"
+  skipped=1; echo "  NOT SHOWN  the network between two real machines: the far one here is a container on this one"
+  if ! printf '%s\n' "FROM $IMG" 'USER root' \
+      'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-server && rm -f /etc/ssh/ssh_host_* && mkdir -p /run/sshd' \
+      'RUN useradd -m -u 4343 -s /usr/bin/zsh far && usermod -p "*" far' \
+      | image_build --label nido.build=$P -t $P-sshd:latest -; then image_failed $P-sshd; else
+  docker network create --label nido.build=$P $P-net >/dev/null; NET="--network $P-net"
+  pub=$(docker run --rm -u "$UID_:$GID_" --tmpfs "/nido/user:uid=$UID_,gid=$GID_,mode=0755,exec" -v $P-secrets:/nido/secrets "$IMG" sh -c 'nido-keep get nido-ssh-key | ssh-agent sh -c "ssh-add -q - && ssh-add -L"')
+  docker run -d --init --name $P-sshd --network $P-net -v $P-far:/nido/machine --entrypoint sh $P-sshd:latest -c \
+    'ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key && exec /usr/sbin/sshd -D -e -p 2222 -o UsePAM=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowUsers=far' >/dev/null
+  printf '%s\n' "$pub" | docker exec -i $P-sshd sh -c 'install -d -o far -g far -m 700 /home/far/.ssh && cat > /home/far/.ssh/authorized_keys && chown far:far /home/far/.ssh/authorized_keys && chmod 600 /home/far/.ssh/authorized_keys && touch /home/far/.zshrc
+    mkdir -p /srv/machine/homes/one/phonehome/outbox /srv/machine/homes/empty/phonehome/outbox /nido/machine/homes/far/phonehome/outbox && chown -R far:far /srv/machine /nido/machine'
+  # that machine's docker: one core, on one volume; a run is the script it is handed, over the same directory
+  docker exec -i $P-sshd sh -c 'cat > /tmp/docker && install -m 755 /tmp/docker /usr/local/bin/docker' <<X
+#!/bin/sh
+case "\$1" in
+  ps) case "\$*" in *"label=nido.role=core"*"volume=$P-far"*) echo core1;; esac;;
+  inspect) [ "\$4" = core1 ] && echo sha256:far;;
+  run) case "\$*" in *"--pull never"*"type=volume,src=$P-far,dst=/nido/machine sha256:far -c "*) ;; *) echo "stand-in docker: \$*" >&2; exit 1;; esac
+       for a in "\$@"; do last=\$a; done; exec sh -c "\$last";;
+  *) echo "stand-in docker: \$*" >&2; exit 1;;
+esac
+X
+  i=0; hk=; until [ -n "$hk" ]; do hk=$(docker exec $P-sshd sh -c 'grep -q . /etc/ssh/ssh_host_ed25519_key.pub && cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub' 2>/dev/null || true); i=$((i+1)); [ $i -gt 30 ] && break; sleep 1; done
+  printf 'Host far-machine\n  HostName %s\n  User far\n  Port 2222\n  HostKeyAlias far-box\n' "$P-sshd" | put nido-ssh-config
+  printf 'far-box %s\n' "$hk" | put nido-ssh-known-hosts
+  out=$(nido_in 'd=$(mktemp -d) && nido-keep get nido-ssh-config > $d/c && nido-keep get nido-ssh-known-hosts > $d/k && (umask 077; nido-keep get nido-ssh-key > $d/i) && ssh -F $d/c -i $d/i -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$d/k far-machine "id -un; echo \$0"' 2>&1 || true)
+  case "$out" in far*zsh*) ok "the run's own key opens the far machine, under the host key kept for it; its login shell is zsh";; *) bad "ssh to the far machine: $out; $(docker logs $P-sshd 2>&1 | tail -3)";; esac
+  ID1="vp-plain-$$-$(date +%s)"; ID2="vp-vol-$$-$(date +%s)"; ID3="vp-late-$$-$(date +%s)"
+  seed() { docker exec -i -u far $P-sshd sh -c "cat > $1"; }
+  O1=/srv/machine/homes/one/phonehome/outbox; O2=/nido/machine/homes/far/phonehome/outbox
+  msg "$ID1" | seed "$O1/$ID1.edn"; msg "$ID2" | seed "$O2/$ID2.edn"; echo "no message" | seed "$O1/junk.edn"
+  nido_in "cat > /nido/machine/clutches.edn" <<EOF
+{:mothership "$C" :clutches [{:name "$C" :band [18890 18899]}]
+ :remotes [{:host "far-machine" :machine "/srv/machine"}
+           {:host "far-machine" :machine "/nido/machine" :volume "$P-far"}]}
+EOF
+  out=$(poll)
+  echo "$out" | grep -q "EMITTED $ID1 | verify $ID1" && ok "fetched from the plain machine directory, emitted with its title" || bad "plain: $(echo "$out" | tail -3)"
+  echo "$out" | grep -q "EMITTED $ID2 " && ok "fetched from the far runtime's machine volume, through that machine's docker" || bad "volume: $(echo "$out" | tail -3)"
+  rec=$(nido_in "ls /nido/machine/homes/$C/phonehome/received/; ls /nido/machine/homes/$C/phonehome/inbox/ 2>/dev/null | wc -l" || true)
+  echo "$rec" | grep -q "$ID1.edn" && echo "$rec" | grep -q "$ID2.edn" && [ "$(echo "$rec" | tail -1 | tr -d ' ')" = 0 ] \
+    && ok "both acknowledged into received/, the inbox empty" || bad "home: $rec"
+  left=$(docker exec $P-sshd sh -c "ls $O1 $O2 | grep -c edn" || true)
+  [ "$left" = 0 ] && ok "deleted from both outboxes there" || bad "$left file(s) left in the outboxes there"
+  docker exec $P-sshd sh -c 'ls /srv/machine/homes/one/phonehome/rejected' 2>/dev/null | grep -q '^junk.edn' && ok "what is no message is set aside there, in rejected/" || bad "junk.edn is not in rejected/"
+  out=$(poll); echo "$out" | grep -q EMITTED && bad "a second pass emitted again" || ok "a second pass emits nothing"
+  # the same address answering under a key that is not the one kept for it
+  msg "$ID3" | seed "$O1/$ID3.edn"
+  printf 'far-box %s\n' "$(docker run --rm "$IMG" sh -c 'ssh-keygen -q -t ed25519 -N "" -f /tmp/k >/dev/null && cut -d" " -f1,2 /tmp/k.pub')" | put nido-ssh-known-hosts
+  out=$(poll)
+  echo "$out" | grep -q EMITTED && bad "a far machine under another host key was read" || ok "a far machine under another host key is read by nobody"
+  echo "$out" | grep -q "could not read the outboxes on far-machine" && docker exec $P-sshd test -f "$O1/$ID3.edn" && ok "which is said, and its message waits there" || bad "after the refusal: $(echo "$out" | tail -3)"
+  printf 'far-box %s\n' "$hk" | put nido-ssh-known-hosts
+  poll | grep -q "EMITTED $ID3 " && ok "and is fetched once the key is the one kept again" || bad "$ID3 was not fetched afterwards"
+  fi
 fi
 
 DONE=1; echo; echo "verify-phonehome: $pass passed, $fail failed, $skipped part(s) skipped ($(uname -m))"

@@ -8,8 +8,8 @@
 (Module executor-codex
   "The codex adapter, for coordinator-agent's one-shot call only: codex runs no Turn. A call given
    as nido's data — prompt, answer schema, a read-only tools profile, the dirs it may read —
-   becomes one `codex exec` command line in its read-only sandbox, and the log it streams is read
-   back as the call's report: its answer, why it could not run (quota, rate limit, credential,
+   becomes one `codex exec` command line, held to reading by the call's container or, where there is
+   none, by codex's own sandbox, and the log it streams is read back as the call's report: its answer, why it could not run (quota, rate limit, credential,
    capacity, in the vendor's words), whether a command it ran failed, its token usage, and the
    conversation codex started, by the id its stream's `session id:` line prints. A run
    whose stream degenerates — a whitespace run or a line past any answer's size — is stopped by

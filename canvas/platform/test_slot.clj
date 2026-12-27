@@ -27,7 +27,9 @@
 (Module platform-test-slot
   "The one place that decides whether a full test suite may start now. At most `capacity` holders
    at once — one declared constant, 1 — machine-wide; waiters admitted strictly in arrival order;
-   a holder or waiter ends with its process, so a killed holder frees the slot without a timeout.
+   a waiter ends with its process, a holder with its process and the Jobs in containers of their
+   own started under it, so a killed holder frees the slot without a timeout and never beside the
+   suite it started.
    A start whose environment names a live hold of the same slot runs under that hold rather than
    queueing behind it, which is how a landing's inner suite runs inside the landing's hold.
 
@@ -42,7 +44,8 @@
     "Run `f` holding the slot for a start described by `who` (workstream, worktree, command):
      under the live hold this process's environment names, when it names one, else after waiting
      in arrival order for the slot, saying whom it waits behind as it waits — through `:on-wait`
-     when given — and releasing it however `f` ends. `f` is called with the hold."
+     when given — and releasing it however `f` ends. `f` is called with the hold. `:may-run?`
+     answers whether a Job may still run in the Enclosure of an id; unsaid, each may."
     {:signature [:=> [:catn [:who :map] [:opts :map] [:f fn?]] :any]})
   (Operation own?
     "Whether a hold `with-slot` handed this process is one it took, rather than the one its
@@ -52,6 +55,10 @@
     "The environment a holder gives a child so that a start the child makes runs under the
      holder's hold instead of waiting behind it."
     {:signature [:=> [:catn [:hold SlotHold]] [:map-of :string :string]]})
+  (Operation note-job!
+    "Note, where an environment names a hold, that a Job is about to start under it in an
+     Enclosure, so the hold stands while that Job may run."
+    {:signature [:=> [:catn [:env [:maybe :map]] [:enclosure :string]] :any]})
   (Operation isolated-env
     "`env`, a whole environment, answered whole with a slot of its own in `dir` and no hold named
      in it: what a suite runs each child's environment through, so no test reaches the machine's

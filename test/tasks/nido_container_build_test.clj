@@ -13,7 +13,7 @@
 (deftest the-runtime-dockerfile-pins-every-external-base-by-digest
   (let [{:keys [pins unpinned]} (c/base-pins (slurp "resources/runtime/Dockerfile"))]
     (is (= [] unpinned) "no FROM names an external image by a tag alone")
-    (is (= 2 (count pins)) "the docker CLI's image and the JDK's")))
+    (is (= 3 (count pins)) "the docker CLI's image, the compiler's and the JDK's")))
 
 (deftest base-pins-reads-froms
   (is (= {:pins #{d1} :unpinned ["eclipse-temurin:21"]}
@@ -88,3 +88,29 @@
     (is (= asked (get-in lock ["packages" "" "dependencies"])) "the lock is of the packages asked for")
     (is (every? #(re-matches #"\d+\.\d+\.\d+" %) (vals asked)))
     (is (every? (fn [[k v]] (or (= "" k) (str/starts-with? (get v "integrity" "") "sha512-"))) (get lock "packages")))))
+
+(deftest the-toolchains-version-is-of-every-file-it-is-built-from
+  (fs/with-temp-dir [d {}]
+    (let [version #(#'c/toolchain-version (str (fs/path d "Dockerfile")))]
+      (spit (str (fs/path d "Dockerfile")) "FROM x")
+      (fs/create-dirs (fs/path d "keep"))
+      (spit (str (fs/path d "keep" "keep.c")) "one")
+      (let [v (version)]
+        (spit (str (fs/path d "release.Dockerfile")) "FROM y")
+        (is (= v (version)) "the release's own file is not the toolchain's")
+        (spit (str (fs/path d "keep" "keep.c")) "two")
+        (is (not= v (version)) "a file in a directory below is")))))
+
+(deftest a-tree-whose-changes-cannot-be-read-names-no-image
+  (let [asked (fn [diff] (with-redefs [nido.platform.launch/call!
+                                       (fn [argv & _]
+                                         (cond (= "jj" (first argv))               {:exit 1}
+                                               (= ["git" "diff" "HEAD"] argv)      diff
+                                               (= ["git" "rev-parse"] (take 2 argv)) {:exit 0 :out "abc123\n"}
+                                               :else                               {:exit 0 :out ""}))
+                                       c/fail! (fn [& why] (throw (ex-info (str/join " " why) {})))]
+                           (#'c/commit-of "/x")))]
+    (is (= "abc123" (asked {:exit 0 :out ""})))
+    (is (re-matches #"abc123-d[0-9a-f]{8}" (asked {:exit 0 :out "+x"})))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"could not be read: refused here" (asked {:exit -1 :message "refused here"}))
+        "never by its commit alone, as a tree nothing changes")))

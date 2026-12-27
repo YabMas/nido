@@ -10,8 +10,10 @@
             [nido.platform.chat :as chat]
             [nido.platform.clutch :as clutch]
             [nido.platform.enclosure.container :as container]
+            [nido.session.container :as session-container]
             [nido.core.policy :as policy]
             [nido.core.release :as release]
+            [nido.platform.launch :as launch]
             [nido.platform.runtime :as runtime]))
 
 (def ^:private settings
@@ -93,6 +95,33 @@
     (is (has? (runtime/upgrader-argv settings {:id "u1" :dir "/opt/nido/src"})) "the upgrader")
     (is (has? (runtime/verb-argv settings "0123456789ab" {:verb "up" :session "s1" :opts {}})) "a verb container")))
 
+(deftest what-holds-the-clutchs-credentials-says-so-and-nothing-else-does
+  ;; `vcs-guard/holds-secrets?` reads NIDO_SECRETS: where it is set, no program a repository names runs
+  (let [marked? #(boolean (some #{"NIDO_SECRETS=/nido/secrets"} (pairs % "-e")))
+        mounts? #(boolean (some (fn [m] (str/includes? m "src=nido-b-secrets,")) (pairs % "--mount")))]
+    (doseq [[what argv] (concat (for [r runtime/roles] [r (runtime/role-argv settings r)])
+                                [[:setup (#'runtime/setup-argv settings)]
+                                 [:upgrader (runtime/upgrader-argv settings {:id "u1"})]
+                                 [:maker (runtime/upgrader-argv settings {:id "u1" :make true})]])]
+      (is (mounts? argv) (str what))
+      (is (marked? argv) (str what)))
+    (doseq [[what argv] [[:verb (runtime/verb-argv settings "0123456789ab" {:verb "up" :session "s1" :opts {}})]
+                         [:data (#'runtime/data-argv settings "u1" ["true"] 1000)]
+                         [:job (container/run-argv {:id "nido-ctr-0123456789abcdef" :caps {} :user "501:20" :clutch "b"
+                                                    :volumes (:volumes settings) :image "nido:one"}
+                                                   ["true"] {:dir "/nido/code/p" :env {"NIDO_SECRETS" "/nido/secrets"}})]
+                         [:session (session-container/run-argv {:clutch "b" :project "p" :session "s" :worktree "/nido/code/w" :user "501:20"
+                                                                :volumes (:volumes settings) :image "i" :env {} :script "true"})]]]
+      (is (not (mounts? argv)) (str what))
+      (is (not-any? #(str/includes? % "NIDO_SECRETS") (pairs argv "-e")) (str what)))))
+
+(deftest a-jvm-started-from-a-read-only-image-names-no-alias
+  ;; its classpath is computed when the image is built, for deps.edn as it stands
+  ;; (resources/runtime/release.Dockerfile): an alias would be another, written where nothing can be
+  (doseq [[what argv] {:core (runtime/role-argv settings :core) :setup (#'runtime/setup-argv settings)}]
+    (is (some #{"--read-only"} argv) (str what))
+    (is (= "-M" (first (remove #(str/starts-with? % "-J") (rest (drop-while (complement #{"clojure"}) argv))))) (str what))))
+
 (defn- fake-runtime
   "A runtime holding the clutch's role containers on image `image`, as a bounded call: it answers
    inspect, image inspect, stop, rename, rm, start and run, and records every argv it was handed."
@@ -144,6 +173,10 @@
                    {:exit 0})))]
     {:ctrs ctrs :log log :call call}))
 
+(def ^:private core-labels
+  "The labels a core of the clutch carries, which say what it was brought up with."
+  (into {} (map #(str/split % #"=" 2)) (pairs (runtime/role-argv settings :core) "--label")))
+
 (def ^:dynamic *aside* nil)
 
 (defmacro ^:private with-aside [& body]
@@ -194,7 +227,7 @@
         ;; what a kill of the upgrader between its rename and its run leaves
         (swap! ctrs #(-> % (dissoc "nido-b-core") (assoc "nido-b-core-prev" {:image "nido:one" :running false :labels {}})))
         (spit *aside* (pr-str {:old "nido:one" :new "nido:two" :roles [:core]}))
-        (is (= [true true] ((juxt :again? #(boolean (re-find #"cut off .* put back now" (str (:refused %))))) (upgrade call #{"two"})))
+        (is (= [true true] ((juxt :again? #(boolean (re-find #"cut off .* put back now" (str (:refused %))))) (upgrade call #{"one"})))
             "no upgrade starts over one cut off: the upgrader puts it back instead")
         (is (= {:image "nido:one" :running true} (select-keys (get @ctrs "nido-b-core") [:image :running])))
         (is (not (contains? @ctrs "nido-b-core-prev")))
@@ -427,6 +460,195 @@
     (is (re-find #"MIXED.*core stays on two.*the cli, where your next verb runs, are on one"
                  (runtime/mixed-line {:mixed "two" :others "one" :why "w"})))))
 
+;; Codex, upgrades 1: the core put back over a log the new release's core had written to refused it, and
+;; the clutch was left with none
+(defn- put-back-over
+  "What `go` comes to, called with a fake runtime's call and checks where a core serves as `serves?` says of
+   its release and of how often that one was asked, with `folds` for what each release says it folds: with
+   the containers, the record, the verdict given and every release asked."
+  [folds serves? {:keys [record ctrs-now others] :or {ctrs-now identity others (constantly nil)}} go]
+  (with-aside
+    (let [{:keys [ctrs call]} (fake-runtime "nido:one")
+          asked (atom []) told (atom nil)]
+      (swap! ctrs #(vary-meta (ctrs-now %) assoc :folds folds))
+      (when record (spit *aside* (pr-str record)))
+      (with-redefs-fn {#'runtime/say-cut-off! (fn [_ old kept ended] (reset! told (assoc ended :old old :kept kept)))}
+        #(let [r (go call {:clutch "b" :others-serve others :log (fn [_])
+                           :serving? (fn [t _] (swap! asked conj t) (serves? t (count (filter #{t} @asked))))})]
+           {:r r :asked @asked :told @told :aside (fs/exists? *aside*) :running (every? :running (vals @ctrs))
+            :images (update-vals @ctrs :image)
+            :releases (when (fs/exists? (runtime/releases-file)) (read-string (slurp (runtime/releases-file))))})))))
+
+(def ^:private writes-more
+  {"nido:one" {:job-step [:ended]} (pinned "nido:two") {:job-step [:ended :brand-new]}})
+
+(def ^:private core-on-two
+  {"nido-b-core" (pinned "nido:two") "nido-b-intake" "nido:one" "nido-b-dashboard" "nido:one" "nido-b-cli" "nido:one"})
+
+(def ^:private all-on-one (update-vals core-on-two (constantly "nido:one")))
+
+(defn- cut-off-at-its-core
+  "The containers as an upgrade leaves them that is killed while its new core starts."
+  [ctrs]
+  (-> ctrs (assoc "nido-b-core-prev" (assoc (get ctrs "nido-b-core") :running false))
+      (assoc-in ["nido-b-core" :image] (pinned "nido:two"))))
+
+(def ^:private cut-at-the-core
+  {:record {:id "u1" :old "nido:one" :old-release "one" :new (pinned "nido:two") :new-release "two" :roles [:core]}
+   :ctrs-now cut-off-at-its-core})
+
+(deftest a-core-put-back-that-does-not-serve-gives-way-to-the-new-one
+  (testing "by the upgrade itself: its core came to serve too late, and had written meanwhile"
+    (let [{:keys [r asked aside images releases running]}
+          (put-back-over writes-more (fn [t n] (and (= "two" t) (= 2 n))) {}
+                         #(runtime/upgrade! %1 (assoc %2 :image "nido:two" :id "u1")))]
+      (is (= {:mixed "two" :others "one"} (select-keys r [:mixed :others])) (pr-str r))
+      (is (re-find #"two did not serve within.*the core one did not serve again" (:why r)))
+      (is (= ["two" "one" "two"] asked))
+      (is (= [core-on-two true false] [images running aside]) "one core, none set aside, nothing recorded")
+      (is (= [(pinned "nido:two") "nido:one" "one"] ((juxt :current :previous :dashboard-release) releases)))))
+  (testing "by the recovery of one cut off"
+    (let [{:keys [r asked told aside images running]}
+          (put-back-over writes-more (fn [t n] (and (= "two" t) (= 2 n))) cut-at-the-core runtime/recover!)]
+      (is (= {:recovered [] :core "two"} r))
+      (is (= ["two" "one" "two"] asked))
+      (is (= {:old "one" :kept "two" :failed nil :unserved nil} (dissoc told :went-on)))
+      (is (re-find #"the core one did not serve again" (:went-on told)))
+      (is (= [core-on-two true false] [images running aside]))))
+  (testing "and intake or the dashboard, asked once a core serves, is still said not to"
+    (let [{:keys [r]} (put-back-over writes-more (fn [t n] (and (= "two" t) (< 1 n)))
+                                     (assoc cut-at-the-core :others (constantly "intake wrote no heartbeat")) runtime/recover!)]
+      (is (re-find #"intake wrote no heartbeat" (str (:unserved r)))))))
+
+(deftest neither-core-serving-is-the-end-of-it-and-the-person-is-told-what-to-run
+  (doseq [[what folds images-then] [["the new one stays where the old may not read the log" writes-more core-on-two]
+                                    ["the old one where it reads all the new one writes" {} all-on-one]]
+          [how opts go tries] [["the upgrade" {} #(runtime/upgrade! %1 (assoc %2 :image "nido:two" :id "u1")) ["two" "one" "two"]]
+                               ["a recovery" cut-at-the-core runtime/recover! ["one" "two"]]]]
+    (testing (str how ": " what)
+      ;; where the old one may not read the log, a recovery asks the new one first
+      (let [{:keys [r asked aside images running]} (put-back-over folds (constantly false) opts go)
+            why (str (or (:unserved r) (:why r)))]
+        (is (= (if (and (= how "a recovery") (seq folds)) (cons "two" tries) tries) asked) "one try each way")
+        (is (not-any? #(contains? r %) [:restored :mixed :live]))
+        (is (= [images-then true false] [images running aside]) "and nothing left recorded to be tried over again")
+        (is (re-find #"the core one did not serve again.*two.* did not serve either" why) why)
+        (is (str/includes? why "docker restart nido-b-core") "what to run, which needs no core that serves")
+        (is (not (str/includes? why "then run nido core:upgrade again")) "which no core would answer")))))
+
+(deftest a-new-core-that-does-not-start-leaves-the-old-one-in-its-place
+  (let [{:keys [r images aside running]}
+        (put-back-over writes-more (constantly false) cut-at-the-core
+                       (fn [call checks]
+                         (runtime/recover! (fn [argv o] (if (and (= ["run" "-d"] (take 2 (rest argv))) (some #{"nido-b-core"} argv))
+                                                          {:exit 125 :err "daemon: no"} (call argv o)))
+                                           checks)))]
+    (is (re-find #"two.* could not be started.*daemon: no.*the next recovery tries it again" (str (:unserved r))) (pr-str r))
+    (is (= [all-on-one true true] [images running aside]))))
+
+(deftest a-new-core-that-could-not-be-started-is-tried-again-by-the-next-recovery
+  ;; Codex: the record went with the refused start, so once Docker was well nothing recovered
+  (let [first-refused (fn [call] (let [n (atom 0)]
+                                   (fn [argv o] (if (and (= ["run" "-d"] (take 2 (rest argv))) (some #{"nido-b-core"} argv) (= (swap! n inc) 1))
+                                                  {:exit 125 :err "daemon: no space left on device"} (call argv o)))))
+        two-serves    (fn [t n] (and (= "two" t) (< 1 n)))]
+    (testing "after a recovery"
+      (let [{:keys [r aside images running]}
+            (put-back-over writes-more two-serves cut-at-the-core
+                           (fn [call checks]
+                             (let [call (first-refused call)]
+                               (is (:unserved (runtime/recover! call checks)))
+                               (is (fs/exists? *aside*))
+                               (runtime/recover! call checks))))]
+        (is (= {:recovered [] :core "two"} r))
+        (is (= [core-on-two true false] [images running aside]))))
+    (testing "where the old one reads all the new one writes, nothing is left to try"
+      (let [{:keys [r aside images]}
+            (put-back-over {} (constantly false) cut-at-the-core (fn [call checks] (runtime/recover! (first-refused call) checks)))]
+        (is (:unserved r))
+        (is (not (str/includes? (:unserved r) "tries it again")))
+        (is (= [all-on-one false] [images aside]))))
+    (testing "and where no container could be read for how to start one"
+      (let [{:keys [r aside]}
+            (put-back-over writes-more (constantly false) cut-at-the-core
+                           (fn [call checks] (with-redefs [runtime/settings-of (constantly nil)] (runtime/recover! call checks))))]
+        (is (re-find #"no container of the clutch says how to start two" (str (:unserved r))))
+        (is aside)))))
+
+(deftest a-recovery-killed-as-the-new-core-takes-over-again-is-finished-by-the-next
+  (doseq [[what killed-at] {"before it ran"            #(and (= ["run" "-d"] (take 2 (rest %))) (some #{"nido-b-core"} %))
+                            "before the old one went"  #(= ["rm" "-f" "nido-b-core-prev"] (rest %))}]
+    (testing what
+      (let [{:keys [r told aside images running releases]}
+            (put-back-over writes-more (fn [t n] (and (= "two" t) (< 1 n))) cut-at-the-core
+                           (fn [call checks]
+                             (is (thrown? Error (runtime/recover! (fn [argv o] (if (killed-at argv) (throw (Error. "killed")) (call argv o))) checks)))
+                             (is (fs/exists? *aside*) "recorded, so the next one finds it")
+                             (runtime/recover! call checks)))]
+        (is (= [] (:recovered r)))
+        (is (= "two" (:kept told)))
+        (is (= [core-on-two true false] [images running aside]))
+        (is (= (pinned "nido:two") (:current releases)))))))
+
+(deftest a-core-put-back-stays-recorded-until-it-serves-or-gave-way
+  ;; rb-gate, U1: the record went before the wait, so whoever was killed in it left a core that cannot read
+  ;; the log, for good: the next recovery found nothing
+  (let [killed-in-ones-wait (fn [checks] (assoc checks :serving? (fn [t ms] (if (= "one" t) (throw (Error. "killed")) ((:serving? checks) t ms)))))
+        record #(select-keys (clojure.edn/read-string (slurp *aside*)) [:id :old :new :new-release :roles])
+        whole  {:id "u1" :old "nido:one" :new (pinned "nido:two") :new-release "two" :roles [:core]}]
+    (doseq [[what folds] {"the old one may not read the log" writes-more "nothing says so" {}}
+            [how opts go served-from] [["the upgrade" {} #(runtime/upgrade! %1 (assoc %2 :image "nido:two" :id "u1")) 2]
+                                       ["a recovery" cut-at-the-core runtime/recover! (if (seq folds) 2 1)]]]
+      (testing (str how ", then its recovery, killed as they wait; " what)
+        (let [{:keys [r aside images running]}
+              (put-back-over folds (fn [t n] (and (= "two" t) (<= served-from n))) opts
+                             (fn [call checks]
+                               (is (thrown? Error (go call (killed-in-ones-wait checks))))
+                               (is (= whole (record)))
+                               (is (thrown? Error (runtime/recover! call (killed-in-ones-wait checks))))
+                               (is (= whole (record)) "the same upgrade's, so its recoveries are counted on")
+                               (runtime/recover! call checks)))]
+          (is (= {:recovered [] :core "two"} r))
+          (is (= [core-on-two true false] [images running aside])))))
+    (testing "killed there every time, it is tried no more than its five times"
+      (with-aside
+        (let [{:keys [ctrs call]} (fake-runtime "nido:one") tries (atom 0) now (atom 0)]
+          (swap! ctrs #(vary-meta (cut-off-at-its-core %) assoc :folds writes-more))
+          (spit *aside* (pr-str (:record cut-at-the-core)))
+          (with-redefs [runtime/now-ms (fn [] (swap! now + 300000))
+                        runtime/upgrading? (constantly false)
+                        runtime/start-upgrader! (fn [& _]
+                                                  (swap! tries inc)
+                                                  (is (thrown? Error (runtime/recover! call (killed-in-ones-wait {:clutch "b" :others-serve (constantly nil) :serving? (constantly false)}))))
+                                                  {:started "x"})]
+            (binding [*err* (java.io.StringWriter.)] (dotimes [_ 12] (runtime/recover-if-cut-off! call))))
+          (is (= 5 @tries))
+          (is (some? (runtime/recovery-given-up))))))
+    (testing "a bring-up that puts it back has not seen it serve either"
+      (with-aside
+        (let [{:keys [ctrs call]} (fake-runtime "nido:one")]
+          (swap! ctrs #(-> % (assoc "nido-b-core-prev" (assoc (get % "nido-b-core") :running false)) (dissoc "nido-b-core")))
+          (spit *aside* (pr-str (:record cut-at-the-core)))
+          (is (some #(= {:name "nido-b-core" :did :put-back} %) (runtime/up! call (runtime/pinned-settings call settings) {:gate? false})))
+          (is (= [:core] (:roles (record)))))))))
+
+(deftest a-new-core-that-serves-is-not-taken-down-for-one-that-may-not-read-its-log
+  (testing "it stays at once, and what was set aside with it is put back"
+    (let [{:keys [r asked aside images running told releases]}
+          (put-back-over writes-more (constantly true)
+                         {:record (update (:record cut-at-the-core) :roles conj :intake)
+                          :ctrs-now #(-> (cut-off-at-its-core %) (assoc "nido-b-intake-prev" (assoc (get % "nido-b-intake") :running false))
+                                         (assoc-in ["nido-b-intake" :image] (pinned "nido:two")))}
+                         runtime/recover!)]
+      (is (= {:recovered [:intake] :core "two"} r))
+      (is (= #{"two"} (set asked)) "the old one is not tried")
+      (is (= {:old "one" :kept "two" :failed nil :unserved nil} told))
+      (is (= [core-on-two true false] [images running aside]))
+      (is (= (pinned "nido:two") (:current releases)))))
+  (testing "where the old one reads all it writes, the old one is put back"
+    (let [{:keys [r asked images]} (put-back-over {} (constantly true) cut-at-the-core runtime/recover!)]
+      (is (= [{:recovered [:core]} ["one"] all-on-one] [r asked images])))))
+
 (deftest an-upgrade-that-could-not-put-one-container-back-tries-the-others
   (with-aside
     (let [{:keys [ctrs call]} (fake-runtime "nido:one")
@@ -437,7 +659,8 @@
       (is (= "one" (:unrestored r)))
       (is (str/includes? (:why r) "putting back intake"))
       (is (= ["nido:one" "nido:one"] (map #(get-in @ctrs [% :image]) ["nido-b-core" "nido-b-dashboard"])))
-      (is (= [:intake] (:roles (clojure.edn/read-string (slurp *aside*)))) "what is still to be put back stays recorded"))))
+      (is (= [:core :intake] (:roles (clojure.edn/read-string (slurp *aside*))))
+          "what is still to be put back stays recorded, and the core, which nobody has seen serve"))))
 
 (deftest a-recovery-says-restored-only-once-all-three-serve
   (let [verdict (fn [record checks]
@@ -462,7 +685,7 @@
           (is (= [:core] (:recovered r)) "its containers are back all the same")
           (is (re-find re (str (:unserved r))))
           (is (re-find re (str (:unserved (:told r)))))
-          (is (not (:aside r))))))
+          (is (= (nil? (:serving? checks)) (:aside r)) "one nobody could ask stays recorded, for another recovery"))))
     (testing "the dashboard alone was moved: the core is asked for as the release it runs, not the dashboard's"
       (is (not (contains? (verdict (assoc cut :roles [:dashboard] :old "nido:dash" :old-release "dash")
                                    {:serving? #(do %2 (= "one" %1)) :others-serve (constantly nil)})
@@ -485,7 +708,7 @@
                                {:exit 0 :out "nido core: the store refused: No matching clause: :brand-new\n"} (call argv o)))
           r (runtime/upgrade! call' {:clutch "b" :image "nido:two" :serving? (constantly false) :others-serve (constantly nil) :log (fn [_])})]
       (is (= "one" (:unrestored r)))
-      (is (= 2 (count (re-seq #"No matching clause: :brand-new" (:why r)))) "the new one's and the previous one's"))))
+      (is (= 3 (count (re-seq #"No matching clause: :brand-new" (:why r)))) "the new one's, the previous one's, and the new one's again"))))
 
 (deftest a-bring-up-starts-nothing-from-an-image-a-tag-names
   (let [{:keys [ctrs call log]} (fake-runtime "nido:one")]
@@ -962,7 +1185,7 @@
       (is (< (.lastIndexOf ^java.util.List (mapv #(vec (take 2 (rest %))) calls) ["rm" "-f"])
              (.indexOf ^java.util.List (mapv #(vec (take 2 (rest %))) calls) ["volume" "rm"]))
           "every container is gone before a volume it holds is asked for")
-      (is (not-any? #(= ["volume" "ls"] (subvec (vec %) 1 3)) calls)
+      (is (not-any? #(some (fn [a] (str/starts-with? (str a) "name=")) %) calls)
           "clutch b-two's volumes start nido-b- too: never listed by a name's start")
       (is (< (.indexOf ^java.util.List calls (first (filter #(= "nido-b-brian-pg-data" (last %)) rm)))
              (.indexOf ^java.util.List calls (first (filter #(some #{"nido.role=home-remove"} %) calls)))))))
@@ -1068,15 +1291,76 @@
 (deftest nothing-labelled-the-clutchs-outlives-its-down
   ;; a chat's agent's container and a preview's Job carry the label alone, not a name `down!` knows
   (let [held (atom {"id-chat" "nido.clutch=c" "id-preview" "nido.clutch=c" "id-other" "nido.clutch=d"})
+        named {"id-chat" "nido-c-chat-0123456789abcdef" "id-preview" "nido-ctr-0123456789abcdef" "id-other" "nido-d-core"}
         call (fn [[_ verb & more :as argv] _]
                (case verb
-                 "ps" {:exit 0 :out (str/join "\n" (for [[id l] @held :when (some #{(str "label=" l)} argv)] id))}
+                 "ps" {:exit 0 :out (str/join "\n" (for [[id l] @held :when (some #{(str "label=" l)} argv)] (str id "\t" (named id))))}
                  "rm" (do (swap! held dissoc (last more)) {:exit 0 :out ""})
                  {:exit 0 :out ""}))]
     (runtime/down! call {:clutch "c" :volumes {} :image "i"} false)
     (is (= ["id-other"] (keys @held)))
     (is (some #{"nido.clutch=c"} (chat/run-argv {:cli "docker" :clutch "c" :volumes {} :image "i" :source "/s"}
                                                 {:chat "x" :role :operator :dir "/d"})))))
+
+(deftest a-build-step-that-says-it-is-the-clutchs-outlives-its-down
+  ;; codex re-check 6: a step of another clutch's classic build carries its Dockerfile's labels, any it
+  ;; likes, under a name the runtime makes up
+  (let [removed (atom [])
+        rows {"id-core" "nido-c-core" "id-prev" "nido-c-core-prev" "id-verb" "nido-c-verb-0123456789ab" "id-init" (runtime/short-name "c" "volume-init")
+              "id-job" "nido-ctr-0123456789abcdef" "id-session" "nido-c-brian-s1" "id-step" "admiring_turing" "id-theirs" "nido-d-core"}
+        call (fn [[_ verb & more :as argv] _]
+               (when (= "rm" verb) (swap! removed conj (last more)))
+               {:exit 0 :out (if (and (= "ps" verb) (some #{"label=nido.clutch=c"} argv))
+                               (str/join "\n" (for [[id n] rows] (if (some #(str/includes? (str %) "Names") argv) (str id "\t" n) id))) "")})
+        did (runtime/down! call {:clutch "c" :volumes {} :image "i"} false)]
+    (is (= #{"id-core" "id-prev" "id-verb" "id-init" "id-job" "id-session"} (set (filter #(str/starts-with? % "id-") @removed))))
+    (is (= {"admiring_turing" :kept "nido-d-core" :kept} (into {} (keep #(when (= :kept (:did %)) [(:name %) (:did %)])) did)) "and it says so")))
+
+(defn- with-ci
+  "A runtime's CLI over `held`, an atom of {:containers|:networks|:volumes {name {:owner :clutch}}}: a
+   volume or network a container is on cannot be removed. `deaf`, a predicate of an argv, is not answered."
+  [held deaf]
+  (fn [[_ a b & more :as argv] _]
+    (let [kind (case a "ps" :containers "rm" :containers "network" :networks "volume" :volumes nil)
+          ls   (fn [] (let [fs (set (keep (fn [[x y]] (when (= "--filter" x) y)) (partition 2 1 argv)))]
+                        {:exit 0 :out (str/join "\n" (for [[n {:keys [owner clutch]}] (get @held kind)
+                                                           :when (if (some #(str/starts-with? % "label=nido-ci.owner") fs)
+                                                                   owner (contains? fs (str "label=nido.clutch=" clutch)))]
+                                                       (cond (some #(str/includes? (str %) "nido-ci.owner\"") argv) (str n "\t" owner)
+                                                             (= :containers kind) (str n "\tnido-c-" n)
+                                                             :else n)))}))]
+      (cond (deaf argv) {:exit 1 :err "Cannot connect to the Docker daemon"}
+            (or (= "ps" a) (= "ls" b)) (ls)
+            (= "rm" a) (do (swap! held update :containers dissoc (last more)) {:exit 0 :out ""})
+            (= "rm" b) (if (when-let [o (:owner (get-in @held [kind (last more)]))] (some #(= o (:owner %)) (vals (:containers @held))))
+                         {:exit 1 :err "in use"}
+                         (do (swap! held update kind dissoc (last more)) {:exit 0 :out ""}))
+            :else {:exit 0 :out ""}))))
+
+(deftest what-a-clutchs-ci-made-goes-down-with-it
+  ;; codex finding 3: a detached ci-* container carries no nido.clutch, and its CI Job is gone first
+  (let [ci  (fn [c] {:owner (str c ":/nido/code/w1")})
+        all {:containers {"core" {:clutch "c"} "ci-db" (ci "c") "ci-theirs" (ci "c-two") "ci-odd" {:owner "c"}}
+             :networks {"ci-net" (ci "c") "ci-net-theirs" (ci "c-two")}
+             :volumes {"ci-data" (ci "c") "ci-data-theirs" (ci "c-two")}}
+        down (fn [volumes? deaf] (let [held (atom all)]
+                                   [(try (runtime/down! (with-ci held deaf) {:clutch "c" :volumes {} :image "i"} volumes?)
+                                         (catch clojure.lang.ExceptionInfo e e))
+                                    (update-vals @held (comp set keys))]))]
+    (testing "its containers always, and with the volumes its networks and volumes; another clutch's stay"
+      (is (= #{"ci-theirs" "ci-odd"} (:containers (second (down false (constantly false))))))
+      (is (= #{"ci-net" "ci-net-theirs"} (:networks (second (down false (constantly false))))))
+      (is (= #{"ci-data" "ci-data-theirs"} (:volumes (second (down false (constantly false)))))))
+    (let [[_ left] (down true (constantly false))]
+      (is (= [#{"ci-theirs" "ci-odd"} #{"ci-data-theirs"}] ((juxt :containers :volumes) left)) "a volume in use by none of them goes")
+      (is (= #{"ci-net-theirs"} (:networks left))))
+    (testing "unread is not none: nothing is removed"
+      (doseq [[what deaf] {"containers" #(and (= "ps" (second %)) (some #{"label=nido-ci.owner"} %))
+                           "networks" #(= ["network" "ls"] (subvec (vec %) 1 3))
+                           "volumes" #(= ["volume" "ls"] (subvec (vec %) 1 3))}]
+        (let [[r left] (down true deaf)]
+          (is (instance? clojure.lang.ExceptionInfo r) what)
+          (is (= (update-vals all (comp set keys)) left) what))))))
 
 (deftest the-operators-chat-alone-runs-session-verbs-on-any-session
   (let [why (fn [labels verb] (runtime/session-scope-refusal labels (constantly #{}) {:verb verb :session "feat" :opts {:project "brian"}}))
@@ -1491,6 +1775,9 @@
       (let [r (prune {:other nil})]
         (is (= [] (:removed r) (:asked r)))
         (is (str/includes? (:why r) "clutch other") "another clutch's record that cannot be read keeps everything"))
+      (is (str/includes? (str (:why (prune {:other {:current (id "6")} :homeless true}))) "clutch x")
+          "one whose home cannot be looked for, the directory it lay in not there, keeps everything")
+      (fs/create-dirs (fs/path machine "homes"))
       (testing "a clutch the registry lists with no home keeps nothing, and stops nothing"
         (is (some #{"nido:old"} (:removed (prune {:other {:current (id "6")} :homeless true}))))
         (is (str/includes? (str (:why (prune {:other nil :homeless true}))) "clutch other") "one whose home is there still does")
@@ -1620,7 +1907,9 @@
 (deftest bring-up-starts-the-signer-before-anything-that-commits
   (with-aside
     (let [{:keys [ctrs call log]} (fake-runtime "nido:one")
-          ran #(keep (fn [a] (when (= "run" (second a)) (first (pairs a "--name")))) @log)]
+          ;; but for what makes the volumes ready and registers the clutch, removed once they end
+          ran #(remove (fn [n] (re-find #"-(volume-init|keep-check|register)-" (str n)))
+                       (keep (fn [a] (when (= "run" (second a)) (first (pairs a "--name")))) @log))]
       (swap! ctrs (fn [m] (with-meta {} (meta m))))
       (let [did (runtime/up! call (runtime/pinned-settings call settings) {:gate? true})]
         (is (= ["nido-b-signer" "nido-b-gate" "nido-b-ci-gate"] (take 3 (keep identity (ran)))))
@@ -1683,6 +1972,75 @@
       (is (= [:core :intake] (:roles (clojure.edn/read-string (slurp *aside*)))) "the core, once it serves, recovers the rest and says how it ended")
       (is (not-any? #(and (some #{"nido-b-upgrade"} %) (not= "inspect" (second %))) @log) "no upgrader started")
       (is (nil? (runtime/restore-cut-off-core! call "b")) "a core under its name: nothing to do"))))
+
+(deftest intake-starts-a-core-an-upgrade-stopped-and-never-renamed
+  ;; Codex, upgrades 2: killed between its stop and its rename, an upgrade left the core stopped under its own
+  ;; name with no -prev, and every look of intake's passed it by
+  (with-aside
+    (let [{:keys [ctrs call log]} (fake-runtime "nido:one")
+          look (fn [] (reset! log []) (runtime/restore-cut-off-core! call "b"))
+          stopped! #(swap! ctrs assoc-in ["nido-b-core" :running] false)]
+      (stopped!)
+      (testing "one no upgrade recorded was stopped by the person: it is left"
+        (is (nil? (look)))
+        (spit *aside* (pr-str {:old "nido:one" :roles [:dashboard]}))
+        (is (nil? (look)))
+        (is (not (get-in @ctrs ["nido-b-core" :running]))))
+      (spit *aside* (pr-str {:old "nido:one" :roles [:core]}))
+      (testing "an upgrade that runs is about to rename it"
+        (swap! ctrs assoc "nido-b-upgrade" {:image "nido:one" :running true})
+        (is (nil? (look)))
+        (is (not (get-in @ctrs ["nido-b-core" :running])))
+        (swap! ctrs dissoc "nido-b-upgrade"))
+      (is (= :restored (look)))
+      (is (get-in @ctrs ["nido-b-core" :running]))
+      (is (= [["start" "nido-b-core"]] (map rest (remove #(= "inspect" (second %)) @log))) "started, and nothing else")
+      (is (fs/exists? *aside*) "the core, once it serves, settles the record")
+      (is (nil? (look)) "a core that runs is left"))))
+
+(deftest a-start-of-an-upgrade-removes-only-the-ended-upgrader-it-looked-at
+  ;; Codex, upgrades 3: of two starts that both saw the same ended upgrader, the later removed by name the
+  ;; one the earlier had just started
+  (let [n     "nido-b-upgrade"
+        held  (atom {:id "old" :running false})
+        made  (atom 0)
+        between (atom nil)
+        call  (fn [argv _]
+                (let [[_ verb & more] argv
+                      c @held
+                      mine? (and c (some #{(last more)} [n (:id c)]))]
+                  (case verb
+                    "inspect" (cond (= "nido-b-core" (last more))
+                                    {:exit 0 :out (json/generate-string [{"Id" "core" "Config" {"Image" "nido:one" "Labels" core-labels}
+                                                                          "State" {"Running" true}}])}
+                                    mine? {:exit 0 :out (json/generate-string [{"Id" (:id c) "State" {"Running" (:running c)}}])}
+                                    :else {:exit 1 :err "Error: No such container"})
+                    "rm"      (do (when-let [f @between] (reset! between nil) (f))
+                                  (let [c @held mine? (and c (some #{(last more)} [n (:id c)]))]
+                                    (cond (not mine?) {:exit 1 :err "Error: No such container"}
+                                          (and (:running c) (not (some #{"-f"} more))) {:exit 1 :err "container is running"}
+                                          :else (do (reset! held nil) {:exit 0}))))
+                    "run"     (if @held
+                                {:exit 125 :err (str "Conflict. The container name \"/" n "\" is already in use")}
+                                (do (reset! held {:id (str "new-" (swap! made inc)) :running true}) {:exit 0}))
+                    {:exit 0})))]
+    (with-redefs-fn {#'runtime/own-settings (constantly {:clutch "b" :image "nido:one" :release "one"})}
+      (fn []
+        (let [first-start (atom nil)]
+          (reset! between #(reset! first-start (runtime/start-upgrader! call {:id "a"})))
+          (let [second-start (runtime/start-upgrader! call {:id "b"})]
+            (is (= {:started n} @first-start))
+            (is (= {:id "new-1" :running true} @held) "the upgrade that runs goes on")
+            (is (:running second-start) (pr-str second-start))
+            (is (re-find #"an upgrade of clutch b runs" (str (:refused second-start))))))
+        (testing "one that had not run yet as it was looked at, and runs by its removal"
+          (reset! held {:id "c" :running false})
+          (reset! between #(swap! held assoc :running true))
+          (is (:running (runtime/start-upgrader! call {:id "d"})))
+          (is (= "c" (:id @held))))
+        (testing "one that ended gives way"
+          (reset! held {:id "old" :running false})
+          (is (= {:started n} (runtime/start-upgrader! call {:id "e"}))))))))
 
 (deftest nothing-on-a-gates-network-opens-a-raw-socket
   ;; a gate knows its caller by its address, which raw sockets could answer for in another's place
@@ -1801,3 +2159,175 @@
                                            (some #{"2026-12-25T10:00:00.123456789Z"} argv) {:exit 0 :out "" :err "starting\n"}
                                            :else {:exit 0 :out "" :err refused}))
                                    settings {:wait-ms 5000 :poll-ms 5})))))))
+
+(deftest what-holds-the-credentials-runs-from-files-nothing-can-write
+  ;; the release image's source, jars and tools carry a write bit for every user, the clutch's too
+  (doseq [[what argv] (concat (map (juxt identity #(runtime/role-argv settings %)) runtime/roles)
+                              [[:upgrader (runtime/upgrader-argv settings {:id "u1"})] [:maker (runtime/upgrader-argv settings {:id "u1" :make true})]])]
+    (is (some #{"--read-only"} argv) (str what))
+    (is (some #{"/tmp:mode=1777,exec"} (pairs argv "--tmpfs")) (str what))
+    (is (< (.indexOf ^java.util.List argv "--read-only") (.indexOf ^java.util.List argv (:image settings))) (str what))))
+
+(deftest a-clutch-that-cannot-ask-for-a-credential-is-not-brought-up
+  (with-aside
+    (let [{:keys [ctrs call log]} (fake-runtime "nido:one")
+          keep? #(some #{"nido.role=keep-check"} %)
+          asked (fn [r] (fn [argv & more] (if (keep? argv) (do (swap! log conj (vec argv)) r) (apply call argv more))))]
+      (swap! ctrs (fn [m] (with-meta {} (meta m))))
+      (let [e (try (runtime/up! (asked {:exit 5 :out "" :err "nido-keep: started with no-new-privileges"})
+                                (runtime/pinned-settings call settings) {:gate? true})
+                   nil (catch clojure.lang.ExceptionInfo e e))]
+        (is (= :no-credentials (:refused (ex-data e))))
+        (is (str/includes? (ex-message e) "no-new-privileges"))
+        (is (not-any? @ctrs (cons "nido-b-signer" (map (runtime/names "b") runtime/roles))) "nothing is started"))
+      (let [argv (first (filter keep? @log))]
+        (is (= ["type=volume,src=nido-b-secrets,dst=/nido/secrets"] (pairs argv "--mount")))
+        (is (= [(:user settings)] (pairs argv "-u")) "as the clutch's own user")
+        (is (str/ends-with? (last argv) "> /dev/null") "it prints no key"))
+      (is (= :keeper (try (runtime/up! call (assoc (runtime/pinned-settings call settings) :user "970:970") {:gate? true})
+                          nil (catch clojure.lang.ExceptionInfo e (:refused (ex-data e)))))
+          "nor one that runs as the credentials' own user")
+      (testing "nor as root, which no owner keeps out, however it is written"
+        (doseq [u ["0:0" "0" "00:20" "root" "root:root" "" "970:0" "0970:20"]]
+          (reset! log [])
+          (is (= :keeper (try (runtime/prepare! call (assoc settings :user u)) nil
+                              (catch clojure.lang.ExceptionInfo e (:refused (ex-data e))))) u)
+          (is (= [] @log) "and nothing was made"))))))
+
+(deftest the-credentials-are-made-their-keepers-with-the-dashboards-key-among-them
+  (let [d (str (fs/create-temp-dir)) script (last (#'runtime/volume-init-argv settings))
+        ;; the part about the secrets, on a directory of this test's, whose owner stays this user
+        part (-> (subs script (str/index-of script "{ [ -s /v/secrets/ui-key") (str/index-of script " && mkdir -p /v/code/.ci-tmp"))
+                 (str/replace "/v/secrets" (str d "/s")) (str/replace #"chown -R 970:970 (\S+)" "touch $1/.chowned"))
+        run! #(launch/call! ["sh" "-c" part] {:timeout-ms 20000})
+        key  #(slurp (str d "/s/ui-key"))]
+    (try
+      (is (not (str/includes? script "/v/ctl/ui-key")))
+      (fs/create-dirs (str d "/s"))
+      (spit (str d "/s/nido-github") "t")
+      (is (= 0 (:exit (run!))))
+      (is (re-matches #"[0-9a-f]{64}" (key)))
+      (is (= "rwx------" (fs/posix->str (fs/posix-file-permissions (str d "/s")))))
+      (is (fs/exists? (str d "/s/.chowned")))
+      (is (not-any? #(re-find #"[^-]" (subs (fs/posix->str (fs/posix-file-permissions (str d "/s/" %))) 3)) ["ui-key" "nido-github"]))
+      (let [k (key)] (is (= 0 (:exit (run!)))) (is (= k (key)) "made once"))
+      (finally (fs/delete-tree d)))))
+
+(deftest intake-starts-the-old-core-where-the-new-one-was-made-and-cannot-start
+  ;; rb-gate, C1: killed between the new core's failed start and the put-back, every look tried that start again
+  (with-aside
+    (let [{:keys [ctrs call log]} (fake-runtime "nido:one")
+          cannot (fn [argv o] (if (= ["start" "nido-b-core"] (rest argv))
+                                (do (swap! log conj argv) {:exit 1 :err "daemon: no such entrypoint"}) (call argv o)))
+          look   (fn [f] (reset! log []) (runtime/restore-cut-off-core! f "b"))
+          did    #(map rest (remove (fn [a] (= "inspect" (second a))) @log))]
+      (swap! ctrs #(-> (cut-off-at-its-core %) (assoc-in ["nido-b-core" :running] false)))
+      (spit *aside* (pr-str (:record cut-at-the-core)))
+      (is (= :restored (look cannot)))
+      (is (= [["start" "nido-b-core"] ["start" "nido-b-core-prev"]] (did)) "nothing the gate refuses intake: no removal")
+      (is (get-in @ctrs ["nido-b-core-prev" :running]))
+      (is (fs/exists? *aside*))
+      (testing "the next look leaves it to the recovery the old core starts, which gives it its name"
+        (is (nil? (look cannot)))
+        (is (= [] (did)))
+        (is (= {:recovered [:core]} (recover call)))
+        (is (= ["nido:one" true] ((juxt :image :running) (get @ctrs "nido-b-core"))))
+        (is (not (contains? @ctrs "nido-b-core-prev")))
+        (is (not (fs/exists? *aside*)))))))
+
+(deftest no-second-core-is-started-beside-one-that-runs-as-prev
+  ;; rb-gate, N1: intake had the old core run as -prev, and a bring-up started the new one beside it
+  (let [cores (fn [ctrs] (set (filter #(get-in ctrs [% :running]) ["nido-b-core" "nido-b-core-prev"])))
+        cut!  (fn [ctrs] (swap! ctrs #(-> (cut-off-at-its-core %) (assoc-in ["nido-b-core" :running] false)))
+                (spit *aside* (pr-str (:record cut-at-the-core))))]
+    (testing "a bring-up takes the one intake started for the clutch's core"
+      (with-aside
+        (let [{:keys [ctrs call log]} (fake-runtime "nido:one")
+              cannot (fn [argv o] (if (= ["start" "nido-b-core"] (rest argv)) {:exit 1 :err "Error response from daemon: no such entrypoint"} (call argv o)))]
+          (cut! ctrs)
+          (is (= :restored (runtime/restore-cut-off-core! cannot "b")))
+          (is (some #{{:name "nido-b-core-prev" :did :running}} (runtime/up! call (runtime/pinned-settings call settings) {:gate? false})))
+          (is (= #{"nido-b-core-prev"} (cores @ctrs)))
+          (is (not-any? #(some #{"nido-b-core-setup"} %) @log) "nor its store set up, which would be refused beside it")
+          (is (= {:recovered [:core]} (recover call)) "and its recovery still gives it its name")
+          (is (= #{"nido-b-core"} (cores @ctrs))))))
+    (doseq [[what res] {"its deadline went by"  {:exit -1 :timed-out true :err ""}
+                        "the connection was lost" {:exit 1 :err "error during connect: EOF"}
+                        "the gate lost it" {:exit 1 :err "Error response from daemon: nido gate: the runtime did not answer"}}]
+      (testing (str "intake starts no other after a start that may still come through: " what)
+        (with-aside
+          (let [{:keys [ctrs call]} (fake-runtime "nido:one")
+                unanswered (fn [argv o] (if (= ["start" "nido-b-core"] (rest argv)) res (call argv o)))]
+            (cut! ctrs)
+            (is (thrown? clojure.lang.ExceptionInfo (runtime/restore-cut-off-core! unanswered "b")))
+            (is (= #{} (cores @ctrs)))
+            (swap! ctrs assoc-in ["nido-b-core" :running] true)
+            (is (nil? (runtime/restore-cut-off-core! call "b")))
+            (is (= #{"nido-b-core"} (cores @ctrs)))))))))
+
+(deftest a-core-of-neither-release-is-left-alone
+  ;; rb-gate, N2: brought up by a person after the recoveries failed, it was replaced by the release that failed
+  (let [three  (str "sha256:" (apply str (repeat 64 "3")))
+        images (assoc all-on-one "nido-b-core" three)
+        on-three (fn [ctrs] (assoc ctrs "nido-b-core" (assoc (get ctrs "nido-b-core") :image three :labels (assoc core-labels "nido.release" "three"))))
+        opts   {:record (:record cut-at-the-core) :ctrs-now on-three}]
+    (doseq [[what folds] {"the old one may not read the log" writes-more "nothing says so" {}}]
+      (testing (str "a recovery; " what)
+        (let [{:keys [r asked told aside running] now :images} (put-back-over folds (constantly false) opts runtime/recover!)]
+          (is (= {:none true :core "three"} r))
+          (is (= [[] images true false] [asked now running aside]))
+          (is (= {:old "one" :kept "three" :neither true} told)))))
+    (testing "with intake set aside too, which is put back, and the verdict says what the core runs"
+      (let [{:keys [r told aside] now :images}
+            (put-back-over writes-more (fn [t _] (= "three" t))
+                           {:record (assoc (:record cut-at-the-core) :roles [:core :intake])
+                            :ctrs-now #(-> (on-three %) (assoc "nido-b-intake-prev" (assoc (get % "nido-b-intake") :running false))
+                                           (assoc-in ["nido-b-intake" :image] (pinned "nido:two")))}
+                           runtime/recover!)]
+        (is (= {:recovered [:intake] :core "three"} r))
+        (is (= [images false] [now aside]))
+        (is (re-find #"since brought up on three . the core stays on three" (#'runtime/cut-off-line "one" (:kept told) told)))))
+    (testing "the recovery an upgrade runs first"
+      (let [{:keys [r aside] now :images}
+            (put-back-over writes-more (constantly false) opts #(runtime/upgrade! %1 (assoc %2 :image "nido:two" :id "u2")))]
+        (is (re-find #"its core, which stays on three" (str (:refused r))) (pr-str r))
+        (is (= [images false] [now aside]))))
+    (testing "intake's look, with the core running or stopped by the person"
+      (doseq [running? [true false]]
+        (with-aside
+          (let [{:keys [ctrs call log]} (fake-runtime "nido:one")]
+            (swap! ctrs #(assoc-in (on-three %) ["nido-b-core" :running] running?))
+            (spit *aside* (pr-str (:record cut-at-the-core)))
+            (is (nil? (runtime/restore-cut-off-core! call "b")))
+            (is (= running? (get-in @ctrs ["nido-b-core" :running])))
+            (is (not-any? #(#{"start" "rename" "rm" "stop"} (second %)) @log))
+            (is (not (fs/exists? *aside*)))))))
+    (testing "a dashboard moved alone names no core, so the core is no stranger to it"
+      (let [{:keys [r]} (put-back-over {} (constantly true) {:record {:id "d" :old (pinned "nido:dash") :new (pinned "nido:two") :roles [:dashboard]}
+                                                            :ctrs-now on-three} runtime/recover!)]
+        (is (= {:recovered [:dashboard]} r))))))
+
+(deftest a-recovery-that-cannot-read-the-core-touches-nothing
+  (doseq [[what res] not-gone]
+    (let [log (atom [])
+          {:keys [r aside] now :images}
+          (put-back-over writes-more (constantly true) cut-at-the-core
+                         (fn [call checks]
+                           (try (runtime/recover! (fn [argv o] (swap! log conj argv) (if ((inspects? "nido-b-core") argv) res (call argv o))) checks)
+                                (catch clojure.lang.ExceptionInfo e e))))]
+      (is (instance? Exception r) what)
+      (is (= (pinned "nido:two") (get now "nido-b-core")))
+      (is aside "recorded, for the next look")
+      (is (not-any? #(#{"start" "rename" "rm" "stop"} (second %)) @log)))))
+
+(deftest a-recovery-killed-before-intake-and-the-dashboard-answered-is-done-again
+  ;; rb-gate, nit 2: the record went once the core served, and the upgrade never got its verdict
+  (let [{:keys [r told aside]}
+        (put-back-over {} (constantly true) cut-at-the-core
+                       (fn [call checks]
+                         (is (thrown? Error (runtime/recover! call (assoc checks :others-serve (fn [_] (throw (Error. "killed")))))))
+                         (is (fs/exists? *aside*))
+                         (runtime/recover! call checks)))]
+    (is (= {:recovered [:core]} r))
+    (is (= {:old "one" :kept nil :failed nil :unserved nil} told))
+    (is (not aside))))

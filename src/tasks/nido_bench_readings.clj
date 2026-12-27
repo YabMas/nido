@@ -27,7 +27,7 @@
    is renamed into place; the host's directory is removed on every exit, by the host's script and
    by this side. Neither copy writes data into the live home, though a read-only connection to a
    WAL database may touch its -shm file. In nido's runtime ssh goes by the clutch's own ssh
-   credentials (`nido.platform.phonehome/ssh-argv`), so the verb runs in the cli. Where the host's
+   credentials (`nido.platform.phonehome/with-ssh!`), so the verb runs in the cli. Where the host's
    machine directory is a volume of its own runtime — its :volume in clutches.edn — the same files
    are read in a short container there that mounts it, and come as one tar stream. The home
    defaults to the clutch's under the machine directory clutches.edn lists for the host (:remotes).
@@ -111,6 +111,22 @@
    carried from."
   [clutch host home]
   (pr-str {:clutch clutch :host host :source-home home}))
+
+(defn- exit! [code] (System/exit code))
+
+(def ^:private copy-ms
+  "How long a copy from another machine may take: a store of many GB over a slow link."
+  (* 6 60 60 1000))
+
+(defn- over-ssh!
+  "Run the program `(argv-of ssh)`, which reaches another machine with the argvs `ssh` makes
+   (`phonehome/with-ssh!`), its output this process's; a failure ends this process with its exit."
+  [argv-of]
+  (let [r (phonehome/with-ssh! (fn [ssh run] (run {:timeout-ms copy-ms :out :inherit :err :inherit} (argv-of ssh))))]
+    (when-not (= 0 (:exit r))
+      (binding [*out* *err*] (println (str "copy: " (or (not-empty (str (:err r))) (str "exit " (:exit r))))))
+      (exit! (:exit r)))
+    r))
 
 (defn- copy-local!
   "The copy of clutch `clutch`, which lives on this machine."
@@ -201,7 +217,9 @@
   ;; $1 the host, $2 its home, $3 the copies dir, $4 the target, $5 the clutch, $6 the manifest,
   ;; $7 the remote backup script, $8 ssh and its options — words without a space: names and paths
   ;; of nido's own.
-  (launch/exec! ["sh" "-c"
+  (over-ssh!
+   (fn [ssh]
+                ["sh" "-c"
                  (str/join "\n"
                            (concat
                             ["set -e"]
@@ -234,8 +252,7 @@
                              "tmp="
                              "echo copied \"$5\" from \"$host\" to \"$4\""]))
                  "sh" host home (copies-dir) d clutch (manifest clutch host home) remote-backup
-                 (str/join " " (drop-last 2 (phonehome/ssh-argv host "")))]
-                nil))
+                 (str/join " " (drop-last 2 (ssh host "")))])))
 
 (defn- volume-script
   "The POSIX shell script that writes, as one tar on stdout, what a copy holds of the clutch home
@@ -264,7 +281,9 @@
     (throw (ex-info (str "refusing the remote home " (pr-str home) ": not a plain absolute path") {:home home})))
   ;; $1 the host, $2 its home, $3 the copies dir, $4 the target, $5 the clutch, $6 the manifest; then
   ;; the ssh argv
-  (launch/exec! (into ["sh" "-c"
+  (over-ssh!
+   (fn [ssh]
+                (into ["sh" "-c"
                        (str/join "\n"
                                  (concat
                                   ["set -e"]
@@ -285,8 +304,7 @@
                                    "trap - EXIT"
                                    "echo copied \"$clutch\" from \"$host:$home\" to \"$to\""]))
                        "sh" host home (copies-dir) d clutch (manifest clutch host home)]
-                      (phonehome/ssh-argv host (phonehome/remote-command remote (volume-script home))))
-                nil))
+                      (ssh host (phonehome/remote-command remote (volume-script home)))))))
 
 (defn- copy! [{:keys [clutch host home]}]
   (when-not (and (string? clutch) (re-matches #"[a-z][a-z0-9-]*" clutch))

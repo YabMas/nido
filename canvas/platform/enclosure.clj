@@ -186,18 +186,35 @@
    no gate, no socket — asks the core for each of those (`delegated?`), and the core makes it with
    its own image, volumes, clutch and user (`answer-delegated`): so a Job opens Jobs, and only the
    core and intake reach the gate. Only variable names cross to the core in an argv; their values
-   travel on its socket. Removing an ended CI Job first removes what its CI left (`driver`).
+   travel on its socket. Removing an ended CI Job first removes what its CI
+   left, unless another CI Job of its worktree has not ended, and no CI Job of that worktree starts
+   meanwhile; a container goes with the anonymous volumes its image declares (`driver`).
 
    HIDES the runtime's CLI, labels, volumes, mounts and credentials."
   (Operation work-mounts
     "What a container that works in the clutch mounts, a Job's and a chat agent's: never the clutch's
      secrets nor its control volume. Pure."
     {:signature [:=> [:catn [:user [:maybe :string]] [:volumes [:map-of :keyword :string]]] [:vector :string]]})
+  (Claim what-took-an-ended-cis-name-stays
+    "Removing an ended CI Job takes away no container and no network made since under a name its CI left: each goes by the id it was listed with. A volume has only its name, so it is asked again just before its removal whether that name is still the listed Job's, and stays where it is not or that could not be read; what is left is a volume another process than the core removes and makes again under that name between that answer and the removal, which the removal then takes unless a container uses it."
+    {:evidence "test" :reads [enclosure-container] :kind "guarantee" :source "judged"})
+  (Claim a-clients-environment-is-not-its-users-to-read
+    "What the core hands the runtime's client by a variable's name, a credential for a Job or a session among it, cannot be read from that client's process by another process of the same user: the image makes the client executable and not readable, and it rests on the kernel's rule that a process running a program its user may not read shows its environment to root alone. An image, or a mount over it, that makes the client readable again ends that."
+    {:evidence "round" :reads [enclosure-container] :kind "guarantee" :source "judged"})
   (Claim a-job-is-handed-only-paths-it-shares
     "In nido's runtime no Job is started with a directory, an argument that is a path or a list of paths, or a variable its opener set for it, naming a path only its opener's own container holds: the start is refused, naming the path, before any container is made — by the opener's own process, and by the core for the directory and the arguments of a start asked of it. A variable the opener merely inherited that names such a path is left out of the Job's environment."
     {:evidence "round" :reads [enclosure-container unshared answer-delegated] :kind "guarantee" :source "judged"})
+  (Claim no-program-gives-a-job-another-user
+    "No program run in a Job's container, a CI Job's included, gives a process there a user or a capability that process did not have, though root in a CI container can leave a setuid program, or one with file capabilities, on the code volume every Job mounts: the container is made with no-new-privileges."
+    {:evidence "test" :reads [enclosure-container run-argv] :kind "guarantee" :source "judged"})
   (Claim a-removed-container-is-not-made-after
     "Once the core has answered a removal of a Job's container with :removed true, no start another process asked of the core for that container makes it: one under way is waited for or the removal is answered not made, and one that reaches the core within ten minutes after is refused. A process that asked the removal holds back only the starts it asked for itself; the core, all of them."
+    {:evidence "test" :reads [enclosure-container answer-delegated] :kind "guarantee" :source "judged"})
+  (Claim a-job-that-only-reads-writes-only-what-it-names
+    "The container of a Job started to only read mounts the machine, code and cache volumes read-only, and on them writable only its own Attempt's directory and the paths its start names, each an existing file or directory of the machine or code volume. Beside those, what runs in it writes only its own memory-backed HOME and /tmp and the home of the one agent it is started for, whose login and earlier conversations lie there. It is not on its clutch's network, mounts no signer, holds no Job token and no GitHub or Notion credential, and finds an empty directory where a core of the machine keeps its sockets and store. It is not held from the internet, nor from reading the rest of those volumes and that agent's login: what it reads it could send out. This is about what its own container can write: what a session's nREPL does for whoever asks it is not held. On OrbStack a container on any network reaches one, so what runs in such a Job could have a session write for it; Docker on Linux documents that it cannot, which is not checked."
+    {:evidence "round" :reads [enclosure-container run-argv answer-delegated] :kind "guarantee" :source "judged"})
+  (Claim a-job-that-only-reads-is-never-started-to-write
+    "A Job asked for as one that only reads, by the core or by another process through it, whose request cannot be met — no such agent's home, a path to write that lies on neither the machine nor the code volume, climbs, or holds a comma, a quote or a control character — is refused with why, before its container is made. It is never started with more to write than it named."
     {:evidence "test" :reads [enclosure-container answer-delegated] :kind "guarantee" :source "judged"})
   (Operation own-exec
     "The argv by which nido itself runs something in a container through the runtime's exec. One that
