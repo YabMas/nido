@@ -418,7 +418,8 @@
     {:reads [buffer/core-buffer] :source "judged"})
   (Rely core-holds-none-of-its-own-back
     "A place in line the core keeps for a Job it holds Starved never holds back a Job of its own
-   that the gate's order puts ahead of it."
+   that the gate's order puts ahead of it, save in the merge lane, whose waiting Jobs are admitted
+   to it in the order they were opened, whatever their class."
     {:reads [buffer/core-buffer] :source "judged"})
   (Rely deadlines-count-from-admission
     "Every deadline the core arms over a turn's start, the budget launch! arms over an agent call

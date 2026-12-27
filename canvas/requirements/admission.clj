@@ -170,7 +170,7 @@
 (Justification discharge-core-holds-none-of-its-own-back
   "The dispatcher asks for its own Jobs in the gate's order and states each one's place as its
    arrival, so a place it keeps for a Starved Job holds back none of its own that the order puts
-   ahead."
+   ahead, save in the merge lane."
   {:owner admission/platform-admission :form "discharge" :target admission/core-holds-none-of-its-own-back
    :premises [ha/order-is-class-then-arrival-own-places-never-block]})
 
