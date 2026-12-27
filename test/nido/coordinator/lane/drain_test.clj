@@ -1908,6 +1908,27 @@
           (is (true? (:granted? (grants-of d ready))) "and another is landed")
           (is (false? (:granted? (grants-of d broken)))))))))
 
+(deftest one-drain-nobody-can-read-stops-no-other
+  ;; [advance-passes-over-what-cannot-be-read]
+  ;; Each of the two in turn, so whichever the pass comes to first is once the unreadable one.
+  (doseq [pick [first second]]
+    (with-tmp
+      (fn []
+        (let [ds         [(exhausted-drain!) (exhausted-drain!)]
+              broken     (pick ds)
+              other      (first (remove #{broken} ds))
+              close-held pipeline/close-held
+              err        (java.io.StringWriter.)]
+          (doseq [d ds] (lane/set-mode! p d :autonomous))
+          (with-redefs [pipeline/close-held (fn [project id]
+                                              (if (= broken id)
+                                                (throw (NullPointerException. "no such field"))
+                                                (close-held project id)))]
+            (binding [*err* err] (lane/advance! p *core*)))
+          (is (re-find (re-pattern (str broken ".*no such field")) (str err)) "it is said")
+          (is (nil? (ws/closure (ws/read-ws p broken))) "nothing is closed on that reading")
+          (is (= :done (:outcome (ws/closure (ws/read-ws p other)))) "and the other is closed"))))))
+
 (deftest nido-grants-nothing-a-slice-the-land-checks-refuse-or-the-coordinator-did-not-clear
   (with-tmp
     (fn []

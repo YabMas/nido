@@ -1892,15 +1892,18 @@
    person gave its grant — once no turn of the slice runs, neither path past record-drain's cap per
    slice; and close the drain (`close!`'s close, by :nido) once its exit holds, no question
    or findings stand open on it, and it owes no graduation (D9) the coordinator has not recorded. Nothing on a supervised
-   drain, and no grant given before it turned supervised is withdrawn. A refusal on one slice or
+   drain, and no grant given before it turned supervised is withdrawn. A refusal or failure on one slice or
    drain is logged and leaves the rest to act on; the next pass asks again. Answers what each grant
    and close answered."
   [project core]
-  (let [logged (fn [what f]
+  (let [;; Any exception, not a refusal's alone: a record nobody can read may throw anything, and must
+        ;; not stop the drains and slices after it.
+        logged (fn [what f]
                  (try (f)
-                      (catch clojure.lang.ExceptionInfo e
+                      (catch Exception e
                         (binding [*out* *err*]
-                          (println (str "nido drain: " what " refused — " (ex-message e))))
+                          (println (str "nido drain: " what (if (instance? clojure.lang.ExceptionInfo e) " refused — " " failed — ")
+                                        (or (ex-message e) (class e)))))
                         [])))]
     (vec
      (for [w (drains project)
