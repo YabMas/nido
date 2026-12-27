@@ -714,7 +714,8 @@
   [at f]
   (with-redefs [nido.coordinator.record.drain/slice?          (constantly true)
                 nido.coordinator.reading.standing/slice?      (constantly true)
-                nido.coordinator.record.drain/slice-position (constantly at)]
+                nido.coordinator.record.drain/slice-position  (constantly at)
+                nido.coordinator.record.drain/slice-placement (constantly {:position at})]
     (f)))
 
 (deftest a-ready-slice-needs-you-as-a-landing-not-a-stall
@@ -1006,10 +1007,10 @@
         (with-redefs [nido.coordinator.record.drain/slice?          (fn [w] (= ws-id (:id w)))
                       nido.coordinator.reading.standing/slice?      (fn [l] (= ws-id (:id l)))
                       nido.coordinator.record.drain/drain-of        (fn [w] (when (= ws-id (:id w)) d))
-                      nido.coordinator.record.drain/slice-position
-                      (fn [p _] (if (= :autonomous (:mode (nido.coordinator.record.drain/autonomy (workstream/read-ws p d))))
-                                  :slice-autonomous
-                                  :slice-cleared))]
+                      nido.coordinator.record.drain/slice-placement
+                      (fn [p _] {:position (if (= :autonomous (:mode (nido.coordinator.record.drain/autonomy (workstream/read-ws p d))))
+                                             :slice-autonomous
+                                             :slice-cleared)})]
           (work/hold! {:sweep? false})
           (try
             (work/refresh-list! :brian)

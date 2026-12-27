@@ -39,6 +39,9 @@
     (Claim a-slices-conductor-is-told-its-recipe
       "The brief of a drain's slice whose recipe nobody stopped says what the pipeline places it to owe next, as any activated workstream's brief does, though its ledger holds no :activated entry: a QA plan citing its batch, a walk, what a walk found, findings, the review of its batch. At its landing it is told to land under the grant that stands, and never while its QA is owed or failed, or findings or a question are open on it."
       {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim what-a-review-leaves-the-person-reaches-them
+      "Where a workstream, a drain's slice among them, owes its implementation review again and the review that judges its change as it stands ended owing the person alone, whatever :merge grant the core holds, the brief names the assumptions that review left and directs them put to the person in an ask, each quoted with a way to accept and to reject it, an acceptance recorded only on their word, and the review run only after they answered. It directs neither the conductor nor a unit to settle them, no review before the answer, and no landing."
+      {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-landing-held-over-a-settled-ticket-is-told
       "Where a person settled a workstream's ticket in Notion while the core holds its :merge grant, brief says what is owed as the owed answer's :beneath gives it, the place its own records leave it — what has not settled, then the landing under that grant — and never that nothing is owed; and that the board shows the person nothing owed there, so what is theirs is asked of them."
       {:evidence "test" :kind "guarantee" :source "judged"})

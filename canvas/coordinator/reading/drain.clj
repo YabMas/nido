@@ -137,6 +137,11 @@
     "Whether the slice's own ledger closed it for good, and nothing opened it since."
     {:signature [:=> [:catn [:ledger Ledger]] :boolean]
      :delegates [standing/closure]})
+  (Operation slice-placement
+    "What places the slice on its recipe: its position, and whether its newest review of its batch
+     passed against the batch as its drain holds it now, where that batch can be read."
+    {:signature [:=> [:catn [:ledger Ledger] [:held :map]] :map]
+     :delegates [slice-position slice-review-passed?]})
   (Operation slice-position
     "Where the slice stands on the slice recipe: closed, landing, cleared, reviewed, implemented, being
      implemented or started."

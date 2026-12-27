@@ -673,12 +673,11 @@
 (defn- recipe-position
   "Where drain or slice `w` stands on its own recipe, as `reading/of` is handed it, or nil for every
    other workstream, which the standard arc places: a drain's `drain/drain-placement`, a
-   slice's `drain/slice-position`, with whether its review passed against its batch as it is now."
+   slice's `drain/slice-placement`."
   [project w]
   (cond
     (drain/drain? w) (drain/drain-placement w)
-    (drain/slice? w) {:position       (drain/slice-position project w)
-                      :review-passed? (delay (ws/slice-review-passed? w))}))
+    (drain/slice? w) (drain/slice-placement project w)))
 
 (defn- held
   "What `reading/of` is handed beside the ledger `l` of record `w`. A workstream bound to no recipe

@@ -74,7 +74,7 @@
                                           :proposal (:seq (last (drain/pending-proposals w)))
                                           :claim    (:seq (drain/pending-claim w))
                                           :census   (:seq (drain/newest-census w))}
-                        (drain/slice? w) {:position (drain/slice-position project w)})
+                        (drain/slice? w) (drain/slice-placement project w))
      :sessions        (map :name (ws/sessions project id))}))
 
 (defmacro ^:private said

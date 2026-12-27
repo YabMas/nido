@@ -898,7 +898,8 @@
                                  "and where it says to direct no unit, direct none, save a unit's rebase onto a moved main said under Rebase")
                             waits
                             (str ", and the grant stands, but " waits ". Direct no unit to land: "
-                                 "what it owes first is said under Recipe below, and you are told there when to land. "
+                                 "what it owes first is said under Recipe below, and you are told there when to land; "
+                                 "a unit's rebase onto a moved main said under Rebase is directed all the same. "
                                  "Never ask the person to press Land again")
                             (:all? left)
                             (str ". " (waits-for-left-alone left) " Never ask the person to press Land again")
@@ -988,11 +989,13 @@
 
 (defn- landing-waits
   "Why a landing granted on `state` directs nothing now, in words, or nil: a question is open on it
-   (`question-open?`), it is a slice not at its landing (`slice-landing-waits?`), or its ticket is
+   (`question-open?`), its review left assumptions the person has still to answer (`owed`'s
+   :review-asks), it is a slice not at its landing (`slice-landing-waits?`), or its ticket is
    settled in Notion while its own records (`owed`, from `under-the-grant`) leave something owed first."
   [state owed]
   (cond
     (question-open? state)             "a question on it waits for the person's answer"
+    (seq (:review-asks owed))          "what its implementation review left the person waits for their answer"
     (slice-landing-waits? state owed)  "the slice is not placed at its landing now"
     (and (:notion-settled? owed)
          (not (#{:release-candidate :land-granted :slice-landing} (:at owed))))
@@ -1017,21 +1020,64 @@
   #{:release-candidate :land-granted :landing-refused
     :slice-reviewed :slice-cleared :slice-autonomous :slice-landing})
 
+(defn- asks-the-person
+  "How the assumptions the review left the person (`review-asks`) reach them, the one wording every
+   position that holds them uses: each put in an ask, an acceptance recorded only on their word, and
+   the review run only after they answered. While a question is open (`question?`) nothing is started
+   before its answer, and while every open unit is in `left` (`left-alone`) nothing before its job ends."
+  [review-asks question? left]
+  (str "The review ended with nothing left but assumptions only the person can accept: " (str/join ", " review-asks) ". "
+       (when question?
+         (str "A question is open on this workstream: start nothing until you hear the answer, save a unit's rebase onto "
+              "a moved main said under Rebase. Where that question does not put these assumptions to them, they are put "
+              "to them next. "))
+       (when (:all? left) (str (waits-for-left-alone left) " Then go on. "))
+       "Ask the person first: have the unit holding the change put each to them in an ask that quotes what the "
+       "assumption says, not its id alone, with an option to accept it and one to reject it, saying the change is "
+       "then made so it no longer rests on it. The unit records an acceptance only on their word, with `" nido-verb
+       " nido:design:accept :claim <id>`, and only once they answered runs `" nido-verb
+       " nido:review:loop` in its working copy and reports the status it ends at. Run before they answered, "
+       "the review would end the same. Nothing is landed until it passes."))
+
+(defn- settle-the-review
+  "What the unit holding the change is directed to where its implementation review left something to
+   settle (:review-owed), the one wording every direction of it uses. A drain's slice (`slice?`)
+   holds no design, so what its recipe does not cover is a misfit."
+  [slice?]
+  (str "settle what its :review names — "
+       (if slice?
+         (str "recording what its drain's recipe does not cover as a misfit (`" nido-verb " nido:drain:misfit`), "
+              "which the drain's coordinator answers, and writing no design of its own")
+         (str "add each missing claim to the design, account for or privatize each "
+              "public function, amend or argue each disputed claim"))
+       " — then to run `" nido-verb " nido:review:loop` again. "))
+
 (defn- owed-under-the-queue
   "What is owed on `state` before the landing the queue is making of it can go through, or nil when
-   nothing is: the stage `owed` places it at, and the person's answer to an open question. Named and
-   directed to nobody: the queue lands the revision it fixed, so a repair made beside it would not be
+   nothing is: the stage `owed` places it at, and the person's answer to an open question. What the
+   review left the person is put to them all the same (`asks-the-person`), since only they can settle
+   it and asking repairs nothing. The rest is named and directed to nobody yet — what a review left owed
+   with the direction to give once the change is handed back (`settle-the-review`): the queue lands the revision it fixed, so a repair made beside it would not be
    in it, while an unsettled change is handed back at the landing check, which wakes the conductor."
-  [state {:keys [at stage person]}]
-  (let [stage (when (and stage (or (recipe-running? state) (slice-recipe? state))
-                         (not (nothing-left-but-landing at)))
+  [state {:keys [at stage person review-asks]}]
+  (let [runs? (or (recipe-running? state) (slice-recipe? state))
+        asks  (when runs? (seq review-asks))
+        stage (cond
+                asks (str "the person's answer to what the implementation review left them, then that review — at " (name at))
+                (and stage runs? (not (nothing-left-but-landing at)))
                 (str (name stage) " — at " (name at) (when person ", the person's to do")))
         owed  (remove nil? [stage (when (question-open? state) "the person's answer to the question open on it")])]
     (when (seq owed)
       (str "Owed now: " (str/join ", and " owed) "; then its landing, under the grant that still stands. "
            "The landing is not let through before that has settled: the queue hands the change back when it comes to it, "
            "and you are told there what to direct. Have no unit repair it before then, since the queue would land the "
-           "change without the repair."))))
+           "change without the repair."
+           (when (and runs? (= :review-owed at))
+             (str " Once it is handed back, direct the unit holding the change to "
+                  (settle-the-review (slice-recipe? state)) "Direct no landing before that review passes."))
+           (when asks
+             (str " What the review left the person is no repair, and is put to them now, whatever the landing waits on. "
+                  (asks-the-person asks (question-open? state) (left-alone state))))))))
 
 (defn- queued-lines
   "What the conductor is told of a change nido is landing itself — queued at a step before it needs
@@ -1097,11 +1143,23 @@
    first (`landing-owes-pr?`), `left` names the units directed nothing now (`left-alone`), and
    `core` those whose rebase is the core's (`core-rebased`): the rebase is no step of what they are
    directed to. While a question waits for the person (`question?`) the clearing waits for their answer,
-   since no landing is let through before it."
-  [{:keys [stage refusal]} granted? pr-owed? left core question?]
+   since no landing is let through before it. Before any of these, what the review of the change left
+   the person (`review-asks`) is put to them: neither that review nor a landing goes through until
+   they answered, so the clearing is told once it passed."
+  [{:keys [stage refusal review-asks]} granted? pr-owed? left core question?]
   (let [{:keys [words in-a-row row]} refusal
         n (or in-a-row 0)]
     (cond
+      (seq review-asks)
+      (str "  Owed now: the person's answer to what the implementation review left them — at landing-refused. "
+           (if granted?
+             (str "The landing the person granted with Land was refused (" n " in a row), in these words:\n")
+             "The landing was refused, and no Land of the person's is held for it, in these words:\n")
+           (quoted words) "\n  " (asks-the-person review-asks question? left)
+           " What the refusal names is cleared after that review, and is said here then."
+           (when granted? " Their Land still stands: never ask them to press Land again.")
+           (when-not (:all? left) (except-left-alone left)))
+
       (and granted? (= :clear-refusal stage))
       (str "  Owed now: clear the refused landing — at landing-refused. The landing the person granted with Land was "
            "refused (" n " in a row; at three the person is asked), in these words:\n" (quoted words) "\n"
@@ -1170,8 +1228,9 @@
    `pushes?` that it lands one already opened (`landing-pushes?`).
    `left` names the units directed nothing now (`left-alone`): with no other unit open, what is owed
    is named and directed to nobody. `question?` says a question waits for the person's answer
-   (`question-open?`): no landing is directed until it is answered."
-  [{:keys [at stage mode person held-by project ws-id slice? needs-work? question?]} granted? pr-owed? pushes? left]
+   (`question-open?`): no landing is directed until it is answered. `review-asks` names the assumptions
+   the review left the person: they are put to the person before that review is run again."
+  [{:keys [at stage mode person held-by project ws-id slice? needs-work? question? review-asks]} granted? pr-owed? pushes? left]
   (let [at   (some-> at name)
         landing? (boolean (and granted? (#{"release-candidate" "published" "land-granted"} at)))
         review-first? (and landing? (= "published" at))
@@ -1184,10 +1243,17 @@
        (nil? stage)
        (str "  Owed: nothing — at " at ", and this arc is over.")
 
+       ;; Before a question, a landing a grant holds, and any other: run again first, the review ends the same.
+       (and (seq review-asks) (#{:review-slice :review-implementation} stage))
+       (str "  Owed now: the person's answer to what the implementation review left them — at " at ". "
+            (asks-the-person review-asks question? left)
+            (when granted? " The landing's grant still stands: never ask them to press Land again."))
+
        (and question? directs? (or landing? (= :land stage)))
        (str "  Owed now: the person's answer to the question open on this workstream, then "
             (if landing? the-landing "its landing") " — at " at ". No landing is let through while a question waits: "
-            "direct no unit to land until you hear the answer; what is owed then is said here again."
+            "direct no unit to land until you hear the answer, save a unit's rebase onto a moved main said under Rebase, "
+            "which is directed all the same; what is owed then is said here again."
             (when granted? " The landing's grant still stands: never ask them to press Land again."))
 
        (and directs? (:all? left))
@@ -1309,13 +1375,7 @@
        ;; One stage, two positions, two directions: what each owes is settled by a different record.
        (and (= :address-findings stage) (= "review-owed" at))
        (str "  Owed now: what the implementation review left owed — at " at ". Direct the unit holding the change to "
-            "settle what its :review names — "
-            (if slice?
-              (str "recording what its drain's recipe does not cover as a misfit (`" nido-verb " nido:drain:misfit`), "
-                   "which the drain's coordinator answers, and writing no design of its own")
-              (str "add each missing claim to the design, account for or privatize each "
-                   "public function, amend or argue each disputed claim"))
-            " — then to run `" nido-verb " nido:review:loop` again. "
+            (settle-the-review slice?)
             "It is no release candidate; direct no landing.")
 
        (= :address-findings stage)

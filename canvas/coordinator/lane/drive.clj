@@ -88,7 +88,7 @@
     {:signature [:=> [:catn [:project :project/id] [:w :any]] :any]})
   (Operation of "Where a workstream stands and what should happen to it next."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
-     :delegates [reading/of ledger/read-by reading-standing/governing-design standing/of-design drain/drain-placement drain/slice-position
+     :delegates [reading/of ledger/read-by reading-standing/governing-design standing/of-design drain/drain-placement drain/slice-placement
                  workstream/read-ws workstream/recipe-binding workstream/sessions]})
   (Operation slice-held
     "Why a drain's slice may not be landed now, or nil when it may: what it rests on or its review of

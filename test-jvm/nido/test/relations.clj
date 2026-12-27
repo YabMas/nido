@@ -164,16 +164,16 @@
   (when-let [l (ledger-of w k)]
     (drain/landed? l)))
 
-(defn slice-position
-  "Where slice `k` stands, or nil when it is none."
+(defn slice-placement
+  "What places slice `k`, or nil when it is none."
   [w k]
   (when-let [l (ledger-of w k)]
     (when-let [{of-drain :drain plan :plan} (drain/slice-birth l)]
       (let [[project id] (split k)
             there #(str (name project) "/" %)]
-        (drain/slice-position l {:units (answers/units (state w k))
-                                 :drain (when-let [dl (ledger-of w (there of-drain))]
-                                          (drain/said-of dl id (phase/opened-at (:entries l)) plan #(landed? w (there %))))})))))
+        (drain/slice-placement l {:units (answers/units (state w k))
+                                  :drain (when-let [dl (ledger-of w (there of-drain))]
+                                           (drain/said-of dl id (phase/opened-at (:entries l)) plan #(landed? w (there %))))})))))
 
 (defn drain-placement
   "What places drain `k`, or nil when it is none."
@@ -200,7 +200,7 @@
     (throws-or #(pipeline/status l {:binding         (some-> (:binding (state w k)) (select-keys [:qa :landing]))
                                     :standings       (standings w k)
                                     :recipe-position (or (drain-placement w k)
-                                                         (some->> (slice-position w k) (hash-map :position)))
+                                                         (slice-placement w k))
                                     :sessions        (mapv :name (sessions w k))}))))
 
 (defn open-slices
@@ -357,7 +357,7 @@
                    #(some-> (:binding (state %1 %2)) (select-keys [:qa :landing]))]
    :standing      [(fn [w k] (into {} (map (juxt :design-seq :standing)) (rows w :standing {:ws k})))
                    #(or (standings %1 %2) {})]
-   :slice-position [#(:position (one %1 :slice-position %2)) slice-position]
+   :slice-position [#(some-> (one %1 :slice-position %2) (dissoc :ws)) slice-placement]
    :drain-position [#(some-> (one %1 :drain-position %2) (dissoc :ws)) drain-placement]
    :open-slice    [#(set (map :roster-slice (rows %1 :open-slice {:ws %2}))) #(set (open-slices %1 %2))]
    :pipeline      [#(or-unreadable (one %1 :pipeline %2) :status) status]

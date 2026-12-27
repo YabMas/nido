@@ -16,8 +16,8 @@
 
 (defn- drained!
   "A drain with its claim approved, a recipe and a census, and two slices of it: `a`, whose plan rests on
-   `b`'s. The slices land as `landing` says, by pushing main where it is not given."
-  [w & [landing]]
+   `b`'s. The slices land as `landing` says, by pushing main where it is not given, their recipe asking for `qa`."
+  [w & [landing qa]]
   (r/commit! w d (r/born "p" {:qa nil :landing :push-main})
              (r/append {:format :drain :established-by {:commit "abcdef1"} :exit "x" :by :person})               ; 1
              (r/append {:format :intent :goal "g" :done-when ["d"]})                                             ; 2
@@ -32,7 +32,7 @@
              (r/append {:format :slice-started :plan 8 :ws-id "b" :by :nido})
              (r/append {:format :slice-started :plan 9 :ws-id "a" :by :nido}))
   (doseq [[k plan] {a 9 b 8}]
-    (r/commit! w k (r/born "p" {:qa nil :landing (or landing :push-main)})
+    (r/commit! w k (r/born "p" {:qa qa :landing (or landing :push-main)})
                (r/append {:format :slice :drain "d" :recipe 6 :plan plan}))))
 
 (defn- position [w k] (get-in (first (r/rows w :slice-position {:ws k})) [:position]))
@@ -61,6 +61,48 @@
          (when owed (is (= owed (:at (position w a) (position w a)))))
          (is (= [] (r/differences w rels)))))
      (is (empty? (r/undeclared w))))))
+
+(deftest a-slice-whose-batch-grew-since-its-review-reads-the-same-on-the-board-and-on-its-drain
+  ;; [newest-walk-decides-placement]: the batch is on the drain's ledger, so the slice's row carries whether its review covers it
+  (doseq [qa [nil :browser]]
+    (testing (pr-str qa)
+      (r/call-in-world
+       (fn [w]
+         (drained! w nil qa)
+         (r/commit! w d (r/append {:format :moved :instance "z" :from 9 :to :out :by :coordinator}))
+         (r/commit! w a (passed 9 ["y"]))
+         (r/commit! w d (r/append {:format :slice-cleared :slice "a" :by :coordinator}))
+         (let [at #(get-in (first (r/rows w :pipeline {:ws a})) [:status :position :at])]
+           (is (= (if qa :qa-unplanned :slice-cleared) (at)))
+           (r/commit! w d (r/append {:format :moved :instance "z" :to {:plan 9} :by :coordinator}))
+           (is (= :slice-implemented (at)))
+           (is (= [] (r/differences w (conj rels :pipeline))))
+           (r/commit! w d (r/append {:format :moved :instance "z" :from 9 :to :out :by :coordinator}))
+           (is (= (if qa :qa-unplanned :slice-cleared) (at)))
+           (is (= [] (r/differences w (conj rels :pipeline))))))))))
+
+;; ── a row an older release made ──────────────────────────────────────────────
+
+(deftest a-slice-row-that-does-not-say-whether-its-review-passed-reads-as-not-known
+  ;; A row made before :review-passed? was carried has none: the slice stays where its recipe places
+  ;; it, told neither that its review is owed again nor that it passed.
+  (let [placement reading/slice-placement]
+    (with-redefs [reading/slice-placement (fn [l h] (dissoc (placement l h) :review-passed?))]
+      (doseq [qa [nil :browser]]
+        (testing (pr-str qa)
+          (r/call-in-world
+           (fn [w]
+             (drained! w nil qa)
+             (r/commit! w d (r/append {:format :moved :instance "z" :from 9 :to :out :by :coordinator}))
+             (r/commit! w a (passed 9 ["y"]))
+             (r/commit! w d (r/append {:format :slice-cleared :slice "a" :by :coordinator}))
+             (r/commit! w d (r/append {:format :moved :instance "z" :to {:plan 9} :by :coordinator}))
+             (let [row (first (r/rows w :slice-position {:ws a}))
+                   pos (get-in (first (r/rows w :pipeline {:ws a})) [:status :position])]
+               (is (= :slice-cleared (:position row)))
+               (is (not (contains? row :review-passed?)))
+               (is (= (if qa :qa-unplanned :slice-cleared) (:at pos)) "not owed its review again")
+               (is (not (contains? pos :review-passed?)) "nor said to have passed it")))))))))
 
 ;; ── a slice that lands in phases ─────────────────────────────────────────────
 

@@ -223,6 +223,73 @@
                 "the review first")
             (is (re-find #"settled in Notion" told))))))))
 
+(deftest what-the-review-left-the-person-is-asked-before-the-granted-landing-goes-on
+  ;; [what-a-review-leaves-the-person-reaches-them]
+  (landing-on :push-main
+    (fn []
+      (let [[id add!] (pressed-candidate! :push-main true)]
+        (add! :review {:format :fabric-review :status :person :base "abc" :rounds 1 :at-stake [] :live [] :unaccounted []
+                       :agent [] :fixer [] :person ["canvas.x/holds"] :judged 0 :dropped 0
+                       :design {:seq (:seq (last (filter #(= :design (:kind %)) (:entries (ws/read-ws :brian id)))))}})
+        (is (= [:published ["canvas.x/holds"]] ((juxt :at :review-asks) (pipeline/of :brian id))))
+        (let [told (conductor-told id)
+              owed (subs told (str/index-of told "Owed now:"))]
+          (is (re-find #"(?s)canvas\.x/holds.*Ask the person first.*nido:design:accept.*nido:review:loop" owed))
+          (is (not (re-find #"nido:workstream:pr:land" owed))))
+        (reviews/review! :brian id :converged)
+        (is (nil? (last-look id)))
+        (is (granted? id) "under the same press")))))
+
+(defn- left-to-the-person!
+  "A review of candidate `id` recorded that ended owing the person one assumption alone."
+  [id add!]
+  (add! :review {:format :fabric-review :status :person :base "abc" :rounds 1 :at-stake [] :live [] :unaccounted []
+                 :agent [] :fixer [] :person ["canvas.x/holds"] :judged 0 :dropped 0
+                 :design {:seq (:seq (last (filter #(= :design (:kind %)) (:entries (ws/read-ws :brian id)))))}}))
+
+(defn- put-to-the-person? [told]
+  (let [owed (subs told (str/index-of told "Owed now:"))]
+    (and (re-find #"(?s)canvas\.x/holds.*Ask the person first.*accept it and one to reject it.*only on their word.*nido:design:accept.*only once they answered runs.*nido:review:loop" owed)
+         (not (re-find #"nido:workstream:pr:land" told)))))
+
+(deftest what-the-review-left-the-person-is-asked-at-a-refused-landing-too
+  ;; [what-a-review-leaves-the-person-reaches-them]: the landing verb's own review can end so, and that refusal is recorded
+  (doseq [granted [true false], refusals [1 3]]
+    (testing (str "granted " granted ", refused " refusals)
+      (landing-on :push-main
+        (fn []
+          (let [[id add!] (pressed-candidate! :push-main true)]
+            (left-to-the-person! id add!)
+            (dotimes [_ refusals] (add! :landing {:format :landing :step :refused :words "the review did not end clear"}))
+            (is (= [:landing-refused ["canvas.x/holds"]] ((juxt :at :review-asks) (pipeline/of :brian id))))
+            (let [state (cond-> (wcore/state :brian id) (not granted) (update :grants dissoc :merge))
+                  told  (buffer/brief (client/ws-key :brian id) state [{:kind :landing-granted :by "person"}]
+                                      (assoc (owed/owed :brian id) :project :brian :ws-id id))]
+              (is (put-to-the-person? told))
+              (is (str/includes? told "the review did not end clear") "the refusal still quoted"))
+            (reviews/review! :brian id :converged)
+            (is (nil? (:review-asks (pipeline/of :brian id))))
+            (when (= [true 1] [granted refusals])
+              (is (re-find #"nido:workstream:pr:land` again" (conductor-told id)) "passed, the refusal is cleared"))))))))
+
+(deftest what-the-review-left-the-person-is-named-whatever-else-waits
+  ;; [what-a-review-leaves-the-person-reaches-them]: a question open, or the change in the landing queue
+  (landing-on :push-main
+    (fn []
+      (let [[id add!] (pressed-candidate! :push-main true)
+            _     (left-to-the-person! id add!)
+            asked {:operator-asks {"a1" {:id "a1" :status :open :binds #{"c-1"} :content {:question "Which one?"}}}}]
+        (doseq [question [{} asked]
+                queued   (cons {} (for [step [:waiting :preparing :ready :landing :asks-person]]
+                                    {:queued-landing {:unit "u" :step step}}))
+                :let [told (buffer/brief (client/ws-key :brian id) (merge (wcore/state :brian id) question queued)
+                                         [{:kind :landing-granted :by "person"}]
+                                         (assoc (owed/owed :brian id) :project :brian :ws-id id))]]
+          (testing (pr-str (keys question) queued)
+            (is (put-to-the-person? told))
+            (when (seq question)
+              (is (re-find #"start nothing until you hear the answer, save a unit's rebase onto a moved main" told)))))))))
+
 (deftest a-passed-review-with-no-pull-request-standing-is-held-by-the-pull-request
   ;; [unsettled-is-the-one-landing-rule]: a findings round restarts the trail, dropping the earlier :pr-opened
   (landing-on :pr-auto

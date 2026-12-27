@@ -1334,6 +1334,24 @@
         (is (not (str/includes? (told step {} ready) "Owed: nothing")))
         (is (str/includes? (told step {:operator-asks asked} ready) "Owed now: the person's answer"))))))
 
+;; [conductor-told-the-review-owed] [queued-change-directed-to-no-landing]
+(deftest a-queued-change-whose-review-owes-is-told-what-settles-it
+  (let [owed   {:at :review-owed :stage :address-findings :mode :working-copy :project :nido :ws-id "ws"}
+        ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) [:activated :intent :design :design-cleared :review]))]
+    (doseq [step [:waiting :preparing :ready :landing :asks-person]
+            [state settled other] [[{:ledger ledger} "add each missing claim to the design" "nido:drain:misfit"]
+                                   [{} "nido:drain:misfit" "add each missing claim to the design"]]
+            :let [t (slice-brief (assoc state :queued-landing {:unit "u" :step step}) [] owed)]]
+      (testing (str step " " settled)
+        (is (str/includes? t "Have no unit repair it before then"))
+        (is (str/includes? t "Once it is handed back, direct the unit holding the change to settle what its :review names"))
+        (is (str/includes? t settled))
+        (is (not (str/includes? t other)))
+        (is (str/includes? t "nido:review:loop` again"))
+        (is (str/includes? t "Direct no landing before that review passes"))
+        (is (not (str/includes? t ":findings-resolved")))
+        (is (not (str/includes? t "nido:workstream:pr:land")))))))
+
 (deftest a-land-heard-over-a-settled-ticket-waits-for-what-is-owed-first
   ;; [a-landing-held-over-a-settled-ticket-is-told]
   (let [told (fn [state beneath]

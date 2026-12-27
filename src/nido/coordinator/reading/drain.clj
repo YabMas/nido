@@ -392,3 +392,16 @@
         (some #(and (= :layer-completed (:kind %)) (phase/since-opened? (:entries ledger) %)) (:entries ledger))
         :implementing
         :else :slice-started))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger :map] :map]}
+  slice-placement
+  "What places the slice on its recipe, as `reading.pipeline/of` is handed it: its :position
+   (`slice-position`, over the same `held`), and beside it :review-passed?, whether its newest review
+   of its batch passed against the batch as its drain holds it now (`slice-review-passed?`). That is
+   absent where the batch cannot be read, and for a slice its own ledger closed, which asks nothing of
+   its drain."
+  [ledger {:keys [drain] :as held}]
+  (let [at    (slice-position ledger held)
+        batch (when-not (= :slice-closed at) (some-> (:batch (force drain)) force))]
+    (cond-> {:position at}
+      batch (assoc :review-passed? (slice-review-passed? ledger batch)))))

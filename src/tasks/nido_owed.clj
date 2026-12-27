@@ -26,13 +26,15 @@
    [nido.session.lifecycle :as lifecycle]))
 
 (defn- move
-  "Where `position` stands and whose move is next, with at :landing-refused the refusal that placed it."
+  "Where `position` stands and whose move is next, with at :landing-refused the refusal that placed it,
+   and where a review is owed again the assumptions the last one left the person, where it ended owing them."
   [position]
   (cond-> {:at     (:at position)
            :stage  (:stage (:next position))
            :mode   (:mode (:next position))
            :person (work/awaiting-human position)}
-    (:refusal position) (assoc :refusal (:refusal position))))
+    (:refusal position)     (assoc :refusal (:refusal position))
+    (:review-asks position) (assoc :review-asks (:review-asks position))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   owed
@@ -43,7 +45,8 @@
    for which it says whether it is a drain.
 
    `:refusal` rides along at :landing-refused: the refusal that placed it, its words and how many
-   stand in a row (`pipeline/of`'s). `:beneath` does where a person settled the ticket in Notion: the
+   stand in a row (`pipeline/of`'s). `:review-asks` does where a review is owed again: the
+   assumptions the last one left the person. `:beneath` does where a person settled the ticket in Notion: the
    same of the place the workstream's own records leave it, which a landing granted on it still owes. The position is the one the board places (`work/position`).
 
    `:person` is a stage rather than a boolean because the two callers want

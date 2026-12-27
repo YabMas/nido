@@ -321,6 +321,12 @@
   [w]
   (reading-drain/drain-placement (ledger-of w)))
 
+(defn- slice-held
+  "What slice `w`'s ledger does not say of where it stands, each read only where that asks."
+  [project w]
+  {:units (delay (ws/units project (:id w)))
+   :drain (delay (ws/said-by-drain project w))})
+
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
   slice-position
   "Where slice `w` stands on the slice recipe (`reading.drain/slice-position`), handed its units and
@@ -328,8 +334,14 @@
    ledger closed it for good, whatever its drain does. The one reading of it: lane-pipeline places a
    slice by it and view-drains shows it."
   [project w]
-  (reading-drain/slice-position (ledger-of w) {:units (delay (ws/units project (:id w)))
-                                               :drain (delay (ws/said-by-drain project w))}))
+  (reading-drain/slice-position (ledger-of w) (slice-held project w)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :map]}
+  slice-placement
+  "What places slice `w` on its recipe: its position (`slice-position`), with whether its review passed
+   against its batch as it is held now (`reading.drain/slice-placement`)."
+  [project w]
+  (reading-drain/slice-placement (ledger-of w) (slice-held project w)))
 
 ;; ── the mode, and nido's landings under it ──────────────────────────────────
 

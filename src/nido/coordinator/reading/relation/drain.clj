@@ -130,7 +130,7 @@
 ;; ── where each stands ────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} slice-position
-  "`:slice-position`: where a slice stands on its recipe (`drain/slice-position`), over its own ledger,
+  "`:slice-position`: what places a slice on its recipe (`drain/slice-placement`), over its own ledger,
    its units and what the relations hold of what its own drain says of it (`drain/said-of`): another
    drain's word says nothing of it. The relations joined from the drain hold no row for a slice its own
    ledger closed, whose position asks none of them. A clearance or a request counts for the phase it was
@@ -141,16 +141,16 @@
           here (let [opened (phase/opened-at (vals ix))]
                  (fn [rows] (filter #(phase/made-since? opened %) (vals rows))))
           plan (some-> (workstream/only rests) (as-> r (assoc r :seq (:plan r))))]
-      [{:ws k
-        :position (drain/slice-position
-                   (workstream/ledger-of k ix)
-                   {:units (:units (workstream/only units))
-                    :drain (when m
-                             {:cleared?    (boolean (seq (here cleared)))
-                              :autonomous? (= :autonomous (:mode m))
-                              :requests    (count (here requests))
-                              :batch       (some-> plan (drain/batch-held (sort-by :seq (vals moves))))
-                              :unlanded    (drain/rests-unlanded plan (into #{} (map :roster-plan) (vals siblings)))})})}])))
+      [(assoc (drain/slice-placement
+               (workstream/ledger-of k ix)
+               {:units (:units (workstream/only units))
+                :drain (when m
+                         {:cleared?    (boolean (seq (here cleared)))
+                          :autonomous? (= :autonomous (:mode m))
+                          :requests    (count (here requests))
+                          :batch       (some-> plan (drain/batch-held (sort-by :seq (vals moves))))
+                          :unlanded    (drain/rests-unlanded plan (into #{} (map :roster-plan) (vals siblings)))})})
+              :ws k)])))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} drain-position
   "`:drain-position`: what places a drain on its recipe (`drain/drain-placement`), its ledger's alone."

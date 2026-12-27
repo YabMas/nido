@@ -242,6 +242,10 @@
     "Where slice `w` stands on the slice recipe, the first case that holds deciding: :slice-closed once its own ledger closed it for good, whatever its drain does; else :slice-landing while its landing is under way, as landing-grants reads it from the slice's units; else :slice-autonomous when its drain cleared it, is autonomous, holds fewer than three :landing-granted for it and record-workstream's slice-unlandable admits it; else :slice-cleared, :slice-reviewed, :slice-implemented, :implementing or :slice-started, off its records and its drain's. It joins those records and the drain's mode with the slice's units. The one reading of it: lane-pipeline places a slice by it, view-drains shows it and coordinator-work's :landing-under-way and :drain-pass waits key on it."
     {:signature [:=> [:catn [:project :project/id] [:w :any]] :keyword]
      :delegates [reading/slice-position workstream/said-by-drain workstream/units]})
+  (Operation slice-placement
+    "What places slice `w` on its recipe: its position, with whether its review passed against its batch as it is held now."
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] :map]
+     :delegates [reading/slice-placement workstream/said-by-drain workstream/units]})
   (Operation recipes
     "Every :recipe entry, oldest first — each version of the drain's recipe, with the proposal it approved."
     {:signature [:=> [:catn [:w :any]] :any]})

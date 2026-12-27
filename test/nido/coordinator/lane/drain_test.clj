@@ -1638,6 +1638,99 @@
               (passed-review! s)
               (is (true? (:granted? (lands! d s autonomous?))) "reviewed again, it lands"))))))))
 
+;; [no-slice-lands-under-a-review-that-has-not-passed]: how the newest review ended, where it leaves the slice, and what its conductor is told
+(def ^:private unpassed-reviews
+  {:agent     [[:review-owed :address-findings] #"what the implementation review left owed"]
+   :person    [[:slice-implemented :review-slice] #"the person's answer to what the implementation review left them"]
+   :timed-out [[:slice-implemented :review-slice] #"the implementation review of the slice's batch"]})
+
+(defn- review-ended!
+  "The newest review of slice `s`'s batch, ended `status`, leaving the person an assumption where it owes them."
+  [s status]
+  (let [append! ws/append-entry!]
+    (with-redefs [ws/append-entry! (fn [p' ws k body]
+                                     (append! p' ws k (cond-> body
+                                                        (= :person status) (str/replace ":person []" ":person [\"canvas.x/holds\"]"))))]
+      (reviews/review! p s status))))
+
+(deftest a-granted-landing-whose-newest-review-did-not-pass-goes-back-to-the-review
+  (doseq [[state [declared settle!]] settled-qa, [status [placed told]] unpassed-reviews, autonomous? [false true]]
+    (testing (str state " " status (if autonomous? " autonomous" " supervised"))
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly declared)]
+            (let [[d c] (coordinated-drain)
+                  s     (cleared-slice d c)]
+              (settle! s)
+              (in-mode! d autonomous?)
+              (is (:under-way? (lands! d s autonomous?)))
+              (let [given (:occurrence (grants-of d s))]
+                (review-ended! s status)
+                (is (= state (:state (:qa (pipeline/of p s)))))
+                (is (= placed ((juxt :at (comp :stage :next)) (pipeline/of p s))))
+                (is (some? (pipeline/slice-held p s)))
+                (let [t (conductor-told s)]
+                  (is (re-find told t))
+                  (is (not (re-find #"nido:workstream:pr:land" t)) "and no landing"))
+                (lane/wakes! p *core*)
+                (is (= 1 (count (held-notices s))) "its conductor is woken")
+                (passed-review! s)
+                (is (= :slice-landing (:at (pipeline/of p s))))
+                (is (= [true given] ((juxt :granted? :occurrence) (grants-of d s))) "and it lands under the same grant")))))))))
+
+(deftest an-uncleared-slice-hears-of-its-review-only-under-a-granted-landing
+  ;; [a-held-slice-is-told-what-it-owes]: passed, then built on, with no clearance
+  (with-tmp
+    (fn []
+      (with-redefs [project/qa (constantly nil)]
+        (let [[d c]  (coordinated-drain)
+              census (:seq (drain/newest-census (ws/read-ws p d)))
+              plan   (in-turn c #(lane/plan! p d {:instances ["g@s-1"] :rests-on [] :census census}))
+              _      (deliver-wakes! d)
+              s      (:slice (start-slice! d plan))]
+          (passed-review! s)
+          (built! s)
+          (is (= :unsettled (:reason (pipeline/slice-held p s))))
+          (lane/wakes! p *core*)
+          (is (empty? (held-notices s)) "its review is the next step of work already directed")
+          (slice-cmd! s "pressed" {:command :give-grant :grant :merge :by "person"})
+          (swap! (:states *core*) assoc-in [s :inbox] {})
+          (lane/wakes! p *core*)
+          (is (= [true] (mapv #(boolean (re-find #"its review has not passed" (:text %))) (held-notices s)))))))))
+
+(deftest what-a-review-leaves-the-person-is-put-to-them
+  ;; [what-a-review-leaves-the-person-reaches-them]
+  (with-tmp
+    (fn []
+      (with-redefs [project/qa (constantly nil)]
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)]
+          (is (:under-way? (lands! d s false)))
+          (review-ended! s :person)
+          (is (= ["canvas.x/holds"] (:review-asks (pipeline/of p s))))
+          (let [t (conductor-told s)]
+            (is (re-find #"canvas\.x/holds" t))
+            (is (re-find #"(?s)Ask the person.*nido:design:accept.*nido:review:loop" t) "their answer first, then the review"))
+          (built! s)
+          (is (nil? (:review-asks (pipeline/of p s))) "built on since: what it asked is asked again by the next review"))))))
+
+(deftest an-instance-moved-onto-a-granted-slice-sends-it-back-to-its-review
+  ;; [no-slice-lands-under-a-review-that-has-not-passed]
+  (with-tmp
+    (fn []
+      (with-redefs [project/qa (constantly nil)]
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)
+              plan  (plan-of s)
+              one   (first (:instances (first (filter #(= plan (:seq %)) (drain/plans (ws/read-ws p d))))))]
+          (drain/move-instance! p d {:instance one :from plan :to :out})
+          (passed-review! s)
+          (is (:under-way? (lands! d s false)))
+          (drain/move-instance! p d {:instance one :to {:plan plan}})
+          (is (= [:slice-implemented :review-slice] ((juxt :at (comp :stage :next)) (pipeline/of p s))))
+          (lane/wakes! p *core*)
+          (is (= 1 (count (held-notices s)))))))))
+
 (deftest a-slice-fixed-after-a-findings-round-owes-its-review-before-its-qa
   ;; [newest-walk-decides-placement] [a-held-slice-is-told-what-it-owes]: one that landed, reopened by the round
   (with-tmp

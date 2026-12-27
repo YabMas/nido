@@ -87,18 +87,18 @@
      on its drain moves it any more."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]})
   (Operation slice-position
-    "`:slice-position`: where a slice stands on its recipe (`drain/slice-position`), over its own ledger,
+    "`:slice-position`: what places a slice on its recipe (`drain/slice-placement`), over its own ledger,
      its units and what the relations hold of what its own drain says of it (`drain/said-of`): another
      drain's word says nothing of it. The relations joined from the drain hold no row for a slice its own
      ledger closed, whose position asks none of them."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
-     :delegates [workstream/only drain/slice-position workstream/ledger-of drain/batch-held drain/rests-unlanded phase/opened-at phase/made-since?]})
+     :delegates [workstream/only drain/slice-placement workstream/ledger-of drain/batch-held drain/rests-unlanded phase/opened-at phase/made-since?]})
   (Operation drain-position
     "`:drain-position`: what places a drain on its recipe (`drain/drain-placement`), its ledger's alone."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
      :delegates [workstream/ledger-of standing/drain? drain/drain-placement]})
   (Claim drain-rows-say-what-the-reading-says
-    "After any commit to a drain, to a slice or to one it rests on, the relations of reading-relation-drain place each slice where reading-drain's slice-position does over the slice's whole ledger, its units and what its own drain's ledger says of it, place each drain where drain-placement does, and hold as open the slices the drain started that neither their ledger closed for good nor the core closed."
+    "After any commit to a drain, to a slice or to one it rests on, the relations of reading-relation-drain place each slice as reading-drain's slice-placement does — its position, and whether its review covers its batch — over the slice's whole ledger, its units and what its own drain's ledger says of it, place each drain where drain-placement does, and hold as open the slices the drain started that neither their ledger closed for good nor the core closed."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim a-drain-reaches-no-closed-slice
     "No relation of reading-relation-drain joined from a drain holds a row for a slice its own ledger closed for good, so nothing written on the drain computes that slice's position again."

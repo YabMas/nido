@@ -419,38 +419,46 @@
                   (or (nil? built) (> (:seq review) (:seq built)))
                   (#{:clean :converged} (:status (ledger/entry-at ledger :review (:seq review)))))))))
 
-(defn- implementation-review-owes-agent?
-  "Whether the ledger's newest :review over the implementation among `reviews`, written after its newest
-   restart and judging the change as it stands (no build recorded after it), ended :agent — it
-   found something the design is missing, an unaccounted function, a disputed claim — so the
-   workstream's agent owes that before anything is landed. Read as `implementation-review-passed?`
-   reads its review."
+(defn- standing-review
+  "The newest :review over the implementation among `reviews`, whole, while it judges the change as it
+   stands: written after the newest restart, no build recorded after it — or nil. Read as
+   `implementation-review-passed?` reads its review."
   [ledger reviews]
   (let [since  (or (reentry/restart ledger) 0)
         review (last (filter #(and (= :review (:kind %)) (> (:seq %) since)) reviews))
         built  (standing/newest-build ledger)]
+    (when (and review (or (nil? built) (> (:seq review) (:seq built))))
+      (ledger/entry-at ledger :review (:seq review)))))
+
+(defn- implementation-review-owes-agent?
+  "Whether the review that judges the change as it stands (`standing-review`) ended :agent — it
+   found something the design is missing, an unaccounted function, a disputed claim — so the
+   workstream's agent owes that before anything is landed."
+  [ledger reviews]
+  (= :agent (:status (standing-review ledger reviews))))
+
+(defn- review-asks
+  "The ids of the assumptions the review that judges the change as it stands (`standing-review`) left the
+   person to accept or reject, or nil: only their answer moves it on, so running it again first ends the
+   same."
+  [ledger reviews]
+  (let [{:keys [status person]} (standing-review ledger reviews)]
+    (when (= :person status) (not-empty (vec person)))))
+
+(defn- slice-review-owed-again?
+  "Whether the slice was reviewed in the phase it is in and its newest :review of its batch no longer
+   lets it land, however the slice is cleared: a build or a restart (`reentry/restart`: a findings
+   round, a send-back) came after it, or `passed?` — `reading.drain/slice-review-passed?`'s answer
+   over the batch as its drain holds it now, nil where that is not known — is false: it ended
+   otherwise, or an instance joined the batch since. False for one never reviewed, which its recipe
+   places. Read off the whole ledger, since the trail keeps nothing from before a restart."
+  [ledger passed?]
+  (let [review (last (filter #(and (:batch %) (> (:seq %) (newest-phase-gate ledger)))
+                             (ledger/of-kind ledger :review)))]
     (boolean (and review
-                  (or (nil? built) (> (:seq review) (:seq built)))
-                  (= :agent (:status (ledger/entry-at ledger :review (:seq review))))))))
-
-(defn- newest-batch-review
-  "The newest :review of a slice's batch made in the phase it is in, or nil. Read off the whole ledger,
-   since the trail keeps nothing from before a restart."
-  [ledger]
-  (last (filter #(and (:batch %) (> (:seq %) (newest-phase-gate ledger)))
-                (ledger/of-kind ledger :review))))
-
-(defn- slice-review-withdrawn
-  "How the newest :review of a slice's batch made in the phase it is in stopped judging the slice as it
-   stands: :passed when that review had passed, :other when it ended any other way — or nil while no
-   build and no restart (`reentry/restart`: a findings round, a send-back) came after it, or there is
-   none. Beside `reading.drain/slice-review-passed?`, which asks what batch a pass covers and not what
-   came after."
-  [ledger]
-  (when-let [review (newest-batch-review ledger)]
-    (when (> (max (or (reentry/restart ledger) 0) (:seq (standing/newest-build ledger) 0))
-             (:seq review))
-      (if (#{:clean :converged} (:status review)) :passed :other))))
+                  (or (false? passed?)
+                      (> (max (or (reentry/restart ledger) 0) (:seq (standing/newest-build ledger) 0))
+                         (:seq review)))))))
 
 (defn- qa-over
   "The QA reading of the current generation (`standing/qa*`), told whether the project declares :qa."
@@ -486,7 +494,7 @@
   [{:keys [closed? closed-outcome findings-open? blocker-seq retraction ks design-envisioned? approved?
            cleared? re-entry trail-records layers triage-unaccepted? class-position
            merge-granted? review-passed? review-owes-agent? lands-pr? qa-state qa-product? establish-position
-           refusal slice-review-withdrawn batch-unreviewed?]}]
+           refusal slice-review-owed-again?]}]
   ;; THE CLAMP. The four trail clauses below place a stage by whether a kind is
   ;; present in the index, and an index is append-only — so each of them, once
   ;; true, is true for ever. `re-entry` is the reading that says how far up the
@@ -528,7 +536,9 @@
                                  (not (:indeterminate? re-entry))))
         ;; QA that holds the landing: owed, or failed. Under :off, :not-applicable or :passed —
         ;; or a caller that read none — the fold places what it always placed.
-        qa-holds?      (contains? #{:owed :failed} qa-state)]
+        qa-holds?      (contains? #{:owed :failed} qa-state)
+        ;; Where a slice's own recipe leaves it nothing but its landing.
+        to-land?       (contains? #{:slice-reviewed :slice-cleared :slice-autonomous :slice-landing} class-position)]
     (cond
     ;; An Establish workstream whose decidable proposal awaits the person is theirs to decide,
     ;; whatever else its records say — its own landing closed it, and the proposal waited for
@@ -550,29 +560,17 @@
          (#{:slice-started :implementing :slice-implemented :slice-reviewed :slice-cleared
             :slice-autonomous :slice-landing} class-position))
     :qa-failed
-    ;; A slice its recipe would place to land, whose QA holds the landing — owed — is
-    ;; placed by that QA instead, as any workstream is [newest-walk-decides-placement] — one whose
-    ;; landing is granted included: the grant stands, no landing would be let through, and what is
-    ;; owed is told, so the landing goes on under that grant once the QA has settled.
-    ;; As [qa-gates-the-candidate] places any workstream: a review in the trail that no longer
-    ;; passes — a build recorded since, as after a failed walk's fix — is owed again before QA,
-    ;; whatever the drain's clearance says, on the slice's own recipe (:slice-implemented, next
-    ;; :review-slice); one that ended owing the agent is the agent's.
-    (and qa-holds? (#{:slice-reviewed :slice-cleared :slice-autonomous :slice-landing} class-position))
-    ;; `slice-review-withdrawn` says it too of a review a findings round or a send-back put out of
-    ;; the trail, which the trail alone would read as no review at all, and `batch-unreviewed?` of one
-    ;; whose batch its drain has since moved an instance onto.
-    (cond
-      (and review-owes-agent? (contains? trail-ks :review))   :review-owed
-      (or slice-review-withdrawn
-          (force batch-unreviewed?)
-          (and (contains? trail-ks :review) (not review-stands?))) :slice-implemented
-      :else                                                   (if qa-product? :qa-owed :qa-unplanned))
-    ;; Its QA does not hold it, but the pass its recipe places it on is of the change as it was before
-    ;; a later build or restart: nothing lands on that, so its review is owed again.
-    (and (= :passed slice-review-withdrawn)
-         (#{:slice-reviewed :slice-cleared :slice-autonomous :slice-landing} class-position))
+    ;; A slice its recipe would place to land — one whose landing is granted included: the grant
+    ;; stands, no landing would be let through, and what is owed is told, so the landing goes on under
+    ;; that grant once it has settled. Its review comes first, whatever its QA reads: one that ended
+    ;; owing the agent is the agent's; one that does not stand as passed is owed again on the slice's
+    ;; own recipe (:slice-implemented, next :review-slice), whatever the drain's clearance says.
+    (and to-land? review-owes-agent? (contains? trail-ks :review)) :review-owed
+    (and to-land? (or slice-review-owed-again?
+                      (and (contains? trail-ks :review) (not review-stands?))))
     :slice-implemented
+    ;; Then its QA, as [newest-walk-decides-placement] places any workstream.
+    (and to-land? qa-holds?) (if qa-product? :qa-owed :qa-unplanned)
 
     ;; A drain or a slice is read against its own recipe, never the standard arc it does not owe.
     class-position                 class-position
@@ -998,11 +996,13 @@
    governing one's at least; :recipe-position, for a drain or a slice, its :position on its own
    recipe, with the seqs of the drain records a person may owe a move over (:proposal, :claim,
    :census), and for a slice :review-passed?, whether its newest review of its batch passed against
-   the batch as it is held now, a value or a delay — absent, that is not asked; and :sessions, the names of its units' sessions.
+   the batch as it is held now (`drain/slice-placement`) — absent, that is not known; and :sessions, the
+   names of its units' sessions.
 
    Returns {:at <position> :next {:stage :mode (:from) (:owed)} :stage <spine stage>
             :intake <kind> :read {…}} — or {:at :unplaceable :why …} when the ledger cannot be
-   read at all. :owed rides on :next when its stage is the first the amendment of the newest
+   read at all. :review-asks rides where a review is owed again, at a refused landing included, and the last ended owing the person:
+   the ids of the assumptions it left them. :owed rides on :next when its stage is the first the amendment of the newest
    survey's goal still owes and no retraction chose it: `amendment-owed`'s stages, in order. :settled-in-notion rides only on a ticket a person settled in Notion since its last
    stage choice and holds no unanswered blocker — the Notion status that did it — which is placed
    where a close is.
@@ -1049,10 +1049,8 @@
           trail  (trail-records span design re)
           facts  {:class-position  (:position recipe-position)
                   :recipe-position recipe-position
-                  :slice-review-withdrawn (when recipe-position (slice-review-withdrawn ledger))
-                  ;; Reviewed once, and not of the batch as it is now. Read only where its QA holds it.
-                  :batch-unreviewed? (delay (boolean (and (newest-batch-review ledger)
-                                                          (false? (force (:review-passed? recipe-position))))))
+                  :slice-review-owed-again? (when recipe-position
+                                              (slice-review-owed-again? ledger (:review-passed? recipe-position)))
                   ;; reading-establish's one reading of where an Establish workstream stands, and
                   ;; the proposal that placed it there.
                   :establish-position (establish/establish-position ledger)
@@ -1134,9 +1132,15 @@
           ;; Land is offered only then. At :reviewed no pull request stands, and whether the review
           ;; passed too says which of the two holds the landing.
           read-beside (fn [p]
-                        (cond
-                          (= :landing-refused p) {:refusal (assoc (:refusal facts) :review-passed? (boolean (:review-passed? facts)))}
-                          (= :reviewed p)        {:review-passed? (boolean (:review-passed? facts))}))
+                        (merge
+                         (cond
+                           (= :landing-refused p) {:refusal (assoc (:refusal facts) :review-passed? (boolean (:review-passed? facts)))}
+                           (= :reviewed p)        {:review-passed? (boolean (:review-passed? facts))})
+                         ;; What the review left the person, which goes to them before it is run again. A
+                         ;; refused landing owes that review too, whatever clearing the refusal takes.
+                         (when (or (= :landing-refused p)
+                                   (#{:review-slice :review-implementation} (:stage (next-action p kind))))
+                           (when-let [asks (review-asks span trail)] {:review-asks asks}))))
           ;; What an amendment of the newest survey's goal still owes, carried beside the
           ;; stage fired whenever that stage is the first owed — the rungs the arc would
           ;; otherwise name one at a time, a design a review invalidated included. Where a

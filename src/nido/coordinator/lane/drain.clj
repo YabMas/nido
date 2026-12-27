@@ -1292,19 +1292,29 @@
                    " The person is asked; go on with whatever of your batch does not wait on their answer."))})))
 
 (defn- held-events
-  "What the conductor of slice `ws-id` is woken with while its review passed, something else on it
-   holds its landing (`pipeline/slice-held`) that is not the person's to answer, and nothing of it is
-   running to settle that: at most one, keyed by where the slice is placed and its newest review, so
+  "What the conductor of slice `ws-id` is woken with while something on it holds its landing
+   (`pipeline/slice-held`) that is not the person's to answer, and nothing of it is running to settle
+   that — its review of its batch only where its drain cleared it or its landing is granted, since
+   before that the review is the next step of work already directed: at most one, keyed by where the slice is placed and its newest review, so
    it is told once of each thing it comes to wait on. What to do about it is the core's brief to say."
   [core project {:keys [ws-id]}]
-  (when (idle? ((:state core) project ws-id))
-    (let [placed                   (pipeline/of project ws-id)
-          {:keys [reason message]} (pipeline/slice-held project ws-id)]
-      (when (and (= :unsettled reason) (not= :person (pipeline/owed-by placed)))
-        [{:key  (str "slice:held:" (name (:at placed)) ":"
-                     (:seq (last (filter #(= :review (:kind %)) (:entries (ws/read-ws project ws-id))))))
-          :text (str message ". Nothing of it is running to settle that: direct what is said to be owed under "
-                     "Recipe below. A landing granted already still stands, and goes on once this has settled.")}]))))
+  (let [st ((:state core) project ws-id)]
+    (when (idle? st)
+      (let [placed                   (pipeline/of project ws-id)
+            {:keys [reason message]} (pipeline/slice-held project ws-id)
+            ;; its review holds it: none passed yet, or one it was built on since, or that owes something
+            review?                  (or (= :not-ready reason)
+                                         (and (= :unsettled reason) (#{:slice-implemented :review-owed} (:at placed))))]
+        (when (and (if review?
+                     (or (contains? (:grants st) :merge)
+                         (#{:slice-cleared :slice-autonomous :slice-landing}
+                          (drain/slice-position project (ws/read-ws project ws-id))))
+                     (= :unsettled reason))
+                   (not= :person (pipeline/owed-by placed)))
+          [{:key  (str "slice:held:" (name (:at placed)) ":"
+                       (:seq (last (filter #(= :review (:kind %)) (:entries (ws/read-ws project ws-id))))))
+            :text (str message ". Nothing of it is running to settle that: direct what is said to be owed under "
+                       "Recipe below. A landing granted already still stands, and goes on once this has settled.")}])))))
 
 (defn- return-text
   "What a slice's conductor is told of return `n` of drain `drain-id`: the coordinator's `note`, said to
