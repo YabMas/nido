@@ -294,7 +294,23 @@
                                      :note (str "the drain's exit was observed at entry " n)})))
         (let [r (read-drain d)]
           (is (= [] (:needs r)) "no Close, nor anything else, once closed")
-          (is (not= :person (get-in r [:next :owner]))))))))
+          (is (= :nobody (get-in r [:next :owner])) "supervised: nobody is left to move it"))))))
+
+(deftest a-closed-drain-names-nobody-to-move-it
+  ;; [next-move-derived-from-the-value]: its position ignores the closure
+  (doseq [position [:drain-closing :drain-exhausted :draining]]
+    (is (= :nobody (:owner (#'view/next-move {:ws-id "ws-d" :closed? true :position position :needs []}))) (str position))))
+
+(deftest a-question-the-core-holds-is-the-persons-wherever-the-drain-stands
+  ;; [next-move-derived-from-the-value]
+  (let [waits {"ws-d" {:engagement :parked-at-gate :waits {:at :blocked :stage :answer-blocker :by :person}}}
+        owner (fn [over] (:owner (#'view/next-move (merge {:ws-id "ws-d" :version 1 :readings [{:recipe 1}] :observed waits} over))))]
+    (doseq [position [:claim-owed :drain-chartered :draining :drain-exhausted :drain-closing]]
+      (is (= :person (owner {:position position})) (str position)))
+    (is (= :person (owner {:position :draining :slices [{:ws-id "ws-s" :column :building :position :slice-started}]})))
+    (is (= :coordinator (owner {:position :draining :observed (assoc-in waits ["ws-d" :engagement] :active)}))
+        "work under way comes first")
+    (is (= :coordinator (owner {:position :draining :observed {}})))))
 
 (deftest a-drain-closed-in-the-core-alone-still-owes-its-close
   ;; the person's close of a supervised drain cut off before its ledger: the page keeps offering it

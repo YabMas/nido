@@ -97,6 +97,23 @@
                            (str d "</a><div class=\"meta\">" (name p) "</div>"))
             "nor does its row in the list")))))
 
+(deftest nothing-waits-on-you-is-never-said-while-the-next-move-is-the-persons
+  ;; [next-move-derived-from-the-value-shown-replaces-empty-needs-you]
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)
+            page  (fn [nxt] (views/drain-fragment (assoc (read-drain d) :needs [] :claim nil :next nxt) :overview))
+            says? (fn [nxt] (str/includes? (page nxt) "Nothing waits on you"))]
+        (doseq [owner [:coordinator :slice :nido]]
+          (is (says? {:owner owner :why "it works"}) (str owner)))
+        (doseq [why ["a question on the drain waits for your answer" "the gate of its next phase waits for you"]]
+          (is (not (says? {:owner :person :why why})))
+          (is (str/includes? (page {:owner :person :why why}) (str "you</span> " why))))
+        (let [closed (page {:owner :nobody :why "the drain is closed"})]
+          (is (str/includes? closed "<p class=\"meta\">The drain is closed.</p>"))
+          (is (not (str/includes? closed "Nothing waits on you")))
+          (is (not (re-find #"(?i)>nobody<" closed))))))))
+
 (deftest needs-you-only-while-a-decision-is-owed-and-land-beside-its-checks
   (with-tmp
     (fn []

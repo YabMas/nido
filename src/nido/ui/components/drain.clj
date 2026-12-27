@@ -350,6 +350,14 @@
               " "))
       (c/link-button {:href (ws-href d (:ws-id d))} "Ask for changes")]]))
 
+(defn- next-line
+  "The drain's next move in one line, where no decision is listed: whose it is, and why. That nothing
+   waits on the person is said only while the move is another's; a closed drain has none, and says so."
+  [{:keys [owner why]}]
+  [:p.meta (if (= :nobody owner)
+             "The drain is closed."
+             (list (when (not= :person owner) "Nothing waits on you. ") (state/owner-tag owner) " " why))])
+
 (defn- drain-needs-section [d tab]
   ;; a claim main does not hold yet is owed by nobody here, and shown all the same
   (let [claim (:claim d)
@@ -367,7 +375,7 @@
            :close      (close-card d tab n)
            :autonomy   (autonomy-card d tab n)))]
       [:section.drain-section
-       [:p.meta "Nothing waits on you. " (state/owner-tag (get-in d [:next :owner])) " " (get-in d [:next :why])]])))
+       (next-line (:next d))])))
 
 ;; ── Overview: progress ─────────────────────────────────────────────────────
 

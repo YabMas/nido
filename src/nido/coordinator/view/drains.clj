@@ -385,31 +385,37 @@
           [{:kind :autonomy :lapsed-from lapsed :claim (:seq (drain/claim-approval w))}])))))
 
 (defn- next-move
-  "Who owes the drain's next move, read from the value alone: the owner of the first row that
-   holds — (1) the person while :needs holds an item; (2) what stands before any slice's own
-   progress: the coordinator while its conductor works, it owes a claim or a recipe, a misfit is
+  "Who owes the drain's next move, read from the value alone: nobody once the drain is closed, else
+   the owner of the first row that holds — (1) the person while :needs holds an item; (2) what stands before any slice's own
+   progress: the coordinator while its conductor works, the person while the core holds a question on the drain
+   (its :waits at :blocked — one its ledger records is in :needs), wherever the drain stands, the
+   coordinator while it owes a claim or a recipe, a misfit is
    open, the newest reading holds an unbound instance, a slice is ready to clear, its waiting claim
    is not on main or the last poll of its census failed, and nido while main could not be read for
    that claim, while it closes the drain or lands a slice in flight; where the exit holds and
-   findings keep the drain from closing (:close-held), the coordinator, whose they are to settle — a
-   question is a decision of the person's in :needs; (3) the slices in flight, but
+   findings keep the drain from closing (:close-held), the coordinator, whose they are to settle; (3) the slices in flight, but
    those between phases; (4) nido awaiting the first census
    under the recipe; (5) nido awaiting the start of the plan the source would start; (6) the
    coordinator, naming the instances moved out of every batch and still due when there are any;
    (7) the person, while a slice is between phases and no due instance is left to plan, for the gate
    that opens its next; (8) else the coordinator."
-  [{:keys [ws-id needs claim position slices misfits poll next-start readings version observed moved-out census residue]}]
+  [{:keys [ws-id closed? needs claim position slices misfits poll next-start readings version observed moved-out census residue]}]
   (let [conductor (get observed ws-id)
         flying    (filter #(and (in-flight? %) (not (between-phases? %))) slices)
         paused    (filter between-phases? slices)
         ready     (filter #(= :ready-to-clear (:column %)) slices)
         nidos     (filter #(= :nido (:lands %)) flying)]
     (cond
+      closed?
+      {:owner :nobody :why "the drain is closed"}
+
       (seq needs)
       {:owner :person :why (str (count needs) " decision" (when (< 1 (count needs)) "s") " owed you")}
 
       (or (= :active (:engagement conductor)) (:doing conductor))
       {:owner :coordinator :why "the coordinator is working"}
+      (= :blocked (:at (:waits conductor)))
+      {:owner :person :why "a question on the drain waits for your answer"}
       (= :claim-owed position)
       {:owner :coordinator :why "the coordinator envisions the drain's claim"}
       (= :claim-proposed position)
@@ -431,7 +437,7 @@
                                      (name (:failed (:outcome poll))) ")")}
 
       (and (#{:drain-exhausted :drain-closing} position) (:close-held conductor))
-      {:owner (if (= :blocked (:at (:waits conductor))) :person :coordinator) :why (:close-held conductor)}
+      {:owner :coordinator :why (:close-held conductor)}
 
       (= :drain-closing position)
       {:owner :nido :why "nido closes the drain: every instance of its claim is live or exempt"}
