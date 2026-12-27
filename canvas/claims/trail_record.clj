@@ -30,7 +30,7 @@
   {:evidence "round" :owner nido-workstream :reads [layer-complete* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim qa-step-claims-asked
-  "The instruction that asks for a QA plan, and the QA brief it points at, ask for each step's :claims: the ids of the design's claims the step exercises."
+  "The instruction that asks for a QA plan, and the QA brief it points at, ask for each step's :claims: the ids of the design's claims the step exercises. On a drain's slice, whose plan cites its batch and no design, the instruction says every step leaves them out."
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim implementation-claims-derived

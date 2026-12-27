@@ -15,7 +15,7 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer brief] :kind "guarantee" :source "judged"})
 
 (Claim walk-replans-unwalkable
-  "The :walk-qa direction says that a step of the plan which needs the Student App is not walked and recorded :blocked: the unit first records a newer :qa-plan citing the same design without that step, and walks that plan."
+  "The :walk-qa direction says that a step of the plan which needs the Student App is not walked and recorded :blocked: the unit first records a newer :qa-plan citing the same design, or on a drain's slice the same batch, without that step, and walks that plan."
   {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim plan-page-resolvable
