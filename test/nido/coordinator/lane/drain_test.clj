@@ -2821,6 +2821,32 @@
           ((:grant! *core*) p s "person" nil)
           (is (= 4 (handed))))))))
 
+;; [drain-wakes-are-census-and-landings]
+(deftest a-rebase-the-core-makes-hands-no-slice-back-again
+  (with-tmp
+    (fn []
+      (let [[d c]  (coordinated-drain)
+            s      (cleared-slice d c)
+            unit   (str s "--slice-g1")
+            job!   (fn [id more] (swap! (:states *core*) assoc-in [s :jobs id]
+                                        (merge {:id id :unit unit :status :completed} more)))
+            handed (fn [] (lane/wakes! p *core*)
+                     (count (filter #(str/starts-with? (:id %) (str "wake:handed-back:" s)) (wakes d))))]
+        (in-turn c #(lane/return! p d s "Rerun the gate."))
+        (handed)
+        (swap! (:states *core*) assoc-in [s :inbox] {})
+        (job! "u1" {})
+        (is (= 1 (handed)))
+        (job! "r1" {:spec {:executor :command :job-type :core-rebase}})
+        (is (= 1 (handed)) "main moved, and the core rebased it")
+        ;; a wake an older release posted, when it counted the rebase as a job of the slice's
+        (let [review (:seq (last (filter #(= :review (:kind %)) (:entries (ws/read-ws p s)))))
+              back   (:seq (last (drain/standing-returns (ws/read-ws p d) s)))]
+          (swap! (:states *core*) update-in [d :notices] conj (str "wake:handed-back:" s ":" review ":2:returned-" back)))
+        (is (= 2 (handed)) "the older one, and no new one")
+        (job! "u2" {})
+        (is (= 3 (handed)) "sent on to more work, it hands back anew")))))
+
 (deftest a-phased-slice-wakes-its-drain-as-landed-once-its-last-phase-has
   ;; [drain-wakes-are-census-and-landings]
   (with-tmp

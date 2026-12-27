@@ -1161,12 +1161,17 @@
        (empty? (:inbox st))
        (not-any? #(= :open (:status %)) (vals (:operator-asks st)))))
 
+(defn- core-rebase?
+  "Whether job `t` is the core's own rebase of a unit, which its JobType says, and no work of it."
+  [t]
+  (= :core-rebase (get-in t [:spec :job-type])))
+
 (defn- handed-back
   "Each of drain `w`'s slices waiting on nothing but its coordinator's clearance, as {:slice :review
    :jobs}: its review passed and no clearance given (`drain/slice-position`), every job the core
    holds for it ended, nothing in its conductor's inbox and no ask of it open. `:review` is the seq
-   of its newest review and `:jobs` how many jobs its units have had: a slice cleared to go on
-   working hands back anew when that work ends. One the coordinator returned hands back anew
+   of its newest review and `:jobs` how many jobs its units have had, the core's own rebases left out:
+   a slice cleared to go on working hands back anew when that work ends, and none does because main moved. One the coordinator returned hands back anew
    whatever its conductor made of the return, `:returned` naming the newest one — not before that
    return was posted to it, nor while a landing of it is under way, but whether or not its newest
    review passed, which `:reviewed?` says."
@@ -1175,7 +1180,7 @@
         :let [sw   (ws/read-ws project ws-id)
               st   ((:state core) project ws-id)
               jobs (vals (:jobs st))
-              own  (filter :unit jobs)
+              own  (filter #(and (:unit %) (not (core-rebase? %))) jobs)
               back (:seq (last (drain/standing-returns w ws-id)))
               at   (when sw (drain/slice-position project sw))]
         :when (and sw (or (nil? back) (contains? (:notices st) (return-key back)))
@@ -1229,7 +1234,9 @@
      {:key (str "wake:misfit:" n)
       :text (str "Slice " slice " recorded misfit " n " (" instance "). Answer it: the slice waits on it.")})
    (for [{:keys [slice review jobs returned reviewed?]} (handed-back core project w)]
-     {:key (str "wake:handed-back:" slice ":" review ":" jobs (when returned (str ":returned-" returned)))
+     ;; "work-": a key posted while the core's rebases were counted too must never pass for one of these,
+     ;; or the slice's next hand-back would be taken as heard.
+     {:key (str "wake:handed-back:" slice ":" review ":work-" jobs (when returned (str ":returned-" returned)))
       :text (if reviewed?
               (str "Slice " slice "'s review passed and nothing of it is running: read its hand-back, and "
                    "clear it, or return it saying what it still owes.")
