@@ -31,7 +31,7 @@
 (defrelation :spawn-seam-fn
   "Function ?f is in namespace ?nse, which a SpawnSeam names exactly."
   [?f ?nse]
-  [(is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?n]
+  [(is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?n] (is ?px NsPrefix)
    (is ?nse :fukan.common.extraction.clojure.module/Ns) (named ?nse ?n)
    (contains ?nse ?f) (is ?f :fukan.common.extraction.clojure.operation/Fn)])
 
@@ -44,10 +44,13 @@
    through a value it reads — at any depth, through private functions of its own namespace — one that
    does."
   [?f]
-  [(spawn-seam-fn ?f ?_nse) (performs ?f ?e) [?e :val/name "spawn"]]
-  [(spawn-seam-reaches ?g) [?g :val/private true] (calls ?f ?g)
+  [(spawn-seam-fn ?f ?_nse) (performs ?f ?e) [?e :val/name "spawn"]
+   (is ?e :fukan.common.vocab.code.effect/Effect)]
+  [(spawn-seam-reaches ?g) [?g :val/private true] (is ?g :fukan.common.extraction.clojure.operation/Fn)
+   (calls ?f ?g)
    (spawn-seam-fn ?g ?nse) (spawn-seam-fn ?f ?nse)]
-  [(spawn-seam-reaches ?g) [?g :val/private true] (uses ?f ?g)
+  [(spawn-seam-reaches ?g) [?g :val/private true] (is ?g :fukan.common.extraction.clojure.operation/Fn)
+   (uses ?f ?g)
    (spawn-seam-fn ?g ?nse) (spawn-seam-fn ?f ?nse)])
 
 ;; A method has no `uses`, and needs none: its `calls` hold every function its body names, called or
@@ -59,17 +62,21 @@
    method that starts a process itself or calls such a private function, or the namespace whose own
    form starts one."
   [?ns ?what]
-  [(spawn-seam-reaches ?f) [?f :val/private true] (spawn-seam-fn ?f ?nse) (uses ?nse ?f)
+  [(spawn-seam-reaches ?f) [?f :val/private true] (is ?f :fukan.common.extraction.clojure.operation/Fn)
+   (spawn-seam-fn ?f ?nse) (uses ?nse ?f)
    (named ?nse ?ns) (named ?f ?what)]
-  [(spawn-seam-reaches ?f) [?f :val/private true] (spawn-seam-fn ?f ?nse) (calls ?m ?f)
+  [(spawn-seam-reaches ?f) [?f :val/private true] (is ?f :fukan.common.extraction.clojure.operation/Fn)
+   (spawn-seam-fn ?f ?nse) (calls ?m ?f)
    (is ?m :fukan.common.extraction.clojure.method/Method) (contains ?nse ?m)
    (named ?nse ?ns) (named ?m ?what)]
-  [(is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns]
+  [(is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns] (is ?px NsPrefix)
    (is ?m :fukan.common.extraction.clojure.method/Method) (performs ?m ?e) [?e :val/name "spawn"]
+   (is ?e :fukan.common.vocab.code.effect/Effect)
    (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?m)
    (named ?nse ?ns) (named ?m ?what)]
-  [(is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns]
+  [(is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns] (is ?px NsPrefix)
    (is ?nse :fukan.common.extraction.clojure.module/Ns) (performs ?nse ?e) [?e :val/name "spawn"]
+   (is ?e :fukan.common.vocab.code.effect/Effect)
    (named ?nse ?ns) (named ?nse ?what)])
 
 (defrelation :spawn-outside-seam
@@ -79,18 +86,21 @@
   [?ns ?what]
   [(is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?x)
    (performs ?x ?e) [?e :val/name "spawn"]
+   (is ?e :fukan.common.vocab.code.effect/Effect)
    (named ?nse ?ns) (named ?x ?what)
-   (not-join [?ns] (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns])]
+   (not-join [?ns] (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns] (is ?px NsPrefix))]
   [(is ?nse :fukan.common.extraction.clojure.module/Ns)
    (performs ?nse ?e) [?e :val/name "spawn"]
+   (is ?e :fukan.common.vocab.code.effect/Effect)
    (named ?nse ?ns) (named ?nse ?what)
-   (not-join [?ns] (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns])])
+   (not-join [?ns] (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns] (is ?px NsPrefix))])
 
 (defrelation :spawn-past-entries
   "In the namespace named ?ns, outside the seam, the function or method named ?what calls, or names in
    its body, a private function of the seam's that reaches the spawn."
   [?ns ?what]
-  [(spawn-seam-reaches ?f) [?f :val/private true] (spawn-seam-fn ?f ?seam) (calls ?x ?f)
+  [(spawn-seam-reaches ?f) [?f :val/private true] (is ?f :fukan.common.extraction.clojure.operation/Fn)
+   (spawn-seam-fn ?f ?seam) (calls ?x ?f)
    (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?x) [(not= ?nse ?seam)]
    (named ?nse ?ns) (named ?x ?what)])
 
@@ -106,7 +116,8 @@
    function marked `^:export` or `^:test-support` is outside `public` and still callable from
    anywhere, so it is an entry too."
   [?f]
-  [(spawn-seam-reaches ?f) (not [?f :val/private true]) (not (spawn-entry-declared ?f))])
+  [(spawn-seam-reaches ?f) (is ?f :fukan.common.extraction.clojure.operation/Fn)
+   (not [?f :val/private true]) (not (spawn-entry-declared ?f))])
 
 (defstructure SpawnSeam
   "The namespaces allowed to start an operating-system process, each by its exact name: a seam
