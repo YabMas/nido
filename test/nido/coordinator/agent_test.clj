@@ -19,7 +19,8 @@
    [nido.core.client :as client]
    [nido.core.domain :as domain]
    [nido.executor.registry :as registry]
-   [nido.platform.launch]
+   [nido.platform.claude-accounts :as accounts]
+   [nido.platform.launch :as platform-launch]
    [nido.review.launch :as launch]))
 
 (use-fixtures :each
@@ -857,6 +858,27 @@
         (is (= "claude" (get-in enc [:caps :reads-only :agent-home])))
         (is (= 1 (count (get-in enc [:caps :reads-only :writes])))))
       (is (nil? (get-in (first (run! {:agent :claude})) [:caps :reads-only])) "a call that works is not held to reading"))))
+
+(deftest an-account-that-refused-a-call-is-marked-spent-once-the-job-says-so
+  ;; [effects-recorded-before-attempted] Its Enclosure is a container's only as the call sees it:
+  ;; none is made here.
+  (with-home [tmp "r1"]
+    (let [bin    (script tmp (str "cat >/dev/null; echo '{\"type\":\"rate_limit_event\",\"rate_limit_info\":"
+                                  "{\"status\":\"rejected\",\"resetsAt\":5,\"rateLimitType\":\"five_hour\"}}'; exit 1"))
+          make   enclosure/make
+          start! platform-launch/start-attempt!
+          driver (atom nil)
+          spent  (atom [])]
+      (with-redefs [enclosure/make (fn [& args] (let [enc (apply make args)]
+                                                  (reset! driver (:driver enc))
+                                                  (assoc enc :driver :container)))
+                    platform-launch/start-attempt! (fn [spec enc] (start! spec (assoc enc :driver @driver)))
+                    accounts/for-call (fn [_] {:account "work" :token "t"})
+                    accounts/spent!   (fn [& args]
+                                        (swap! spent conj [args (:status (job stream "agent-call-"))]))]
+        (agent/launch! {:agent :claude :cwd (str tmp) :first-message "p" :bin bin :budget "60s"
+                        :out-file (str (fs/path tmp "l.log")) :owner owner}))
+      (is (= [[["work" 5000 "usage limit five_hour"] :failed]] @spent)))))
 
 (deftest a-call-that-keeps-writing-is-not-stalled
   (with-home [tmp "r1"]

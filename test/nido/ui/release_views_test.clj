@@ -30,21 +30,21 @@
 (deftest the-update-action-shows-only-while-behind-and-no-update-runs
   (let [action? #(str/includes? (views/release-fragment %1 %2) "/operations/release/update")]
     (is (action? (assoc read-standing :behind 2) nil))
-    (is (action? (assoc read-standing :behind 2) {:outcome :restored :log "/l" :release "r" :why "w" :checkout-back true}))
+    (is (action? (assoc read-standing :behind 2) {:outcome :restored :log "/l" :release "r" :why "w"}))
     (is (not (action? read-standing nil)) "never while current")
     (is (not (action? (assoc read-standing :behind 2) {:outcome :running :log "/l"})) "never while one runs")
     (is (not (action? {:reading :unreadable :part :main :why "x" :release "r"} nil)))))
 
 (deftest the-page-says-how-the-last-update-went
   (let [f (views/release-fragment (assoc read-standing :behind 1)
-                                  {:outcome :unrestored :log "/l" :release "r1" :why "dashboard did not serve" :checkout-back true})]
+                                  {:outcome :unrestored :log "/l" :release "r1" :why "dashboard did not serve"})]
     (is (str/includes? f "could not be brought back to serving"))
     (is (not (str/includes? f "put back")) "an upgrade moves no checkout, so none is said put back"))
   (is (str/includes? (views/release-fragment read-standing {:outcome :upgraded :log "/l" :release "r2"}) "release r2 is live"))
   (is (str/includes? (views/release-fragment read-standing {:outcome :dashboard-moved :log "/l" :release "r3" :core "r2"})
                      "The dashboard alone moved onto release r3; the core and the intake host still run r2")
       "a Surface-only landing's dashboard move reads as what it did")
-  (is (str/includes? (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w" :checkout-back true})
+  (is (str/includes? (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w"})
                      "changed nothing: w")))
 
 (deftest a-clutch-following-releases-reads-behind-its-tag

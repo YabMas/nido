@@ -133,6 +133,22 @@
         keys* (when (= "GET" method) (map second (re-seq #"(?m)^\s+\(?\"(/[^\" ]*)\"" src)))]
     (distinct (map #(str/replace % #":[a-z-]+" (fn [p] (if (= ":project" p) "nido" "x"))) (concat named keys*)))))
 
+(deftest every-route-a-browser-can-get-is-on-the-page-list
+  ;; [census-every-page-routes-listed]: one served and on neither list is a page nobody measures
+  (let [{:keys [pages left-out]} (server/page-routes)
+        listed (concat (map :path pages) (mapcat #(str/split (:route %) #", ") left-out))
+        named  (fn [file] (map second (re-seq #"\"(/_[a-z]+)" (slurp file))))
+        listed? (fn [route]
+                  (some #(or (= route %)
+                             (and (str/ends-with? % "…") (str/starts-with? route (subs % 0 (dec (count %)))))
+                             ;; a comment's {png,ico}, and a prefix a handler names alone
+                             (and (re-find #"\.$|^/_[a-z]+$" route) (str/starts-with? % route)))
+                        listed))
+        served (concat (map second (re-seq #";; GET (/[^ ?\[{…]*)" (slurp "src/nido/ui/server.clj")))
+                       (mapcat named ["src/nido/ui/server.clj" "src/nido/ui/person_key.clj"]))]
+    (is (< 30 (count served)) "the routes were read")
+    (is (= [] (vec (distinct (remove listed? served)))))))
+
 (deftest every-answer-says-what-a-browser-may-run-of-it
   ;; round 12, I3: the key a browser holds is readable to any script of the dashboard's origin
   (with-home

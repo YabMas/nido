@@ -32,19 +32,19 @@
   {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/up! lifecycle/restart! lifecycle/reset!] :kind "guarantee" :source "judged"})
 
 (Claim a-sample-counts-a-container-s-script
-  "A sample of a kind's cost leaves out only the process subtrees that another live lease's allocation holds; a container's reservation (a lease naming a :pool) holds no process, so the script it names and that script's descendants stay counted in the sample of the allocation they run in."
+  "A sample of a kind's cost leaves out no process of the allocation the kind's work runs in: a container's reservation (a lease naming a :pool) holds no process, so the script it names and that script's descendants stay counted in the sample of the allocation they run in. A Job's allocation is its one container. A session's start has two, whose memory peaks its sample adds: the session's container, and the verb container that makes the bring-up, where the bring-up's script and that script's descendants run; a sample that cannot read either is no measurement. What runs in any other container — a Job the start opens, which has a lease of its own, or a service the project's sessions share — is not in it."
   {:evidence "round" :owner misc/measure-costs! :reads [misc/measure-costs!] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-bench
-  "Every sample the cost bench starts runs as a Job of its kind, but a session's start, which runs as every bring-up does; none starts before admission, and a sample's measured peak is the memory of one container alone, its Job's or its session's."
+  "Every sample the cost bench starts runs as a Job of its kind, but a session's start, which runs as every bring-up does; none starts before admission, and a sample's measured peak is the memory of its Job's container alone, or, for a session's start, of the session's container and of the verb container that brings it up, added [a-sample-counts-a-container-s-script]."
   {:evidence "round" :owner misc/measure-costs! :reads [misc/measure-costs!] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped
-  "The dashboard's Machine page lists the gate's status and, as candidates to stop, every session that is up and for which no Claude Code or Codex conversation begun in or below its worktree or its session home has written for a declared period, or ever, with its Enclosures' current memory. Where either agent's transcripts, or the memory of any session's container, could not be read it says so and offers none. It stops none itself."
+  "The dashboard's Machine page lists the gate's status and, as candidates to stop, every session that is up and for which no Claude Code or Codex conversation begun in or below its worktree or its session home has written for a declared period, or ever, with its Enclosures' current memory. One written within the period that does not say where it began is held to be of every session it may be of. Where a directory either agent keeps its conversations in, or the memory of any session's container, could not be read it says so and offers none. It stops none itself."
   {:evidence "round" :owner machine-view/view-machine :reads [machine-view/model machine-view/gather] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped-never-stopped
-  "A session whose own container's memory was not read is no session-fleet stop candidate, and neither is any where Claude Code's or Codex's transcripts cannot be read. A candidate is only offered: nido never stops a session itself for being one."
+  "A session whose own container's memory was not read is no session-fleet stop candidate, and neither is any where a directory Claude Code or Codex keeps its conversations in cannot be listed with the times of its files, or where a conversation written within the declared period may be the session's and does not say where it began. One last written before that is no activity, whosever it is. A candidate is only offered: nido never stops a session itself for being one."
   {:evidence "round" :owner fleet/session-fleet :reads [fleet/candidates fleet/candidate?] :kind "guarantee" :source "judged"})
 
 

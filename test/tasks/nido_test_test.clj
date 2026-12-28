@@ -439,6 +439,7 @@
 (deftest a-child-that-ended-early-is-no-pass
   ;; [child-cut-short-fails-the-run] [report-marks-a-child-cut-short]
   (let [f    (str (fs/create-temp-file {:prefix "failures" :suffix ".edn"}))
+        ran  (str f ".ran")
         cut? #(#'nido-test/cut-short? (merge {:exit 0 :nses ['a-test 'b-test] :failures-file f} %))]
     (spit f (str/join "\n" (map pr-str [[:start "a-test"] [:end "a-test"] [:start "b-test"]])))
     (is (cut? {}) "a namespace it died in")
@@ -446,8 +447,10 @@
     (is (cut? {:failures-file (str f ".absent")}))
     (is (not (cut? {:nses ['a-test]})))
     (is (not (cut? {:exit -1})) "one that ran to no exit is told apart already")
-    (is (cut? {:nses nil :text "Testing q-test"}) "the JVM suite, by its missing summary")
-    (is (not (cut? {:nses nil :text "Ran 3 tests containing 4 assertions."})))
+    (is (cut? {:nses nil :ran-file ran :text "Testing q-test\n\nRan 3 tests containing 4 assertions.\n0 failures, 0 errors.\n\nTesting r-test\n"})
+        "the JVM suite, whatever summary a test of it printed before it ended the process")
+    (spit ran "ran\n")
+    (is (not (cut? {:nses nil :ran-file ran :text "Testing q-test"})))
     (spit f (str/join "\n" (map pr-str [[:start "a-test"] [:fail "a-test" "t"] [:end "a-test"] [:start "b-test"]])))
     (is (= [true] (mapv :unnamed-failure
                         (:children (#'nido-test/suite-report 1 [{:label "bb shard 1/1" :exit 1 :failures-file f :cut-short? true}]))))
@@ -471,13 +474,14 @@
     (try
       (spit out "")
       (spit ff (str/join "\n" (map pr-str [[:start "a-test"] [:end "a-test"]])))
-      (is (= "ok\n" (:out (run! "echo" "ok"))))
+      (is (= [0 "ok\n"] ((juxt :exit :out) (run! "echo" "ok"))))
+      (is (= 3 (:exit (run! "sh" "-c" "exit 3"))) "a child's own exit is its Job's")
       (is (= [0 []] ((juxt :exit :docker-calls) (#'nido-test/marked child))) "a child that asked nothing passes")
       ;; the test it stands for passes over the failure
       (let [r (run! "sh" "-c" "docker ps --filter 'label=a b'; echo \"answered $?\"; docker info || true")]
-        (is (= "answered 1\n" (:out r)))
+        (is (= [1 "answered 1\n"] ((juxt :exit :out) r)) "[full-suite-exit-is-every-jobs]: its Job itself fails, whatever its tests made of it")
         (is (str/includes? (:err r) "a unit test asked Docker: docker ps --filter label=a b")))
-      (let [c (#'nido-test/marked child)]
+      (let [c (#'nido-test/marked (assoc child :exit (:exit (run! "true"))))]
         (is (= [1 ["docker ps --filter label=a b" "docker info"]] ((juxt :exit :docker-calls) c))
             "one that asked is no pass, though every test of it did, and each call is named")
         (is (= -1 (:exit (#'nido-test/marked (assoc child :exit -1)))) "one that failed already keeps its exit")
@@ -488,15 +492,38 @@
             "also beside a failing test it named: that one passing on a rerun would hide the call"))
       (finally (fs/delete-tree machine)))))
 
-(deftest a-release-runs-the-suite-of-the-checkout-it-records
-  (let [base (fs/create-temp-dir) rel (str (fs/path base "rel")) src (str (fs/path base "src"))]
+(deftest a-jvm-suite-a-test-ended-early-fails-the-run
+  ;; [child-cut-short-fails-the-run]: the suite itself, over a tree whose one JVM test runs tests of its
+  ;; own, which print a summary, and then ends the process with 0
+  (let [base (str (fs/create-temp-dir {:prefix "cut-jvm-"}))
+        root (core/nido-source-dir)
+        run  (fn [ends]
+               (spit (str (fs/path base "test-jvm" "early_test.clj"))
+                     (str "(ns early-test (:require [clojure.test :refer [deftest is run-tests]]))\n"
+                          "(create-ns 'inner)\n"
+                          "(deftest t (binding [clojure.test/*report-counters* nil] (run-tests 'inner)) (is true) " ends ")\n"))
+               (let [child (#'nido-test/start-jvm-suite!
+                            base {:machine (str (fs/create-temp-dir {:dir base})) :tmp base
+                                  :env (assoc (select-keys (into {} (System/getenv)) ["NIDO_HOME" "NIDO_MACHINE"])
+                                              "NIDO_TEST_HOME" (System/getenv "NIDO_HOME"))}
+                            nil ['early-test] nil)]
+                 (#'nido-test/marked (assoc child :exit (deref (:run (:proc child)) 300000 nil)))))]
     (try
-      (fs/create-dirs rel) (fs/create-dirs (fs/path src "test"))
-      (with-redefs [core/loaded-root (constantly rel) core/nido-source-dir (constantly src)]
-        (is (= src (#'nido-test/suite-root)) "a copy with no tests"))
-      (with-redefs [core/loaded-root (constantly src) core/nido-source-dir (constantly "/elsewhere")]
-        (is (= src (#'nido-test/suite-root)) "a tree with tests runs its own"))
+      (doseq [d ["src" "resources" "test" "deps.edn"]] (fs/create-sym-link (fs/path base d) (fs/path root d)))
+      (fs/create-dirs (fs/path base "test-jvm" "nido"))
+      (fs/copy (fs/path root "test-jvm" "nido" "test_home_guard.clj") (fs/path base "test-jvm" "nido"))
+      (let [c (run "(System/exit 0)")]
+        (is (re-find #"Ran 0 tests containing 0 assertions" (:text c)) (:text c))
+        (is (= [1 true] ((juxt :exit :cut-short?) c)) (:text c)))
+      (let [c (run "")]
+        (is (= [0 false] ((juxt :exit :cut-short?) c)) (:text c)))
       (finally (fs/delete-tree base)))))
+
+(deftest the-suite-run-is-the-loaded-tree-s-own
+  ;; [test-verb-dispatch]
+  (with-redefs [core/nido-source-dir (constantly "/the/loaded/tree")
+                nido-test/discover-test-namespaces (fn [root & _] (throw (ex-info "looked" {:root root})))]
+    (is (= "/the/loaded/tree" (try (#'nido-test/run-in-children! {} {} 1) (catch clojure.lang.ExceptionInfo e (:root (ex-data e))))))))
 
 (deftest skip-fukan-leaves-the-other-named-tests-to-run
   (let [planned (atom nil)

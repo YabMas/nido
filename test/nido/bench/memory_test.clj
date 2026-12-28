@@ -58,9 +58,10 @@
       (is (= old (slurp file)) "the table it had is left as it was")
       (finally (fs/delete-tree tmp)))))
 
-(deftest a-session-start-is-measured-from-a-fresh-sessions-own-container
-  ;; review3 #11: the :session-start figure is a session container's own peak at the end of a
-  ;; fresh session's bring-up, measured by the bench, never written by hand
+(deftest a-session-start-is-measured-from-its-container-and-its-verb-container
+  ;; review3 #11: the :session-start figure is measured by the bench at the end of a fresh
+  ;; session's bring-up, never written by hand: the session container's own peak and that of the
+  ;; verb container that made the bring-up, whose script runs outside the session's
   (is (nil? (:session-start (#'bench/cost-benches "/tmp" {}))) "only with a project whose sessions it starts")
   (let [home  (fs/create-temp-dir)
         calls (atom [])]
@@ -71,21 +72,36 @@
                                                    (let [d (nido.session.state/instance-state-dir
                                                             (nido.session.state/session-key (:project o) n))]
                                                      (fs/create-dirs d)
-                                                     (future (Thread/sleep 50) (spit (fs/file d "memory-peak") "2385907712\n"))))
+                                                     (future (Thread/sleep 50) (spit (fs/file d "memory-peak") "2385907712\n")))
+                                                   {:session n :verb-memory-peak 300000000})
                     nido.session.lifecycle/destroy! (fn [n o] (swap! calls conj [:destroy n (:delete-branch? o)]))]
         (let [r ((get-in (#'bench/cost-benches "/tmp" {:project "brian"}) [:session-start :run]))
               [[_ up-n p] [_ down-n del?]] @calls]
-          (is (= 2385907712 (:peak-bytes r)))
+          (is (= 2685907712 (:peak-bytes r)) "both containers', added")
           (is (= "brian" p))
           (is (= up-n down-n) "the session it started is the one it destroys")
           (is (true? del?))))
       (testing "a bring-up whose container wrote no peak is no measurement, and the session is destroyed all the same"
         (reset! calls [])
         (with-redefs [nido.platform.core/nido-home (constantly (str home))
-                      nido.session.lifecycle/up!   (fn [n _] (swap! calls conj [:up n]))
+                      nido.session.lifecycle/up!   (fn [n _] (swap! calls conj [:up n]) {:verb-memory-peak 300000000})
                       nido.session.lifecycle/destroy! (fn [n _] (swap! calls conj [:destroy n]))]
           (with-bindings {#'bench/*peak-wait-ms* 100}
             (is (thrown-with-msg? Exception #"wrote no memory peak"
                                   ((get-in (#'bench/cost-benches "/tmp" {:project "brian"}) [:session-start :run])))))
+          (is (= [:up :destroy] (map first @calls)))))
+      (testing "nor is one whose verb container's peak is not known: the script's memory is never left out unsaid"
+        (reset! calls [])
+        (with-redefs [nido.platform.core/nido-home (constantly (str home))
+                      nido.session.lifecycle/up!   (fn [n o]
+                                                     (swap! calls conj [:up n])
+                                                     (let [d (nido.session.state/instance-state-dir
+                                                              (nido.session.state/session-key (:project o) n))]
+                                                       (fs/create-dirs d)
+                                                       (future (Thread/sleep 50) (spit (fs/file d "memory-peak") "2385907712\n")))
+                                                     {:session n})
+                      nido.session.lifecycle/destroy! (fn [n _] (swap! calls conj [:destroy n]))]
+          (is (thrown-with-msg? Exception #"verb container"
+                                ((get-in (#'bench/cost-benches "/tmp" {:project "brian"}) [:session-start :run]))))
           (is (= [:up :destroy] (map first @calls)))))
       (finally (fs/delete-tree home)))))

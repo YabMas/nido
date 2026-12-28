@@ -60,7 +60,7 @@
 
 (deftest site-statuses-and-owners-are-said-by-the-state-level
   (let [exempt  (html (state/site-state-tag :exempt))
-        residue (html (state/site-state-tag :residue))
+        residue (html (state/site-state-tag :unbatched))
         cls     #(second (re-find #"class=\"([^\"]*)\"" %))]
     (is (str/includes? exempt "exempt"))
     (is (str/includes? residue "residue"))

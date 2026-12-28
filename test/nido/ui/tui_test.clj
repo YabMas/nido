@@ -37,8 +37,14 @@
       (spit (str (fs/path wt "f")) "kept")
       (with-redefs [lifecycle/destroy!      (fn [_ _] nil)
                     lifecycle/list-all-data (constantly {:sessions [{:name "s" :worktree wt}]})]
-        (let [out (with-out-str (#'tui/destroy-session! "s" {:project "p"}))]
-          (is (str/includes? out wt) "the surviving worktree is reported")))
+        ;; from the confirmed destroy to the screen: what an action prints is dropped once it succeeds
+        (let [[busy run] (with-redefs [charm.program/cmd   identity
+                                       charm.program/batch (fn [_ work] work)]
+                           (#'tui/start-session-destroy (#'tui/enter-workstream {:project "p"} "w" "w") "p" "s"))
+              [shown _]  (#'tui/finish-action busy (run))]
+          (is (= "Destroyed s" (:status shown)))
+          (is (str/includes? (with-redefs [tui/environment-block (constantly "")] (str (#'tui/view shown))) wt)
+              "the person is shown the worktree that survived")))
       (is (= "kept" (slurp (str (fs/path wt "f")))) "and left in place")
       (testing "naming the workstream that holds it, which what it leaves is kept under"
         (let [seen (atom [])]

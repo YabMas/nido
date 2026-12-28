@@ -2,6 +2,7 @@
   "An Attempt the runner ended whose process will not go reads stuck until it does, and its
    outcome is recorded only then [a-run-that-will-not-end-reads-stuck]."
   (:require [babashka.fs :as fs]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.core.domain :as d]
@@ -66,6 +67,32 @@
       (#'turn/await! runner {:outcome (fn [_] {:outcome :completed :summary "ok"})} "p/w" {:id "j1"} 1 "/tmp/x" "enc-1" ::s nil)
       (deref done 5000 nil)
       (is (= [:record-outcome] (mapv #(get-in % [:command :command]) @sent))))))
+
+(deftest what-is-left-to-do-after-an-attempt-is-done-once-a-commit-carries-it
+  ;; [effects-recorded-before-attempted]
+  (let [left {:mark "a"}
+        run! (fn [events]
+               (let [log (atom []) done (promise) answer (promise)
+                     runner {:live (atom {})
+                             :submit (fn [{:keys [command]}] (swap! log conj command) (deliver done true) answer)}
+                     exec {:outcome (fn [_] {:outcome :failed :detail {:reason :error}})
+                           :after   (fn [a] (is (= {:executor-state {:handle "h"} :stdout "x"} a)) left)
+                           :after!  (fn [l] (swap! log conj [:done l]))}]
+                 (with-redefs [launch/await-outcome! (fn [_] {:ended :exited :exit 1})
+                               launch/kept-record    (fn [_ _] {:stdout "x"})
+                               launch/release!       (fn [& _] (swap! log conj :released))]
+                   (#'turn/await! runner exec "p/w" {:id "j1"} 1 "/tmp/x" "enc-1" ::s {:handle "h"})
+                   (deref done 5000 nil)
+                   (Thread/sleep 50)
+                   (is (= 1 (count @log)) "nothing is done before the outcome is committed")
+                   (deliver answer {:events events})
+                   (is (await-until #(some #{:released} @log))))
+                 @log))
+        [outcome & after] (run! [{:event :job-ended :detail {:reason :error :after left}}])]
+    (is (= {:reason :error :after left} (:detail outcome)) "the outcome says it")
+    (is (= [[:done left] :released] after))
+    (is (= [:released] (rest (run! [{:event :attempt-exited}])))
+        "and it is not done where what was committed does not say it")))
 
 (deftest an-attempt-that-asked-leaves-nothing-running
   ;; [ask-ends-the-turn] it exited having asked, and something it started lives on: the ask is
@@ -294,6 +321,22 @@
               (is (await-until #(some (fn [[c j]] (= [:record-outcome "j1"] [c j])) @sent))
                   "ended at once: no commit, nor the check interval, is waited for")
               (is (await-until #(empty? @(:live runner)))))))))))
+
+(deftest an-attempt-is-taken-back-with-its-record-s-executor-state
+  (let [seen  (promise)
+        taken (assoc (running "j1") :launch {:attempt 1 :enclosure "e" :at 1 :executor-state {:handle "h"}})]
+    (with-redefs-fn {#'turn/await!           (fn [runner & args] (swap! (:live runner) empty) (deliver seen (last args)))
+                     #'launch/unanswered?    (constantly false)
+                     #'launch/apart-attempt? (constantly true)}
+      (fn []
+        (with-executor {:start started :over? (constantly true)}
+          (fn [{:keys [runner]}]
+            (is (true? (turn/adopt! runner "p/a" taken)))
+            (is (= {:handle "h"} (deref seen 5000 nil)))))))))
+
+(deftest the-executor-names-no-provider
+  ;; [turn-knows-no-provider]
+  (is (nil? (re-find #"(?i)claude|codex" (slurp (io/resource "nido/core/turn.clj"))))))
 
 (deftest an-attempt-taken-back-with-no-thread-to-await-it-is-ended
   (let [gone? (atom false)

@@ -17,7 +17,7 @@
             [canvas.core.reconcile :refer [core-reconcile]]))
 
 (Claim one-writer
-  "Every durable change to the state the core holds — workstreams, units of work, turns, asks, each conductor's inbox, the work records on each workstream's ledger, and what control keeps beside the log (review-claim leases, provision attempts, the running sources) — goes through core-writer, whose one thread at a time applies commands and is the only writer of core-store [one-store-per-workstream], but for the AccountingRows a writable open of the store flushes from what a stop left pending, before any writer starts."
+  "Every durable change to the state the core holds — workstreams, units of work, turns, asks, each conductor's inbox, the work records on each workstream's ledger, and what control keeps beside the log (review-claim leases, provision attempts, the running sources) — goes through core-writer, whose one thread at a time applies commands and is the only writer of core-store but for the writes [one-store-per-workstream] names besides core-writer's, each made while no writer runs."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commands-are-keyed
@@ -54,11 +54,11 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/respond] :kind "guarantee" :source "judged"})
 
 (Claim turn-knows-no-provider
-  "core-turn's executor port is provider-free: an executor adapter alone maps a Turn's run onto a provider's mechanism — the command that runs it from its instructions, context and, for an asked turn resumed, the resolution (:launch); the one outcome of completed, asked, failed or cancelled its output carries (:outcome); and whether that output reads as a final answer (:settled?) — and a provider's hooks and output reach nido only through its adapter, parsed at the executor port. Cancelling a running turn, and ending one a restart left running, are platform-launch's and the reaper's, by the turn's Enclosure, and name no provider."
+  "core-turn's executor port is provider-free: an executor adapter alone maps a Turn's run onto a provider's mechanism — the command that runs it from its instructions, context and, for an asked turn resumed, the resolution, and the account it runs under (:launch); the one outcome of completed, asked, failed or cancelled its output carries (:outcome); whether that output reads as a final answer (:settled?); and what the provider leaves to do once the run is over (:after, :after!) — and a provider's hooks and output reach nido only through its adapter, parsed at the executor port. Cancelling a running turn, and ending one a restart left running, are platform-launch's and the reaper's, by the turn's Enclosure, and name no provider."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim observations-expire
-  "core-reconcile acts on an observation of something nido does not own only within the pass that made it: the next pass observes again, and an observation that failed is unavailable, on which nothing is ended or recorded as gone, never read as absent or empty. It keeps two things across passes: the usage it last sampled of an Attempt, which is only ever recorded as that Attempt's measure, and, until the Job closes, which open service Jobs it has already said in the log have an exit that cannot be read, which decides nothing but whether that line is written again."
+  "core-reconcile acts on an observation of something nido does not own only within the pass that made it: the next pass observes again, and an observation that failed is unavailable, on which nothing is ended or recorded as gone, never read as absent or empty. What it keeps past that pass ends nothing and records nothing as gone: it is only ever recorded as a measure, decides whether a line is written to the log again, or is an end that is final — of an Enclosure in which nothing starts again, which is then read no more."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim events-before-probes
@@ -70,7 +70,7 @@
   {:evidence "round" :reads [core-writer core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded
-  "Every call core-turn makes outside the daemon carries a deadline: a turn's run is started through platform-launch with its start-to-close, and is ended at it, its outcome recorded cancelled, never success or empty; reading or ending an Enclosure and ending a legacy run's process group are bounded calls, whose unanswered result confirms nothing. The executor port's operations — building a run's command (:launch), reading its outcome (:outcome) and whether it reads settled (:settled?) — run inside the daemon over the Attempt's own files and start no process."
+  "Every call core-turn makes outside the daemon carries a deadline: a turn's run is started through platform-launch with its start-to-close, and is ended at it, its outcome recorded cancelled, never success or empty; reading or ending an Enclosure and ending a legacy run's process group are bounded calls, whose unanswered result confirms nothing. The executor port's operations — building a run's command (:launch), reading its outcome (:outcome) and whether it reads settled (:settled?), and reading and doing what is left once it is over (:after, :after!) — run inside the daemon over the Attempt's own files and the clutch's, and start no process."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded-by-reconcile
@@ -134,7 +134,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-unknown-on-recovery
-  "On recovery core-reconcile records a unit turn whose launcher died as failed with its actions unknown once its Enclosure is confirmed ended [reap-converges], the turn holding its unit until then, so nothing runs on that unit until the unknown is settled; what is safe to repeat and a crash cut short is made again rather than recorded unknown: a session bring-up or stop, and a step of a queued landing, whose next attempt first reads main for a push nobody answered [cut-off-push-read-from-main]."
+  "On recovery a unit turn whose launcher died and that still runs apart from it is taken back and awaited to the outcome it comes to [start-is-recovery-ends-running-turns], and core-reconcile records any other as failed with its actions unknown once its Enclosure is confirmed ended [reap-converges]. Either way the turn holds its unit until its outcome is recorded, and an unknown holds it until it is settled, so nothing else runs on that unit meanwhile; what is safe to repeat and a crash cut short is made again rather than recorded unknown: a session bring-up or stop, and a step of a queued landing, whose next attempt first reads main for a push nobody answered [cut-off-push-read-from-main]."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile canvas.core.reconcile/reap!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-conductor-settles
@@ -162,5 +162,5 @@
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve core-domain] :kind "guarantee" :source "judged"})
 
 (Claim executor-state-is-a-handle
-  "What core-turn records for a turn is its executor handle, never the provider's session state, and a handle that can no longer be resumed or taken back is that turn's failed outcome, recorded like any other: one its executor can no longer resume, or one whose Launcher is gone — under the factory design only the process that started an Attempt takes it back, so nothing is asked of the executor once that process has ended, and the handle is carried to the turn's next Attempt to resume the conversation."
+  "What core-turn records of a turn's executor is a handle, never the provider's session state: what its adapter needs to name the conversation again and to finish with an Attempt once it is over. It is committed on the Attempt's record before the Attempt's process starts, so whichever core awaits the Attempt to its end hands its executor the same one, and it is carried to the turn's next Attempt to resume the conversation. A conversation its executor can no longer resume, and an Attempt no core can await any more, its Launcher gone and nothing of it running apart, is that turn's failed outcome, recorded like any other."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})

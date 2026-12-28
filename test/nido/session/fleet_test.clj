@@ -186,8 +186,8 @@
                                    (- (System/currentTimeMillis) (* 30 hour)))
         (is (= 2 (count (sut/candidates (snap))))))
       (testing "with Codex's directory not there to read, nothing is offered"
-        (with-redefs [sut/codex-root (fs/path root "none")]
-          (is (nil? (#'sut/codex-last-seen))))))))
+        (with-redefs [sut/codex-root (fs/path root "none") sut/transcript-root (fs/path root "claude")]
+          (is (nil? (#'sut/agents-last-seen))))))))
 
 (defn- transcript!
   "A Claude transcript under `root`, in the directory named `project`, of a conversation begun in
@@ -205,6 +205,9 @@
     (when-let [ms (sut/agent-last-seen worktree home (#'sut/agents-last-seen))]
       (quot (- (System/currentTimeMillis) ms) hour))))
 
+(defn- idle-h* [seen worktree]
+  (when-let [ms (sut/agent-last-seen worktree nil seen)] (quot (- (System/currentTimeMillis) ms) hour)))
+
 (deftest an-agent-below-the-worktree-or-the-home-is-the-session-s
   (fs/with-temp-dir [root {}]
     (let [claude (fs/create-dirs (fs/path root "claude")) codex (fs/create-dirs (fs/path root "codex"))]
@@ -221,6 +224,29 @@
         (transcript! claude "-w-bare-src" "c" nil (* 4 hour))
         (transcript! claude "-w-moved" "d" "/old/place" (* 6 hour))
         (is (= [4 6] (map #(idle-h root % nil) ["/w/bare" "/w/moved"])))))))
+
+(deftest a-directory-that-does-not-list-is-no-silence
+  ;; a glob answers empty for a directory it may not read, which would read as no activity
+  (fs/with-temp-dir [root {}]
+    (let [claude (fs/create-dirs (fs/path root "claude")) codex (fs/create-dirs (fs/path root "codex"))
+          seen   #(with-redefs [sut/codex-root codex sut/transcript-root claude] (#'sut/agents-last-seen))]
+      (is (some? (seen)) "an agent that never ran has nothing to read, and that is an answer")
+      (transcript! claude "-w-feat" "a" "/w/feat" hour)
+      (rollout! codex "20" "1" "/w/feat" hour)
+      (is (some? (seen)))
+      (doseq [d [claude (fs/path claude "-w-feat") codex (fs/path codex "sessions") (fs/path codex "sessions/2026/12/20")]
+              mode ["-wx------" "rw-------"]]
+        (fs/set-posix-file-permissions d mode)
+        (try (is (nil? (seen)) (str d " " mode))
+             (finally (fs/set-posix-file-permissions d "rwx------"))))
+      (testing "a conversation that does not read counts by its time: lately for whom it may be, long ago for nobody"
+        (transcript! claude "-w-feat" "a" nil (* 90 hour))
+        (fs/set-posix-file-permissions (fs/path claude "-w-feat" "a.jsonl") "---------")
+        (fs/set-last-modified-time (fs/path codex "sessions/2026/12/20/rollout-1.jsonl")
+                                   (- (System/currentTimeMillis) (* 90 hour)))
+        (fs/set-posix-file-permissions (fs/path codex "sessions/2026/12/20/rollout-1.jsonl") "---------")
+        (reset! @#'sut/transcript-cwds {}) (reset! @#'sut/rollout-dirs {})
+        (is (= 90 (idle-h* (seen) "/w/feat")))))))
 
 (deftest an-agent-started-through-a-link-is-the-session-s
   (fs/with-temp-dir [tmp {}]

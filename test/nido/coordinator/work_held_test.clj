@@ -357,6 +357,38 @@
                 "an outside input it read reads otherwise: read again")))))))
 
 
+(deftest a-held-row-says-a-held-back-rebase-by-the-clock
+  ;; [row-follows-own-stamp] [held-rows-staleness]: no commit says that a rebase has been held back
+  ;; for an hour, nor that another day began
+  (with-store (atom #{})
+    (fn []
+      (let [zone (java.time.ZoneId/systemDefault)
+            at   (fn [s] (.toEpochMilli (.toInstant (.atZone (java.time.LocalDateTime/parse s) zone))))
+            now  (atom (at "2026-09-21T22:30:00"))
+            a    (open-one! "a")
+            b    (open-one! "b")
+            row  (fn [id] (first (filter #(= id (:ws-id %)) (work/list-workstreams :p))))]
+        ;; a unit the core owes a rebase, tried in vain since half past ten; b's owes none
+        (doseq [id [a b]]
+          (local/put! (str "p/" id)
+                      #(-> % (assoc-in [:mains "p"] {:commit "c1" :at @now})
+                           (assoc-in [:units "u"] (cond-> {:id "u" :project "p" :status :open :base "c1"}
+                                                    (= a id) (assoc :base "c0" :rebase {:held {:since @now :words "a shell"}}))))))
+        (with-redefs [work/now-ms (fn [] @now)]
+          (work/hold! {:sweep? false})
+          (work/list-workstreams :p)
+          (let [sweep (fn [s]
+                        (reset! now (at s))
+                        (let [ids (set (reads-of #(work/sweep!)))]
+                          [(select-keys (:rebase-held-back (row a)) [:words :since-at :today])
+                           (contains? ids a) (contains? ids b)]))
+                said  (fn [day] {:words "a shell" :since-at "2026-09-21T22:30" :today day})]
+            (is (= [{} false false] (sweep "2026-09-21T23:29:59")) "not yet an hour: nothing is computed again")
+            (is (= [(said "2026-09-21") true false] (sweep "2026-09-21T23:30:00")) "an hour on, the next sweep says it")
+            (is (= [(said "2026-09-21") false false] (sweep "2026-09-21T23:59:59")) "the same line: kept")
+            (is (= [(said "2026-09-22") true false] (sweep "2026-09-22T00:00:00")) "another day, said with that day")
+            (is (= [(said "2026-09-22") false false] (sweep "2026-09-22T09:00:00")) "and kept again")))))))
+
 (deftest a-failed-starts-card-follows-the-project-registry
   ;; [held-rows-staleness]: what holds a failed start is read from every registered project's
   ;; recoveries, so removing the project whose recovery held it moves no stream the card read.

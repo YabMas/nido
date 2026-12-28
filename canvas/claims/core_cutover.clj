@@ -88,7 +88,7 @@
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/derive-screen] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-render-the-feed-tui
-  "The TUI renders the core's coordination — its asks, its chat and its closure — as core-feed delivered it at its latest commit, and derives none of it from work records or from a probe of a port, process or CLI; work records it reads from the core to render [records-read-from-core], and a session's liveness it shows as an observation of that session, not as coordination."
+  "What the TUI shows of the core's coordination it renders as core-feed delivered it at its latest commit, and derives none of it from work records or from a probe of a port, process or CLI. Work records, which are not coordination, it reads from the core to render [records-read-from-core], and its rows are placed by the board's one reading of both, the dashboard's too [surfaces-render-the-feed], in which a ledger closure settles a row and with it what the core still asks there. A session's liveness it shows as an observation of that session, not as coordination."
   {:evidence "round" :owner ui-tui :reads [ui-tui canvas.ui.surface/board-rows] :kind "guarantee" :source "judged"})
 
 (Claim person-acts-by-command

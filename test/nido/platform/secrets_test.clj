@@ -74,6 +74,17 @@
           (is (= 0 (:exit (as a #(secrets/store-secret! "nido-github" "a's")))) "is replaced by a store")
           (is (= "a's" (asked)))
           (is (= "b's" (as b #(secrets/read-secret "nido-github")))))
+        (testing "a link put there once the file was looked at"
+          (doseq [looks [#'fs/read-attributes #'fs/regular-file?]
+                  :let [look @looks f (at a "secrets" "nido-github")]]
+            (with-redefs-fn {looks (fn [& args]
+                                     (let [r (apply look args)]
+                                       (when (= f (str (first args)))
+                                         (fs/delete f) (fs/create-sym-link f (at b "secrets" "nido-github")))
+                                       r))}
+              #(is (= :unreadable (first (asked))) (str looks)))
+            (is (fs/sym-link? f) (str looks " was asked"))
+            (as a #(secrets/store-secret! "nido-github" "a's"))))
         (testing "a directory that may not be searched, and a file that may not be read"
           (doseq [[p mode] [[(at a "secrets") "rw-------"] [(at a "secrets" "nido-github") "-w-------"]]
                   :let [was (fs/posix-file-permissions p)]]

@@ -325,13 +325,15 @@
 (defn- end-job!
   "Record client Job `job` of stream `k` ended as `outcome`, its Attempt ended as `launched` where
    one ran and with `output` once it succeeded; whatever the core answers — a Job its owner's end
-   already ended is refused, and that is the Job's word."
-  [k job outcome launched output & [measured]]
+   already ended is refused, and that is the Job's word. `after` is what is left to do once that
+   is committed, kept on the outcome's detail as a turn's is (`nido.core.turn`)."
+  [k job outcome launched output & [measured after]]
   (client/command! k (str "outcome/" k "/" job "/1")
                    (cond-> {:command :record-outcome :job job :attempt 1 :outcome outcome}
                      launched (assoc :launched launched)
                      (= :completed outcome) (assoc :output output)
-                     measured (assoc :measured measured))))
+                     measured (assoc :measured measured)
+                     after (assoc :detail {:after after}))))
 
 (defn- measured
   "What was measured of a client Job's ended Attempt, for its AccountingRow: the tokens its
@@ -756,9 +758,10 @@
                         ;; the Claude account a container's agent ran under, to mark spent where
                         ;; the account refused it
                         account (volatile! nil)
-                        ;; whether that account's refusal was charged: a throw after the Attempt
-                        ;; ran charges it once, never twice (r8-sessions N5)
-                        charged (volatile! false)
+                        ;; that account to mark spent where `r`, read of the Attempt, says it
+                        ;; refused it
+                        to-mark (fn [r] (when-let [a (when-not command? @account)]
+                                          (some-> r accounts/refusal-of (assoc :account a))))
                         ;; what the adapter read of the Attempt, once it has: a throw after it
                         ;; still meters the tokens and conversation it named
                         readv (volatile! nil)
@@ -776,10 +779,10 @@
                         ;; more, under the same key, so an end that did commit is answered as it
                         ;; was. An interrupt met here is kept for the caller, never spent on
                         ;; losing the Attempt's meter [a-one-shot-call-is-metered-however-it-ends].
-                        end!  (fn [outcome launched output & [m]]
-                                (vreset! endv [outcome launched output m])
+                        end!  (fn [outcome launched output & [m left]]
+                                (vreset! endv [outcome launched output m left])
                                 (let [interrupted (volatile! (Thread/interrupted))
-                                      record!     #(end-job! stream @jobv outcome launched output m)]
+                                      record!     #(end-job! stream @jobv outcome launched output m left)]
                                   (try
                                     (let [o (try (record!)
                                                  (catch Throwable e
@@ -787,6 +790,14 @@
                                                      (vreset! interrupted true))
                                                    (record!)))]
                                       (vreset! ended true)
+                                      ;; a refused account is marked spent only once a commit says
+                                      ;; so [effects-recorded-before-attempted]; a list of accounts
+                                      ;; that cannot be read takes no mark, and costs the call nothing
+                                      (when (and left (some #(= left (get-in % [:detail :after])) (:events o)))
+                                        (try (accounts/spent! (:account left) (:until left) (:why left))
+                                             (catch Exception e
+                                               (println (str "warning: account " (:account left)
+                                                             " was not marked spent: " (ex-message e))))))
                                       o)
                                     (finally (when @interrupted (.interrupt (Thread/currentThread)))))))
                         ;; The Job `old` whose start the host's gate refused is ended, so its
@@ -934,21 +945,12 @@
                                                                              (:out-path call) ": " (ex-message e)))))
                                                      report)
                                         answer     (answer-of job outcome report @cancelled (some? @degenerate))]
-                                    (when-let [a @account]
-                                      (when-let [r (when-not command? (accounts/refusal-of report))]
-                                        (vreset! charged true)
-                                        ;; a list of accounts that cannot be read takes no mark,
-                                        ;; and costs the call nothing of what it answers
-                                        (try (accounts/spent! a (:until r) (:why r))
-                                             (catch Exception e
-                                               (println (str "warning: account " a " was not marked spent: "
-                                                             (ex-message e)))))))
                                     ;; the core keeps what says how it went, never the transcript
                                     (end! (if (= :succeeded (:answer answer)) :completed
                                               (if (= :cancelled (:state answer)) :cancelled :failed))
                                           outcome (select-keys report [:status :agent :session-id :exit-code
                                                                        :num-turns :usage])
-                                          (measured reading kept))
+                                          (measured reading kept) (to-mark report))
                                     ;; its outcome recorded, what is kept of it past its end goes
                                     (launch/release! lkey 1)
                                     ;; a completion is no success where the Job had already ended —
@@ -980,20 +982,13 @@
                                   (await-gone! stream @jobv nil))
                               state (when ran (or (:state ran)
                                                   (ended-state (:outcome ran) (:cancelled? ran) (:degenerate? ran))))]
-                          ;; an account that refused the Attempt is charged on this path too, from
-                          ;; what the adapter read of it, so the next container's agent is not handed
-                          ;; it again (r8-sessions N5)
-                          (when-let [a (and ran (not command?) (not @charged) @account)]
-                            (try (when-let [r (some-> @readv accounts/refusal-of)]
-                                   (vreset! charged true)
-                                   (accounts/spent! a (:until r) (:why r)))
-                                 (catch Throwable _ nil)))
                           (when-not @ended
                             (let [kept (try (launch/kept-record (launch-key stream @jobv) 1)
                                             (catch Throwable _ nil))]
                               ;; always measured — empty where nothing is known — never unmetered
                               (try (end! (if (= :cancelled state) :cancelled :failed)
-                                         (:outcome ran) nil (measured (or @readv (read-kept caller kept) {}) kept))
+                                         (:outcome ran) nil (measured (or @readv (read-kept caller kept) {}) kept)
+                                         (to-mark @readv))
                                    (catch Throwable _ nil))))
                           (if ran
                             ;; the Attempt ran: its Job ended, with the Outcome it ended with

@@ -133,6 +133,7 @@ clear_clutch() {
 }
 cleanup() {
   [ "${KEEP:-}" = 1 ] && { echo "KEEP=1: left up"; return; }
+  [ -n "${LOCKER:-}" ] && docker rm -f "$LOCKER" >/dev/null 2>&1 || true
   clear_clutch
   docker image rm $R1 $R2 $RX $RXD $RXH $RXP $RXN $RXM $RXR $RXE $RXS $RXO $RXQ $RXU >/dev/null 2>&1 || true
   for img in ${LANDIMG:-} ${BASEIMG:-} ${COREIMG:-} ${TIMG:-}; do docker image rm $img >/dev/null 2>&1 || true; done
@@ -329,6 +330,45 @@ case "$st" in *"serving:  yes"*"service:  container $P-core"*) ok "answered from
 engine "the first core"
 
 if part A; then
+step "one of nido's named locks between two containers of the clutch, on its machine volume"
+t0=$(date +%s)
+lk() { _lc=$1; shift; docker exec "$P-$_lc" bb --config /opt/nido/src/bb.edn /opt/nido/src/dev/runtime/lock.clj "$@" 2>&1 | grep -v launcher; }
+# the holder is a container of its own, killed and removed by its recorded id: no role of the clutch's is stopped
+HOME_IN=$(docker exec $P-cli printenv NIDO_HOME)
+LOCKER=$(docker run -d --init --name $P-lock --hostname $P-lock --network none --label nido.build=$P --user $UIDGID -e HOME=/tmp \
+  -e NIDO_HOME="$HOME_IN" -e NIDO_MACHINE=/nido/machine -e NIDO_CLUTCH=$C --mount type=volume,src=$P-machine,dst=/nido/machine \
+  $PIN1 bb --config /opt/nido/src/bb.edn /opt/nido/src/dev/runtime/lock.clj hold verify-held) || true
+i=0; until docker logs "$LOCKER" 2>&1 | grep -q '^held by pid'; do i=$((i+1)); [ $i -gt 30 ] && break; sleep 1; done
+pid=$(docker logs "$LOCKER" 2>&1 | sed -n 's/^held by pid //p')
+[ -n "$pid" ] && ok "a container of the clutch holds a name" || bad "the holder: $(docker logs "$LOCKER" 2>&1 | tail -3)"
+r=$(lk cli ask verify-held || true)
+[ -n "$pid" ] && [ "$r" = "ask: refused, held by verify's holder in $P-lock pid $pid" ] \
+  && ok "$P-cli is refused it, and sees who holds it and where" || bad "asked in $P-cli: $r"
+docker kill "$LOCKER" >/dev/null 2>&1 || true
+r=$(lk cli ask verify-held || true)
+[ -n "$pid" ] && [ "$r" = "ask: taken" ] && ok "its container killed, the name is free the first time it is asked for" || bad "asked after the kill: $r"
+docker rm -f "$LOCKER" >/dev/null 2>&1 || true; LOCKER=
+# three containers at one name each round; then the same without the lock, which must be seen, or 0 would say nothing
+race() { # <rounds> [free]
+  at=$(( ($(docker exec $P-cli date +%s) + 8) * 1000 ))
+  lk core race $1 $at ${2:-} > $T/race-core.out 2>&1 & _r1=$!
+  lk intake race $1 $at ${2:-} > $T/race-intake.out 2>&1 & _r2=$!
+  lk cli race $1 $at ${2:-} > $T/race-cli.out 2>&1 & _r3=$!
+  # these three alone: any other child of this script may live on
+  for _r in $_r1 $_r2 $_r3; do wait $_r || true; done
+  cat $T/race-core.out $T/race-intake.out $T/race-cli.out | sed 's/^/  | /'
+  cat $T/race-core.out $T/race-intake.out $T/race-cli.out | awk '/^race: /{n++; t+=$3; r+=$5; d+=$7; l+=$9} END{print n+0, t+0, r+0, d+0, l+0}' > $T/race.sum
+  read -r racers taken refused doubles late < $T/race.sum; }
+lk cli plant 300 >/dev/null || true
+race 300
+if [ $racers = 3 ] && [ $doubles = 0 ] && [ $taken -ge 300 ] && [ $refused -ge 100 ]; then ok "300 rounds between three containers, a third over a dead holder's claim and a third over a torn one: taken $taken times, refused $refused, never held twice"
+elif [ $racers = 3 ] && [ $doubles = 0 ]; then bad "the race met too seldom to show anything: taken $taken, refused $refused, late $late"
+else bad "of 3 racers $racers answered, and a name was held twice $doubles times"; fi
+race 50 free
+[ $racers = 3 ] && [ $doubles -gt 0 ] && ok "without the lock the same race sees $doubles doubles in 50 rounds, so none is not for want of looking" || bad "without the lock it saw $doubles doubles: the race shows nothing"
+[ "$(lk cli clean || true)" = clean ] || bad "what the race left was not removed"
+echo "  | the lock's step: $(( $(date +%s) - t0 ))s"
+
 step "the dashboard on its published port, acting only for a holder of the clutch's key"
 i=0; until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/ || true)" = 200 ]; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 3; done
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/ || true)

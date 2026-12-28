@@ -11,7 +11,7 @@
             [canvas.platform.secrets :as secrets]
             [canvas.platform.project :as project]
             [canvas.platform.process :as process]
-            [canvas.core.store :as store]
+            [canvas.core.release :as release]
             [canvas.review.tree :as review-tree]
             [canvas.session.state :as sstate]
             [canvas.session.casualties :as casualties]
@@ -240,8 +240,8 @@
      refused unless handed the claim that verb took (claim-import!), runs here a clutch another machine exported —
      its home (where the runtime's import streamed it, or an older export's own) moved into this
      machine directory, every path it names under the source's home or a
-     project's checkout relocated with relocator in its files and core-store rows (its Murmur log's
-     with store's relocate!), the files by which a repository names a moved directory and
+     project's checkout relocated with relocator in its files and its core store's rows (with
+     core-release's relocate-store!), the files by which a repository names a moved directory and
      the links outside a working copy with them, however deep (one inside follows only
      where it is a session's worktree and untracked: else left and named), the records of a session's last rebase renamed for where
      its working copy lies here, the clutch registered with register! after check-registration!, its
@@ -258,7 +258,7 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [clutch/home-of clutch/check-registration! clutch/register! clutch/relocator
                  clutch/child-env clutch/add-remote! clutch/mothership secrets/store-secret!
-                 start-failures/keep-settled! store/relocate!
+                 start-failures/keep-settled! release/relocate-store!
                  cutover-casualties transcript-dir-name declarations-refusal]})
   (Operation retired-kinds-in
     "The built-in service kinds nido's runtime retired that a session.edn still declares. Pure."

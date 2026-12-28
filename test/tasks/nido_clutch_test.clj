@@ -1471,6 +1471,45 @@
         (is (= "in /Users/y/Code/nido" (at "projects-set-aside" new "x.jsonl"))))
       (finally (fs/delete-tree u)))))
 
+(deftest an-export-refuses-a-credential-that-is-a-link-before-it-writes-anything
+  ;; [secrets-one-door] [credentials-per-clutch]: what it leads to may be another clutch's
+  (with-parent
+    (fn [parent]
+      (let [m   (str parent "/.nido")
+            c   (clutch/register! {:name "mothership" :band [8800 12799]} m)
+            dir (fs/path (:home c) "secrets")
+            out (str parent "/out")
+            run (fn []
+                  (let [code (atom nil)
+                        text (with-out-str
+                               (with-redefs [clutch/current      (constantly [:clutch c])
+                                             clutch/machine-dir  (constantly m)
+                                             nc/services-running (constantly [])
+                                             nc/running-sessions (constantly [])
+                                             secrets/read-secret (constantly nil)
+                                             nc/exit!            #(reset! code %)]
+                                 (nc/export-cmd ":to" out)))]
+                    [@code text]))
+            refused (fn [link what]
+                      (let [[code text] (run)]
+                        (is (= 1 code) text)
+                        (is (str/includes? text (str link " is a link")) text)
+                        (is (str/includes? text (str "put the " what " itself there")) text)
+                        (is (not (fs/exists? out)) "nothing is written")))]
+        (put-file! (:home c) "projects.edn" "{}")
+        (put-file! parent "other" "secrets" "nido-notion" "another's")
+        (fs/create-sym-link dir (fs/path parent "other" "secrets"))
+        (refused dir "directory")
+        (fs/delete dir)
+        (put-file! dir "nido-slack" "own")
+        (doseq [to ["other/secrets/nido-notion" "nowhere"]]
+          (fs/create-sym-link (fs/path dir "nido-notion") (fs/path parent to))
+          (refused (fs/path dir "nido-notion") "file")
+          (fs/delete (fs/path dir "nido-notion")))
+        (let [[code text] (run)]
+          (is (nil? code) text)
+          (is (= ["nido-slack"] (map #(str (fs/file-name %)) (fs/list-dir (fs/path out "secrets"))))))))))
+
 (deftest an-export-ends-ok-only-where-no-service-ran-while-it-was-made
   (with-parent
     (fn [parent]
@@ -1620,6 +1659,13 @@
           (is (= dst-dir (get (second @relocated) src-dir)))
           (is (= remote (:mothership reg)) "the first clutch imported keeps phoning its remote mothership")
           (is (not (:mothership? (first (#'clutch/clutches-in dst-m))))))))))
+
+(deftest an-import-relocates-the-core-s-store-through-the-release-which-holds-its-lock
+  ;; [one-process-writes-the-store]
+  (let [ran (atom nil)]
+    (with-redefs [nido.platform.launch/sh! (fn [_ & argv] (reset! ran argv) {:exit 0 :out "{\"murmur.db\" {\"murmur_change\" 2}}\n"})]
+      (is (= {"murmur.db" {"murmur_change" 2}} (#'nc/relocate-log! "/h" {"/a" "/b"}))))
+    (is (str/includes? (last @ran) "((clojure.core/resolve (quote nido.core.release/relocate-store!)) \"/h\" {\"/a\" \"/b\"})"))))
 
 (deftest a-runtime-import-copies-a-checkout-where-the-import-looks-for-it
   (let [nm #'tasks.nido-clutch/code-volume-name

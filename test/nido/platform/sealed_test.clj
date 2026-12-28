@@ -74,15 +74,7 @@
         (is (= {:current (id "a")} (#'runtime/read-releases)))
         (is (= [:core] (:roles (#'runtime/read-aside))))
         (#'runtime/settle-aside! :core)
-        (is (nil? (#'runtime/read-aside)) "and it is forgotten once settled"))
-      (testing "the account handed an Attempt"
-        (with-redefs-fn {#'turn/account-file (fn [& _] (fs/file d "ctl" "claude-accounts" "handed" "h"))}
-          (fn []
-            (sealed/store! (#'turn/account-file "w" "j" 1) "one")
-            (astray d (str (#'turn/account-file "w" "j" 1)) "two")
-            (is (= "one" (#'turn/handed-account "w" "j" 1)))
-            (#'turn/forget-account! "w" "j" 1)
-            (is (nil? (#'turn/handed-account "w" "j" 1)))))))))
+        (is (nil? (#'runtime/read-aside)) "and it is forgotten once settled")))))
 
 (deftest a-link-changes-nothing-in-the-store-a-release-is-built-from
   (with-volume

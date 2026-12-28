@@ -31,7 +31,7 @@
   {:evidence "round" :owner session-lifecycle :reads [up! session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim placeholder-names-a-boot-and-no-port
-  "A registry entry written before services are up is a RegistryEntry boot placeholder — the boot process's pid, the runtime key and session name the boot comes up under, and no app, nREPL or Postgres port — which the boot's own final upsert replaces whole; entry-phase reads a placeholder :booting, so no liveness reading treats it as up."
+  "A registry entry written before services are up is a RegistryEntry boot placeholder — the boot that starts it, by its verb container's id in nido's runtime and by its process's pid outside it, the runtime key and session name the boot comes up under, and no container and no app, nREPL or Postgres port — which the boot's own final upsert replaces whole; entry-phase reads a placeholder :booting, so no liveness reading treats it as up."
   {:evidence "round" :owner canvas.session.state/session-state :reads [RegistryEntry entry-phase upsert-registry!] :kind "guarantee" :source "judged"})
 
 (Claim starting-is-derived-from-the-placeholder

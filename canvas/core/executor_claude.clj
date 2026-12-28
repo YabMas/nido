@@ -23,6 +23,8 @@
    A run whose working directory is a session's worktree is handed the briefing that session's
    bring-up wrote at the worktree's root (AGENTS.override.md: its services' hosts, ports and
    exports, its rules), appended to its system prompt — Codex reads that file there itself.
+   A run in a container is handed the current Claude account's token, the account named in its
+   executor state, and an account that refused it is marked spent once its outcome says so.
 
    It is also Claude's side of coordinator-agent's one-shot call: a call given as nido's data —
    prompt, answer schema, tools profile, readable and writable dirs, model tier, resume handle —

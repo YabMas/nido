@@ -161,8 +161,7 @@
    upgrade — a Surface-only landing's, or `nido core:upgrade :only dashboard` — writes verdict lines
    of its own: moved reads :dashboard-moved, with the release the dashboard runs and the one the
    core still runs; its refusal, restore and failure read as an upgrade's do. One whose core served and whose others
-   did not, over a store the previous core may not read, is :mixed. An upgrade moves no
-   checkout, so every outcome that says puts it back says true. Pure."
+   did not, over a store the previous core may not read, is :mixed. Pure."
   [log lines exit age-ms]
   (let [find (fn [re] (some #(re-find re %) lines))]
     (cond
@@ -176,11 +175,11 @@
          (if-let [[_ why rel others] (find mixed-line)]
           {:outcome :mixed :log log :release rel :others others :why why}
           (if-let [[_ why] (or (find refused-line) (find move-refused-line))]
-            {:outcome :refused :log log :why why :checkout-back true}
+            {:outcome :refused :log log :why why}
             (if-let [[_ why prev] (or (find restored-line) (find move-restored-line))]
-              {:outcome :restored :log log :release prev :why why :checkout-back true}
+              {:outcome :restored :log log :release prev :why why}
               (if-let [[_ why prev] (or (find unrestored-line) (find move-unrestored-line))]
-                {:outcome :unrestored :log log :release (when-not (= "none" prev) prev) :why why :checkout-back true}
+                {:outcome :unrestored :log log :release (when-not (= "none" prev) prev) :why why}
                 {:outcome :unknown :log log
                  ;; the asker's own line last: an upgrade that began after all says more
                  :why (or (second (find untold-line)) (str "the upgrade exited " exit " without a verdict line"))})))))))))

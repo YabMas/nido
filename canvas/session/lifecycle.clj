@@ -10,9 +10,10 @@
 
 (Kind BootHandoff
   "What `up!` with `:wait false` returns when a background boot carries the session's services:
-   the session, the boot's pid and the log it writes. The services are not up yet; the session's
-   registry placeholder names the same pid until the boot's registration replaces it."
-  [:map [:session :string] [:boot-pid :int] [:log Path]])
+   the session, the boot — by the id of its verb container (`:verb`) in nido's runtime, by its pid
+   (`:boot-pid`) outside it — and the log it writes. The services are not up yet; the session's
+   registry placeholder names the boot that has taken the session until its registration replaces it."
+  [:map [:session :string] [:verb {:optional true} :string] [:boot-pid {:optional true} :int] [:log Path]])
 
 (Module session-lifecycle
   "The verbs a person or a lane uses on a session: up, down, restart, reset, destroy.

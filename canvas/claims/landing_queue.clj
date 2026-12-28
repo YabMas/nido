@@ -493,7 +493,7 @@
   {:evidence "round" :owner landing/core-landing :reads [landing/upgrade-owed landing/upgrade-due landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim landing-closes-the-record-with-its-workstream
-  "A queued landing's :closed entry is appended only by decide's :end-landing, in the commit that closes the workstream, which it does only where no other unit of it is open."
+  "While a workstream's change is in the landing queue, decide appends a :closed entry to its ledger only when it decides the :end-landing that reports the change landed, in the commit that closes the workstream, which it does only where no other unit of it is open; an :append-entry of one is refused."
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 ;; ── withdrawal and the grant ─────────────────────────────────────────────────

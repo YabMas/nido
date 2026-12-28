@@ -267,6 +267,13 @@
   [status]
   (state-tag site-state-word status))
 
+(defn ^{:malli/schema [:=> [:cat :keyword] :string]}
+  site-state-words
+  "A drain instance's status in the words its chip (`site-state-tag`) says, where only text can
+   stand: an option of a select."
+  [status]
+  (first (get site-state-word status [(name status)])))
+
 (defn ^{:malli/schema [:=> [:cat :keyword] :any]}
   owner-tag
   "Who owes a drain's next move — the person, the coordinator, a slice, nido — as a chip in that
@@ -323,12 +330,11 @@
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   winddown-words
   "How a closed workstream still holding live sessions says where it stands: \"stopping…\" while
-   its bring-down runs, else how it closed, how many sessions it still holds and what they hold."
-  [{:keys [pending? outcome session-count rss-str]}]
+   its bring-down runs, else how it closed and how many sessions it still holds."
+  [{:keys [pending? outcome session-count]}]
   (if pending?
     "stopping…"
-    (str "closed:" (name (or outcome :done)) " · " session-count " live session(s)"
-         (when rss-str (str " · " rss-str)))))
+    (str "closed:" (name (or outcome :done)) " · " session-count " live session(s)")))
 
 (def ^:private owed-label
   {:person "you" :agent "agent" :machine "nido" :nobody "nobody"})

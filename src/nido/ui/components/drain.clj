@@ -535,7 +535,7 @@
                  "not yet answered")]
           [:td (if (:answer m) "no" "yes")]])
        (for [r residue]
-         [:tr [:td.mono (:instance r)] [:td ""] [:td "residue"] [:td ""]
+         [:tr [:td.mono (:instance r)] [:td ""] [:td (state/site-state-tag :unbatched)] [:td ""]
           [:td (moved-words (:moved r) true)]
           [:td "yes — due, in no started batch"]])]]]))
 
@@ -556,7 +556,7 @@
   [:div.drain-site-detail {"data-show" (str "$drSel === " (action/js-string instance))}
    [:h3.drain-section-h instance " " (state/site-state-tag status)]
    (when element [:p.meta (str "element " element)])
-   (when why [:p (str "Exempt: " why)])
+   (when why [:p (str "Why: " why)])
    (when moved [:p (moved-words moved (not (#{:live :exempt} status)))])
    (when (seq (:plans by)) [:p "Batches naming it: " (str/join ", " (map #(str "plan #" %) (:plans by)))])
    (when (seq (:slices by))
@@ -576,7 +576,7 @@
       [:span.meta (str " · " (:total tally) " instances")]]
      [:div.drain-filters
       (c/labelled "Status" (c/select {"data-bind" "drFilter"}
-                                     (cons ["" "every status"] (for [st instance-statuses] [(name st) (name st)]))))
+                                     (cons ["" "every status"] (for [st instance-statuses] [(name st) (state/site-state-words st)]))))
       (c/labelled "Instance" (c/text-input {"data-bind" "drText" :placeholder "filter by name"}))]
      (if (empty? instances)
        [:p.meta "No instance known yet: no reading or batch names one."]

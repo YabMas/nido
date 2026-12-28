@@ -14,6 +14,7 @@
             [nido.core.release :as release]
             [nido.core.store :as store]
             [nido.core.writer :as writer]
+            [nido.executor.registry :as registry]
             [nido.platform.launch :as launch]
             [nido.platform.runtime :as runtime])
   (:import [java.nio.file Files]
@@ -157,6 +158,9 @@
   (let [home     (tmp)
         db       (:db (release/paths home))
         wired    (atom nil)
+        asked    (atom [])
+        given    (atom [])
+        gate     {:PreToolUse [{:matcher "Bash"}]}
         recorder launch/*recorder*]
     (io/make-parents db)
     (let [s (store/open db) w (writer/start s {:publish (fn [_])})]
@@ -166,10 +170,15 @@
       (writer/stop! w) (store/close s))
     (try
       (with-redefs [read/serve!  (fn [_] {:publish (fn [_])})
+                    release/commit-gate-hooks (fn [& from] (swap! asked conj from) gate)
+                    registry/executors        (fn [opts] (swap! given conj (:hooks opts)) {})
                     buffer/start (fn [options] (reset! wired options) (throw (ex-info "wired" {::wired true})))]
         (is (= {::wired true}
-               (try (release/run! {:home home :rev "r" :probes {} :executors {}})
+               (try (release/run! {:home home :rev "r" :nido-dir "/nido" :bb-bin "bb" :probes {}})
                     (catch clojure.lang.ExceptionInfo e (ex-data e))))))
+      (testing "[core-serves-only-with-the-gate] whoever starts it, it reads the commit gate, once, and gives it to its executors"
+        (is (= [["/nido" "bb"]] @asked))
+        (is (= [gate] @given)))
       (let [read-ws (:read-ws @wired)]
         (is (true? (get-in (read-ws "p/over") [:state :closed?])))
         (is (int? (:pos (read-ws "p/over"))))
@@ -363,6 +372,22 @@
     (let [s (store/open (:db (release/paths home)))]
       (try (is (= "operator:clutch" (get-in (store/state s "operator:clutch") [:operator-stream :id])))
            (finally (store/close s))))))
+
+(deftest an-import-relocates-the-store-only-where-no-process-has-it-open-to-write
+  ;; [one-process-writes-the-store]
+  (let [home  (tmp)
+        moves {"/Users/p/Code/brian" "/nido/code/brian"}
+        dir   (:core (release/paths home))
+        held  #(if-let [ch (#'release/lock-of (release/paths home) "serving.lock")] (do (.close ^java.io.Closeable ch) false) true)
+        did   (atom [])]
+    (with-redefs [store/relocate! (fn [d m] (swap! did conj [d m (held)]) {"murmur.db" {"murmur_change" 1}})]
+      (testing "beside a process that has it open, a core or a setup, it refuses and rewrites nothing"
+        (with-open [_ (#'release/lock-of (release/paths home) "serving.lock")]
+          (is (thrown-with-msg? Exception #"open to write" (release/relocate-store! home moves))))
+        (is (= [] @did)))
+      (is (= {"murmur.db" {"murmur_change" 1}} (release/relocate-store! home moves)))
+      (is (= [[dir moves true]] @did) "the lock is held while it rewrites")
+      (is (not (held)) "and let go once it has"))))
 
 (deftest a-start-resumes-the-leases-that-held-at-the-last-stop-once
   (let [dir (tmp)

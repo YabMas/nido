@@ -26,7 +26,7 @@
   {:evidence "round" :owner handle-request :reads [handle-request] :kind "guarantee" :source "judged"})
 
 (Claim one-computation-per-poll
-  "Concurrent GET requests for the same polling fragment — /_fragment/needs, /_fragment/workstreams, /_fragment/workstream/<project>/<ws-id> — with the same path, query string and focus cookie share one computation: a request arriving while one is computing receives that computation's response, or its failure, and starts none; a request arriving after it finished computes afresh, so no response is answered from a computation that had finished before the request arrived. Each such fragment's response reads nothing of the request but those three."
+  "Concurrent GET requests for the same polling fragment — /_fragment/needs, /_fragment/workstreams, /_fragment/workstream/<project>/<ws-id> — that are answered as a person's, with the same path, query string and focus cookie, share one computation: a request arriving while one is computing receives that computation's response, or its failure, and starts none; a request arriving after it finished computes afresh, so no response is answered from a computation that had finished before the request arrived. What such a fragment draws reads nothing of the request but those three. A request that says it is asked for a guest's frame, as a dashboard marks each one it passes on to a preview, is not answered as a person's: it shares no computation, and one for such a fragment is told that nothing is served there."
   {:evidence "round" :owner ui-server :reads [coalesce-polls start!] :kind "guarantee" :source "judged"})
 
 (Claim held-rows-staleness
@@ -42,6 +42,6 @@
   {:evidence "test" :owner bring-down! :reads [bring-down!] :kind "guarantee" :source "judged"})
 
 (Claim held-rows-staleness-read-per-call
-  "What derive-screen reads on each call is not held and is as fresh as the request: the pane's detail and its question card [pane-gate-from-the-core], read-gates' core asks and stalls, and the machine facts (session ports, memory) beside a pane or a winding-down row."
+  "What derive-screen reads on each call is not held and is as fresh as the request, what is the core's being as current as this process's copy of it is on that call: the pane's detail and its question card [pane-gate-from-the-core], read-gates' core asks and stalls, and the machine facts beside a pane: which of its sessions are up, as live-session-names answers, and each one's app address and container. A winding-down row is a held row, its sessions as the held rows have them [held-rows-staleness]; beside it a call reads only what this dashboard itself keeps of that workstream, such as whether its Bring down runs or has failed."
   {:evidence "round" :owner derive-screen :reads [derive-screen] :kind "guarantee" :source "judged"})
 

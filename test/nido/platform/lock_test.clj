@@ -3,6 +3,7 @@
    [babashka.fs :as fs]
    [babashka.process]
    [clojure.edn :as edn]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.lock :as lock]
    [nido.test.locks :as locks]))
@@ -86,36 +87,55 @@
   (fs/create-dirs (lock/locks-dir))
   (spit (str (fs/path (lock/locks-dir) (str lock-name ".lock"))) (if (string? owner) owner (pr-str owner))))
 
-(defn- overlaps
-  "How often two of three processes that take the lock named for each of `rounds` rounds at the same
-   moment held it at once, each round's file saying `debris` first."
+(defn- raced
+  "What came of three processes that take the lock named for each of `rounds` rounds at the same
+   moment, each round's file saying `debris` first: {:doubles, how often two held one at once;
+   :refused, how often one was told that another holds it}."
   [rounds debris]
-  (let [dir (str (lock/locks-dir)) in (str (fs/create-dirs (fs/path @tmp "in")))
-        at  (+ (System/currentTimeMillis) 4000)]
+  (let [in    (str (fs/create-temp-dir {:dir @tmp :prefix "in"}))
+        ready #(fs/path in (str "ready-" %))
+        go    (str (fs/path in "go"))
+        until (+ (System/currentTimeMillis) 60000)
+        form  (fn [i]
+                (list 'let ['in in 'go go 'rounds rounds 'ready (str (ready i))]
+                  '(do
+                     (spit ready "")
+                     (while (not (fs/exists? go)) (Thread/sleep 5))
+                     (let [at   (parse-long (slurp go))
+                           said (doall
+                                 (for [n (range rounds)]
+                                   (do
+                                     (Thread/sleep (max 0 (- (+ at (* 12 n)) (System/currentTimeMillis))))
+                                     ;; refused at once: at 0 it may look once more a poll later, and fall behind
+                                     (if-not (lock/acquire! (str "r" n) "one" {:wait-ms -1})
+                                       :refused
+                                       (let [mine (fs/path in (str n))
+                                             was  (try (fs/create-file mine) (Thread/sleep 4) (fs/delete-if-exists mine) :alone
+                                                       (catch java.nio.file.FileAlreadyExistsException _ :double))]
+                                         (lock/release! (str "r" n))
+                                         was)))))]
+                       (prn (merge {:double 0 :refused 0 :alone 0} (frequencies said)))))))]
     (when debris (dotimes [n rounds] (write-owner! (str "r" n) debris)))
-    (->> (repeatedly 3 #(locks/process dir
-                          (list 'println
-                                (list 'count (list 'filter 'true?
-                                  (list 'for ['n (list 'range rounds)]
-                                    (list 'do
-                                      (list 'Thread/sleep (list 'max 0 (list '- (list '+ at (list '* 'n 12)) '(System/currentTimeMillis))))
-                                      (list 'when '(lock/acquire! (str "r" n) "one" {})
-                                        (list 'let ['mine (list 'fs/path in '(str n))
-                                                    'two? '(try (fs/create-file mine) (Thread/sleep 4) (fs/delete mine) false
-                                                                (catch java.nio.file.FileAlreadyExistsException _ true))]
-                                          '(lock/release! (str "r" n))
-                                          'two?)))))))))
-         vec
-         (mapv (fn [p] (let [{:keys [exit out err]} @p]
-                         (is (zero? exit) err)
-                         (parse-long (re-find #"\d+" out)))))
-         (reduce +))))
+    (let [racers (mapv #(locks/process (lock/locks-dir) (form %)) (range 3))]
+      ;; none starts before all three can
+      (while (and (< (System/currentTimeMillis) until) (not-every? #(fs/exists? (ready %)) (range 3)))
+        (Thread/sleep 20))
+      (let [tmp-go (str go ".tmp")]
+        (spit tmp-go (str (+ (System/currentTimeMillis) 200)))
+        (fs/move tmp-go go))
+      (let [said (mapv (fn [p] (let [{:keys [exit out err]} @p]
+                                 (is (zero? exit) err)
+                                 (edn/read-string (last (str/split-lines out)))))
+                       racers)]
+        {:doubles (reduce + (map :double said)) :refused (reduce + (map :refused said))}))))
 
 (deftest two-processes-never-hold-one-lock-at-once
-  (is (= 0 (overlaps 300 nil)) "taken as another process takes it")
-  (is (= 0 (overlaps 300 {:pid (dead-pid) :label "killed" :since "2020-01-01T00:00:00Z"}))
-      "nor where both find the claim of a run that is gone")
-  (is (= 0 (overlaps 300 "")) "nor one torn as it was written"))
+  (doseq [[what debris] {"taken as another process takes it"                nil
+                         "where all find the claim of a run that is gone"   {:pid (dead-pid) :label "killed" :since "2020-01-01T00:00:00Z"}
+                         "where all find a claim torn as it was written"    ""}
+          :let [{:keys [doubles refused]} (raced 300 debris)]]
+    (is (= 0 doubles) what)
+    (is (<= 60 refused) (str what ": they met too seldom to show anything"))))
 
 (deftest a-lock-another-process-holds-is-free-as-soon-as-that-process-is-gone
   (locks/held-elsewhere (lock/locks-dir) "svc" "other"

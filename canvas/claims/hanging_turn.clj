@@ -13,7 +13,7 @@
             [canvas.ui.surface :refer [ui-components-row ui-components-state]]))
 
 (Claim claude-asks-about-left-running-work
-  "Every run of the Claude executor hooks Stop. When the model ends a response while a background task it started is still running, the hook blocks once per such task, naming it, and asks the model to stop it with TaskStop if the response was its final answer, or to end again to wait for it; a task still running when the model ends again over it is recorded as awaited in the run's directory and is not asked about again. Every such run sets CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS to Claude's default."
+  "Every run the Claude executor launches for a turn, its first and each one after it, hooks Stop; a one-shot call, whose command line call-argv builds, is no run of a turn. When the model ends a response in a run of a turn while a background task it started is still running, the hook blocks once per such task, naming it, and asks the model to stop it with TaskStop if the response was its final answer, or to end again to wait for it; a task still running when the model ends again over it is recorded as awaited in the run's directory and is not asked about again. Every run of a turn sets CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS to Claude's default."
   {:evidence "test" :owner executor-claude :reads [executor-claude] :kind "guarantee" :source "judged"})
 
 (Claim a-settled-run-is-ended

@@ -302,6 +302,23 @@
                                                         :close {:outcome :done})))))))
     (is (= :close-outcome-is-a-keyword (:reason (nth (d/step before (assoc ends :close {:outcome "done"})) 2))))))
 
+(deftest no-other-append-closes-the-record-of-a-queued-change
+  ;; [landing-closes-the-record-with-its-workstream]
+  (let [append (fn [s kind] (d/step s {:command :append-entry :after (d/latest-seq s) :row {:kind kind :at "t" :ext "edn"}
+                                       :content (pr-str {:format kind :outcome :done})}))
+        why    (fn [cs] (:reason (nth (append (:state (play cs)) :closed) 2)))
+        steps  (conj to-landing push)]
+    (doseq [n (range 1 (inc (count steps)))]
+      (is (= :a-queued-change-closes-its-record-by-landing (why (concat begun (take n steps)))) n))
+    (is (= :a-queued-change-closes-its-record-by-landing
+           (why (concat begun [land (start "p1" :prepare) (admit "p1") (end "p1" needs-work) (exit "p1")])))
+        "one that waits for its work included")
+    (is (nil? (nth (append (:state (play (concat begun to-landing))) :note) 2)) "any other entry is appended")
+    (testing "with no change queued, the entry is its author's"
+      (is (nil? (why begun)))
+      (is (nil? (why (concat begun (take 5 to-landing) [{:command :spend-grant :grant :merge}]))) "taken out of the queue")
+      (is (nil? (why (concat begun (open "v") to-landing [push (end "l1" (landed "c"))]))) "landed, another unit open"))))
+
 (deftest work-it-needs-is-the-conductors-and-is-refused-on-the-record
   (let [cs (concat begun [land (start "p1" :prepare) (admit "p1") (end "p1" needs-work) (end "p1" needs-work) (exit "p1")])
         {s :state r :refused} (play cs)]

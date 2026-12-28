@@ -115,13 +115,16 @@
 
 (defn- members-of
   "The pids of `procs` in Enclosure `id`: those tagged with it, every process sharing a tagged
-   one's process group, and every descendant of either — stopping at every process in another
-   Enclosure (`elsewhere?`), with all under it.
+   one's process group where no other Enclosure's tagged process does, and every descendant of
+   either — stopping at every process in another Enclosure (`elsewhere?`), with all under it.
+   A group two Enclosures share names neither: an Attempt starts in its launcher's group and leaves
+   it a moment later, and until then an untagged process there is its parent chain's alone.
    A Job opened from inside this one, or a Session's service started under it, is its own
    Enclosure's member alone [nested-work-runs-on-its-allocation]; an untagged helper is this one's."
   [procs id]
   (let [tagged  (filter #(= id (:tag %)) procs)
-        groups  (set (map :pgid tagged))
+        theirs  (into #{} (comp (filter #(and (:tag %) (not= id (:tag %)))) (map :pgid)) procs)
+        groups  (into #{} (comp (map :pgid) (remove theirs)) tagged)
         other?  (elsewhere? procs id)
         seed    (into (set (map :pid tagged))
                       (comp (filter #(and (groups (:pgid %)) (not (other? %)))) (map :pid))

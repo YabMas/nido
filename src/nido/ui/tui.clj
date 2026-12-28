@@ -612,10 +612,10 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- destroy-session!
-  "destroy!, then say so when the session's listed worktree survived it. The TUI removes nothing
-   itself: which directories are a session's own to remove is session-lifecycle's to decide, and
-   a worktree destroy! left behind is reported and left in place (the println is captured to the
-   action sink). Work the session leaves is kept under the workstream that holds it, where the core
+  "destroy!, then answer {:warning words} when the session's listed worktree survived it, which the
+   screen shows the person (`finish-action`), else nil. The TUI removes nothing itself: which
+   directories are a session's own to remove is session-lifecycle's to decide, and a worktree
+   destroy! left behind is reported and left in place. Work the session leaves is kept under the workstream that holds it, where the core
    says which."
   [sn {:keys [project] :as opts}]
   (lifecycle/destroy! sn (if-let [ws (try (work/workstream-of-session project sn) (catch Exception _ nil))]
@@ -624,7 +624,7 @@
   (let [{:keys [sessions]} (lifecycle/list-all-data {:project project})
         wt (some #(when (= sn (:name %)) (:worktree %)) sessions)]
     (when (and wt (fs/exists? wt))
-      (println (str "worktree survived destroy; left in place: " wt)))))
+      {:warning (str "The worktree survived the destroy and is left in place: " wt)})))
 
 ;; Per-verb display words. `:fn` is the lifecycle call for the
 ;; session-shaped verbs — up!/down!/destroy-session!/up! (add) all take

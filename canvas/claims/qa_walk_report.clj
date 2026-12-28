@@ -35,7 +35,7 @@
   {:evidence "round" :owner coordinator-work :reads [coordinator-work canvas.coordinator.work/latest-report canvas.coordinator.work/qa-screenshot] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-draws-walks-served
-  "ui-server serves a screenshot by digest through the work plane, answering its kept media type."
+  "ui-server serves a screenshot by digest through the work plane, as the type its bytes' own signature names and never as the one kept beside them, which nothing holds to be true. It serves only the image types a chat takes; anything else kept there, an SVG or a page among it, is answered 404 as if nothing were kept, and a browser that opens an answer by itself runs nothing of it."
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/page-routes] :kind "guarantee" :source "judged"})
 
 (Claim land-rung-shows-qa

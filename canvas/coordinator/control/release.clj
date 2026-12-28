@@ -42,19 +42,15 @@
    one intake and the dashboard are back on, and why; :unrestored with the previous release, which the upgrade could not bring back to serving, and
    why; :refused with why, when nothing was stopped; :unknown with why, when the file cannot be
    read, the upgrade went silent without an exit, or it exited without any verdict line — never
-   read as upgraded. An upgrade moves no checkout, so :checkout-back is always true."
+   read as upgraded."
   [:or
    [:map {:closed true} [:outcome [:= :running]] [:log :string]]
    [:map {:closed true} [:outcome [:= :upgraded]] [:log :string] [:release :string]]
    [:map {:closed true} [:outcome [:= :dashboard-moved]] [:log :string] [:release :string] [:core :string]]
    [:map {:closed true} [:outcome [:= :mixed]] [:log :string] [:release :string] [:others :string] [:why :string]]
-   [:map {:closed true} [:outcome [:= :restored]] [:log :string] [:release :string] [:why :string]
-    [:checkout-back :boolean]]
-   [:map {:closed true} [:outcome [:= :kept]] [:log :string] [:release :string] [:why :string]
-    [:checkout-back :boolean]]
-   [:map {:closed true} [:outcome [:= :unrestored]] [:log :string] [:release [:maybe :string]] [:why :string]
-    [:checkout-back :boolean]]
-   [:map {:closed true} [:outcome [:= :refused]] [:log :string] [:why :string] [:checkout-back :boolean]]
+   [:map {:closed true} [:outcome [:= :restored]] [:log :string] [:release :string] [:why :string]]
+   [:map {:closed true} [:outcome [:= :unrestored]] [:log :string] [:release [:maybe :string]] [:why :string]]
+   [:map {:closed true} [:outcome [:= :refused]] [:log :string] [:why :string]]
    [:map {:closed true} [:outcome [:= :unknown]] [:log :string] [:why :string]]])
 
 (Module control-release

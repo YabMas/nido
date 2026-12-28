@@ -27,7 +27,7 @@
   ["core:status" "core:upgrade" "design:check" "project:add" "runtime:down" "runtime:gates:replace"
    "runtime:secret:put" "runtime:up" "test" "ui:open"]
   "verify-sessions.sh"
-  ["bench:costs" "census" "halt" "run" "service:refresh" "session:containers" "session:destroy"
+  ["bench:costs" "census" "container:token:remove" "halt" "run" "service:refresh" "session:containers" "session:destroy"
    "session:down" "session:reset" "session:status" "session:up" "trigger:fire"]
   "verify-cutover.sh" ["desk:install" "runtime:history:drop"]
   "verify-retire.sh"  ["runtime:preflight" "runtime:retire-host"]
@@ -52,7 +52,7 @@
   ["the desk's own steps on the person's machine, which nido:desk starts"
    ["desk:person" "desk:stream"]]
   ["needs a Claude account of the person's that answers now: a token is tried before it is kept"
-   ["container:token:add" "container:token:remove" "container:token:use"]]
+   ["container:token:add" "container:token:use"]]
   ["needs the person's Notion or Slack credential; what it does with one is unit-tested against stand-ins"
    ["findings:file" "findings:resolve" "followup:add" "followup:check" "followup:list" "notion:auth:check"
     "notion:auth:set" "notion:preprocess-ticket" "notion:views:check" "pickup" "slack:app-auth:check"

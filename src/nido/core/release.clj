@@ -163,15 +163,13 @@
 
 (defn- start-gate
   "What a start comes to: `{:refused problems}` when the gate found `problems` or, asked by
-   `read-hooks`, nido's own checkout gives no commit gate to put on the runs; else `{:hooks h}`. A
-   nil `read-hooks` is a core handed its executors, which carry what their maker gave them."
+   `read-hooks`, nido's own checkout gives no commit gate to put on the runs; else `{:hooks h}`."
   [problems read-hooks]
   (if (seq problems)
     {:refused problems}
-    (let [hooks (when read-hooks (read-hooks))]
-      (if (and read-hooks (nil? hooks))
-        {:refused [{:problem :no-commit-gate}]}
-        {:hooks hooks}))))
+    (if-let [hooks (read-hooks)]
+      {:hooks hooks}
+      {:refused [{:problem :no-commit-gate}]})))
 
 (def ^:private refusal-line "gate refused:")
 
@@ -691,7 +689,7 @@
 
 (def ^:private store-lock
   "The file whose lock every writer of the clutch's store holds for as long as it has the store open: the
-   core until its process ends, `setup` and `gate` until they close it. A reader takes none. The lock is
+   core until its process ends, `setup`, `gate` and an import (`relocate-store!`) until they close it. A reader takes none. The lock is
    the kernel's and the process's: closing any descriptor of the file gives it up, so nothing in a
    process that holds it may open that file again, to read it either."
   "serving.lock")
@@ -719,6 +717,18 @@
         (try (f s) (finally ((requiring-resolve 'nido.core.store/close) s)))))
     (do (log "refused: another process, a core of this clutch, has the store" (:db ps) "open to write, and only one may")
         (System/exit 1))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:map-of :string :string]] :map]} relocate-store!
+  "Rewrite every path `moves` relocates in the store of the clutch under nido home `home`, which a move
+   between machines carried here (`nido.core.store/relocate!`), holding `store-lock` meanwhile, and answer
+   what it answers. Where another process has the store open to write it throws, saying so, and rewrites
+   nothing."
+  [home moves]
+  (let [ps (paths home)]
+    (if-let [ch (lock-of ps store-lock)]
+      (with-open [_ ch] ((requiring-resolve 'nido.core.store/relocate!) (:core ps) moves))
+      (throw (ex-info (str "another process, a core of this clutch, has the store " (:db ps) " open to write, and only one may")
+                      {:refused :store-held :home home})))))
 
 (def ^:private swap-lock
   "The file whose lock whoever puts a release in place of another holds for as long as it does
@@ -1105,13 +1115,12 @@
      :nido-dir   the nido checkout whose bb.edn holds the session verb, and whose skills every
                  turn is given; the conductor tools run from this release, not from it
      :bb-bin     bb's path
-     :executors  {kw executor}; default every executor `nido.executor.registry` installs
      :probes     {what argv} the gate runs; default `gate-probes`
      :wake-cap   see nido.core.buffer/start
    Exits 3 without binding the socket when the gate refuses, or when the commit gate every run
    carries (`commit-gate-hooks`) cannot be read; one its store refuses binds none either
    (`stay-stopped!`)."
-  [{:keys [home rev nido-dir bb-bin executors probes wake-cap] :as opts}]
+  [{:keys [home rev nido-dir bb-bin probes wake-cap] :as opts}]
   (look-for-cut-off-upgrades! (or home (nido-home)))
   (let [ps (paths (or home (nido-home)))
         req #(requiring-resolve %)
@@ -1130,7 +1139,7 @@
         _ (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
         probes (or probes (gate-probes nido-dir bb-bin))
         {:keys [refused hooks]} (start-gate (gate s {:probes probes})
-                                            (when-not executors #(commit-gate-hooks nido-dir bb-bin)))]
+                                            #(commit-gate-hooks nido-dir bb-bin))]
     (when (seq refused)
       (log refusal-line (pr-str refused))
       ((req 'nido.core.store/close) s)
@@ -1176,10 +1185,10 @@
                   #(some? ((req 'nido.core.store/command-outcome) s %)))
           ;; The nido checkout's skills reach every turn: a unit's turn runs in its bare worktree.
           ;; The images a relay names are read from the core's image store at launch.
-          executors (or executors ((req 'nido.executor.registry/executors)
-                                   {:add-dirs (when nido-dir [nido-dir])
-                                    :hooks hooks
-                                    :image #((req 'nido.core.images/fetch) (:images ps) %)}))
+          executors ((req 'nido.executor.registry/executors)
+                     {:add-dirs (when nido-dir [nido-dir])
+                      :hooks hooks
+                      :image #((req 'nido.core.images/fetch) (:images ps) %)})
           runner ((req 'nido.core.turn/start)
                   {:root (:turns ps) :executors executors :submit submit
                    :default-executor ((req 'nido.executor.registry/default-executor))})

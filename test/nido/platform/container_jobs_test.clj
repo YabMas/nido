@@ -964,6 +964,88 @@
           :let [kept (get (#'container/without-private {"X" v}) "X")]]
     (is (nil? (some-> kept (#'container/private-path))) (str v " leaves " kept))))
 
+;; Every way a variable its opener inherited reaches a Job's container: through this process's own runtime
+;; CLI, through the core, and as what `job-run` adds of this process's own. The CLI is a stand-in that,
+;; as Docker does, gives a container `-e NAME=value` as it is and `-e NAME` from its own environment.
+(defn- given-by-the-cli
+  "What the container the runtime CLI `argv` makes, run with `env` added, holds of `names`."
+  [argv env names]
+  (fs/with-temp-dir [d {}]
+    (let [cli (str (fs/path d "docker"))]
+      (spit cli (str "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n"
+                     "  if [ \"$1\" = -e ]; then shift; case \"$1\" in\n"
+                     "    *=*) echo \"$1\" ;;\n"
+                     "    *) if printenv \"$1\" >/dev/null; then echo \"$1=$(printenv \"$1\")\"; fi ;;\n"
+                     "  esac; fi\n  shift\ndone\n"))
+      (fs/set-posix-file-permissions cli "rwxr-xr-x")
+      (let [r (launch/call! (into [cli] (rest argv)) {:timeout-ms 20000 :env env})]
+        (assert (= 0 (:exit r)) (pr-str r))
+        (select-keys (into {} (map #(str/split % #"=" 2)) (str/split-lines (str (:out r)))) names)))))
+
+(def ^:private inherited-lists
+  {"NIDO_INPUT_PATHS" "/nido/code/a:/tmp/y" "NIDO_COMMAS" "/var/tmp/z,/nido/code/b" "NIDO_PLAIN" "x,y"
+   "NIDO_ONE" "/tmp/x" "NIDO_ALL" "/tmp/x:/var/tmp/y" "JAVA_OPTS" "/nido/code/j,/tmp/j"})
+
+(def ^:private handed-lists
+  {"NIDO_INPUT_PATHS" "/nido/code/a" "NIDO_COMMAS" "/nido/code/b" "NIDO_PLAIN" "x,y"})
+
+(deftest a-job-this-process-starts-itself-holds-no-private-item-of-a-list-it-inherits
+  (with-redefs [nido.platform.enclosure/host-registered (constantly nil)
+                container/runtime? (constantly true)
+                container/delegated? (constantly false)
+                container/image-for (constantly "sha256:x")
+                ;; the test's own process inherited none of them: as if it had
+                container/unshared (constantly nil)]
+    (doseq [caps [{} {:memory (* 4 1024 1024 1024)}]]
+      (let [job (enclosure/make {:kind :job :id "a"} :job caps)
+            w   (enclosure/wrap job ["true"] {:dir "/nido/code/p" :env inherited-lists})
+            ;; as every start of the launcher's puts the two together
+            got (given-by-the-cli (:argv w) (merge inherited-lists (:env w)) (keys inherited-lists))]
+        (is (= handed-lists (dissoc got "JAVA_OPTS")))
+        (is (str/includes? (str (get got "JAVA_OPTS")) "/nido/code/j"))
+        (is (not (str/includes? (str (get got "JAVA_OPTS")) "/tmp/")) "nor one passed by value")))))
+
+(deftest a-job-the-core-starts-for-another-holds-no-private-item-of-a-list-its-asker-inherits
+  (let [w     (with-redefs [nido.platform.enclosure/host-registered (constantly nil)
+                            container/runtime? (constantly true)
+                            container/delegated? (constantly true)
+                            container/unshared (constantly nil)]
+                (enclosure/wrap (enclosure/make {:kind :job :id "a"} :job {}) ["true"]
+                                {:dir "/nido/code/p" :env inherited-lists}))
+        arg   (clojure.edn/read-string (last (:argv w)))
+        ;; what `nido:runtime:job` reads of its own environment and sends
+        sent  (select-keys (merge inherited-lists (:env w)) (:env-names arg))]
+    (doseq [[who asks] {"another container" {:asker "nido-c-nido-w1" :asker-labels {}} "the control socket" {:privileged? true}}
+            env [sent inherited-lists]]
+      (let [got (atom nil)]
+        (with-redefs [container/image-for (constantly "sha256:x")]
+          (is (= 0 (:exit (container/answer-delegated
+                           (fn [argv {:keys [env]}]
+                             (reset! got (given-by-the-cli argv env (keys inherited-lists)))
+                             {:exit 0 :out "" :err ""})
+                           {:verb :run :env env :arg (dissoc arg :env-names)} asks)))))
+        (is (= handed-lists (dissoc @got "JAVA_OPTS")) who)
+        (is (not (str/includes? (str (get @got "JAVA_OPTS")) "/tmp/")) who)))))
+
+(deftest a-turn-s-variable-cut-of-a-private-path-labels-no-job-as-that-turn-s
+  ;; an asker of turn ws-a names ws-b with a private path behind it, which its own labels never match:
+  ;; what is left once that is cut must not label the Job as ws-b's
+  (let [ran (atom nil) ws "nido/ws-b:/tmp/y"]
+    (with-redefs [container/image-for (constantly "sha256:x")]
+      (container/answer-delegated (fn [argv _] (reset! ran argv) {:exit 0 :out "" :err ""})
+                                  {:verb :run :env {"NIDO_CORE_WS" ws "NIDO_CORE_JOB" "j"}
+                                   :arg {:id "nido-ctr-0123456789abcdef" :argv ["true"] :attempt (str ws "/j/1")}}
+                                  {:asker "nido-c-nido-w1" :asker-labels {"nido.core.NIDO_CORE_WS" "nido/ws-a"}}))
+    (is (some #{"nido.opener=nido-c-nido-w1"} (pairs @ran "--label")))
+    (is (not-any? #(str/starts-with? % "nido.core.NIDO_CORE_WS=") (pairs @ran "--label")))))
+
+(deftest a-job-is-given-its-clutch-s-zone-only-where-it-names-no-private-path
+  (doseq [[zone given] {"Asia/Tokyo" {"TZ" "Asia/Tokyo"} "/tmp/zone" {}}]
+    (with-redefs [container/zone-env (fn [_ _] {"TZ" zone})
+                  container/image-for (constantly "sha256:x")]
+      (let [{:keys [argv env]} (#'container/job-run {:id "nido-ctr-0123456789abcdef" :caps {}} ["true"] {:dir "/nido/code/p" :env {}})]
+        (is (= given (given-by-the-cli argv (merge {"TZ" nil} env) ["TZ"])) zone)))))
+
 (deftest the-core-refuses-a-job-asked-with-such-a-path
   (let [ran (atom [])
         r (container/answer-delegated (fn [argv _] (swap! ran conj argv) {:exit 0 :out "" :err ""})

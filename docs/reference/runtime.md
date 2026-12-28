@@ -486,7 +486,7 @@ the recovery and by intake. While the old core runs as `nido-<c>-core-prev`, `bb
 
 **One process at a time writes the store.** A core takes the lock on `core/serving.lock` before it opens the
 store and holds it until it ends; a second one says in its log that it waits, serves nothing, and takes over once
-the first ends. `nido.core.release` `setup` and `gate` take it too and refuse beside a core. A release from
+the first ends. `nido.core.release` `setup` and `gate` take it too, as does an import while it rewrites the store's paths, and refuse beside a core. A release from
 before this lock takes none, so it holds only between two that have it.
 
 **nido does not come back ten minutes after an upgrade** (the dashboard does not answer or stands still,

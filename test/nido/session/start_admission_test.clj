@@ -82,6 +82,32 @@
                                                                             "brian" (get-in ctx [:session :project-dir]))))))]
               (f available homes))))))))
 
+(deftest a-bring-up-in-a-verb-container-answers-that-containers-memory-peak
+  ;; what the :session-start bench adds to the session container's own peak
+  (let [d    (fs/create-temp-dir {:prefix "nido-verb-peak"})
+        peak (fs/file d "memory.peak")
+        up   #(with-session {} (fn [_ _]
+                                 (with-redefs [design/describe           (constantly {:status :described :document ""})
+                                               launcher/write-artifacts! (constantly nil)]
+                                   (lifecycle/up! "s1" {:project "brian" :wait true}))))]
+    (try
+      (with-redefs-fn {#'lifecycle/verb-id           (constantly "0123456789ab")
+                       #'lifecycle/*own-memory-peak* (str peak)}
+        (fn []
+          (spit peak "300000000\n")
+          (is (= 300000000 (:verb-memory-peak (up))))
+          (testing "a peak the kernel gives none of is not said"
+            (fs/delete peak)
+            (let [r (up)]
+              (is (map? r))
+              (is (not (contains? r :verb-memory-peak)))))))
+      (testing "outside a verb container the process's cgroup is not the bring-up's own"
+        (with-redefs-fn {#'lifecycle/*own-memory-peak* (str peak)}
+          (fn []
+            (spit peak "300000000\n")
+            (is (not (contains? (up) :verb-memory-peak))))))
+      (finally (fs/delete-tree d)))))
+
 (deftest two-starts-at-a-gate-with-room-for-one-both-finish
   (starting-two
    (fn [available homes]

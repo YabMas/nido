@@ -164,7 +164,7 @@
   {:evidence "round" :owner enclosure/platform-enclosure :reads [enclosure/platform-enclosure enclosure/Enclosure] :kind "guarantee" :source "judged"})
 
 (Claim history-folds
-  "Events committed under the earlier turn and run vocabulary reach today's state only through the release that migrated them into the log — a unit's events as a UnitOfWork's facts, a turn's runs as a Job's Attempts — and core-store folds that log, refuses to open a store whose history no release migrated, and never rewrites its history."
+  "Events committed under the earlier turn and run vocabulary reach today's state only through the release that migrated them into the log — a unit's events as a UnitOfWork's facts, a turn's runs as a Job's Attempts — and core-store folds that log, refuses to open a store whose history no release migrated, and never rewrites its history, but for the paths an import changes in the store of a clutch it carried from another machine [one-store-per-workstream]."
   {:evidence "round" :owner store/core-store :reads [store/core-store store/open-reader] :kind "guarantee" :source "judged"})
 
 (Claim factory-vocabulary

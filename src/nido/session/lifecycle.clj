@@ -1001,6 +1001,19 @@
   []
   (or (not (container/runtime?)) (some? (verb-id))))
 
+(def ^:private ^:dynamic *own-memory-peak*
+  "Where the kernel says the most memory this process's container has held since it started."
+  "/sys/fs/cgroup/memory.peak")
+
+(defn- with-verb-peak
+  "Bring-up answer `r` with :verb-memory-peak, the most bytes the verb container this runs in has
+   held, where the kernel says so: what the bring-up's own script and all it started took, beside
+   the session's container (`nido.bench.memory`). As it is outside a verb container."
+  [r]
+  (let [peak (when (verb-id)
+               (some-> (try (slurp *own-memory-peak*) (catch Exception _ nil)) str/trim parse-long))]
+    (cond-> r peak (assoc :verb-memory-peak peak))))
+
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   plain-data
   "`x` as plain data a verb's request and answer carry across containers: paths and files as
@@ -1360,13 +1373,10 @@
 
 (defn- make-worktree!
   "Make session `ctx`'s worktree where it is missing — a symlink, a jj workspace or a git worktree,
-   as its profile and its project's VCS say — or make a poisoned jj workspace again. Answers
-   whether it existed."
-  [{:keys [project-name project-dir wt-path branch base name] :as ctx} profile]
-  (let [exists?   (fs/exists? wt-path)
-        poisoned? (and exists? (jj-worktree-poisoned? wt-path))]
-    ;; A refusal, so before anything is made: recreating removes the worktree.
-    (when poisoned? (refuse-not-owned! :recreate ctx))
+   as its profile and its project's VCS say — or make one `poisoned?` says is a poisoned jj workspace
+   again, which its caller has seen is the session's own to remove. Answers whether it existed."
+  [{:keys [project-name project-dir wt-path branch base name]} profile poisoned?]
+  (let [exists? (fs/exists? wt-path)]
     (cond
       poisoned?
       (do (core/log-step (str "Worktree at " wt-path " is poisoned (empty working copy, @ on the root commit) — recreating."))
@@ -1600,12 +1610,17 @@
     (with-session
      name opts :up
      (fn [{:keys [wt-path] :as ctx}]
-       (let [existed? (fs/exists? wt-path)]
+       (let [existed?  (fs/exists? wt-path)
+             poisoned? (and existed? (jj-worktree-poisoned? wt-path))]
+         ;; A refusal, so before the start that keeps a failure, and before anything is dropped:
+         ;; recreating removes the worktree.
+         (when poisoned? (refuse-not-owned! :recreate ctx))
          (keeping-failure
-          :up name opts ctx existed?
+          ;; the verb this start is the start of: a restart's and a reset's is theirs
+          (::start-of opts :up) name opts ctx existed?
           (fn []
             (forget-kept! ctx)
-            (make-worktree! ctx profile)
+            (make-worktree! ctx profile poisoned?)
             ;; A session running now is briefed again in place: its bring-up finds everything
             ;; running. One whose entry still names a container that stopped without a down — a
             ;; reboot, a dockerd restart — is not running: it is brought up as any other, placeholder
@@ -1639,7 +1654,7 @@
                                                " be made: " (or (ex-message e) (str e))
                                                ". Run the up again once what stopped it is repaired.")
                                           {:reason :no-session-home :session name} e)))
-                        r))
+                        (with-verb-peak r)))
                     (catch Throwable e
                       ;; A bring-up that failed — by an Exception or an Error — leaves the session
                       ;; down, so the entry that said it was coming up goes with it — and the stale entry it replaced comes back,
@@ -1782,7 +1797,9 @@
                                     (run-link/run-dir (state/session-home-dir project-name name)))
                        :profile (or (:profile opts) (engine/read-profile-for-session project-name name)))]
        (let [{:keys [left]} (stop! ctx opts :restart)
-             r (up! name (assoc opts :wait true))]
+             ;; it is stopped: whatever throws from here on is a start that failed
+             r (keeping-failure :restart name opts ctx true
+                                #(up! name (assoc opts :wait true ::start-of :restart)))]
          (say-left! name :restart left)
          r))))))))
 
@@ -1802,16 +1819,20 @@
    (fn [{:keys [project-name wt-path runtime-key] :as ctx}]
      (when-not (fs/exists? wt-path)
        (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
-     (let [opts (assoc opts :runtime-key runtime-key)   ; read before the stop, which forgets it
+     (let [opts (assoc opts :runtime-key runtime-key   ; read before the stop, which forgets it
+                       :profile (or (:profile opts) (engine/read-profile-for-session project-name name)))
            {:keys [left]} (stop! ctx opts :reset)
-           {:keys [state-dir] :as rctx} (runtime-ctx name opts)
-           decl (engine/load-session-edn project-name)]
-       (doseq [s (declared/release! launch/call! rctx decl name state-dir)]
-         (core/log-step (str s ": " name "'s copy released")))
-       (let [r (up! name (assoc opts :wait true :profile (or (:profile opts)
-                                                              (engine/read-profile-for-session project-name name))))]
-         (say-left! name :reset left)
-         r))))))))
+           ;; it is stopped: whatever throws from here on is a start that failed
+           r (keeping-failure
+              :reset name opts ctx true
+              (fn []
+                (let [{:keys [state-dir] :as rctx} (runtime-ctx name opts)
+                      decl (engine/load-session-edn project-name)]
+                  (doseq [s (declared/release! launch/call! rctx decl name state-dir)]
+                    (core/log-step (str s ": " name "'s copy released")))
+                  (up! name (assoc opts :wait true ::start-of :reset)))))]
+       (say-left! name :reset left)
+       r)))))))
 
 (defn- take-out-of-checkout!
   "Before the symlink `wt-path` of session `name` goes: take what nido wrote for the session out of

@@ -106,6 +106,13 @@ case "$out" in *"job-host: $P-core"*) bad "the Job ran in the core's own contain
 left=$(docker ps -aq --filter label=nido.clutch=$C --filter label=nido.enclosure | wc -l | tr -d ' ')
 [ "$left" = 0 ] && ok "its container was removed once its outcome was recorded" || bad "$left Job containers left"
 
+step "a Job holds of a list its opener inherited only what both hold, started directly and through the core"
+listed() { docker exec -e NIDO_INPUT_PATHS=/nido/code/a:/tmp/y $1 bb --config /opt/nido/src/bb.edn /opt/nido/src/dev/runtime/probe.clj list 2>&1 | grep -v "nido launcher" || true; }
+for w in "core false" "cli true"; do
+  r=$(listed $P-${w% *}); echo "$r" | sed 's/^/  | /'
+  case "$r" in *"asked-the-core=${w#* }"*"held=[/nido/code/a]"*) ok "from $P-${w% *} (asked the core: ${w#* }) the /tmp entry is gone and the other stays";; *) bad "from $P-${w% *} the Job holds: $r";; esac
+done
+
 step "a Job past 11 minutes (opener in $P-cli), and a core restart while Jobs run (opener in the core)"
 (probe $P-cli sleep 670 long > /tmp/$P-long.out 2>&1 &)
 (probe $P-core sleep 150 adopt > /tmp/$P-adopt.out 2>&1 &)

@@ -14,7 +14,8 @@
             [nido.core.policy :as policy]
             [nido.core.release :as release]
             [nido.platform.launch :as launch]
-            [nido.platform.runtime :as runtime]))
+            [nido.platform.runtime :as runtime]
+            [nido.platform.vcs-guard :as vcs-guard]))
 
 (def ^:private settings
   {:clutch "b" :image "nido:one" :user "501:20" :port 8810 :zone "Asia/Tokyo"
@@ -1112,6 +1113,9 @@
     (is (= #{"CLAUDE_CODE_OAUTH_TOKEN" "NIDO_GITHUB_TOKEN" "NOTION_TOKEN"}
            (set (filter #{"CLAUDE_CODE_OAUTH_TOKEN" "NIDO_GITHUB_TOKEN" "NOTION_TOKEN"} (pairs argv "-e"))))
         "credentials by name, their values never in the argv")
+    (is (= (into #{"CLAUDE_CODE_OAUTH_TOKEN" "NIDO_GITHUB_TOKEN" "GH_TOKEN" "NOTION_TOKEN"} vcs-guard/identity-vars)
+           (set (remove #(str/includes? % "=") (pairs argv "-e"))))
+        "and of what the process starting it inherited nothing else: every other variable is the clutch's settings, by value")
     (is (not-any? #(re-find #"secrets|dst=/nido/ctl(,|$)" %) mounts) "it mounts neither the secrets nor ctl.sock")
     (is (some #{"type=volume,src=nido-b-ctl,dst=/nido/ctl/images,volume-subpath=images"} mounts)
         "but the control volume's images/, where it records the session images it builds")

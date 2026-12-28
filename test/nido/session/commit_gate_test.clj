@@ -26,6 +26,13 @@
     (is (= [{:kind :title :dir "/s" :title "Fix the thing"}]
            (gate/checks "gh pr create --title \"Fix the thing\" --body x" "/s")))
     (is (= ["fix: y"] (map :title (gate/checks "gh pr edit 12 --title='fix: y'" "/s")))))
+  (testing "a short option's value joined to it, or behind short flags, as gh reads it"
+    (doseq [cmd ["gh pr create -tOops" "gh pr create '-tOops'" "gh pr create -t=Oops" "gh pr create -dtOops -bx"
+                 "gh pr create -dt Oops" "gh pr create -Ro/r -tOops" "gh pr edit 12 -tOops" "gh pr edit -tOops 12"
+                 "gh pr create --title fix -tOops"]]
+      (is (= ["Oops"] (map :title (gate/checks cmd "/s"))) cmd))
+    (is (= [] (gate/checks "gh pr create -b-tOops" "/s")) "a value that looks like one is none")
+    (is (= [] (gate/checks "gh pr create -t\"$T\"" "/s")) "nor one the shell decides"))
   (testing "what the gate cannot know contributes nothing"
     (is (= [] (gate/checks "gh pr create --title \"$(head -1 msg)\"" "/s")))
     (is (= [] (gate/checks "jj git push -b \"$B\"" "/s")))
@@ -318,6 +325,7 @@
 (def ^:private publishing
   "Commands naming a publication, read or not."
   ["jj git push -b x" "jj -R /r git push" "gh pr create --title t" "gh pr edit 7 --title 'Oops'"
+   "jj -R/r git push" "gh pr create -tOops" "gh pr edit 7 -tOops"
    "env gh pr edit 7 --title 'Oops'" "nohup gh pr create --fill" "bash -c 'jj git push'"
    "command git push origin HEAD" "gh api repos/o/r/pulls/7 -X PATCH -f title=Oops"
    "gh api repos/o/r/pulls -f title=x" "jj $F git push" "xargs sh -c 'gh pr edit 1 --title x'"])
@@ -420,6 +428,8 @@
           (is (some? (gate/verdict (bash (str tmp) "cd repo && jj git push")))))
         (testing "a PR title is judged by the same hook"
           (is (some? (gate/verdict (bash dir "gh pr create --title 'Remove the note'"))))
+          (is (some? (gate/verdict (bash dir "gh pr edit 12 -t'Remove the note'"))))
+          (is (nil? (gate/verdict (bash dir "gh pr create -t'fix: remove the note'"))))
           (is (nil? (gate/verdict (bash dir "gh pr create --title 'fix: remove the note'")))))
         (testing "every way a push selects bookmarks is jj's to decide"
           (is (some? (gate/verdict (bash dir "jj git push --all"))))
@@ -524,12 +534,15 @@
 
 (deftest a-push-naming-its-repository-relatively-is-asked-of-it-once
   (testing "the -R that moved :dir is not left to be resolved from there again"
-    (doseq [cmd ["jj -R repo git push -b b" "jj git push -b b --repository repo" "jj git push --repository=repo -b b"]]
+    (doseq [cmd ["jj -R repo git push -b b" "jj git push -b b --repository repo" "jj git push --repository=repo -b b"
+                 "jj -Rrepo git push -b b" "jj git push -b b -Rrepo" "jj -R=repo git push -b b"]]
       (is (= [{:kind :push :dir "/s/repo" :args ["git" "push" "-b" "b"]}] (gate/checks cmd "/s")) cmd)))
   (let [tmp (repo-copy! "Remove the note")]
     (try
       (repo! tmp conventional-hook)
-      (is (some? (gate/verdict (bash (str tmp) "jj -R repo git push -b b"))))
+      (doseq [cmd ["jj -R repo git push -b b" "jj -Rrepo git push -b b" "jj -R=repo git push -b b" "jj -Rrepo git push -bb"
+                   "jj -Rrepo git push -b=b" "jj -Rrepo git push -cb"]]
+        (is (some? (gate/verdict (bash (str tmp) cmd))) cmd))
       (finally (fs/delete-tree tmp)))))
 
 (deftest a-program-is-known-by-the-end-of-its-path

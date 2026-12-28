@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.domain :as domain]
+            [canvas.core.store :as store]
             [canvas.platform.clutch :as clutch]
             [fukan.common.typing.malli]))
 
@@ -73,6 +74,12 @@
      unfollowed resolve — it throws, naming what was found, and no image is built. Answers the
      directory."
     {:signature [:=> [:catn [:dir :string] [:tag [:? [:maybe :string]]]] :string]})
+  (Operation relocate-store!
+    "Rewrite, in the store of a clutch a move between machines carried to a nido home, every path the
+     moves relocate, holding that store's lock: what store's relocate! answers. Throws, rewriting nothing,
+     where another process has the store open to write."
+    {:signature [:=> [:catn [:home :string] [:moves [:map-of :string :string]]] :map]
+     :delegates [store/relocate!]})
   (Operation while-swapping
     "Call a function that puts a release in place of another: no store of the readings is deleted
      meanwhile, one being deleted as it is called waited for, and the kernel ends the hold with the process."

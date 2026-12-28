@@ -788,7 +788,7 @@
         " /v/code /v/claude /v/claude/claude /v/claude/codex /v/cache /v/cache/m2 /v/ctl"
         " && chmod 0700 /v/ctl"
         ;; what an older release left there writable, sealed as this one keeps it (`nido.platform.sealed`)
-        " && { cd /v/ctl && for p in images upgrades exports/* claude-accounts/handed origin.git; do"
+        " && { cd /v/ctl && for p in images upgrades exports/* origin.git; do"
         " [ ! -e \"$p\" ] || chmod -R u-w \"$p\" || exit 1; done; cd /; }"
         ;; the credentials are their keeper's alone (`nido.platform.secrets`), the dashboard's key among
         ;; them, made here where there is none

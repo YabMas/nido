@@ -13,9 +13,9 @@
 
 (Kind RegistryEntry
   "One worktree's entry in the registry, keyed by that worktree. Which kind of entry it is —
-   serving, a boot placeholder, lite — is read by `entry-phase` alone: a placeholder names the pid
-   of the background boot starting the session's services and no port, and the boot's own
-   registration replaces it whole."
+   serving, a boot placeholder, lite — is read by `entry-phase` alone: a placeholder names the
+   background boot starting the session's services — its verb container, or outside the runtime its
+   pid — and no container or port, and the boot's own registration replaces it whole."
   [:map [:project-dir :string] [:project-name :string] [:instance-id :session/instance-id]
         [:runtime-key {:optional true} [:maybe :string]]
         [:session-name {:optional true} [:maybe :string]]
@@ -24,6 +24,9 @@
         [:nrepl-port {:optional true} [:maybe :int]]
         [:pg-port {:optional true} [:maybe :int]]
         [:repl-pid {:optional true} [:maybe :int]]
+        [:container {:optional true} [:maybe :string]]
+        [:route {:optional true} [:maybe :map]]
+        [:boot-verb {:optional true} :string]
         [:boot-pid {:optional true} :int]
         [:created-at {:optional true} :string]
         [:host-boot {:optional true} :string]])

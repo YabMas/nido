@@ -52,6 +52,7 @@
             [clojure.string :as str]
             [nido.core.ask-tool :as ask-tool]
             [nido.core.domain :as d]
+            [nido.platform.claude-accounts :as accounts]
             [nido.platform.launch :as launch]
             [nido.platform.sealed :as sealed])
   (:import [java.util UUID]))
@@ -171,10 +172,13 @@
   "What to start for Attempt `attempt`. See `nido.core.turn` for what it carries: here, the Job's
    directory (`:job-dir`), where the conversation's id is kept, the Attempt's own (`:dir`), where
    its settings, hooks' records and stdin are, and the stdout of the Attempt before it
-   (`:previous-stdout`), which says whether its deferred ask is still pending to re-offer."
+   (`:previous-stdout`), which says whether its deferred ask is still pending to re-offer. In a
+   container (`:driver`), which reads no Keychain, the agent is handed the current account's token,
+   and the account's name is recorded with the conversation (`after`)."
   [{:keys [claude-bin bb-bin src add-dirs image hooks] :or {claude-bin "claude" bb-bin "bb"}}
-   {:keys [job-dir dir attempt spec fresh? resolution resolved-call previous-stdout]}]
+   {:keys [job-dir dir attempt spec driver fresh? resolution resolved-call previous-stdout]}]
   (let [src (or src (src-dir))
+        acct (when (= :container driver) (accounts/for-call (System/currentTimeMillis)))
         turn-dir job-dir
         run-dir dir
         ;; A fresh Attempt follows one the host refused, whose conversation may never have begun:
@@ -193,7 +197,7 @@
         settings (str (io/file run-dir "settings.json"))
         mcp      (str (io/file run-dir "mcp.json"))
         briefing (session-briefing (:cwd spec))]
-    {:executor-state {:conversation sid}
+    {:executor-state (cond-> {:conversation sid} acct (assoc :account (:account acct)))
      :argv (cond-> [bb-bin "--classpath" src "-m" "nido.executor.claude" "supervise"
                     claude-bin "-p" "--verbose" "--output-format=stream-json"
                     "--setting-sources" "user,project"
@@ -215,8 +219,10 @@
              ;; The shell redirects the run's file onto stdin, then execs Claude in its place.
              stdin?        (->> (into ["/bin/sh" "-c" "f=$1; shift; exec \"$@\" < \"$f\"" "sh"
                                        (str (stdin-file run-dir))])))
-     :env {"CLAUDE_CODE_DISABLE_CRON" "1"
-           "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" print-wait-ceiling-ms}
+     :env (cond-> {"CLAUDE_CODE_DISABLE_CRON" "1"
+                   "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" print-wait-ceiling-ms}
+            acct (assoc "NIDO_CLAUDE_ACCOUNT" (:account acct)
+                        "CLAUDE_CODE_OAUTH_TOKEN" (:token acct)))
      :files (cond-> {settings (json/write-str
                                {:hooks
                                 (merge-with
@@ -322,6 +328,19 @@
 
 (declare report-of)
 
+(defn- after
+  "What is left to do once an Attempt is over: where its output says the account it was handed
+   refused it (`nido.platform.claude-accounts/refusal-of`), that account to mark spent, until when
+   and why; nil otherwise."
+  [{:keys [stdout] {:keys [account]} :executor-state}]
+  (when-let [r (when account (accounts/refusal-of (report-of stdout)))]
+    (assoc r :account account)))
+
+(defn- after!
+  "Mark the account `after` named spent, so the next Attempt's agent runs under the next one."
+  [{:keys [account until why]}]
+  (accounts/spent! account until why))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} executor
   "The Claude Code executor, for `nido.core.turn`. Options: :claude-bin, :bb-bin, :src (the source
    root the hook and ask tool run from; default, the one this namespace loaded from), :add-dirs
@@ -335,7 +354,8 @@
    :outcome  outcome
    :settled? settled?
    :tokens   tokens
-   :report   #(report-of %)})
+   :after    after
+   :after!   after!})
 
 ;; ── the hook ─────────────────────────────────────────────────────────────────
 

@@ -309,6 +309,8 @@
 
 (declare held-start? in-queue)
 
+(defn- now-ms "This host's clock." [] (System/currentTimeMillis))
+
 (defn- held-back-by-the-clock
   "A held-back rebase `held` (`domain/rebase-held-back`) with since when, `:since-at`, and the day it
    is at `now`, `:today`, both as this host's clock says them: whoever draws it reads no clock."
@@ -317,16 +319,31 @@
     (let [local #(java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli %) (java.time.ZoneId/systemDefault))]
       (assoc held :since-at (str (local (:since held))) :today (str (.toLocalDate (local now)))))))
 
+;; The rebase a workstream's row says is held back: a matter of this host's clock, which no commit
+;; moves. It holds no reading of the clock but the day, so it differs only when what the row says does.
+(replica/outside! ::rebase-held-back
+  (fn [project ws-id]
+    (let [now (now-ms)]
+      (some-> (core-of project ws-id) :state (domain/rebase-held-back now) (held-back-by-the-clock now)))))
+
+(defn- rebase-held-back
+  "The held-back rebase of workstream `ws-id`, whose state in the core is `state`, as its row says it
+   now, or nil. Read through the copy (`::rebase-held-back`), so a held row is computed again once the
+   clock makes it another. Only where a rebase has been tried in vain, however short a time: what
+   begins or ends that is a commit of the workstream's own, so any other row asks no clock."
+  [project ws-id state]
+  (when (domain/rebase-held-back state Long/MAX_VALUE)
+    (replica/observed [::rebase-held-back project ws-id])))
+
 (defn- core-inputs
   "The inputs the board's reading takes of workstream `ws-id` beside its records: what the core
    answers of it, off the entry `cw` its caller read, what it would answer once settled, and the
    four facts that cost a read of their own, each of these a delay (`reading.board`)."
   [project ws-id cw]
-  (let [now  (System/currentTimeMillis)
-        core (some-> cw :state answers/of
+  (let [core (some-> cw :state answers/of
                      ;; whether a rebase has been held back for long is a matter of the time now, so
-                     ;; it is asked at each read and is in no answer a relation keeps
-                     (assoc :rebase-held-back (held-back-by-the-clock (domain/rebase-held-back (:state cw) now) now)))]
+                     ;; it is in no answer a relation keeps
+                     (assoc :rebase-held-back (rebase-held-back project ws-id (:state cw))))]
     {:project      project
      :core         core
      :core-settled (when cw (delay (answers/settled (:state cw))))

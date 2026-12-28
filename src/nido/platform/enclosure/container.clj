@@ -735,6 +735,8 @@
                            :when (and (on-volume (str d)) (.isDirectory d))]
                        (str d)))))))
 
+(declare without-private)
+
 (defn- job-run
   "The detached run of `argv` in Job container `id` (`run-argv`), as this process's runtime starts
    one: the image `caps` asks for (`asked-image`) by the content id its name holds now, else its
@@ -749,14 +751,21 @@
    it (`core-dirs`). That holds what its own container writes, not what a session's nREPL does for whoever
    asks: on OrbStack a container on any network reaches one. Docker on Linux documents that it does not,
    which is not checked.
-   Answers {:argv :env}: :env the values its argv names, for the runtime CLI's environment."
+   Every Job's container is started through here, whichever process asked, so here alone what it is
+   given of a list its opener inherited is cut to what both hold (`without-private`).
+   Answers {:argv :env}: :env the values its argv names, for the runtime CLI's environment, over the
+   `env` it was asked with: what this adds, and each variable of `env` that was cut."
   [{:keys [id caps]} argv {:keys [dir env scope attempt opener image-id]}]
   (let [asked (asked-image caps)
         image (or image-id (when asked (or (content-id asked) (throw (ex-info (str "there is no image " asked) {:image asked}))))
                   (image-for (some-> dir str)) (System/getenv "NIDO_CONTAINER_IMAGE"))
         c     (clutch-name)
         asker (asker-args)
-        added (merge (zone-env env (System/getenv "TZ")) (injected-env env) (:env asker))
+        asked-env env
+        env   (without-private (merge env (zone-env env (System/getenv "TZ"))))
+        ;; its argv passes a variable by name, so the CLI must hold the value it was cut to
+        cut   (into {} (remove (fn [[k v]] (or (nil? v) (host-only? (str k)) (= v (get asked-env k))))) env)
+        added (merge (injected-env env) (:env asker))
         tok   (get-in asker [:env "NIDO_JOB_TOKEN"])
         cap   (when (:ci caps) (ci-cap (:ci-command caps)))
         reads (:reads-only caps)]
@@ -773,7 +782,7 @@
                                 cap          (assoc gate/ci-memory-label (str cap)))
                       :ci (when (:ci caps) (ci-of c (some-> dir str)))}
                      argv {:dir dir :env (merge env added)})
-     :env added}))
+     :env (merge cut added)}))
 
 (defn- passed-names
   "The variables of `env` a Job's container is given, by name: every one with a value that names
@@ -842,8 +851,8 @@
                 env)))))
 
 (defn- without-private
-  "`env` without what its values name in a temporary directory: what a Job inherits from its opener
-   of the opener's own container (`unshared` refused any it was given). A list loses the items that
+  "`env` without what its values name in a temporary directory: what a Job is given of what its opener
+   inherited (`unshared` refused any the opener set for it). A list loses the items that
    lie there and keeps the rest, in their order; a variable with nothing left is not passed."
   [env]
   (into {}
@@ -871,14 +880,15 @@
     (throw (ex-info (unshared (System/getenv) (assoc opts :argv argv)) {:reason :unshared-path}))
 
     (delegated?)
-    ;; Only names cross: the values are this call's environment, read by the asking process.
+    ;; Only names cross: the values are this call's environment, read by the asking process. The
+    ;; core cuts what they name in this container alone, as it starts the Job (`job-run`).
     {:argv (through-core :run {:id id :caps caps :attempt attempt :dir (some-> dir str) :argv (vec argv)
-                               :env-names (passed-names (without-private env))})
+                               :env-names (passed-names env)})
      :env {}
      :detached true}
 
     :else
-    (let [{:keys [argv env]} (job-run enc argv (update opts :env without-private))]
+    (let [{:keys [argv env]} (job-run enc argv opts)]
       {:argv argv :env env :detached true})))
 
 (defn- why-not [what res]

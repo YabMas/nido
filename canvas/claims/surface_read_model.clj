@@ -29,7 +29,7 @@
   {:evidence "round" :owner canvas.ui.surface/handle-request :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim tui-detail-reads-one
-  "Rendering the TUI's detail screen, and each refresh tick while it is shown, reads the selected workstream's records and its sessions' state, and no other workstream's records."
+  "Rendering the TUI's detail screen, and each refresh tick while it is shown, reads no workstream's records but the selected one's: the screen shows the state of that workstream's current session, which it finds by what the core holds of that workstream alone."
   {:evidence "round" :owner ui-tui :reads [ui-tui] :kind "guarantee" :source "judged"})
 
 (Claim board-stamp-skips-settled

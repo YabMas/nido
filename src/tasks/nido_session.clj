@@ -126,10 +126,15 @@
                       (format (str "    %-" w "s  %8s  %s")
                               nm (process/human-bytes (:bytes c)) (idle-str c)))
                     cands names))))
-     (when (and (empty? cands) (seq rows))
+     (cond
+       ;; A reading that failed yields no candidate either, and is not said to be a busy fleet.
+       (not (fleet/signals-ok? rows))
+       [(str "  Which " (when (seq cands) "other ") "sessions are idle could not be told: not every reading of"
+             " their agents' conversations and their memory answered.")]
        ;; Saying this out loud matters: the instinct is that some session must be
        ;; idle, and usually none is. Concurrency is the constraint, not neglect.
-       ["  No idle sessions — every one of them has been touched today."]))))
+       (and (empty? cands) (seq rows))
+       ["  No idle sessions — every one of them has been touched within the last day."]))))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   interactive?

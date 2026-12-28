@@ -115,12 +115,12 @@
    :error-msg (from a failed bring-down!) renders inline AND keeps the button —
    clicking retry sets :stopping, which overwrites the :failed entry, so retry
    self-clears the error."
-  [{:keys [part action] {:keys [chat?] {:keys [project ws-id label outcome sessions rss-str pending? error-msg]} :row} :props}]
+  [{:keys [part action] {:keys [chat?] {:keys [project ws-id label outcome sessions pending? error-msg]} :row} :props}]
   [:div.gate-card.winddown (part :root)
    [:div.gate-top (status-slot nil) [:span.lbl label] (when chat? (state/unread-chat-mark))]
    [:div.gate-sub
     [:span project]
-    [:span.meta (state/winddown-words {:outcome outcome :session-count (count sessions) :rss-str rss-str})]
+    [:span.meta (state/winddown-words {:outcome outcome :session-count (count sessions)})]
     (if pending?
       [:span.meta (state/winddown-words {:pending? true})]
       (list
@@ -332,8 +332,8 @@
     :morph   {}
     :scenes
     [{:title "live sessions"
-      :note  "Its sessions and what they cost, beside the one thing to do about them."
-      :props {:row (assoc a-winddown :sessions [{} {}] :rss-str "3.9 GB")}}
+      :note  "How many sessions it still holds, beside the one thing to do about them."
+      :props {:row (assoc a-winddown :sessions [{} {}])}}
      {:title "stopping"
       :note  "No re-clickable button while a bring-down is in flight; the 5s poll drops the row
               once its sessions are down."

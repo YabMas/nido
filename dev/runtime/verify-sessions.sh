@@ -5,6 +5,7 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 . "$_tr/dev/runtime/images.sh"  # image_build, image_failed
 . "$_tr/dev/runtime/presence.sh"  # which sessions are up, as the core records it
 . "$_tr/dev/runtime/builder.sh"  # builder_agrees
+. "$_tr/dev/runtime/turn-account.sh"  # the Claude account a turn runs under, made-up accounts and a stand-in
 # nido's sessions in its runtime, verified on one machine, in a throwaway clutch whose containers,
 # volumes, networks and images are all named nido-<CLUTCH>* (CLUTCH, default build-l; or
 # nido-session-demo*, its session image):
@@ -39,6 +40,10 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 #   Code runs, and nothing reaches the remote; a credential stored while sessions run is named with
 #   them, reaches a session at its next down and up, and is written by no session hook; a session's
 #   preview opens under a host name on the dashboard's published port; nothing is left behind.
+#   Before any of it and before the GitHub token, with two MADE-UP Claude accounts and a stand-in for
+#   claude: a turn and an agent call run under the account they name, a refused account is spent and the
+#   next turn takes the other, over a core restart too; both accounts are gone before the token comes.
+#   TURN_ACCOUNT_ONLY=1 runs that alone, on no token of anybody's.
 # With BRIAN=<checkout> (a brian checkout, read only) it then brings brian up for real from the cutover
 # declaration in CUTOVER (default this checkout's cutover/brian/brian) with an empty template —
 # Flyway builds the schema at the app's boot — its document-service built from DOCSVC (a
@@ -51,6 +56,8 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # suite must then pass in a container of its own, its launcher killed leaving none.
 # FULL_CI=1 (with BRIAN) then runs the whole `bb ci`, eight jobs, from b1: it needs a builder that
 # refuses the host's network (cutover H1) and a machine with room for brian's stacks.
+# COSTS_OUT=<file> (with BRIAN) then measures the :session-start cost by COST_SAMPLES fresh brian
+# sessions (default 2), says the two containers' parts of each sample, and writes the table there.
 # Run from the checkout: sh dev/runtime/verify-sessions.sh   (KEEP=1 leaves everything up)
 # The GitHub token is the host's `gh auth token`; over ssh, pipe it in on fd 3 instead:
 #   gh auth token | ssh <host> 'cd <copy> && TOKEN_FD3=1 sh -c "exec 3<&0 </dev/null; exec sh dev/runtime/verify-sessions.sh"'
@@ -80,6 +87,7 @@ keep() { # <name> <file>
 step() { STEP="$*"; echo; echo "== $*"; }
 
 nido() { v=$1; shift; docker exec -i "nido-$C-cli" bb --config /opt/nido/src/bb.edn "nido:$v" "$@"; }
+forget_account() { nido container:token:remove "$1"; }  # turn-account.sh's made-up ones
 in_cli() { docker exec -i "nido-$C-cli" sh -c "$1"; }
 # `nido shell` as people run it: the very `nido` function docs/reference/runtime.md asks them to install (zsh)
 sed -n '/^nido() {/,/^}/p' docs/reference/runtime.md > $T/nido-fn.zsh
@@ -154,6 +162,12 @@ set +e  # from here every check reports, and the run goes on to the teardown
 FUKAN=${FUKAN_SRC:-$( [ -d "$HOME/Code/fukan-pin" ] && echo "$HOME/Code/fukan-pin" || echo "$HOME/Code/fukan")}
 COPYFILE_DISABLE=1 tar -C "$FUKAN" --exclude ./.jj --exclude ./.git --exclude ./.cpcache -cf - . | in_cli 'mkdir -p /nido/code/fukan-pin && tar -C /nido/code/fukan-pin -xf - 2>/dev/null'
 in_cli 'test -f /nido/code/fukan-pin/deps.edn' && ok "the clutch holds the fukan pin" || bad "no fukan pin on the code volume"
+
+# before the GitHub token, so no made-up account is ever beside a person's credential
+[ "${BRIAN_ONLY:-}" = 1 ] || turn_account_steps
+[ -z "$ACCT_LEFT" ] || { echo "  a made-up account may be left in the clutch: ended here, no person's token was read"; exit 1; }
+# TURN_ACCOUNT_ONLY=1: only that, so no credential of a person's is read or needed; the clutch goes
+if [ "${TURN_ACCOUNT_ONLY:-}" = 1 ]; then DONE=1; echo; echo "$(uname -n) $(uname -m): $pass passed, $fail failed, $pend pending; only the made-up accounts' steps were run"; [ "$fail" = 0 ]; exit; fi
 
 step "the clutch's GitHub token, carried in from the host on stdin"
 # never printed, never in an argv: gh writes it to the pipe, the cli reads it from stdin
@@ -1512,6 +1526,20 @@ JSON
     in_cli 'cat /nido/code/nido-costs/resources/nido/admission/costs.edn' > "$COSTS_OUT"
     grep -q ':kind :session-start' "$COSTS_OUT" && grep -q "nido session:up of a fresh brian session in nido's runtime" "$COSTS_OUT" \
       && ok "the table written by the bench: $COSTS_OUT" || bad "no measured :session-start in the table"
+    # each sample is two containers' peaks added; the verb container's part stands in its answer, which
+    # the clutch's home keeps, and the session container's is the rest
+    in_cli 'grep -h "^nido-verb-result: .*cost-bench-.*" $NIDO_HOME/runtime/verbs/*/out' 2>/dev/null \
+      | grep ':verb-memory-peak [0-9]' \
+      | sed 's/^.*"\(cost-bench-[0-9]*\)".*$/\1 &/' | sort -u -k1,1 | sed 's/^.*:verb-memory-peak \([0-9]*\).*$/\1/' > $T/cost-verb
+    sed -n "s/^.*nido session:up of a fresh brian session.*; peaks \([0-9, ]*\).*\$/\1/p" "$COSTS_OUT" | tr -d ' ' | tr ',' '\n' > $T/cost-sum
+    parts=0; wrong=0
+    while read -r sum <&4 && read -r verb <&5; do
+      echo "  | sample $((parts+1)): $sum bytes = session container $((sum-verb)) + verb container $verb"
+      parts=$((parts+1)); [ "$verb" -gt 0 ] && [ "$((sum-verb))" -gt 0 ] || wrong=1
+    done 4< $T/cost-sum 5< $T/cost-verb
+    [ "$parts" = "${COST_SAMPLES:-2}" ] && [ "$wrong" = 0 ] && [ "$(wc -l < $T/cost-verb | tr -d ' ')" = "$parts" ] \
+      && ok "both parts of each of $parts samples: memory.peak was read in a real verb container" \
+      || bad "the samples' parts: $(wc -l < $T/cost-sum | tr -d ' ') sums, $(wc -l < $T/cost-verb | tr -d ' ') verb containers' peaks, ${COST_SAMPLES:-2} samples asked"
     [ -z "$(docker ps -aq --filter name=^/$P-brian-cost-bench)" ] && ok "the bench's sessions were destroyed" || bad "bench sessions left: $(docker ps -a --filter name=^/$P-brian-cost-bench --format '{{.Names}}')"
   fi
   [ "${KEEP:-}" = 1 ] && { DONE=1; rm -rf "$T"; echo "KEEP=1: brian b1 and the clutch left up"

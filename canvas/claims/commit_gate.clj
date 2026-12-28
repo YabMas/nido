@@ -27,11 +27,11 @@
   {:evidence "round" :owner session-commit-gate :reads [session-commit-gate] :kind "guarantee" :source "judged"})
 
 (Claim no-hook-no-change
-  "Where the repository behind the command's directory has no executable commit-msg hook, the gate lets every command through."
+  "Where git and jj answer that the repository behind the command's directory has no executable commit-msg hook, the gate lets every command through. That is not known while either gives no answer: what [gate-fails-open] then refuses is a push or a PR title, in a project without a hook too."
   {:evidence "test" :owner session-commit-gate :reads [commit-msg-hook verdict] :kind "guarantee" :source "judged"})
 
 (Claim gate-fails-open
-  "As a check of commit messages the gate fails open: a part of a command it cannot read (a substitution, an unknown directory), a jj or hook that cannot answer within its timeout, and any throw each let the command through."
+  "As a check of commit messages the gate fails open, but for one question: a part of a command it cannot read (a substitution, an unknown directory), a hook that cannot answer within its timeout, a jj that cannot say within it what a push would publish, and any throw each let the command through. The one question is whether the project has a commit-msg hook. Where git or jj gives no answer to it, since it cannot be started, runs out of time or fails with anything but word that there is none, a push or a PR title the gate would judge is refused, naming why, and is judged anew when the command is run again."
   {:evidence "round" :owner session-commit-gate :reads [verdict checks] :kind "guarantee" :source "judged"})
 
 (Claim unanswered-gate-admits-no-persons-act

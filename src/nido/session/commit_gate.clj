@@ -19,7 +19,9 @@
 
    FAILING OPEN IS THE CONTRACT. A command it cannot parse, a directory that is
    not a repository, a project with no executable `commit-msg` hook, a hook that
-   hangs, a throw of any kind — each lets the command through. The gate is
+   hangs, a throw of any kind — each lets the command through. One thing does
+   not: while git or jj does not say whether the project has a hook, a push or a
+   title is refused, saying so, since silence there would pass for having none. The gate is
    installed in every session of every project, and one that blocked a push it
    could not reason about would be worse than none. What it promises is narrow:
    a description the project's hook rejects does not leave through a command it
@@ -182,6 +184,7 @@
    :flags   #{"-d" "--draft" "-f" "--fill" "--fill-first" "--fill-verbose" "-w" "--web"
               "--dry-run" "--no-maintainer-edit" "--remove-milestone"}
    :dry-run {"--dry-run" true}
+   :joined? true
    :dashes  :stop})
 
 (def ^:private jj-push-options
@@ -197,6 +200,7 @@
               "--no-pager" "--quiet" "--debug"}
    :unsafe  #{"--config" "--config-toml" "--config-file"}
    :dry-run {"--dry-run" true}
+   :joined? true
    :dashes  :unbound})
 
 (def ^:private git-push-options
@@ -216,17 +220,34 @@
    :dry-run {"--dry-run" true "-n" true "--no-dry-run" false}
    :dashes  :unbound})
 
+(defn- short-options
+  "What the word `a` of short options run together says, as gh and jj read one: [[name value] …] for
+   `-tTitle`, `-t=Title` or `-dtTitle` — flags, then at most one option taking the rest of the word as
+   its value, nil where the word ends with its name and the next word is it. nil for a word of any other
+   shape, and for one holding an option `spec` does not name."
+  [{:keys [valued flags]} a]
+  (when (re-matches #"(?s)-[^-].+" a)
+    (loop [more (subs a 1), out []]
+      (if (= "" more)
+        out
+        (let [n (str "-" (first more)), v (subs more 1), given (if (re-find #"(?s)^=." v) (subs v 1) v)]
+          (cond
+            (valued n)                                  (conj out [n (not-empty given)])
+            (and (flags n) (not= given v))              (conj out [n given])
+            (flags n)                                   (recur v (conj out [n true]))))))))
+
 (defn- bind
   "`args` with every option bound to its value as `spec` names them — `{:opts [[name value] …]
    :operands [w …] :kept [w …] :unbound? b :dry-run? b}`, a flag's value true unless `--flag=v`
-   gives one — so no option's value is read as an option. `:unbound?` when a word stands where an
+   gives one — so no option's value is read as an option; short options run together too
+   (`short-options`), where the spec says the program reads them so (`:joined?`). `:unbound?` when a word stands where an
    option might and the gate cannot bind it — an option it does not know, an `:unsafe` one, or a
    word it cannot read, an option's value included, since the shell may split it into options of
    its own — and, per `:dashes`, at a `--` (`:stop` reads the words after it as operands it
    ignores). `:dry-run?` is the effect of the last of the spec's dry-run options, the one the
    program acts on. `:kept` is `args` without any dry-run option: what a probe runs, so no
    argument can undo the dry run the probe adds."
-  [{:keys [valued flags unsafe dry-run dashes]} args]
+  [{:keys [valued flags unsafe dry-run dashes joined?] :as spec} args]
   (let [opt (fn [out n v words]
               (cond-> (update out :opts conj [n v])
                 (not (contains? dry-run n)) (update :kept into words)
@@ -244,13 +265,26 @@
           (recur more (cond-> (opt out n v [a])
                         (not (or (valued n) (flags n))) (assoc :unbound? true))))
         (flags a)                (recur more (opt out a true [a]))
-        (str/starts-with? a "-") (recur more (-> out (assoc :unbound? true) (update :kept conj a)))
+        (str/starts-with? a "-")
+        (if-let [opts (when joined? (short-options spec a))]
+          (let [next?  (nil? (second (peek opts)))
+                words  (if next? [a (first more)] [a])
+                opts   (cond-> opts next? (assoc-in [(dec (count opts)) 1] (first more)))]
+            (recur (if next? (rest more) more)
+                   (cond-> (update (reduce (fn [o [n v]] (opt o n v [])) out opts) :kept into words)
+                     (and next? (not (string? (first more)))) (assoc :unbound? true))))
+          (recur more (-> out (assoc :unbound? true) (update :kept conj a))))
         :else                    (recur more (-> out (update :operands conj a) (update :kept conj a)))))))
 
 (defn- gh-pr-bound
   "A `gh pr <verb>`'s `args` bound as gh-pr-options name them (`bind`)."
   [args]
   (bind gh-pr-options args))
+
+(defn- gh-pr-title
+  "The value of the last title option among a `gh pr <verb>`'s `args`, or nil where none names one."
+  [args]
+  (last (keep (fn [[n v]] (when (#{"-t" "--title"} n) v)) (:opts (gh-pr-bound args)))))
 
 (defn- jj-push
   "`{:repo r :args [word …] :bound b}` when `words` is a `jj git push`, else nil: the push's own
@@ -274,7 +308,7 @@
     (cond
       (nil? a)                                 out
       (#{"-R" "--repository"} a)               (recur (rest more) out)
-      (str/starts-with? (str a) "--repository=") (recur more out)
+      (re-find #"^(--repository=|-R.)" (str a)) (recur more out)
       ((:valued jj-push-options) a)            (recur (rest more) (conj out a (first more)))
       :else                                    (recur more (conj out a)))))
 
@@ -333,8 +367,7 @@
   [words]
   (let [path (take 2 (command-path (rest words)))]
     (when (and (= "gh" (first words)) (= "pr" (first path)) (#{"create" "edit"} (second path)))
-      (when-let [t (last (keep (fn [[n v]] (when (#{"-t" "--title"} n) v))
-                               (:opts (gh-pr-bound (without-path (rest words) path)))))]
+      (when-let [t (gh-pr-title (without-path (rest words) path))]
         {:title t}))))
 
 (def ^:private publication-verbs
@@ -379,7 +412,7 @@
                            (partition 2 1 (cons nil args)))]
     (case verb
       (:push :create) true
-      :edit (boolean (or (seq (option-values #{"-t" "--title"} args)) free-opaque?))
+      :edit (boolean (or (seq (option-values #{"-t" "--title"} args)) (gh-pr-title args) free-opaque?))
       :api  (boolean (or (some #{:opaque} args)
                          (some #(not= "GET" (str/upper-case %)) (option-values #{"-X" "--method"} args))
                          ;; a short option's value may stand joined to it: -XPOST, -Fquery=…
@@ -499,7 +532,8 @@
 
 (def ^:private timeout-ms
   "How long one subprocess — the project's hook, or jj asked what a push would
-   publish — may take before the gate gives up and lets the command through. A
+   publish — may take before the gate gives up and lets the command through; git
+   or jj asked for the hook may take as long, and the command is then refused. A
    message hook that needs longer is doing something the gate cannot wait on
    inside a tool call."
   10000)

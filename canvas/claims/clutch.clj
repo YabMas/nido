@@ -100,7 +100,7 @@
   {:evidence "round" :owner src-slack-events/source-slack-events :reads [src-slack-events/start-instance! src-slack-events/source-slack-events] :kind "guarantee" :source "judged"})
 
 (Claim credentials-per-clutch
-  "A credential belongs to one clutch: a file only its owner reads — in nido's runtime its secrets volume, NIDO_SECRETS, mounted only by the clutch's core, intake, dashboard, cli and what upgrades or imports it, where it is the keeper's (platform-secrets) and no container's user can open it; on a host its home's secrets/, 0600 in 0700. read-secret answers from that place alone: on a host it follows no link in place of secrets/ or of a file there, saying so instead, it reaches none in the runtime unless NIDO_SECRETS says the volume is mounted, and nothing in nido's runtime reads a host's Keychain."
+  "A credential belongs to one clutch: a file only its owner reads — in nido's runtime its secrets volume, NIDO_SECRETS, mounted only by the clutch's core, intake, dashboard, cli and what upgrades or imports it, where it is the keeper's (platform-secrets) and no container's user can open it; on a host its home's secrets/, 0600 in 0700. read-secret answers from that place alone: on a host it follows no link in place of secrets/ or of a file there, saying so instead — but for a secrets/ swapped for a link while it is read, by someone who can write in that home and so holds its credentials already — it reaches none in the runtime unless NIDO_SECRETS says the volume is mounted, and nothing in nido's runtime reads a host's Keychain."
   {:evidence "round" :owner secrets/platform-secrets :reads [secrets/platform-secrets] :kind "guarantee" :source "judged"})
 
 (Claim session-home-names-its-clutch

@@ -27,7 +27,7 @@
 ;; ---------------------------------------------------------------------------
 ;;
 ;; What `nido.platform.admission` admits each job kind against: the peak memory of the Job's
-;; container, sampled across its run. One entry per kind, each carrying the measurement it came
+;; container — a session's start has two — sampled across its run. One entry per kind, each carrying the measurement it came
 ;; from; a kind with none requests its allocation's cap.
 
 (def ^:private sample-ms 250)
@@ -130,22 +130,29 @@
 
 (defn- session-start-sampled!
   "Bring a fresh session of `project` up — a worktree of its own, its container from the project's
-   session image and its copy of each of the project's services, as any session start — and read
-   its container's memory peak at the end of the bring-up, from its own cgroup (memory.peak, which
-   the container writes beside its heartbeat); then destroy it. Answers `{:peak-bytes :exit :ms}`;
-   a bring-up that fails, or a peak never written, throws."
+   session image and its copy of each of the project's services, as any session start — and add up
+   the memory peaks, each from its own cgroup (memory.peak), of the two containers it ran in: the
+   session's, which writes its own beside its heartbeat, at the end of the bring-up, and the verb
+   container that made it, which its answer carries (:verb-memory-peak) — the bring-up's script and
+   all it started. The two at their most need not fall together, so the sum is never too small.
+   Then destroy it. Answers `{:peak-bytes :exit :ms}`; a bring-up that fails, or either peak
+   unknown, throws."
   [project]
   (let [n  (str "cost-bench-" (System/currentTimeMillis))
         o  {:project project}
         t0 (System/currentTimeMillis)]
     (try
-      (lifecycle/up! n o)
-      (let [t1   (System/currentTimeMillis)
+      (let [verb (:verb-memory-peak (lifecycle/up! n o))
+            _    (when-not (and (int? verb) (pos? verb))
+                   (throw (ex-info (str "session " project "/" n " came up, but the memory peak of the verb container"
+                                        " that brought it up is not known")
+                                   {:session n})))
+            t1   (System/currentTimeMillis)
             peak (written-peak project n t1)]
         (when-not (and (int? peak) (pos? peak))
           (throw (ex-info (str "session " project "/" n " came up, but its container wrote no memory peak")
                           {:session n})))
-        {:peak-bytes peak :exit 0 :ms (- t1 t0)})
+        {:peak-bytes (+ peak verb) :exit 0 :ms (- t1 t0)})
       (finally
         (try (lifecycle/destroy! n (assoc o :delete-branch? true))
              (catch Throwable t (println (str "  could not destroy " project "/" n ": " (ex-message t)))))))))
@@ -189,7 +196,7 @@
     (assoc :session-start
            {:bench (str "nido session:up of a fresh " (name (:project opts)) " session in nido's runtime"
                         " (its worktree, its container from the project's session image, its copy of each"
-                        " service), the session container's memory peak at the end of its bring-up")
+                        " service), the memory peaks of its container and of the verb container that brought it up, added")
             :run   #(session-start-sampled! (name (:project opts)))})))
 
 (defn- cost-table-file [nido-dir]
@@ -202,7 +209,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   measure-costs!
-  "Measure each admitted job kind's peak — the peak memory of its Job's container, sampled across
+  "Measure each admitted job kind's peak — the peak memory of its Job's container, or for a
+   session's start of the two it runs in (`session-start-sampled!`), sampled across
    `:samples` runs (default 3) — and write the admission cost table, one entry per
    kind with the measurement it came from. `:kinds` picks (default: every kind, :session-start
    only with `:project`, the project whose sessions it starts); a kind not

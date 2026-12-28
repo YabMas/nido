@@ -272,10 +272,13 @@
      Closed — each worded and marked done, current or ahead, as the items the steps control draws."
     {:signature [:=> [:catn [:current :keyword]] :any]})
   (Operation site-state-tag
-    "A drain site's status — untouched, planned, in a slice, landed, residue, exempt — as a chip in
-     its own hue, the same one Coverage colours the site in; exempt (the counter's scope rule) and
-     residue (the coordinator's call on an in-scope site) never share a word or a hue."
+    "A drain instance's status — residue, planned, in a slice, live, exempt — as a chip in its own
+     hue, the same one Coverage colours the instance in; exempt (the design does not ask the claim of
+     it) and residue (due, in no started batch) never share a word or a hue."
     {:signature [:=> [:catn [:status :keyword]] :any]})
+  (Operation site-state-words
+    "A drain instance's status in the words its chip says, where only text can stand."
+    {:signature [:=> [:catn [:status :keyword]] :string]})
   (Operation owner-tag
     "Who owes a drain's next move — the person, the coordinator, a slice, nido — as a chip in that
      party's hue."
@@ -317,7 +320,7 @@
     {:signature [:=> [:catn [:gate :map]] :string]})
   (Operation winddown-words
     "How a closed workstream still holding live sessions says where it stands: stopping while its
-     bring-down runs, else how it closed and what it still holds."
+     bring-down runs, else how it closed and how many sessions it still holds."
     {:signature [:=> [:catn [:row :map]] :string]})
   (Operation needs-words
     "How every surface says the kind the person is needed in — an ask, a landing, a system
@@ -607,10 +610,7 @@
     "The clutch's nido release: which release runs, the main commit it contains, origin's main as
      last fetched and when, how far behind it is, how the newest update went, and — while the
      release is behind and no update runs — the action that starts one."
-    {:signature [:=> [:catn [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]] [:taken [:? [:maybe Taken]]]] :string]}
-    (Claim the-page-says-when-a-checkout-was-not-put-back
-      "For every update outcome that carries :checkout-back, the release page says when the update's checkout was not put back."
-      {:evidence "test" :kind "guarantee" :source "judged"}))
+    {:signature [:=> [:catn [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]] [:taken [:? [:maybe Taken]]]] :string]})
   (Operation release-page
     "The nido release page: release-fragment, refreshed by a poll."
     {:signature [:=> [:catn [:ctx :map] [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]] [:taken [:? [:maybe Taken]]]] :any]
@@ -765,8 +765,8 @@
   (Operation resolve-failure-msg "Why a gate action did not do what was asked."
     {:signature [:=> [:catn [:result :map]] :string]})
   (Operation page-routes
-    "Every page handle-get renders to a browser — a parameterised one with how a concrete
-     instance of it is found — and every route it answers that is not one, with why. Kept by
+    "Every page the dashboard renders to a browser — a parameterised one with how a concrete
+     instance of it is found — and every route it answers that a census leaves out, with why. Kept by
      hand beside handle-get; what a census measures."
     {:signature [:=> [:catn] :map] :delegates [work/newest-workstream]})
   (Operation handle-request

@@ -61,16 +61,17 @@
 
 (defn- file-text
   "What the host's file of credential `service` holds, or nil where there is none. Throws where one is
-   there that cannot be read, and where a link or anything but a file lies there. Whether it is there is
-   asked so that a directory that may not be searched fails it: `fs/exists?` answers false for one."
+   there that cannot be read, and where a link or anything but a file lies there, also one put there as it
+   is read (`sealed/read-text`, which opens no link). Whether it is there is asked first, so that a
+   directory that may not be searched fails it: `fs/exists?` answers false for one."
   [service]
   (when-let [f (secret-file service)]
     (try
-      (if (:isRegularFile (fs/read-attributes f "isRegularFile" {:nofollow-links true}))
-        (slurp f)
-        (unreadable! service (str f " is " (if (fs/sym-link? f) "a link" "no file"))))
+      (fs/read-attributes f "isRegularFile" {:nofollow-links true})
+      (sealed/read-text f)
       (catch NoSuchFileException _ nil)
-      (catch java.io.IOException e (unreadable! service (str e))))))
+      (catch java.io.IOException e (unreadable! service (str e)))
+      (catch clojure.lang.ExceptionInfo e (unreadable! service (ex-message e))))))
 
 (defn- trimmed [raw]
   (when raw (let [t (str/trim raw)] (when-not (str/blank? t) t))))

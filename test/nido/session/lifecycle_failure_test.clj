@@ -2,9 +2,12 @@
   "A lifecycle start that throws is kept, and what the caller catches is still
    the failure it would have caught — plus the id of the record."
   (:require
+   [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
+   [nido.session.declared]
    [nido.session.failure]
    [nido.session.lifecycle :as lifecycle]
+   [nido.session.state :as state]
    [nido.test.lifecycle :as tl]))
 
 (defn- caught [f]
@@ -33,10 +36,33 @@
             (is (= {:service "app" :outcome :timeout :session-failure/id "F1"} (ex-data e))
                 "the original ex-data survives, with the record's id added")
             (let [attempt (first @kept)]
-              (is (= :up (:verb attempt)) "kept by the start each verb composes")
+              (is (= verb (:verb attempt)) "as the verb the caller asked for, whose start it is")
               (is (= {:kind :run :run-id "R1"} (:origin attempt))
                   "the caller's origin is what a restore will read")
               (is (= "brian--feat" (:instance-id attempt))))))))))
+
+(deftest what-fails-between-a-reset-s-stop-and-its-start-is-kept
+  ;; the session is stopped by then, and does not come back
+  (with-session (constantly {:container "c"})
+    (fn [kept]
+      (with-redefs [nido.session.declared/release! (fn [& _] (throw (ex-info "the copy is in use" {})))]
+        (let [e (caught #(lifecycle/reset! "feat" {:project "brian"}))]
+          (is (= "F1" (:session-failure/id (ex-data e))))
+          (is (= [:reset] (map :verb @kept))))))))
+
+(deftest a-poisoned-worktree-not-the-session-s-own-is-refused-with-nothing-touched
+  (tl/with-session {}
+    (fn [_ {:keys [kept up]}]
+      (let [f (fs/path (state/instance-state-dir (state/session-key "brian" "feat")) "work-kept.edn")]
+        (fs/create-dirs (fs/parent f))
+        (spit (str f) "{}")
+        (with-redefs [nido.session.lifecycle/jj-worktree-poisoned? (constantly true)
+                      nido.session.lifecycle/not-owned-why         (constantly "it is somebody else's")]
+          (let [e (caught #(lifecycle/up! "feat" {:project "brian"}))]
+            (is (= :not-owned (:reason (ex-data e))))
+            (is (nil? (:session-failure/id (ex-data e))) "a refusal, not a failed start")))
+        (is (fs/exists? f) "the record of an earlier destroy is still there")
+        (is (= [[] []] [@kept @up]))))))
 
 (deftest a-failure-is-kept-with-the-logs-its-services-write
   ;; A session's services log under its own state directory; the runtime a workstream's sessions

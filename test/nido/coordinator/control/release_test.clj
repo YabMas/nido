@@ -120,15 +120,14 @@
     (is (= :unknown (:outcome (o ["building"] nil (* 91 60 1000)))) "an upgrade silent past the follower's wait")
     (is (= {:outcome :upgraded :log "/u/x.log" :release "abc"}
            (o ["core upgraded: release abc is live, with the intake host and the dashboard"] 0 5)))
-    (is (= {:outcome :refused :log "/u/x.log" :why "an upgrade runs" :checkout-back true}
+    (is (= {:outcome :refused :log "/u/x.log" :why "an upgrade runs"}
            (o ["core upgrade REFUSED — an upgrade runs — nothing was stopped"] 1 5)))
-    (is (= {:outcome :restored :log "/u/x.log" :release "old" :why "it did not serve" :checkout-back true}
+    (is (= {:outcome :restored :log "/u/x.log" :release "old" :why "it did not serve"}
            (o ["core upgrade REFUSED — it did not serve — restored old"] 1 5)))
-    (is (= {:outcome :unrestored :log "/u/x.log" :release nil :why "boom" :checkout-back true}
+    (is (= {:outcome :unrestored :log "/u/x.log" :release nil :why "boom"}
            (o ["core upgrade FAILED — boom — previous none not restored"] 1 5)))
-    (is (= {:outcome :mixed :log "/u/x.log" :release "new" :others "old" :why "release new served, but intake did not" :checkout-back true}
-           (assoc (o [(runtime/mixed-line {:mixed "new" :others "old" :why "release new served, but intake did not"})] 1 5)
-                  :checkout-back true))
+    (is (= {:outcome :mixed :log "/u/x.log" :release "new" :others "old" :why "release new served, but intake did not"}
+           (o [(runtime/mixed-line {:mixed "new" :others "old" :why "release new served, but intake did not"})] 1 5))
         "in the words the upgrade itself writes")
     (is (= :unrestored (:outcome (o ["core upgrade FAILED — it was cut off, and putting back intake: no; the core stays on new — previous old not restored"] 1 5))))
     (is (= :unknown (:outcome (o ["half"] 1 5))) "an exit with no verdict line is never read as upgraded")))
@@ -139,11 +138,11 @@
   (let [o #(control-release/read-outcome "/u/d.log" %1 %2 5)]
     (is (= {:outcome :dashboard-moved :log "/u/d.log" :release "new" :core "old"}
            (o ["dashboard moved: release new is live on the dashboard alone · the core and the intake host still run old"] 0)))
-    (is (= {:outcome :refused :log "/u/d.log" :why "no image" :checkout-back true}
+    (is (= {:outcome :refused :log "/u/d.log" :why "no image"}
            (o ["dashboard move REFUSED — no image — nothing was stopped"] 1)))
-    (is (= {:outcome :restored :log "/u/d.log" :release "old" :why "it did not answer" :checkout-back true}
+    (is (= {:outcome :restored :log "/u/d.log" :release "old" :why "it did not answer"}
            (o ["dashboard move REFUSED — it did not answer — restored old"] 1)))
-    (is (= {:outcome :unrestored :log "/u/d.log" :release nil :why "boom" :checkout-back true}
+    (is (= {:outcome :unrestored :log "/u/d.log" :release nil :why "boom"}
            (o ["dashboard move FAILED — boom — previous none not restored"] 1)))))
 
 (deftest the-newest-upgrade-is-the-last-update

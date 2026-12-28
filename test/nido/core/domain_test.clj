@@ -798,6 +798,9 @@
       (is (= :session-cwd-not-accepted
              (refusal d/empty-state {:command :open-unit :unit "u" :project "p" :goal "g"
                                      :session-cwd "/home/me/Code/nido"})))
+      (is (= :session-cwd-not-accepted
+             (refusal d/empty-state {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd nil}))
+          "nor one that names the key and no session")
       (is (= {:status :ready :cwd "/w"}
              (get-in (d/fold [{:event :unit-opened :unit "u" :project "p" :goal "g" :session-cwd "/w"}])
                      [:units "u" :session]))

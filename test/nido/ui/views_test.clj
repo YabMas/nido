@@ -410,12 +410,12 @@
                 :groups [{:project "p"
                           :grouped {:winding-down
                                     [{:ws-id "w1" :origin :scratch :label "old-one"
-                                      :outcome :done :sessions ["s1"] :rss-str "612 MB"}
+                                      :outcome :done :sessions ["s1"]}
                                      {:ws-id "w2" :origin :scratch :label "stopping-one"
                                       :outcome :dropped :sessions ["s2"] :pending? true}]}}]}
         html (views/workstreams-fragment screen)]
     (is (str/includes? html "old-one"))
-    (is (str/includes? html "612 MB"))
+    (is (str/includes? html "closed:done · 1 live session(s)<"))
     (is (str/includes? html "/workstreams/p/w1/winddown"))
     (is (str/includes? html "stopping…") "pending row shows progress, no button")
     (is (not (str/includes? html "/workstreams/p/w2/winddown")))))

@@ -7,7 +7,8 @@
    [clojure.java.shell :as shell]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.executor.claude :as claude]))
+   [nido.executor.claude :as claude]
+   [nido.platform.claude-accounts :as accounts]))
 
 (defn- answer-read
   "The answer the agent reads on resuming with `resolution`, as the run's hook hands it over."
@@ -192,6 +193,29 @@
       (write-out! dir [(result-line {:stop_reason "end_turn" :result "done"})])
       (is (= :completed (:outcome (outcome (out-of dir)))))
       (finally (fs/delete-tree dir)))))
+
+(deftest a-containers-agent-runs-under-an-account-that-is-marked-spent-where-it-refused
+  (let [{:keys [launch after after!]} (claude/executor {:src "/src"})
+        spent  (atom nil)
+        start  (fn [driver] (launch {:job-dir "/j" :dir "/j/a" :attempt 1 :driver driver :spec {:instructions "go"}}))
+        limit  (json/write-str {:type "rate_limit_event"
+                                :rate_limit_info {:status "rejected" :resetsAt 5 :rateLimitType "five_hour"}})]
+    (with-redefs [accounts/for-call (fn [_] {:account "work" :token "t"})
+                  accounts/spent!   (fn [& args] (reset! spent args))]
+      (let [{:keys [env executor-state]} (start :container)]
+        (is (= ["work" "t"] (map env ["NIDO_CLAUDE_ACCOUNT" "CLAUDE_CODE_OAUTH_TOKEN"])))
+        (is (= "work" (:account executor-state)) "its record names it, and never holds its token")
+        (is (= #{:conversation :account} (set (keys executor-state))))
+        (is (nil? (after {:executor-state executor-state :stdout (result-line {:result "done"})})))
+        (is (nil? (after {:executor-state {:conversation "c"} :stdout limit})) "it ran under none")
+        (let [left (after {:executor-state executor-state :stdout limit})]
+          (is (= {:account "work" :until 5000 :why "usage limit five_hour"} left))
+          (is (nil? @spent) "saying it marks nothing")
+          (after! left)
+          (is (= ["work" 5000 "usage limit five_hour"] @spent))))
+      (let [{:keys [env executor-state]} (start :darwin)]
+        (is (nil? (:account executor-state)) "outside a container its agent logs in by itself")
+        (is (not (contains? env "CLAUDE_CODE_OAUTH_TOKEN")))))))
 
 (deftest a-resumption-re-offers-a-pending-ask-and-tells-one-that-is-not
   (let [tdir (str (fs/create-temp-dir))

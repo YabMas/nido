@@ -1491,6 +1491,22 @@
     (str home " is a host's home and nothing records its services retired: run `bb nido:runtime:retire-host"
          " :clutch <c>` on that host first — from here its processes cannot be seen")))
 
+(defn- credential-file?
+  "Whether `f`, in a home's secrets/, is named as a credential: not as what a store keeps beside them."
+  [f]
+  (let [n (str (fs/file-name f))] (not (or (str/starts-with? n ".") (str/ends-with? n ".tmp")))))
+
+(defn- linked-credentials-refusal
+  "Why an export of home `home` is refused for a link in place of its secrets/ or of a credential there,
+   or nil: what one leads to may be another clutch's, as for `read-secret`."
+  [home]
+  (let [dir (fs/path home "secrets")]
+    (if (fs/sym-link? dir)
+      (str dir " is a link, and may lead to another clutch's credentials: put the directory itself there, then export again")
+      (when-let [ls (seq (when (fs/directory? dir) (filter #(and (credential-file? %) (fs/sym-link? %)) (fs/list-dir dir))))]
+        (str (str/join ", " (sort (map str ls))) (if (next ls) " are links" " is a link")
+             ", and may lead to another clutch's credential: put the file itself there, then export again")))))
+
 (defn ^{:malli/schema [:=> [:cat :string :string [:maybe :string] :string] :string]}
   worktrees-of
   "Project `p`'s worktrees directory, its checkout at `dir`, as its session.edn's :worktrees-dir
@@ -1558,7 +1574,8 @@
    while the clutch's services, sessions or any process recorded under its home run — and, run in
    nido's runtime on a host's home, whose processes it cannot see, until that host's
    `bb nido:runtime:retire-host` has recorded them ended (`host-export-refusal`), which also took
-   the services out of that host, so no boot or login starts one there. Exits 1 on a refusal, and when
+   the services out of that host, so no boot or login starts one there. Refused, too, for a link in
+   place of the home's secrets/ or of a credential there. Exits 1 on a refusal, and when
    a service ran at any time since the export began — one that has stopped again included
    (`ran-since`): the manifest is written last, so no import takes what a refused export leaves."
   [& args]
@@ -1587,6 +1604,7 @@
         ;; in the release image a host's home bound in shows none of the host's processes: only
         ;; the host's own retire, recorded in the home, says its services and turns are gone
         (when-let [why (host-export-refusal home)] (refuse! why))
+        (when-let [why (linked-credentials-refusal home)] (refuse! why))
         ;; a host's intake stopped by the retire left a heartbeat that reads fresh for a while:
         ;; waited out, never refused for — one written after the retire is an intake still running
         (when (host-home-in-runtime? home)
@@ -1621,9 +1639,7 @@
               creds    (merge (into (sorted-map) (keep (fn [svc] (some->> (secrets/read-secret svc) (vector svc)))) carried-secrets)
                               (into (sorted-map)
                                     (for [f (when (fs/directory? (fs/path home "secrets")) (fs/list-dir (fs/path home "secrets")))
-                                          :when (and (fs/regular-file? f) (not (str/ends-with? (str f) ".tmp"))
-                                                     ;; what stores keep beside the credentials, none itself
-                                                     (not (str/starts-with? (str (fs/file-name f)) ".")))
+                                          :when (and (fs/regular-file? f) (credential-file? f))
                                           :let [svc (str (fs/file-name f)) v (slurp (str f))] :when (not (str/blank? v))
                                           :let [_ (when-not (java.util.Arrays/equals (fs/read-all-bytes f) (.getBytes ^String v "UTF-8"))
                                                     (refuse! (str "the credential " svc " is not text, and would not be carried as it is: " f)))]]
@@ -1752,7 +1768,7 @@
 
 (def ^:private kept-binary
   "Directories under a home whose files are never text: the image stores and the core's store, which
-   `relocate-store!` rewrites row by row."
+   `relocate-log!` rewrites row by row."
   #{"core/images" "chats/images" "qa/screenshots" "core"})
 
 (def ^:private kept-as-measured
@@ -1790,48 +1806,13 @@
            :visit-file-failed (fn [_ _] :continue)})
     @n))
 
-(defn- relocate-store!
-  "Rewrite, in a JVM, every text column of the core store under `home` that names a path `moves`
-   relocates, through platform-clutch's relocator, in one transaction, and fold the write-ahead log
-   back into the store. Answers {table rows rewritten}."
-  [home moves]
-  (let [db   (str home "/core/core.db")
-        form (pr-str
-              `(do (require 'nido.platform.clutch 'next.jdbc)
-                   (let [r#    ((resolve 'nido.platform.clutch/relocator) ~moves)
-                         ks#   ((resolve 'nido.platform.clutch/written-forms) ~moves)
-                         c#    ((resolve 'next.jdbc/get-connection) {:dbtype "sqlite" :dbname ~db})
-                         ex#   (resolve 'next.jdbc/execute!)
-                         cols# [["events" "data"] ["commands" "outcome"] ["workstreams" "state"]
-                                ["entries" "content"] ["records" "content"] ["summaries" "data"]]
-                         done# (atom {})]
-                     (try
-                       (.setAutoCommit c# false)
-                       (doseq [[t# col#] cols#
-                               k# ks#
-                               row# (ex# c# [(str "SELECT rowid AS id, " col# " AS v FROM " t# " WHERE instr(" col# ", ?) > 0") k#]
-                                         {:builder-fn (resolve 'next.jdbc.result-set/as-unqualified-lower-maps)})
-                               :let [v# (:v row#) v2# (r# v#)]
-                               :when (not= v# v2#)]
-                         (ex# c# [(str "UPDATE " t# " SET " col# " = ? WHERE rowid = ?") v2# (:id row#)])
-                         (swap! done# update t# (fnil inc 0)))
-                       (.commit c#)
-                       (ex# c# ["PRAGMA wal_checkpoint(TRUNCATE)"])
-                       (prn @done#)
-                       (finally (.close c#))))))
-        r    (launch/sh! {:timeout-ms verb-ms :dir (core/nido-source-dir)}
-                         "clojure" "-M" "-e" form)]
-    (when-not (zero? (:exit r))
-      (refuse! (str "relocating the core store's rows failed: " (str/trim (str (:err r))))))
-    (edn/read-string (last (str/split-lines (str/trim (:out r)))))))
-
 (defn- relocate-log!
   "Rewrite, in a JVM — the only process the core's store opens in — every path `moves` relocates in
-   the stopped core store under `home`: its Murmur log and what control keeps
-   (`nido.core.store/relocate!`). Answers {database {table rows}}."
+   the core store under `home`: its Murmur log and what control keeps, holding that store's lock
+   (`release/relocate-store!`). Answers {database {table rows}}."
   [home moves]
-  (let [form (pr-str `(do (require 'nido.core.store)
-                          (prn ((resolve 'nido.core.store/relocate!) ~(str home "/core") ~moves))))
+  (let [form (pr-str `(do (require 'nido.core.release)
+                          (prn ((resolve 'nido.core.release/relocate-store!) ~(str home) ~moves))))
         r    (launch/sh! {:timeout-ms verb-ms :dir (core/nido-source-dir)}
                          "clojure" "-M" "-e" form)]
     (when-not (zero? (:exit r))
@@ -2416,10 +2397,9 @@
                   (println "import ·" (count ls) "link(s) inside" wc "left as they are, tracked there or not known to be a session's, though they lead to where a moved directory was:"
                            (str/join " " (map #(str (fs/relativize wc %)) (take 3 ls))) (if (< 3 (count ls)) "…" ""))))
               (println "import · renamed" (rekey-rebases! home moves) "rebase record(s) for the working copies' paths here")
-              (if (fs/exists? (fs/path home "core" "murmur.db"))
-                (println "import · relocated the log's rows" (pr-str (relocate-log! home moves)))
-                (when (fs/exists? (fs/path home "core" "core.db"))
-                  (println "import · relocated store rows" (pr-str (relocate-store! home moves))))))
+              ;; `core.db` alone is no store a core of this release opens
+              (when (fs/exists? (fs/path home "core" "murmur.db"))
+                (println "import · relocated the log's rows" (pr-str (relocate-log! home moves)))))
             (let [c (if-let [c (registered? nm)] c (clutch/register! (cond-> {:name nm :band band :sources (set (:sources man))}
                                         ;; one that phoned a mothership on another machine keeps
                                         ;; phoning it, never made this machine's by coming first

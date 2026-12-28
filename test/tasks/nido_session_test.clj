@@ -147,13 +147,30 @@
       (is (false? @asked) "already live — refreshing it adds nothing to the fleet"))))
 
 (deftest the-report-names-the-constraint-when-nothing-is-idle
-  (let [rows   [{:project "brian" :session "a" :bytes (* 3 gb) :candidate? false}]
+  (let [rows   [{:project "brian" :session "a" :bytes (* 3 gb) :candidate? false :signals-ok? true}]
         totals {:sessions 1 :fleet (* 3 gb) :in-use (* 40 gb)
                 :machine (* 48 gb) :typical (* 3 gb)}
         lines  (task/budget-report rows totals "brian" "new-one")]
     (is (some #(str/includes? % "No idle sessions") lines)
         "the honest answer when concurrency, not neglect, is the constraint")
     (is (not-any? #(str/includes? % "down one to make room") lines))))
+
+(deftest a-reading-that-failed-is-not-said-to-be-a-busy-fleet
+  (let [totals {:sessions 2 :fleet (* 5 gb) :in-use (* 34 gb) :machine (* 48 gb) :typical nil}
+        row    (fn [s ok? cand?] {:project "brian" :session s :bytes gb :signals-ok? ok? :candidate? cand?
+                                  :idle-ms (when cand? (* 47 60 60 1000))})
+        report #(str/join "\n" (task/budget-report % totals "brian" "new-one"))
+        busy   "touched within the last day" blind "could not be told"]
+    (doseq [[why rows busy? blind?]
+            [["every reading answered"                  [(row "a" true false) (row "b" true false)] true  false]
+             ["none did"                                [(row "a" false false) (row "b" false false)] false true]
+             ["one session's did not"                   [(row "a" true false) (row "b" false false)] false true]
+             ["one is idle, another's did not answer"   [(row "a" true true) (row "b" false false)] false true]
+             ["one is idle, and every reading answered" [(row "a" true true) (row "b" true false)] false false]
+             ["there is no session"                     [] false false]]]
+      (is (= [busy? blind?] (map #(str/includes? (report rows) %) [busy blind])) why))
+    (is (str/includes? (report [(row "a" true true) (row "b" false false)]) "brian/a")
+        "what is known to be idle is listed all the same")))
 
 (defn- start-calls
   "Run start with every effect recorded instead of performed. `held` is the workstream already

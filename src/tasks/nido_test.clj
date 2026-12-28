@@ -233,6 +233,11 @@
    the namespace's tests have run — so a namespace a shard died in reads as started and not ended."
   "NIDO_TEST_FAILURES_OUT")
 
+(def ^:private ran-out-env
+  "Names the file the JVM suite makes once its runner has run all it was given
+   (`nido.test-home-guard/marking-the-end`)."
+  "NIDO_TEST_RAN_OUT")
+
 (defn- failures-marker
   "A function appending one form a line to the file NIDO_TEST_FAILURES_OUT names, or doing nothing
    when it names none."
@@ -386,8 +391,8 @@
 
 (defn- no-docker!
   "Make the `docker` the child in `machine` finds, and answer the directory it is in: it records its
-   arguments (`docker-calls-file`), says on stderr that a unit test asked Docker, and fails. The run
-   fails for it afterwards (`marked`), so a test that passes over the failure is seen all the same.
+   arguments (`docker-calls-file`), says on stderr that a unit test asked Docker, and fails. The child
+   fails for it as it ends (`docker-first`), so a test that passes over the failure is seen all the same.
    A test that puts a `docker` of its own before it on PATH never meets it."
   [machine]
   (let [bin (str (fs/create-dirs (fs/path machine "no-docker")))
@@ -405,19 +410,23 @@
   (let [f (some-> machine docker-calls-file)]
     (if (and f (fs/exists? f)) (str/split-lines (slurp f)) [])))
 
-(defn- first-on-path
-  "`argv` run with the directory `bin` first on the PATH it is started with, whatever that is: a
-   container's image has a PATH of its own, which no environment handed to it replaces."
-  [bin argv]
-  (into ["sh" "-c" "PATH=\"$1:$PATH\"; export PATH; shift; exec \"$@\"" "sh" bin] argv))
+(defn- docker-first
+  "`argv` run in the child in `machine` with the `docker` of `no-docker!` first on the PATH it is started
+   with, whatever that is: a container's image has a PATH of its own, which no environment handed to it
+   replaces. It exits as `argv` does, but 1 in place of 0 where that `docker` was asked anything."
+  [machine argv]
+  (into ["sh" "-c" (str "PATH=\"$1:$PATH\"; export PATH; calls=$2; shift 2; \"$@\"; r=$?; "
+                        "[ \"$r\" = 0 ] && [ -s \"$calls\" ] && r=1; exit \"$r\"")
+         "sh" (no-docker! machine) (docker-calls-file machine)]
+        argv))
 
 (defn- suite-child!
   "Start `argv` in `dir` as a child of the suite in `machine` (`suite-job!`): with `suite-env` over
    `env`, and nothing but it, and the Enclosure id its Job's members carry, and a `docker` that only
-   records it was asked first on its PATH (`no-docker!`)."
+   records it was asked first on its PATH, for which it fails (`docker-first`)."
   [argv dir machine env out cpu]
   (let [env (suite-env machine env)]
-    (suite-job! (allowed-only (conj (keys env) "NIDO_ENCLOSURE") (first-on-path (no-docker! machine) argv))
+    (suite-job! (allowed-only (conj (keys env) "NIDO_ENCLOSURE") (docker-first machine argv))
                 dir env out cpu)))
 
 (def ^:private narrowed-shards-max
@@ -757,12 +766,13 @@
    coordination core's tests, which need a classpath bb cannot give them. `only` narrows them by
    namespace prefix and `nses` names them, as they narrow the bb suite."
   [root child only nses tests]
-  (let [out (str (fs/path (:machine child) "out.log"))]
+  (let [out (str (fs/path (:machine child) "out.log"))
+        ran (str (fs/path (:machine child) "ran"))]
     (assoc child
-           :out out
+           :out out :ran-file ran
            :proc (suite-child! (into ["clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"]
                                      (jvm-selection root only nses (or tests {})))
-                               root (:machine child) (:env child) out jvm-suite-cpu))))
+                               root (:machine child) (assoc (:env child) ran-out-env ran) out jvm-suite-cpu))))
 
 (defn- counts
   "The tests, assertions, failures and errors a child's output reports, summed over every
@@ -809,8 +819,9 @@
 (defn- cut-short?
   "Whether a child that ran to an exit ended before it ran all it was given, whatever it exited
    with — a test that ends its process with 0 among them: a bb shard by a namespace of its :nses it
-   never ended, the JVM suite by the summary its runner prints last."
-  [{:keys [exit nses failures-file text]}]
+   never ended, the JVM suite by the file its runner makes once it has run them all, never by its
+   output, where a test's own run of tests prints a summary like the runner's."
+  [{:keys [exit nses failures-file ran-file]}]
   (boolean
    (and (int? exit) (not (neg? exit))
         (if nses
@@ -820,18 +831,17 @@
                                    (str/split-lines (slurp failures-file))))
                         #{})]
             (not-every? (comp ended str) nses))
-          (not (re-find #"Ran \d+ tests containing \d+ assertions\." (or text "")))))))
+          (not (and ran-file (fs/exists? ran-file)))))))
 
 (defn- marked
   "Child `c`, its :exit known where it has one, with its output as :text, :cut-short? saying
-   whether it was (`cut-short?`) and :docker-calls what it asked Docker (`docker-calls`): an exit of
-   0 from one cut short, or from one that asked Docker, is no pass, and becomes 1."
+   whether it was (`cut-short?`) and :docker-calls what it asked Docker (`docker-calls`), for which
+   its Job has failed (`docker-first`). An exit of 0 from one cut short is no pass, and becomes 1."
   [{:keys [out machine] :as c}]
   (let [c     (assoc c :text (try (slurp out) (catch Exception _ "")))
-        cut   (cut-short? c)
-        asked (docker-calls machine)]
-    (cond-> (assoc c :cut-short? cut :docker-calls asked)
-      (and (or cut (seq asked)) (= 0 (:exit c))) (assoc :exit 1))))
+        cut   (cut-short? c)]
+    (cond-> (assoc c :cut-short? cut :docker-calls (docker-calls machine))
+      (and cut (= 0 (:exit c))) (assoc :exit 1))))
 
 (defn- suite-report
   "The SuiteReport of a run whose children are `outputs` and whose exit code is `exit`: each child's
@@ -963,22 +973,13 @@
           (some #(and (int? %) (pos? %)) bad) (apply max (filter #(and (int? %) (pos? %)) bad))
           :else               1)))
 
-(defn- suite-root
-  "The tree whose suite runs: the loaded one, or, when that is a copy that holds no tests — a core
-   release — the source checkout it records."
-  []
-  (let [root (core/loaded-root)]
-    (if (some #(fs/exists? (fs/path root %)) ["test" "test-jvm"])
-      root
-      (core/nido-source-dir))))
-
 (defn- run-in-children!
   "The parent's run, over `h`: plan, reserve, start every child at once and wait for them all; then
    print each one's output whole, one summary over them all, and record the shards' times. Answers
    the exit code — the worst child's, or 2 on a refusal. Every machine directory and child process
    is held in `h` the moment it exists, so `release!` reaches all of them however this ends."
   [h opts n]
-  (let [root   (suite-root)
+  (let [root   (core/nido-source-dir)
         only   (some-> (:only opts) str)
         named  (named-set opts)
         tests  (named-tests opts)
@@ -1285,7 +1286,7 @@
              (fn [report]
                (if-let [n (shard-count opts full?)]
                  (if full?
-                   (holding (who (suite-root) "bb nido:test (nido's own suite)")
+                   (holding (who (core/nido-source-dir) "bb nido:test (nido's own suite)")
                             (fn [_] (run-children! opts n report)))
                    (run-children! opts n report))
                  (refuse (str ":shards is a positive integer, not " (pr-str (:shards opts))))))))

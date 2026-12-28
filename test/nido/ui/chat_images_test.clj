@@ -126,6 +126,11 @@
     (is (nil? (host/handle! (assoc (fresh-host) :view (assoc view :attach? false))
                             {:request-method :post :uri "/x/attach" :body nil})))))
 
+(deftest a-panel-that-does-not-attach-shows-no-staged-image
+  (let [chips #(str (host/html (host/part (assoc view :attach? %) :attachments {:staged [{:mime "image/png" :data "" :digest "abc"}]})))]
+    (is (str/includes? (chips true) "chat-att-x"))
+    (is (= "" (chips false)))))
+
 (deftest images-are-shown-by-url-never-inline
   (let [img  {:mime "image/png" :data "iVBORw0KGgoAAAA=" :digest "abc"}
         item (str (host/html (host/part view :item {:item {:id "i0" :kind :user :text "look" :refs [] :images [img]}})))

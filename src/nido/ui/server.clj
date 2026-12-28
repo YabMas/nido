@@ -1206,14 +1206,14 @@
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   page-routes
-  "Every page `handle-get` renders to a browser, and every route it answers that is not one, with
-   why. `:pages` are `{:path :title}`; a parameterised one also carries `:instance`, called with
+  "Every page the dashboard renders to a browser, and every route it answers that a census leaves
+   out, with why. `:pages` are `{:path :title}`; a parameterised one also carries `:instance`, called with
    `{:project p}` to answer one concrete path of it (nil when there is none), and `:found-by`,
    saying how. `:left-out` are `{:route :why}`. What a census measures.
 
    Kept by hand beside `handle-get`, which dispatches on the path by `case`: a page route added
    there and not here is not measured. nido.ui.server-pages-test renders every page listed here
-   through `handle-get`."
+   through `handle-request`, and fails on a route server.clj names that is on neither list."
   []
   {:pages
    [{:path "/" :title "Needs you"}
@@ -1244,7 +1244,11 @@
     {:path "/development" :title "Development"}
     {:path "/_catalog" :title "Component catalog"}]
    :left-out
-   [{:route "/favicon.png, /favicon.ico, /nido-logo.png" :why "images a page loads, not pages"}
+   [{:route "/_enter"
+     :why "hands a browser the clutch's key and goes on to the board: a page only at the address `nido ui:open` prints, refused without the key"}
+    {:route "/_guest/…"
+     :why "the address a frame loads a forwarded app at, standing for that app's own route here"}
+    {:route "/favicon.png, /favicon.ico, /nido-logo.png" :why "images a page loads, not pages"}
     {:route "/qa/screenshot/:digest" :why "a QA walk's screenshot, an image a pane loads, not a page"}
     {:route wire/bundle-path :why "Datastar, the script every page loads, not a page"}
     {:route "/_dock/:asset" :why "the dock frame's scripts and styles, which a page loads, not pages"}

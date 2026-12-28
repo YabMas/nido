@@ -514,7 +514,7 @@
       :item        (render-item kit item)
       :status      (render-status kit transcript)
       :picks       (render-picks kit (or picks []))
-      :attachments (render-attachments kit (or staged []))
+      :attachments (when (:attach? props) (render-attachments kit (or staged [])))
       (if (:bare? props) (render-section kit) (render-side kit)))))
 
 ;; ---------------------------------------------------------------------------
@@ -669,9 +669,13 @@
 (defn- transcript
   "A literal transcript of `items`, each given the id its position would give it. A running one
    carries no start time — a scene renders the same markup at any hour, so it cannot say when
-   its turn began — and so shows no elapsed time; `nido.ui.components.chat-test` covers it."
+   its turn began — and so shows no elapsed time but where the scene gives it one (`just-begun`)."
   [busy? & items]
   {:busy? busy? :items (vec (map-indexed (fn [i item] (assoc item :id (str "i" i))) items))})
+
+(def ^:private just-begun
+  "A start time no clock has reached (the year 2100), so the elapsed time a scene shows stands at 0s."
+  4102444800000)
 
 (def ^:private chip
   {:label "span.pos-chip" :title "position-chip · every position · span.pos-chip"})
@@ -836,6 +840,20 @@ for the text and keep the tint, so it still reads as **yours** without competing
                                      {:kind :tool :title "Read src/missing.clj" :status :failed
                                       :body "File does not exist." :diffs []}
                                      {:kind :tool :title "bb nido:test" :status :in-progress :diffs []}))}
+     {:title "a tool waiting to run, and the time so far"
+      :note  "A call the agent has named and not started: its mark is hollow. The status row counts
+              the time since the turn began, held at 0s here."
+      :props (open-panel (assoc (transcript true you
+                                            {:kind :tool :title "bb nido:test" :status :pending :diffs []})
+                                :started-at just-begun))}
+     {:title "between two steps"
+      :note  "A turn still running whose last step has ended: the status row says only that it works."
+      :props (open-panel (transcript true you edit-call))}
+     {:title "a note"
+      :note  "Something done to the chat's worktree from outside a turn, in a quiet line of its own
+              that the agent does not hear."
+      :props (open-panel (transcript false you edit-call reply
+                                     {:kind :note :text "Edits thrown away."}))}
      {:title "an answered permission request"
       :note  "Once answered, a request folds to one line saying what was chosen."
       :props (open-panel (transcript false you
@@ -852,7 +870,8 @@ for the text and keep the tint, so it still reads as **yours** without competing
      {:title "several chats at one place"
       :note  "Rows stacked full width, one open beneath its row. The first follows the person
               (struck pin: click pins it here) and is working; the others are pinned here (pin:
-              click unlinks it), one finished since it was last looked at."
+              click unlinks it), one finished since it was last looked at and one waiting on an
+              answer."
       :props (open-panel (transcript false)
                          :roles [["operator" "Operator"] ["ui" "UI specialist"]]
                          :chats [{:id "c1" :label "Why did the review round stall?" :where "follows you"
@@ -861,7 +880,9 @@ for the text and keep the tint, so it still reads as **yours** without competing
                                   :role "Operator" :status nil :open? true
                                   :body [:section.chat [:div.chat-log [:p.meta "The open chat's conversation."]]]}
                                  {:id "c3" :label "What does the design round still ask?" :pinned? true
-                                  :role "Operator" :status :unseen :open? false}])}
+                                  :role "Operator" :status :unseen :open? false}
+                                 {:id "c8" :label "Clear the stale checkouts" :pinned? true
+                                  :role "Operator" :status :asking :open? false}])}
      {:title "a UI specialist's chat among them"
       :note  "Each row names its chat's role. The open one is a UI specialist's, whose agent edits
               the dashboard's code; New chat starts one in the role chosen beside it."

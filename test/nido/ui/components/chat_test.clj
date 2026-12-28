@@ -212,6 +212,19 @@
   (html (block/render chat/panel "p" (merge {:transcript {:items [] :busy? false} :open? true} props)
                       {} router)))
 
+(deftest every-state-of-a-conversation-has-a-scene
+  (let [props (map :props (:scenes chat/panel))
+        ts    (map :transcript props)
+        items (mapcat :items ts)
+        tools (filter #(= :tool (:kind %)) items)]
+    (is (= #{:user :agent :thought :tool :permission :error :note} (set (map :kind items))))
+    (is (= (set (keys @#'chat/tool-status)) (set (map :status tools))))
+    (is (= #{true false} (set (map #(some? (:answer %)) (filter #(= :permission (:kind %)) items)))))
+    (is (= #{:waiting :asking :running :thinking :writing :working}
+           (set (map (comp first #'chat/phase) (filter :busy? ts)))))
+    (is (some #(and (:busy? %) (:started-at %)) ts) "the elapsed time")
+    (is (= (conj (set (keys @#'chat/row-status)) nil) (set (map :status (mapcat :chats props)))))))
+
 (deftest a-side-panel-offers-a-new-conversation-only-when-it-can-reset
   (let [with    (side {:reset? true})
         without (side {})]

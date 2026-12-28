@@ -8,6 +8,7 @@
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [hiccup2.core :as h]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.reading.card :as card]
    [nido.coordinator.record.drain :as drain]
@@ -17,6 +18,7 @@
    [nido.coordinator.view.drains :as view]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
+   [nido.ui.components.state :as state]
    [nido.ui.views :as views]
    [nido.test.reviews :as reviews]))
 
@@ -207,6 +209,21 @@
         (is (str/includes? html "$drFilter !== &apos;&apos; || $drText !== &apos;&apos;")
             "and opens while a filter is set")
         (is (str/includes? html "g@brian.gen.z") "each instance by its id, grouped by generic")))))
+
+(deftest an-instances-status-is-said-in-the-state-levels-words
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain [{:instance "g@brian.gen.z" :why "generated code"}])
+            overview (frag d :overview)
+            coverage (frag d :coverage)]
+        (is (str/includes? overview "Misfits and residue"))
+        (is (str/includes? overview (str "<td>" (h/html (state/site-state-tag :unbatched)) "</td>"))
+            "a residue row says its status in the state level's chip")
+        (doseq [[value words] [["unbatched" "residue"] ["planned" "planned"] ["in-slice" "in a slice"]
+                               ["live" "live"] ["exempt" "exempt"]]]
+          (is (str/includes? coverage (str "<option value=\"" value "\">" words "</option>"))
+              "the filter offers a status in the words its chip says"))
+        (is (not (str/includes? coverage "Exempt: ")) "the chip beside it says so")))))
 
 (deftest recipe-and-activity
   (with-tmp

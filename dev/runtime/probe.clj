@@ -3,6 +3,9 @@
 ;;   bb --config /opt/nido/src/bb.edn dev/runtime/probe.clj status          a Job calling the core back
 ;;   bb --config /opt/nido/src/bb.edn dev/runtime/probe.clj sleep <s> <tag> a Job sleeping s seconds
 ;;   bb --config /opt/nido/src/bb.edn dev/runtime/probe.clj check <tag>     how the core recorded it
+;;   bb --config /opt/nido/src/bb.edn dev/runtime/probe.clj list            what a Job holds of the list
+;;                                                    NIDO_INPUT_PATHS this process inherited, and
+;;                                                    whether this process asked the core for it
 ;;   bb --config /opt/nido/src/bb.edn dev/runtime/probe.clj heap            a capped Job's JVM heap, and
 ;;                                                    what its JVM wrote to stderr
 ;;   bb --config /opt/nido/src/bb.edn dev/runtime/probe.clj design <dir>    a turn-like Job running
@@ -24,10 +27,10 @@
 
 (defn- started-file [tag] (str (System/getenv "NIDO_HOME") "/probe-" tag ".edn"))
 
-(defn- run [argv timeout-ms tag & [dir]]
+(defn- run [argv timeout-ms tag & [dir env]]
   (let [run ((requiring-resolve 'nido.boot.jobs/command-runner) :fukan-check)
         t0  (System/currentTimeMillis)
-        r   (run argv {:dir (or dir "/opt/nido/src") :timeout-ms timeout-ms
+        r   (run argv {:dir (or dir "/opt/nido/src") :timeout-ms timeout-ms :env env
                        :on-start (fn [st] (when tag (spit (started-file tag) (pr-str (select-keys st [:job :attempt :enclosure])))))})]
     (prn (assoc r :elapsed-s (quot (- (System/currentTimeMillis) t0) 1000)))))
 
@@ -40,6 +43,9 @@
                                   "bb --config /opt/nido/src/bb.edn nido:design:check > /tmp/dc.out 2>&1; e=$?;"
                                   "grep -v 'nido launcher' /tmp/dc.out; echo design-check-exit=$e")]
                   (* 45 60 1000) b)
+    "list"   (do (println (str "asked-the-core=" ((requiring-resolve 'nido.platform.enclosure.container/delegated?))))
+                 (run ["sh" "-c" "echo \"held=[$NIDO_INPUT_PATHS]\""] 600000 nil nil
+                      {"NIDO_INPUT_PATHS" (System/getenv "NIDO_INPUT_PATHS")}))
     "reach"  (run ["sh" "-c" (str "echo job-host: $(hostname); " b)] 600000 nil a)
     ;; reach-for <dir> <secs> <sh>: reach, for a run longer than reach's ten minutes
     "reach-for" (let [[_ _ secs sh] *command-line-args*]

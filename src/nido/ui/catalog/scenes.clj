@@ -183,12 +183,17 @@
               :render #(list (c/steps {} (state/drain-phase-steps :draining))
                              (c/steps {} (state/drain-phase-steps :closed)))}]}
    {:name "site-state-tag"
-    :note "A drain site's status, in the hue Coverage colours it. Exempt — the counter's scope rule
-           — and residue — the coordinator's call on an in-scope site — never share a word or a
+    :note "A drain instance's status, in the hue Coverage colours it. Exempt — the design does not
+           ask the claim of it — and residue — due, in no started batch — never share a word or a
            hue."
     :scenes [{:title "every status"
-              :render #(rail name [:untouched :planned :in-slice :landed :residue :exempt]
+              :render #(rail name [:unbatched :planned :in-slice :live :exempt]
                              state/site-state-tag)}]}
+   {:name "site-state-words"
+    :note "The same statuses in the same words, where only text can stand: Coverage's status filter."
+    :scenes [{:title "every status"
+              :render #(rail name [:unbatched :planned :in-slice :live :exempt]
+                             (fn [st] [:span (state/site-state-words st)]))}]}
    {:name "establish-state-tag"
     :note "Where an Establish workstream stands on its candidate pattern. A proposed outcome is the
            person's to confirm or reject, so it alone is in the person's hue."
@@ -262,9 +267,9 @@
                              (fn [g] [:span (state/gate-standing g)]))}]}
    {:name "winddown-words"
     :note "Where a closed workstream still holding live sessions stands: stopping, or how it closed
-           and what it still holds."
+           and how many sessions it still holds."
     :scenes [{:title "holding sessions, and stopping"
-              :render #(rail str [{:outcome :done :session-count 2 :rss-str "1.2 GB"} {:pending? true}]
+              :render #(rail str [{:outcome :done :session-count 2} {:pending? true}]
                              (fn [r] [:span (state/winddown-words r)]))}]}
    {:name "queued-landing-line"
     :note "Where a change in the landing queue stands: its place, what nido is doing with it, and

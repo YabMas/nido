@@ -44,7 +44,7 @@
   {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim panel-renders-a-value-scenes
-  "Every state the panel draws differently has a scene over a literal value: the empty panel, the person's message with and without picks, a turn waiting, thinking, running a tool and writing, a finished reply, reasoning, a tool call that finished, which is folded, and one that failed, which is open, a permission request, an error, the composer with picks, and the side panel open, closed, and closed while a turn runs."
+  "Every state of a conversation the panel draws differently has a scene over a literal value: the empty panel; every kind of transcript item, a tool call in each of its statuses, one that finished folded and one that failed open, a permission request before and after its answer, a thought and a reply while they stream and once done, a message with and without picks and images; every phase the status row names, and the time since the turn began; the composer with picks and with staged images; a list of several chats, with each mark a chat's row carries; and the side panel open, closed, and closed while a turn runs."
   {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim chat-leads-the-catalog

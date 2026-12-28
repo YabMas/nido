@@ -99,6 +99,22 @@
   []
   (fs/exists? transcript-root))
 
+(defn- jsonl-files
+  "Every file under `root`, `depth` levels down at most, whose name ends in .jsonl and starts with
+   `prefix`: [path last-written-ms]. Throws where a directory there does not list or a file's time
+   does not read — a glob answers empty for the one, which would read as nobody's activity."
+  [root depth prefix]
+  (let [found (volatile! (transient []))]
+    (fs/walk-file-tree root {:max-depth depth
+                             :follow-links true
+                             :visit-file (fn [f attrs]
+                                           (let [n (str (fs/file-name f))]
+                                             (when (and (str/ends-with? n ".jsonl") (str/starts-with? n prefix))
+                                               (vswap! found conj! [(str f) (.toMillis (fs/last-modified-time f))])))
+                                           :continue)
+                             :visit-file-failed (fn [f e] (throw (ex-info (str f " does not read") {:path (str f)} e)))})
+    (persistent! @found)))
+
 (defn- encode-path [p]
   (str/replace (str p) #"[^A-Za-z0-9]" "-"))
 
@@ -138,22 +154,21 @@
         (not= project (encode-path cwd))
         (in-or-below? cwd dir))))
 
-(defn- transcript-dirs
-  "The directories Claude Code keeps transcripts in, one per cwd, by their names."
+(defn- transcripts
+  "Claude Code's transcripts, by the name of the directory each is in, one per cwd: {name [[path
+   last-written-ms]]}. Throws where any does not list (`jsonl-files`)."
   []
-  (when (fs/exists? transcript-root)
-    (mapv #(str (fs/file-name %)) (fs/list-dir transcript-root))))
+  (group-by #(str (fs/file-name (fs/parent (first %)))) (jsonl-files transcript-root 2 "")))
 
 (defn- newest-mtime
   "Newest mtime in ms across the JSONL transcripts of conversations begun in `dir` or below it, of
-   those in the directories named `projects`, or nil if there is none. Newest first, so only what is
-   newer than the answer is opened."
-  [dir projects]
+   `transcripts`, or nil if there is none. Newest first, so only what is newer than the answer is
+   opened."
+  [dir transcripts]
   (let [enc (encode-path dir)]
-    (->> projects
-         (filter #(or (= enc %) (str/starts-with? % (str enc "-"))))
-         (mapcat (fn [p] (map (fn [f] [(.toMillis (fs/last-modified-time f)) f p])
-                              (fs/glob (fs/path transcript-root p) "*.jsonl"))))
+    (->> transcripts
+         (filter (fn [[p _]] (or (= enc p) (str/starts-with? p (str enc "-")))))
+         (mapcat (fn [[p files]] (map (fn [[f ms]] [ms f p]) files)))
          (sort-by (comp - first))
          (some (fn [[ms f p]] (when (of-dir? f p dir) ms))))))
 
@@ -189,31 +204,30 @@
 
 (defn- codex-last-seen
   "When Codex last wrote a conversation run in each directory, {cwd epoch-ms}, by its rollouts — or
-   nil where that cannot be told: its directory is not there, or a rollout written within
-   `stale-agent-ms` does not say where it ran, which could be any session's. One Codex never ran
-   in is absent."
+   nil where a rollout written within `stale-agent-ms` does not say where it ran, which could be any
+   session's; one written before that is no activity, whosever it is. One Codex never ran in is
+   absent. Throws where its directory, or one it keeps rollouts in, does not list (`jsonl-files`)."
   []
-  (try
-    (when (fs/exists? codex-root)
-      (let [recent (- (System/currentTimeMillis) stale-agent-ms)]
-        (reduce (fn [acc f]
-                  (let [ms (.toMillis (fs/last-modified-time f))
-                        dir (rollout-dir f)]
-                    (cond dir            (update acc dir (fnil max 0) ms)
-                          (<= recent ms) (reduced nil)
-                          :else          acc)))
-                {}
-                (mapcat #(when (fs/exists? %) (fs/glob % "**rollout-*.jsonl"))
-                        [(fs/path codex-root "sessions") (fs/path codex-root "archived_sessions")]))))
-    (catch Exception _ nil)))
+  (let [recent (- (System/currentTimeMillis) stale-agent-ms)]
+    (reduce (fn [acc [f ms]]
+              (let [dir (rollout-dir f)]
+                (cond dir            (update acc dir (fnil max 0) ms)
+                      (<= recent ms) (reduced nil)
+                      :else          acc)))
+            {}
+            (mapcat #(jsonl-files % 8 "rollout-")
+                    (filter (comp #{"sessions" "archived_sessions"} str fs/file-name)
+                            (fs/list-dir codex-root))))))
 
 (defn- agents-last-seen
-  "What the agents wrote, read once for a whole snapshot: {:claude the names of Claude Code's
-   transcript directories, :codex what `codex-last-seen` says}, or nil where either cannot be read."
+  "What the agents wrote, read once for a whole snapshot: {:claude Claude Code's `transcripts`,
+   :codex what `codex-last-seen` says}, or nil where either cannot be told."
   []
-  (when (transcripts-available?)
-    (when-let [codex (codex-last-seen)]
-      {:claude (transcript-dirs) :codex codex})))
+  (try
+    (when (transcripts-available?)
+      (when-let [codex (codex-last-seen)]
+        {:claude (transcripts) :codex codex}))
+    (catch Exception _ nil)))
 
 (defn ^{:malli/schema [:=> [:cat :Path :Path :map] [:maybe :int]]}
   agent-last-seen

@@ -3,7 +3,8 @@
    (`tasks.nido-test/home-refusal`), asked before any test namespace loads, then cognitect's runner.
    The JVM cannot load that bb namespace, so the guard is restated here over the same three facts:
    the home NIDO_TEST_HOME names, the home NIDO_HOME names, and the marker bb nido:test writes into
-   every home it makes [foreign-home-refused]."
+   every home it makes [foreign-home-refused]. It also says when the runner has run all it was given
+   [child-cut-short-fails-the-run]: no output does, since a test may print a summary of its own."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [cognitect.test-runner :as runner]))
@@ -34,9 +35,21 @@
     (not (.exists (io/file home marker)))
     (str "the nido home the tests would see (" home ") was not made by bb nido:test")))
 
+(defn marking-the-end
+  "`run`, a run of the tests selected, as a function that makes the file `ran` names, where it names one,
+   once `run` has answered: a run a test cut short, by ending the process or by throwing past the runner,
+   leaves none."
+  [run ran]
+  (fn [options]
+    (let [answer (run options)]
+      (when-not (str/blank? ran) (spit ran "ran\n"))
+      answer)))
+
 (defn -main [& args]
   (when-let [why (refusal (System/getenv "NIDO_TEST_HOME") (System/getenv "NIDO_HOME"))]
     (binding [*out* *err*]
       (println (str "clojure -M:core-test refused: " why)))
     (System/exit 2))
+  ;; the runner ends the process itself, so its end is told from inside
+  (alter-var-root #'runner/test marking-the-end (System/getenv "NIDO_TEST_RAN_OUT"))
   (apply runner/-main args))

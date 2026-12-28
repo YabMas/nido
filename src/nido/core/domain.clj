@@ -2238,11 +2238,11 @@
     (and (some? exclusive) (not (and (vector? exclusive) (every? job/exclusive exclusive))))
     :limits-exclusive-not-in-the-catalogue))
 
-(defmethod decide :open-unit [state {:keys [unit project goal session-cwd trigger first-job limits]}]
+(defmethod decide :open-unit [state {:keys [unit project goal trigger first-job limits] :as command}]
   (cond
     ;; A unit's session is the core's to provision: its cwd is set only by an :up outcome. One
     ;; opened over a working copy the core did not make is one its destroy could not tell apart.
-    (some? session-cwd)                    (refuse :session-cwd-not-accepted)
+    (contains? command :session-cwd)       (refuse :session-cwd-not-accepted)
     (:closed? state)                       (refuse :workstream-closed)
     (contains? (:units state) unit)        (refuse :unit-exists :unit unit)
     (or (nil? project) (nil? goal))        (refuse :unit-needs-project-and-goal)
@@ -4615,6 +4615,10 @@
     ;; the log keeps a rebase as its entry, so one appended without its command would move the
     ;; unit's base with none of that command's checks [rebase-entry-only-by-its-command]
     (#{:rebased :rebase-failed} (:kind row)) (refuse :a-rebase-is-recorded-by-its-own-command)
+    ;; a queued change's landing closes the record in the commit that closes the workstream, so one
+    ;; closed before it would say the work ended while its change may still land
+    ;; [landing-closes-the-record-with-its-workstream]
+    (and (= :closed (:kind row)) (:queued-landing state)) (refuse :a-queued-change-closes-its-record-by-landing)
     :else (decide-append state command)))
 
 (defn- moved-jobs
