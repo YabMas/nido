@@ -7,6 +7,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.review.implementation :as implementation]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module nido-envision
@@ -25,7 +26,10 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation converge-cmd
     "Converge the workstream's governing design, and clear it when it converges."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+    {:signature [:=> [:catn [:args [:* :any]]] :any]}
+    (Claim an-uncleared-design-names-what-holds-it
+      "Where converge-cmd reads a design that does not clear and asks the judge nothing more, it prints at least one reason: an item the workstream's agent owes, an assumption the person is to answer, a claim or argument that holds the design back with the state it is in, or that the reading holds no part of the goal as an obligation."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation accept-cmd
     "Record the person's acceptance of the assumption `:claim`, and of every finding open against
      it, as residual risk, at the digest the design reads now."

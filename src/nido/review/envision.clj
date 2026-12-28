@@ -1081,6 +1081,39 @@
                                        (:premises j))))
                   justs)))))
 
+(defn- holding-back
+  "What keeps the claims and obligations `ids` from clearing, followed down to where it starts:
+   `[{:id :status :because}]`, the status `:absent` for an id the reading `by-id` does not hold.
+
+   From an obligation it follows each argument for it — to its premises where it holds, to the
+   argument itself where it does not — and from a claim the premises and the arguments it is due for, past whatever is live or waits on the build
+   (`build-waiting?`). A node is named when it is held back by something of its own, or by nothing
+   further down. Where every path leads back into itself, all that was passed is named, so
+   something held back is never answered with nothing."
+  [by-id own justs ids]
+  (let [args    (group-by :target justs)
+        open?   #(not (or (= :live (:status (by-id %))) (build-waiting? by-id own % #{})))
+        below   (fn [id]
+                  (let [r (by-id id)]
+                    (filter open? (if (= :obligation (:kind r))
+                                    (mapcat #(if (and (= :holds (:status %)) (not (:failed %))) (:premises %) [(:node %)])
+                                            (args id))
+                                    (mapcat #(concat (:premises %) (:justifications %)) (:why r))))))
+        itself? (fn [id]
+                  (some #(not (or (#{:premise-not-met :argument-not-met} %)
+                                  (and (truth-reasons %) (own id) (not (:assumption (by-id id))))))
+                        (map :because (:why (by-id id)))))
+        [passed named]
+        (loop [[id & more] (seq ids), seen #{}, named #{}]
+          (cond
+            (nil? id) [seen named]
+            (seen id) (recur more seen named)
+            :else     (let [down (below id)]
+                        (recur (into (vec more) down) (conj seen id)
+                               (cond-> named (or (empty? down) (itself? id)) (conj id))))))]
+    (vec (for [id (sort (or (seq named) passed)) :let [r (by-id id)]]
+           {:id id :status (or (:status r) :absent) :because (mapv :because (:why r))}))))
+
 ;; The one question the two helpers below answer: which assumptions does the clearance wait on the
 ;; person to accept?
 
@@ -1123,8 +1156,9 @@
 (defn ^{:malli/schema [:=> [:cat :map :string :map [:maybe :map]] :map]}
   route
   "Who must act on the workstream, read off `reading` alone: `{:judge-truth :judge-form :judge-just
-   :designer :person :awaited :waiting :cleared? :obligations}` — each a vector of node ids, `:designer`
-   rows `{:id :why}`. `:awaited` is the assumptions that hold the clearance back until the person
+   :designer :person :awaited :waiting :held-by :cleared? :obligations}` — each a vector of node ids, `:designer`
+   rows `{:id :why}`. `:held-by` is what holds the clearance back and is in none of the lists that ask
+   somebody for it, as `holding-back` names it: rows `{:id :status :because}`. `:awaited` is the assumptions that hold the clearance back until the person
    accepts them: those a part that does not clear is argued only through (`awaited-by`), and any a
    finding stands against, which refuses the clearance whatever else carries the part. `intent` and `design` are the workstream's records, read for the parts no
    element serves yet and for the scope whose unaccounted code the designer answers for.
@@ -1208,6 +1242,8 @@
         awaited   (concat (awaited-by by-id held-back)
                           (for [r assum :when (and (acceptance-open? r) ((becauses r) :rebutted))] (:node r)))
         routed    (set (concat judge-truth judge-form judge-just (map :id designer) person))
+        refuted-a (for [r assum :when ((becauses r) :rebutted)] (:node r))
+        held-by   (remove (comp routed :id) (holding-back by-id own justs (concat (sort held-back) refuted-a)))
         waiting   (for [r claims :when (and (due? r) (not (routed (:node r))))] (:node r))
         sorted    #(vec (sort (distinct %)))]
     (cond->
@@ -1218,13 +1254,14 @@
       :person      (sorted person)
       :awaited     (sorted awaited)
       :waiting     (sorted waiting)
+      :held-by     (vec held-by)
       :obligations ws-obs
       :serving     (sorted (map :node claims))
       :stated      (sorted (seq stated))
       :cleared?    (boolean (and (empty? judge-truth) (empty? judge-form) (empty? judge-just)
                                  (empty? designer) (or (seq ws-obs) (seq est))
                                  (empty? held-back)
-                                 (not-any? #((becauses %) :rebutted) assum)))}
+                                 (empty? refuted-a)))}
       (:base-error reading) (assoc :base-error (:base-error reading)))))
 
 ;; ── the judge ────────────────────────────────────────────────────────────────

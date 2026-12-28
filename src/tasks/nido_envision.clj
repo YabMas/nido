@@ -181,6 +181,23 @@
    :unaccounted "declare it in the design, or make it private"
    :unresolved  "the design names something nothing answers to"})
 
+(defn- held-lines
+  "What the converge verb prints of the routing `r` beside what it asks of the agent and the person:
+   each thing in its `:held-by` with the state it is in, or, where neither it nor anything asked says
+   why the design did not clear, that the reading holds no part of the goal to clear it by."
+  [n {:keys [held-by designer person]}]
+  (if (empty? held-by)
+    (when (and (empty? designer) (empty? person))
+      ["the reading holds no part of the goal as an obligation, so there is nothing the design could clear by"])
+    (cons "the design is held back by what no one above is asked for:"
+          (for [{:keys [id status because]} held-by]
+            (str (doc-line n id) "\n      → "
+                 (case status
+                   :absent "the reading holds nothing by this name"
+                   :moot   "moot: nothing this change serves wants it, so nothing can meet it here"
+                   (str (name status)
+                        (when (seq because) (str ", because of " (str/join ", " (map name because)))))))))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   converge-cmd
   "Converge the workstream's governing design, and clear it when it converges."
@@ -220,17 +237,20 @@
             (println "cleared: the design may be built")))
 
         :designer
-        (do (println "owed by this workstream's agent:")
+        (do (when (seq (:designer r))
+              (println "owed by this workstream's agent:"))
             (doseq [{:keys [id why]} (:designer r)]
               (println (str (doc-line n id) "\n      → " (why-line why (name why)))))
             (when (seq (:person r))
               (println "and by the person — accept or reject each assumption:")
               (doseq [id (:person r)] (println (doc-line n id))))
+            (doseq [l (held-lines n r)] (println l))
             (System/exit 2))
 
         :person
         (do (println "owed by the person — accept (bb nido:design:accept :claim <id>) or reject each assumption:")
             (doseq [id (:person r)] (println (doc-line n id)))
+            (doseq [l (held-lines n r)] (println l))
             (System/exit 3))
 
         (fail! 1 (str "design: " (or (:error r) "the judge answered nothing it was asked")))))))

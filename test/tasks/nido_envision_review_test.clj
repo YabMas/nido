@@ -29,6 +29,18 @@
            {:id "sim.board/stray" :why :unaccounted}]
    :fixer [{:id "design:board-sorts" :found ["x"]}] :person [] :judged 3 :dropped 1})
 
+(deftest a-design-that-did-not-clear-always-says-what-holds-it
+  (let [lines (fn [r] (vec (#'envision/held-lines {"c" {:doc "A claim."}} r)))]
+    (is (= ["the design is held back by what no one above is asked for:"
+            "  c  — A claim.\n      → due, because of rebutted, premise-not-met"
+            "  d  — \n      → the reading holds nothing by this name"]
+           (lines {:held-by [{:id "c" :status :due :because [:rebutted :premise-not-met]}
+                             {:id "d" :status :absent :because []}]
+                   :designer [{:id "x" :why :unserved}]})))
+    (is (= [] (lines {:held-by [] :designer [{:id "x" :why :unserved}]})) "what is asked of the agent says it")
+    (is (= [] (lines {:held-by [] :person ["a"]})) "or what is asked of the person")
+    (is (= 1 (count (lines {:held-by [] :designer [] :person []}))) "never nothing at all")))
+
 (deftest a-finished-review-is-recorded-in-the-ledgers-shape
   (let [e (#'envision/review-entry finished "fabric-review-1" {:seq 7} nil)]
     (is (m/validate report/FabricReview e) (pr-str (m/explain report/FabricReview e)))

@@ -612,6 +612,19 @@
                                 ws one-part design)]
         (is (false? (:cleared? held-back)) "the premise is main's, and unjudged: the judge's first")))))
 
+(deftest what-holds-a-design-back-is-named-where-nobody-is-asked-for-it
+  (is (= [] (:held-by (ev/route (reading claim (held-argument) (obligation :due)) ws one-part design)))
+      "the judge is asked for it")
+  (is (= [] (:held-by (ev/route (assoc (reading claim argument (obligation :due)) :own ["design:board-lists"])
+                                ws one-part design)))
+      "and for an argument nobody judged")
+  (is (= [{:id "p" :status :moot :because []}]
+         (:held-by (ev/route (reading (assoc claim :root-cause false
+                                             :why [{:because :premise-not-met :justification "j" :premises ["p"]}])
+                                      {:node "p" :kind :claim :status :moot} (held-argument) (obligation :due))
+                             ws one-part design)))
+      "the premise that is not met, never the claim waiting on it"))
+
 (deftest the-clearance-awaits-only-the-assumptions-a-part-is-argued-only-through
   (let [assumed (fn [id & whys] {:node id :kind :claim :status :due :assumption true :serves [ob]
                                  :why (mapv #(hash-map :because %) whys)})
