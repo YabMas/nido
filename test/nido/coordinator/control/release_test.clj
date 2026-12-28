@@ -169,7 +169,14 @@
         (spit landing "core upgraded: release landed is live\n")
         (spit (str (fs/path dir "land-fedcba987654.exit")) "0")
         (fs/set-last-modified-time landing (- (System/currentTimeMillis) 3600000))
-        (is (= "new" (:release (control-release/last-update))) "a landing's from before it is not the newest, whatever its name")))))
+        (is (= "new" (:release (control-release/last-update))) "a landing's from before it is not the newest, whatever its name"))
+      (testing "one that goes while they are looked through is none of them"
+        ;; as it is found then: listed, and nothing there to read
+        (fs/create-sym-link (fs/path dir "20261220-100000-cccccc.log") (fs/path dir "gone"))
+        (is (= "new" (:release (control-release/last-update)))))
+      (testing "where what is kept cannot be looked through, that is said"
+        (with-redefs [fs/glob (fn [& _] (throw (java.io.IOException. "upgrades")))]
+          (is (= [:unknown (str dir)] ((juxt :outcome :log) (control-release/last-update)))))))))
 
 (deftest an-update-upgrades-from-nidos-main-through-the-core
   (let [s (source! 1)

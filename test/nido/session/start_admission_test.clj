@@ -5,6 +5,8 @@
    [clojure.test :refer [deftest is testing]]
    [nido.design.check :as design]
    [nido.platform.admission :as admission]
+   [nido.platform.runtime :as runtime]
+   [nido.session.container :as csession]
    [nido.session.declared :as declared]
    [nido.session.engine :as engine]
    [nido.session.launcher :as launcher]
@@ -149,3 +151,46 @@
     (let [{:keys [section]} (launcher/design-section "brian" "/wt")]
       (is (re-find #"NOT SHOWN" section))
       (is (re-find #"the machine had no room" section)))))
+
+(deftest a-refresh-builds-a-missing-session-image-in-its-turn
+  ;; [no-start-around-the-gate]: a refresh asked before any bring-up builds the project's session
+  ;; image itself, and holds nothing once its Jobs ask for room of their own [no-hold-and-wait]
+  (with-gate
+    (fn [available]
+      (let [dir    (fs/create-temp-dir {:prefix "nido-refresh-image-"})
+            held   #(count (filter (comp #{:admitted} :state) (#'admission/read-records)))
+            stored (atom nil)
+            builds (atom [])
+            jobs   (atom [])
+            logged (atom [])
+            ctx    {:project "p" :project-dir "/nido/code/p" :config-dir (str dir) :release-image "nido:1"
+                    :log #(swap! logged conj %)
+                    :run-job (fn [_ _] (swap! jobs conj (held)) {:exit 0 :out "" :err ""})}
+            decl   {:image {:dockerfile "Dockerfile"}
+                    :services [{:name :pg :scope :project :refresh ["echo one"]}]}
+            id     (str "sha256:" (apply str (repeat 64 "c")))
+            go     #(csession/refresh! (fn [_ _] {:exit 0 :out ""}) ctx decl "pg")]
+        (try
+          (spit (str (fs/path dir "Dockerfile")) "ARG BASE\nFROM $BASE\n")
+          (with-redefs [runtime/recorded-image (fn [_ _] @stored)
+                        runtime/classic-build! (fn [_ _] (swap! builds conj (held)) id)
+                        runtime/record-image!  (fn [_ i] (reset! stored i))
+                        runtime/image-id       (fn [_ i] i)]
+            (let [r (future (go))]
+              (is (= :waits (deref r 400 :waits)) "no room: the refresh waits")
+              (is (= [] @builds) "and builds nothing meanwhile")
+              (is (some #(re-find #"waiting" %) @logged) "saying what it waits for")
+              (reset! available (* 64 GiB))
+              (is (= ["echo one"] (deref r 5000 :stuck)))
+              (is (= [1] @builds) "built once, under a lease")
+              (is (= [0] @jobs) "which is given back before a step's Job asks for its own room"))
+            (reset! available 0)
+            (is (= ["echo one"] (deref (future (go)) 5000 :stuck)) "with its image built it asks the gate for nothing")
+            (reset! stored nil)
+            (let [r (future (go))]
+              (is (= :waits (deref r 400 :waits)))
+              (reset! stored id)
+              (reset! available (* 64 GiB))
+              (is (= ["echo one"] (deref r 5000 :stuck)))
+              (is (= [1] @builds) "one a bring-up built while it waited is not built again")))
+          (finally (fs/delete-tree dir)))))))

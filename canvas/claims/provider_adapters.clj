@@ -39,7 +39,7 @@
   {:evidence "round" :owner coordinator-agent :reads [canvas.coordinator.agent/launch! canvas.coordinator.agent/read-log] :kind "guarantee" :source "judged"})
 
 (Claim a-read-only-call-is-held-by-its-container
-  "In nido's runtime the Job of a :read-only agent call, whichever agent the call names, is started as one that only reads [a-job-that-only-reads-writes-only-what-it-names], able to write, beside what every such Job may — its Attempt's directory, its own memory-backed files and the home of the agent it runs — only the files the agent's adapter says the call writes. The adapter is told that the container holds the call only where the Job it runs in is made so."
+  "In nido's runtime the Job of a :read-only agent call, whichever agent the call names, is started as one that only reads [a-job-that-only-reads-writes-only-what-it-names], able to write, beside what every such Job may — its Attempt's directory, what its container holds for itself and the home of the agent it runs — only the files the agent's adapter says the call writes. The adapter is told that the container holds the call only where the Job it runs in is made so."
   {:evidence "round" :owner canvas.coordinator.agent/launch! :reads [canvas.coordinator.agent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim codex-has-no-sandbox-of-its-own-only-in-a-container

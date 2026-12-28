@@ -1465,9 +1465,10 @@
     (state/remove-from-registry! (str wt-path))))
 
 (def ^:private boot-opts
-  "The options a background bring-up is started with: those that shape what the start provisions
-   and which runtime it comes up on. Keyed the way the session:up task reads them back."
-  [:runtime-key :session-profile :base :branch :path])
+  "The options a background bring-up is started with: which runtime it comes up on, and all that a
+   failed start keeps, since it is the one that keeps it — the caller's :origin among them. Keyed
+   the way the session:up task reads them back."
+  (into [:runtime-key :origin] (remove #{:project} kept-opts)))
 
 (defn- boot-log
   "Where the background bring-up of session `name` writes its output: in its own state directory."
@@ -1483,7 +1484,7 @@
   (let [log  (boot-log project-name name)
         args (concat ["--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
                       "nido:session:up" ":project" project-name name ":wait" "true"]
-                     (mapcat (fn [k] (when-some [v (get opts k)] [(str k) (pr-str v)])) boot-opts))]
+                     (mapcat (fn [k] (when-some [v (plain-data (get opts k))] [(str k) (pr-str v)])) boot-opts))]
     (fs/create-dirs (fs/parent log))
     (let [sp (try (launch/start-owned! (launch/operator-enclosure)
                                        (launch/argv-in (str (core/nido-source-dir))

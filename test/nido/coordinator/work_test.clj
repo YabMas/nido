@@ -2690,31 +2690,27 @@
         "a :lite entry registered in this boot stands")))
 
 (deftest machine-facts-keyed-by-session-name
-  (with-redefs [work/machine-rows
-                (fn [_ _] [{:name "a" :live? true :entry {:url "u"} :runtime "p--ws-1"
-                            :container "nido-t-p-a"}
-                           {:name "b" :live? false :entry nil}])
-                nido.platform.project/list-projects (constantly {"p" {:directory "/x"}})]
-    (let [facts (work/machine-facts "p" ["a"])]
-      (is (= ["a"] (keys facts)))
-      (is (= {:live? true :url "u" :runtime "p--ws-1" :container "nido-t-p-a"}
-             (get facts "a"))))))
-
-(deftest machine-rows-name-each-sessions-container
-  (let [base (fs/create-temp-dir)]
+  (let [base (fs/create-temp-dir)
+        at   #(str (fs/path base %))]
     (try
-      (doseq [n ["a" "b"]] (fs/create-dirs (fs/path base n)))
-      (let [reg {(str (fs/path base "a")) {:instance-id "p--ws" :container "nido-t-p-a"}
-                 (str (fs/path base "b")) {:instance-id "p--ws" :container "nido-t-p-b"}}]
-        (with-redefs [nido.session.lifecycle/worktrees-dir (constantly (str base))
-                      nido.session.state/read-registry   (constantly reg)
-                      work/live-session-names            (constantly #{"a" "b"})]
-          (let [rows (work/machine-rows "p" "/x")]
-            (is (= [["a" "p--ws" "nido-t-p-a"] ["b" "p--ws" "nido-t-p-b"]]
-                   (mapv (juxt :name :runtime :container) rows))
-                "two sessions of one workstream are two containers"))))
+      (doseq [n ["a" "b" "c" "feat/x"]] (fs/create-dirs (at n)))
+      (with-redefs [nido.platform.project/list-projects (constantly {"p" {:directory "/x"}})
+                    nido.session.lifecycle/worktrees-dir (constantly (str base))
+                    nido.session.state/read-registry
+                    (constantly {(at "a")      {:instance-id "p--ws" :container "nido-t-p-a" :url "u"}
+                                 (at "b")      {:instance-id "p--ws" :container "nido-t-p-b"}
+                                 (at "feat/x") {:instance-id "p--ws-2" :container "nido-t-p-feat-x"}
+                                 (at "gone")   {:instance-id "p--ws-3" :container "nido-t-p-gone"}})
+                    work/live-session-names (constantly #{"a" "c" "feat/x"})]
+        (let [facts (work/machine-facts "p" ["a" "b" "feat/x" "gone"])]
+          (is (= #{"a" "b" "feat/x"} (set (keys facts)))
+              "the sessions asked for whose worktree is there")
+          (is (= {:live? true :url "u" :runtime "p--ws" :container "nido-t-p-a"} (get facts "a")))
+          (is (= {:live? false :url nil :runtime "p--ws" :container "nido-t-p-b"} (get facts "b"))
+              "two sessions of one workstream are two containers")
+          (is (= {:live? true :url nil :runtime "p--ws-2" :container "nido-t-p-feat-x"} (get facts "feat/x"))
+              "a session whose name holds a slash is one as any other")))
       (finally (fs/delete-tree base)))))
-
 
 (deftest restore-clears-the-status-and-reopens-the-workstream
   (with-tmp

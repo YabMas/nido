@@ -4411,40 +4411,25 @@
                       {:failed (mapv first failed)})))
     {:downed names}))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :Path] [:vector :map]]}
-  machine-rows
-  "Machine facts for every worktree of one project: its registry entry, liveness as the core
-   knows it (`live-session-names`), and the container of nido's runtime it runs in. No
-   UI-optimistic state — that is a surface concern injected by callers that need it."
-  [project-name project-dir]
-  (let [base     (lifecycle/worktrees-dir project-name project-dir)
-        registry (sstate/read-registry)
-        up       (live-session-names project-name)]
-    (when (fs/exists? base)
-      (->> (fs/list-dir base)
-           (filter fs/directory?)
-           (map (fn [d]
-                  (let [nm      (str (fs/file-name d))
-                        wt-path (str d)
-                        entry   (get registry wt-path)]
-                    {:name nm :wt-path wt-path :entry entry :live? (contains? up nm)
-                     :runtime (:instance-id entry) :container (:container entry)})))
-           (sort-by :name)))))
-
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :map]}
   machine-facts
-  "Machine facts for `names` (sessions of `project`), keyed by session name: whether each is up,
-   its app's URL and the container it runs in. The workstream pane's environment feed."
+  "Machine facts for `names` (sessions of `project`), keyed by session name: whether each is up, as
+   the core knows it (`live-session-names`), its app's URL and the container of nido's runtime it
+   runs in. A session with no worktree on disk has none. The workstream pane's environment feed; no
+   UI-optimistic state — that is a surface concern injected by callers that need it."
   [project names]
-  (let [dir  (:directory (get (project/list-projects) (name project)))
-        keep (set names)]
+  (let [p        (name project)
+        dir      (:directory (get (project/list-projects) p))
+        registry (sstate/read-registry)
+        up       (live-session-names p)]
     (into {}
-          (for [{:keys [name entry live? runtime container]}
-                (machine-rows (clojure.core/name project) dir)
-                :when (contains? keep name)]
-            [name {:live? live? :url (or (:url entry)
-                                         (when (:route entry) (lifecycle/app-url (clojure.core/name project) name)))
-                   :runtime runtime :container container}]))))
+          (for [n (distinct names)
+                :let [wt    (lifecycle/worktree-path p dir n)
+                      entry (get registry wt)]
+                :when (fs/directory? wt)]
+            [n {:live? (contains? up n)
+                :url (or (:url entry) (when (:route entry) (lifecycle/app-url p n)))
+                :runtime (:instance-id entry) :container (:container entry)}]))))
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
   all-grouped

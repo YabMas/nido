@@ -84,10 +84,12 @@
     (try
       (doseq [p [[1 0 "S" nil] [2 1 "S" id] [3 2 "S" nil] [4 2 "S" :unreadable] [5 2 "Z" id]
                  [6 1 "S" "nido-ctr-session-dddddddddddddddd-box"] [7 6 "S" :unreadable] [8 1 "S" :unreadable]
-                 [9 8 "S" nil] [10 2 "S" "nido-boot-0123456789abcdef"]]]
+                 [9 8 "S" nil] [10 2 "S" "nido-boot-0123456789abcdef"]
+                 ;; below one that cannot be read, a readable one further up still places it
+                 [11 4 "S" :unreadable] [12 11 "S" nil] [13 7 "S" :unreadable]]]
         (apply proc! p))
       (let [r (launch/call! ["python3" "-c" @#'container/session-script id "read" root] {:timeout-ms 20000})]
-        (is (= ["2" "3" "4" "10" "undecided 8" "undecided 9"] (str/split-lines (:out r))) (:err r)))
+        (is (= ["2" "3" "4" "10" "11" "12" "undecided 8" "undecided 9"] (str/split-lines (:out r))) (:err r)))
       (finally (fs/delete-tree root)))))
 
 (deftest no-program-gives-a-job-another-user

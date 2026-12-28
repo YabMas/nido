@@ -4,9 +4,11 @@
    The JVM cannot load that bb namespace, so the guard is restated here over the same three facts:
    the home NIDO_TEST_HOME names, the home NIDO_HOME names, and the marker bb nido:test writes into
    every home it makes [foreign-home-refused]. It also says when the runner has run all it was given
-   [child-cut-short-fails-the-run]: no output does, since a test may print a summary of its own."
+   [child-cut-short-fails-the-run], and which tests failed [report-names-every-failure]: no output
+   does, since a test may run tests of its own, which print failures and a summary."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [clojure.test :as t]
             [cognitect.test-runner :as runner]))
 
 (def ^:private marker
@@ -45,6 +47,26 @@
       (when-not (str/blank? ran) (spit ran "ran\n"))
       answer)))
 
+(defn naming-failures!
+  "Have every failure and error clojure.test reports of the runner's own tests written to the file `out`
+   names, where it names one, as `[:fail ns test]`: the namespace the runner was in and the deftest it ran,
+   nil for one reported outside every test (a fixture). What a test run by a test reports is counted
+   apart, and is not written."
+  [out]
+  (when-not (str/blank? out)
+    (let [in    (atom nil)
+          also! (fn [type f]
+                  (let [report (get-method t/report type)]
+                    (.addMethod ^clojure.lang.MultiFn t/report type (fn [m] (f m) (report m)))))
+          fail! (fn [_]
+                  (let [{:keys [ns counters]} @in]
+                    (when (identical? counters t/*report-counters*)
+                      (spit out (str (pr-str [:fail (str ns) (some-> (last t/*testing-vars*) meta :name str)]) "\n") :append true))))]
+      (also! :begin-test-ns #(when (empty? t/*testing-vars*)
+                               (reset! in {:ns (ns-name (:ns %)) :counters t/*report-counters*})))
+      (also! :fail fail!)
+      (also! :error fail!))))
+
 (defn -main [& args]
   (when-let [why (refusal (System/getenv "NIDO_TEST_HOME") (System/getenv "NIDO_HOME"))]
     (binding [*out* *err*]
@@ -52,4 +74,5 @@
     (System/exit 2))
   ;; the runner ends the process itself, so its end is told from inside
   (alter-var-root #'runner/test marking-the-end (System/getenv "NIDO_TEST_RAN_OUT"))
+  (naming-failures! (System/getenv "NIDO_TEST_FAILURES_OUT"))
   (apply runner/-main args))

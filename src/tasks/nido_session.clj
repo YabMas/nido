@@ -470,7 +470,9 @@
       (let [convs   (session-events/conversations)
             ;; per casualty: what counts as taken up again is read against when that session
             ;; was lost, never the kernel's boot (r6-sessions I1)
-            running (fn [c] (running-conversations convs (lost-ms c)))
+            ;; and by the time that made it the newest: that of its last event, whatever it carried
+            running (fn [{:keys [casualty conversation]}]
+                      (running-conversations (when conversation [conversation]) (lost-ms casualty)))
             ;; by the casualty: two sessions of one workstream share an instance
             session (into {} named)
             only    (when-let [w (names :only)] (set (map first (pick w))))
@@ -486,7 +488,7 @@
             sname   #(get session (get-in % [:facts :casualty]))]
         (println (str "Revive plan — " (count rows) " workstream" (when (not= 1 (count rows)) "s")
                       " that died with the host:"))
-        (doseq [r rows] (println (plan-line r (sname r) (running (get-in r [:facts :casualty])))))
+        (doseq [r rows] (println (plan-line r (sname r) (running (:facts r)))))
         (when-not (:dry-run opts)
           (println)
           (doseq [{:keys [row facts] :as r} rows
@@ -509,7 +511,7 @@
                     (and (not started?) (container/runtime?))
                     (println (str "    " s ": its conversation opens once the session is up"))
 
-                    (and started? (not opens?) (not ((running (:casualty facts)) (:id (:conversation facts)))))
+                    (and started? (not opens?) (not ((running facts) (:id (:conversation facts)))))
                     (println (str "    " s ": left down, and its conversation runs in its container — bring it up with "
                                   "`nido session:up :project " project " " s "`"
                                   (when-let [{:keys [id cwd]} (:conversation facts)]
@@ -517,7 +519,7 @@
                                                                                :id id :cwd cwd})))))
 
                     :else
-                    (reopen! project instance-id s (:conversation facts) (running (:casualty facts))))
+                    (reopen! project instance-id s (:conversation facts) (running facts)))
                   ;; Left unsettled, the casualty is offered again, and the next revive retries the
                   ;; services while it finds the conversation running.
                   (when opens? (casualties/settle! [(:casualty facts)]))
@@ -661,7 +663,8 @@
    `lifecycle/result-mark`, or its failure — message and data — after `lifecycle/error-mark`, exiting
    1. An up, a restart or a reset enters host admission as a session start — under the session's
    lock, once the session is addressable (`lifecycle/*admit*`), so a destroy asked while it is
-   queued waits behind it; a down, a destroy or a service verb waits for nothing. `provision` is the core's verb for a unit's session
+   queued waits behind it; a down, a destroy or a service verb waits for nothing here — a refresh
+   asks for itself before it builds a missing session image. `provision` is the core's verb for a unit's session
    (`tasks.nido-session-provision`), its args the opts' :args, printing its own result."
   [verb session opts-edn]
   (let [opts (clojure.edn/read-string opts-edn)

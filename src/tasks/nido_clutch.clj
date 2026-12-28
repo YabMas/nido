@@ -2105,14 +2105,25 @@
     (doseq [[wc f t] @asked] (if (untracked? wc f) (link-to! f t) (keep! wc f)))
     {:files @files :links @links :kept @kept}))
 
+(defn- dirs-to-checkouts
+  "Every directory below `d`, down to a working copy's root (its .jj or .git), into which it does
+   not look; a link is answered and not followed. So under a worktrees directory a session named
+   `feat/x` is reached as one named `x` is."
+  [d]
+  (mapcat (fn [c]
+            (cons c (when-not (or (fs/sym-link? c) (fs/exists? (fs/path c ".jj")) (fs/exists? (fs/path c ".git")))
+                      (dirs-to-checkouts c))))
+          (filter fs/directory? (fs/list-dir d))))
+
 (defn- rekey-rebases!
   "Rename, under home `home`'s rebases/<project>/, every record kept for a working copy `moves`
    relocates to the name its reader looks for it under here: both kinds are named by a digest of the
    working copy's path, which relocating the text of files does not reach — session-change's record of
    its last rebase, the only thing naming the arc and the uncommitted edits it had before, and, under
-   core/, the mark of a rebase the core was cut off in. A working copy is a moved directory itself or one directly in it, that exists here.
+   core/, the mark of a rebase the core was cut off in. A working copy is a moved directory itself, one directly in it, or one
+   at any depth below one of `worktrees`, the projects' worktrees directories there; and it exists here.
    Answers how many it renamed."
-  [home moves]
+  [home moves worktrees]
   (let [sha16  (fn [p] (subs (->> (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes (str p) "UTF-8"))
                                   (map #(format "%02x" (bit-and % 0xff)))
                                   (apply str))
@@ -2122,8 +2133,11 @@
         root   (fs/path home "rebases")
         n      (atom 0)]
     (doseq [pd (when (fs/directory? root) (fs/list-dir root)) :when (fs/directory? pd)
-            [from to] moves :when (and (not= from to) (fs/directory? to))
-            here (cons (fs/path to) (filter fs/directory? (fs/list-dir to)))
+            [from to deep?] (concat moves (for [w worktrees :let [h (moved-to moves w)] :when h] [w h true]))
+            :when (and (not= from to) (fs/directory? to))
+            here (if deep?
+                   (dirs-to-checkouts (fs/path to))
+                   (cons (fs/path to) (filter fs/directory? (fs/list-dir to))))
             :let [there (str from (subs (str here) (count (str to))))
                   here  (str (fs/canonicalize here))]
             named [record mark]
@@ -2396,7 +2410,7 @@
                 (doseq [[wc ls] kept]
                   (println "import ·" (count ls) "link(s) inside" wc "left as they are, tracked there or not known to be a session's, though they lead to where a moved directory was:"
                            (str/join " " (map #(str (fs/relativize wc %)) (take 3 ls))) (if (< 3 (count ls)) "…" ""))))
-              (println "import · renamed" (rekey-rebases! home moves) "rebase record(s) for the working copies' paths here")
+              (println "import · renamed" (rekey-rebases! home moves (keep :worktrees (vals (:projects man)))) "rebase record(s) for the working copies' paths here")
               ;; `core.db` alone is no store a core of this release opens
               (when (fs/exists? (fs/path home "core" "murmur.db"))
                 (println "import · relocated the log's rows" (pr-str (relocate-log! home moves)))))

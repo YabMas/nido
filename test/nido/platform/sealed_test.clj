@@ -86,6 +86,10 @@
         (git! real "tag" "release/1")
         (with-redefs [runtime/origin-url (constantly real)]
           (is (nil? (fetch!)))
+          (testing "no file or directory of it can be written, what git made it with included"
+            (is (= [] (for [f (file-seq (fs/file store))
+                            :when (some #(str/ends-with? (str %) "WRITE") (fs/posix-file-permissions f))]
+                        (str (fs/relativize store f))))))
           (let [conf (slurp (str store "/config"))]
             (astray d (str store "/config") (str conf "[url \"" jobs "\"]\n\tinsteadOf = " real "\n"))
             (astray d (str store "/refs/heads/main") (str planted "\n"))

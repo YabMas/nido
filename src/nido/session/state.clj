@@ -141,16 +141,22 @@
     (:members session)  (:members session)
     :else               {(str (:project-dir session)) (:name session)}))
 
+(defn- recorded-worktrees
+  "The worktrees the instance's worktree record names: its :worktrees, and the single :worktree of
+   one written before it held several. Throws where the record is there and could not be read."
+  [instance-id]
+  (let [{:keys [worktree worktrees]} (io/read-edn (worktree-record-file instance-id))]
+    (concat worktrees [worktree])))
+
 (defn- record-worktrees!
   "Add the worktrees of `data`'s members to the instance's worktree record. Never its
    :project-dir as such: a runtime's own checkout is deleted when the runtime stops. One already
    recorded stays when its member leaves — that session is down too, and its database is here.
    Called under the session record's file lock, since it reads what it writes."
   [instance-id data]
-  (let [file  (worktree-record-file instance-id)
-        prior (try (:worktrees (io/read-edn file)) (catch Exception _ nil))]
-    (when-let [wts (seq (remove clojure.string/blank? (concat prior (keys (members data)))))]
-      (io/write-edn! file {:worktrees (vec (sort (distinct wts)))}))))
+  (let [prior (try (doall (recorded-worktrees instance-id)) (catch Exception _ nil))]
+    (when-let [wts (seq (remove clojure.string/blank? (concat (filter string? prior) (keys (members data)))))]
+      (io/write-edn! (worktree-record-file instance-id) {:worktrees (vec (sort (distinct wts)))}))))
 
 (defn ^{:malli/schema [:=> [:cat :session/instance-id :map] :any]}
   write-session!
@@ -358,7 +364,6 @@
    and left when that is deleted, so a down session's state dir still says whose it is. Throws where
    either is there and could not be read: it may name one."
   [instance-id]
-  (let [{:keys [worktree worktrees]} (io/read-edn (worktree-record-file instance-id))]
-    (into [] (comp (filter string?) (remove clojure.string/blank?) (distinct))
-          (concat worktrees [worktree]
-                  (keys (members (io/read-edn (session-state-file instance-id))))))))
+  (into [] (comp (filter string?) (remove clojure.string/blank?) (distinct))
+        (concat (recorded-worktrees instance-id)
+                (keys (members (io/read-edn (session-state-file instance-id)))))))

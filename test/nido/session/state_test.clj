@@ -44,6 +44,11 @@
         (io/write-edn! (state/session-state-file "p--legacy") {:project-dir "/w/legacy"})
         (is (= ["/w/legacy"] (state/read-instance-worktrees "p--legacy"))
             "a dir from before the record existed is read from its session record")
+        (fs/create-dirs (fs/path tmp "p--single"))
+        (io/write-edn! (str (fs/path tmp "p--single" "worktree.edn")) {:worktree "/w/old"})
+        (state/write-session! "p--single" {:project-dir "/w/new"})
+        (is (= ["/w/new" "/w/old"] (state/read-instance-worktrees "p--single"))
+            "a record of the one worktree it once held is added to, not written over")
         (is (= [] (state/read-instance-worktrees "p--none"))))
       (finally (fs/delete-tree tmp)))))
 

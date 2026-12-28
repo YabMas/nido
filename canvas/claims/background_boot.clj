@@ -27,7 +27,7 @@
   {:evidence "round" :owner session-lifecycle :reads [up! session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim the-boot-is-an-ordinary-up
-  "The background boot brings the session up as a blocking up! does, on the same runtime key and under the same lifecycle lock, and does not depend on the process that asked for it staying alive. In nido's runtime it is the verb container the asker had started, which makes the session addressable and goes on in the same up! to the end; elsewhere it is a detached process in the spawner's own Enclosure running the blocking up!, to which no connection is held."
+  "The background boot brings the session up as a blocking up! does, on the same runtime key and under the same lifecycle lock, and does not depend on the process that asked for it staying alive. In nido's runtime it is the verb container the asker had started, which makes the session addressable and goes on in the same up! to the end; elsewhere it is a detached process in its clutch's operator Enclosure running the blocking up!, to which no connection is held."
   {:evidence "round" :owner session-lifecycle :reads [up! session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim placeholder-names-a-boot-and-no-port

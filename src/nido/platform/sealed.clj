@@ -211,13 +211,13 @@
    refs' — where git puts a new file in an old one's place, and the files beside its configuration and
    below refs, none of which it writes in place. Never `config`, nor hooks/,
    info/ and objects/info/, which name a program, another repository's objects or what git skips and
-   which no fetch of nido's writes: those are `:kept`. The objects git writes without a write bit itself."
+   which no fetch of nido's writes: those are `:kept`, with all they hold. The objects git writes without a write bit itself."
   [store]
   (let [kids (fn [d] (when (fs/directory? d) (fs/list-dir d)))
         refs (when (fs/exists? (fs/path store "refs")) (tree (fs/path store "refs")))
-        kept (map #(fs/path store %) ["config" "hooks" "info" "objects/info"])
+        kept (mapcat tree (filter fs/exists? (map #(fs/path store %) ["config" "hooks" "info" "objects/info"])))
         kept? (set (map str kept))]
-    {:kept (filter fs/exists? kept)
+    {:kept kept
      :dirs (remove (comp kept? str) (concat [store (fs/path store "objects")] (filter fs/directory? (kids (fs/path store "objects")))
                                             (filter fs/directory? refs)))
      :files (remove (comp kept? str) (concat (filter fs/regular-file? (kids store)) (filter fs/regular-file? refs)))}))

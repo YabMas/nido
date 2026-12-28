@@ -70,7 +70,7 @@
   {:evidence "round" :reads [core-writer core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded
-  "Every call core-turn makes outside the daemon carries a deadline: a turn's run is started through platform-launch with its start-to-close, and is ended at it, its outcome recorded cancelled, never success or empty; reading or ending an Enclosure and ending a legacy run's process group are bounded calls, whose unanswered result confirms nothing. The executor port's operations — building a run's command (:launch), reading its outcome (:outcome) and whether it reads settled (:settled?), and reading and doing what is left once it is over (:after, :after!) — run inside the daemon over the Attempt's own files and the clutch's, and start no process."
+  "Every call core-turn makes outside the daemon carries a deadline: a turn's run is started through platform-launch with its start-to-close, and is ended at it, its outcome recorded cancelled, never success or empty; reading or ending an Enclosure and ending a legacy run's process group are bounded calls, whose unanswered result confirms nothing. The executor port's operations — building a run's command (:launch), reading its outcome (:outcome) and whether it reads settled (:settled?), and reading and doing what is left once it is over (:after, :after!) — run inside the daemon over the Attempt's own files and the clutch's, and start no process but the bounded call that reads the Claude token a run is handed from the clutch's secrets."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded-by-reconcile

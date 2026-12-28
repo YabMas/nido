@@ -37,6 +37,7 @@
             [bencode.core :as bencode]
             [clojure.edn]
             [clojure.string :as str]
+            [nido.platform.admission :as admission]
             [nido.platform.chat :as chat]
             [nido.platform.claude-accounts :as accounts]
             [nido.platform.core :as core]
@@ -314,8 +315,10 @@
    name, pulled where missing — else the release image. Answered as the content id it names now
    (`runtime/image-id`, `sha256:<id>`), as nido runs every image of its own: a
    session's container holds the clutch's credentials, so no retag of its tag (a CI build) may
-   change what it runs (decision 2)."
-  [call {:keys [project config-dir release-image cli log] :or {log (fn [_])}} decl]
+   change what it runs (decision 2). A build runs inside `ctx`'s `:in-turn`, a function of it, where
+   one is given: how a caller the machine has not admitted waits for that build's memory
+   (`refresh!`), one built meanwhile being taken instead."
+  [call {:keys [project config-dir release-image cli log in-turn] :or {log (fn [_]) in-turn #(%)}} decl]
   (let [img (:image decl)
         docker (or cli "docker")
         ;; by its content id, tagging nothing: a session's up runs in a verb container, which the
@@ -341,13 +344,15 @@
         ;; build reported, recorded where no Job, session or CI writes (`runtime/record-image!`):
         ;; its tag only names it, since a BuildKit build may move any tag (r4-core 5)
         (or (runtime/recorded-image call tag)
-            (do (log (str "building the session image " tag " from " df))
-                (let [tmp (when-not (:context img) (str (fs/create-temp-dir {:prefix "nido-session-image-"})))
-                      context (if tmp tmp (str (fs/path config-dir (:context img))))]
-                  (try
-                    (runtime/record-image!
-                     tag (runtime/classic-build! call {:dockerfile df :context context :base release-image :tag tag}))
-                    (finally (when tmp (fs/delete-tree tmp))))))))))))
+            (in-turn
+             #(or (runtime/recorded-image call tag)
+                  (let [_   (log (str "building the session image " tag " from " df))
+                        tmp (when-not (:context img) (str (fs/create-temp-dir {:prefix "nido-session-image-"})))
+                        context (if tmp tmp (str (fs/path config-dir (:context img))))]
+                    (try
+                      (runtime/record-image!
+                       tag (runtime/classic-build! call {:dockerfile df :context context :base release-image :tag tag}))
+                      (finally (when tmp (fs/delete-tree tmp)))))))))))))
 
 ;; ── an :eval service, over nREPL ────────────────────────────────────────────
 
@@ -859,7 +864,9 @@
    once as a :service-refresh Job — opened through the core, its Attempt a container of its own
    from the project's session image on the clutch's network, capped and accounted as every Job —
    working in the project's checkout `ctx` names (:project-dir), its output logged; the first that
-   fails ends the refresh, throwing. A step reads `ctx`'s :vars besides the service's host and the
+   fails ends the refresh, throwing. A session image not built yet is built first, admitted as the
+   session start that would else build it, and its room given back before a step asks for its own.
+   A step reads `ctx`'s :vars besides the service's host and the
    project's name and checkout: {{refresh.dump}}, a dump the person named, empty for none. Answers
    the steps run."
   [call {:keys [project project-dir log vars] :or {log (fn [_])} :as ctx} decl svc]
@@ -868,7 +875,9 @@
         run   (job-runner ctx :service-refresh)
         ;; the session image, asked by its pinned anchor (nido's name, which no CI build may
         ;; tag) and run by the content id it names (`nido.platform.enclosure.container/asked-image`)
-        image (runtime/anchor-of (session-image! call ctx decl))
+        in-turn #(admission/with-lease :session-start
+                   {:on-wait (fn [why] (log (str "waiting to build the session image — " why)))} %)
+        image (runtime/anchor-of (session-image! call (assoc ctx :in-turn in-turn) decl))
         vars  (merge {"refresh.dump" ""} vars
                      {"service.host" (declared/host-of project svc) "project.name" project "project.dir" project-dir})]
     (vec (for [step (:refresh s)

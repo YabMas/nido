@@ -421,16 +421,11 @@
           (is (= [1] (mapv :exit (:children @(:report h3)))))))
       (finally (fs/delete-tree dir)))))
 
-(deftest the-jvm-suite-names-its-failures-from-its-output
-  (is (= [{:ns "x.y-test" :test "t2"} {:ns "z-test" :test "t9"}]
-         (#'nido-test/output-failing
-          (str/join "\n" ["Testing x.y-test" "" "FAIL in (t2) (y_test.clj:3)" "expected: 1"
-                          "Testing z-test" "ERROR in (t9 inner) (z_test.clj:9)"
-                          "Ran 3 tests containing 4 assertions."])))))
-
 (deftest a-report-says-which-child-failed-naming-nothing
-  (let [r (#'nido-test/suite-report 1 [{:label "bb shard 1/2" :exit 0 :text ""}
-                                       {:label "JVM suite" :exit 1 :text "Testing q-test\nFAIL in (t) (q.clj:1)"}
+  (let [f (str (fs/create-temp-file {:prefix "failures" :suffix ".edn"}))
+        _ (spit f (pr-str [:fail "q-test" "t"]))
+        r (#'nido-test/suite-report 1 [{:label "bb shard 1/2" :exit 0 :text ""}
+                                       {:label "JVM suite" :exit 1 :failures-file f}
                                        {:label "bb shard 2/2" :exit -1 :text "killed"}])]
     (is (= 1 (:exit r)))
     (is (= [{:ns "q-test" :test "t"}] (:failing r)))
@@ -492,15 +487,17 @@
             "also beside a failing test it named: that one passing on a rerun would hide the call"))
       (finally (fs/delete-tree machine)))))
 
-(deftest a-jvm-suite-a-test-ended-early-fails-the-run
-  ;; [child-cut-short-fails-the-run]: the suite itself, over a tree whose one JVM test runs tests of its
-  ;; own, which print a summary, and then ends the process with 0
+(deftest a-jvm-suite-whose-test-runs-tests-of-its-own-is-read-right
+  ;; [child-cut-short-fails-the-run] [report-names-every-failure]: the suite itself, over a tree whose one
+  ;; JVM test runs a failing test of its own, which prints a failure and a summary, and then ends the
+  ;; process with 0, fails or passes
   (let [base (str (fs/create-temp-dir {:prefix "cut-jvm-"}))
         root (core/nido-source-dir)
         run  (fn [ends]
                (spit (str (fs/path base "test-jvm" "early_test.clj"))
                      (str "(ns early-test (:require [clojure.test :refer [deftest is run-tests]]))\n"
                           "(create-ns 'inner)\n"
+                          "(intern 'inner (with-meta 'fails {:test (fn [] (is false))}))\n"
                           "(deftest t (binding [clojure.test/*report-counters* nil] (run-tests 'inner)) (is true) " ends ")\n"))
                (let [child (#'nido-test/start-jvm-suite!
                             base {:machine (str (fs/create-temp-dir {:dir base})) :tmp base
@@ -513,10 +510,15 @@
       (fs/create-dirs (fs/path base "test-jvm" "nido"))
       (fs/copy (fs/path root "test-jvm" "nido" "test_home_guard.clj") (fs/path base "test-jvm" "nido"))
       (let [c (run "(System/exit 0)")]
-        (is (re-find #"Ran 0 tests containing 0 assertions" (:text c)) (:text c))
+        (is (re-find #"Ran 1 tests containing 1 assertions" (:text c)) (:text c))
         (is (= [1 true] ((juxt :exit :cut-short?) c)) (:text c)))
       (let [c (run "")]
-        (is (= [0 false] ((juxt :exit :cut-short?) c)) (:text c)))
+        (is (= [0 false] ((juxt :exit :cut-short?) c)) (:text c))
+        (is (= [] (:failing (#'nido-test/suite-report 0 [c]))) "a failure the test itself brought about is none of the suite's"))
+      (let [c (run "(is false)")]
+        (is (= [1 false] ((juxt :exit :cut-short?) c)) (:text c))
+        (is (= [{:ns "early-test" :test "t"}] (:failing (#'nido-test/suite-report 1 [c])))
+            "the test that failed, by its own namespace and not by the last one it ran"))
       (finally (fs/delete-tree base)))))
 
 (deftest the-suite-run-is-the-loaded-tree-s-own

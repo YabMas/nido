@@ -16,7 +16,7 @@
             [canvas.coordinator.source.core :as queue]
             [canvas.coordinator.source.start-failures :as start-failures]
             [canvas.coordinator.record.triggers :as triggers]
-            [canvas.coordinator.record.state :refer [Path RunId]]
+            [canvas.coordinator.record.state :refer [RunId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [canvas.coordinator.view.workstreams :as view]
             [canvas.coordinator.view.schedules :as schedules]
@@ -368,10 +368,9 @@
      is the core's to provision. Idempotent on a live session."
     {:signature [:=> [:catn [:project :project/id] [:session-name :session/name] [:opts :map]] :any]
      :delegates [lifecycle/up!]})
-  (Operation machine-rows "Machine facts for every worktree of one project."
-    {:signature [:=> [:catn [:project-name :project/id] [:project-dir Path]] [:vector :map]]})
   (Operation machine-facts "Machine facts for named sessions, keyed by name."
-    {:signature [:=> [:catn [:project :project/id] [:names :any]] :map] :delegates [machine-rows]})
+    {:signature [:=> [:catn [:project :project/id] [:names :any]] :map]
+     :delegates [live-session-names lifecycle/worktree-path lifecycle/app-url]})
   (Operation session-recovery
     "Session recovery as the Operations page shows it. The door, not the derivation: it gathers
      kept failures, the clutch's recoveries — its recovery runs, archived recovery holders and

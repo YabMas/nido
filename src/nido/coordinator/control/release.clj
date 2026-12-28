@@ -135,11 +135,17 @@
    say when it started, as a person's does. A recovery's own log (`recover-…`,
    `runtime/recover-if-cut-off!`) is none of them: it gives the upgrade it puts back its verdict, in
    that upgrade's log. Nor is that of a making alone (`prep-…`, `runtime/start-landing!`), which moves
-   nothing; one by hand goes on as its upgrade, in the same log."
+   nothing; one by hand goes on as its upgrade, in the same log. Nor is one that goes while they are
+   looked through."
   []
   (let [dir (upgrades-dir)]
     (if (fs/directory? dir)
-      (vec (sort-by (juxt #(.toMillis (fs/last-modified-time %)) #(str (fs/file-name %))) (remove #(re-find #"^(recover|prep)-" (str (fs/file-name %))) (fs/glob dir "*.log"))))
+      (->> (fs/glob dir "*.log")
+           (remove #(re-find #"^(recover|prep)-" (str (fs/file-name %))))
+           (keep #(try [(.toMillis (fs/last-modified-time %)) (str (fs/file-name %)) %]
+                       (catch java.nio.file.NoSuchFileException _ nil)))
+           (sort-by (juxt first second))
+           (mapv peek))
       [])))
 
 (def ^:private untold-line #"^core upgrade UNKNOWN — (.*)$")
@@ -190,14 +196,16 @@
    `nido core:upgrade` — read from its log and exit file under the home's core/upgrades/, or nil
    when none is kept."
   []
-  (when-let [log (some-> (peek (upgrade-logs)) str)]
+  (let [at (volatile! (str (upgrades-dir)))]
     (try
-      (let [ex (str/replace log #"\.log$" ".exit")]
-        (read-outcome log (vec (str/split-lines (slurp log)))
-                      (when (fs/exists? ex) (or (parse-long (str/trim (slurp ex))) -1))
-                      (- (System/currentTimeMillis) (.toMillis (fs/last-modified-time log)))))
+      (when-let [log (some-> (peek (upgrade-logs)) str)]
+        (vreset! at log)
+        (let [ex (str/replace log #"\.log$" ".exit")]
+          (read-outcome log (vec (str/split-lines (slurp log)))
+                        (when (fs/exists? ex) (or (parse-long (str/trim (slurp ex))) -1))
+                        (- (System/currentTimeMillis) (.toMillis (fs/last-modified-time log))))))
       (catch Exception e
-        {:outcome :unknown :log log :why (str "its output could not be read: " (or (ex-message e) (str (class e))))}))))
+        {:outcome :unknown :log @at :why (str "its output could not be read: " (or (ex-message e) (str (class e))))}))))
 
 (defn ^{:malli/schema [:=> [:cat] [:or [:map {:closed true} [:log :string]] [:map {:closed true} [:refused :string]]]]}
   update!

@@ -1014,12 +1014,25 @@
           (put-file! f (pr-str v)))
         (doseq [f (kept (str (fs/create-dirs (fs/path from "gone"))))] (put-file! f "{}"))
         (wt to)
-        (is (= 2 (#'nc/rekey-rebases! home {from to})) "a worktree that did not come keeps its record as it was")
+        (is (= 2 (#'nc/rekey-rebases! home {from to} [from])) "a worktree that did not come keeps its record as it was")
         (is (= [{:before "arc"} {:onto "main" :token "t"}] (map #(edn-at %) (kept (wt to))))
             "both are where the session's own readers look for them")
         (is (not-any? fs/exists? (kept (wt from))))
         (is (every? fs/exists? (kept (str from "/gone"))))
-        (is (= 0 (#'nc/rekey-rebases! home {from to})) "a second pass finds nothing to rename")))))
+        (is (= 0 (#'nc/rekey-rebases! home {from to} [from])) "a second pass finds nothing to rename")))))
+
+(deftest a-rebase-record-of-a-session-whose-name-holds-a-slash-is-renamed-too
+  (with-parent
+    (fn [parent]
+      (let [home (str (fs/create-dirs (fs/path parent "home")))
+            from (str (fs/create-dirs (fs/path parent "there" "p-worktrees")))
+            to   (str (fs/create-dirs (fs/path parent "here" "p-worktrees")))
+            kept (fn [d] (with-redefs [core/nido-root (constantly home)]
+                           [(#'change/rebase-record-path "p" d) (#'rebase/marker-path "p" d)]))]
+        (doseq [d [from to]] (fs/create-dirs (fs/path d "feat" "x" ".jj")))
+        (doseq [f (kept (str from "/feat/x"))] (put-file! f (pr-str {:before "arc"})))
+        (is (= 2 (#'nc/rekey-rebases! home {(str (fs/parent from)) (str (fs/parent to))} [from])))
+        (is (= [{:before "arc"} {:before "arc"}] (map #(edn-at %) (kept (str to "/feat/x")))))))))
 
 (defn- key-pair!
   "A throwaway OpenSSH key pair at `f`."

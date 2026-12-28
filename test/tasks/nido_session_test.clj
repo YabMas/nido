@@ -391,10 +391,15 @@
                ;; one taken up again after its loss, in a new container: left where it runs
                {:boot-id "stopped-202612201000" :instance-id "brian--again" :project "brian"
                 :worktree (wt "again") :registered-at "2026-12-18T09:00:00Z"
+                :lost-at "2026-12-20T10:00:00Z"}
+               ;; one taken up again whose events since carry no cwd
+               {:boot-id "stopped-202612201000" :instance-id "brian--bare" :project "brian"
+                :worktree (wt "bare") :registered-at "2026-12-18T09:00:00Z"
                 :lost-at "2026-12-20T10:00:00Z"}]
         convs [{:id "c-docked" :cwd (str (fs/path base "docked")) :last-at-ms (ms "2026-12-20T09:59:00Z")}
                {:id "c-moved" :cwd (str (fs/path base "moved")) :last-at-ms (ms "2026-12-20T11:30:00Z")}
-               {:id "c-again" :cwd (str (fs/path base "again")) :last-at-ms (ms "2026-12-20T10:30:00Z")}]
+               {:id "c-again" :cwd (str (fs/path base "again")) :last-at-ms (ms "2026-12-20T10:30:00Z")}
+               {:id "c-bare" :cwd (str (fs/path base "bare")) :last-at-ms (ms "2026-12-20T09:50:00Z")}]
         calls (atom [])]
     (try
       (let [out (with-redefs [nido.coordinator.work/owed-revivals (constantly {:casualties cs :unreadable []})
@@ -403,6 +408,10 @@
                               lifecycle/worktrees-dir      (constantly base)
                               state/session-home-dir       (fn [_ s] (str "/homes/" s))
                               session-events/conversations (constantly convs)
+                              session-events/events-since  (fn [id _]
+                                                             {:cursor 0 :events (when (= "c-bare" id)
+                                                                                  [{:at "2026-12-20T09:50:00Z" :cwd (str (fs/path base "bare"))}
+                                                                                   {:at "2026-12-20T10:30:00Z"}])})
                               fleet/snapshot               (constantly [])
                               fleet/machine-bytes          (constantly (* 100 1024 1024 1024))
                               fleet/in-use-bytes           (constantly 0)
@@ -422,6 +431,7 @@
         (is (re-find #"docked: asked the desk for a tab — without a desk running, type: nido shell" out)
             "and the command is printed for a person without a desk")
         (is (re-find #"moved: asked the desk for a tab" out))
+        (is (str/includes? out "bare: conversation taken up again since the session was lost"))
         (is (str/includes? out "again: conversation taken up again since the session was lost")
             "a conversation written after its loss is left where it runs"))
       (finally (fs/delete-tree tmp)))))

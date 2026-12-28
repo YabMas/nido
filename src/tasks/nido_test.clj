@@ -230,7 +230,8 @@
 (def ^:private failures-out-env
   "Names the file a bb shard writes, one EDN form a line, as it goes: `[:start ns]` before it loads
    a namespace, `[:fail ns test]` for each test reported failing or erroring there, `[:end ns]` once
-   the namespace's tests have run — so a namespace a shard died in reads as started and not ended."
+   the namespace's tests have run — so a namespace a shard died in reads as started and not ended.
+   The JVM suite writes its `[:fail ns test]` to one too (`nido.test-home-guard/naming-failures!`)."
   "NIDO_TEST_FAILURES_OUT")
 
 (def ^:private ran-out-env
@@ -767,12 +768,13 @@
    namespace prefix and `nses` names them, as they narrow the bb suite."
   [root child only nses tests]
   (let [out (str (fs/path (:machine child) "out.log"))
-        ran (str (fs/path (:machine child) "ran"))]
+        ran (str (fs/path (:machine child) "ran"))
+        ff  (str (fs/path (:machine child) "failures.edn"))]
     (assoc child
-           :out out :ran-file ran
+           :out out :ran-file ran :failures-file ff
            :proc (suite-child! (into ["clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"]
                                      (jvm-selection root only nses (or tests {})))
-                               root (:machine child) (assoc (:env child) ran-out-env ran) out jvm-suite-cpu))))
+                               root (:machine child) (assoc (:env child) ran-out-env ran failures-out-env ff) out jvm-suite-cpu))))
 
 (defn- counts
   "The tests, assertions, failures and errors a child's output reports, summed over every
@@ -786,7 +788,7 @@
 ;; ── The suite report ────────────────────────────────────────────────────────
 
 (defn- shard-failing
-  "The tests a bb shard reported failing or erroring, read from the lines it wrote to
+  "The tests a child reported failing or erroring, read from the lines it wrote to
    `failures-file` (`failures-out-env`): {:reported, each `[:fail ns test]`, :unended, a namespace
    it started and never ended — it did not load, or the shard died in it — as failing whole (test
    nil)}. An unended namespace is a failure the shard did not report, so it names no failure."
@@ -799,22 +801,6 @@
         started (distinct (keep (fn [[k n]] (when (= :start k) n)) forms))]
     {:reported (vec (keep (fn [[k n test]] (when (= :fail k) {:ns n :test test})) forms))
      :unended  (vec (for [n started :when (not (ended n))] {:ns n :test nil}))}))
-
-(defn- output-failing
-  "The tests clojure.test's output `text` reports failing or erroring: each `FAIL in (…)` and
-   `ERROR in (…)` line under the `Testing <ns>` line before it, by that namespace and the deftest
-   the line names first — nil where it names none (a fixture's)."
-  [text]
-  (:failing
-   (reduce (fn [{:keys [ns] :as acc} line]
-             (if-let [[_ n] (re-matches #"^Testing (\S+)\s*$" line)]
-               (assoc acc :ns n)
-               (if-let [[_ _ vars] (re-find #"^(FAIL|ERROR) in \(([^)]*)\)" line)]
-                 (cond-> acc
-                   ns (update :failing conj {:ns ns :test (first (remove str/blank? (str/split vars #"\s+")))}))
-                 acc)))
-           {:ns nil :failing []}
-           (str/split-lines (or text "")))))
 
 (defn- cut-short?
   "Whether a child that ran to an exit ended before it ran all it was given, whatever it exited
@@ -845,18 +831,16 @@
 
 (defn- suite-report
   "The SuiteReport of a run whose children are `outputs` and whose exit code is `exit`: each child's
-   exit, and every test any child reported failing or erroring, by namespace and deftest — a bb
-   shard's from the lines it wrote as it ran, with each namespace it started and never ended as
-   failing whole, the JVM suite's from its output — with each child that exited non-zero while
+   exit, and every test any child reported failing or erroring, by namespace and deftest,
+   from the lines it wrote as it ran, with each namespace a bb shard started and never ended as
+   failing whole — with each child that exited non-zero while
    reporting no failing or erroring test marked an unnamed failure, a namespace it never ended
    being none it reported. One marked :cut-short? (`cut-short?`) is an unnamed failure whatever it
    reported: running again the tests it named would leave out those it never came to. So is one with
    :docker-calls: no test it named need be the one that asked."
   [exit outputs]
-  (let [per (mapv (fn [{:keys [label exit failures-file text cut-short? docker-calls]}]
-                    (let [{:keys [reported unended]} (if failures-file
-                                                       (shard-failing failures-file)
-                                                       {:reported (output-failing text) :unended []})]
+  (let [per (mapv (fn [{:keys [label exit failures-file cut-short? docker-calls]}]
+                    (let [{:keys [reported unended]} (shard-failing failures-file)]
                       {:child label :exit exit :reported reported :failing (into reported unended)
                        :unnamed? (or cut-short? (seq docker-calls))}))
                   outputs)]

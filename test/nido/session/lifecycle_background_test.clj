@@ -10,7 +10,8 @@
    [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state :as state]
-   [nido.test.lifecycle :refer [with-session]]))
+   [nido.test.lifecycle :refer [with-session]]
+   [nido.platform.task-args :as task-args]))
 
 (deftest wait-false-returns-addressable-without-bringing-the-container-up
   (with-session {}
@@ -28,6 +29,21 @@
           "the placeholder names the bring-up and no container, so cwd resolution finds the session")
       (is (= :booting (state/entry-phase (get (state/read-registry) wt))))
       (is (= [false] (map :design? @homes)) "the home is written, without the design"))))
+
+(deftest a-start-handed-over-carries-what-a-failed-start-keeps
+  ;; the background up! is the one that keeps the failure, so what it is not told is lost
+  (let [tmp  (fs/create-temp-dir)
+        argv (atom nil)
+        opts {:runtime-key "ws-1" :origin {:kind :unit :ws "ws-1" :unit "u"} :session-profile :full
+              :profile {:services :all} :run-dir "/runs/r" :base "origin/main" :branch "b"}]
+    (try
+      (with-redefs [nido.platform.core/nido-home            (constantly (str tmp))
+                    nido.platform.launch/operator-enclosure (constantly {:id "op"})
+                    nido.platform.launch/start-owned!       (fn [_ a _ _] (reset! argv a) {:started true :pid 1})]
+        (#'lifecycle/spawn-boot! "feat" {:project-name "brian"} (assoc opts :project "brian" :wait false)))
+      (is (= [["feat"] (assoc opts :project "brian" :wait true)]
+             (task-args/split-args (rest (drop-while #(not= "nido:session:up" %) @argv)))))
+      (finally (fs/delete-tree tmp)))))
 
 (deftest wait-false-hands-no-session-over-without-its-home
   ;; [addressable-before-services]
