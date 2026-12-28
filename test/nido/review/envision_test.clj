@@ -79,7 +79,7 @@
              "ws-1:realizes:board:1" "d4" "ws-1:done-when-1" "d5" "rb-1" "d6" ev/rule-id "r1"}})
 
 (def ^:private claim
-  {:node "design:board-lists" :kind :claim :status :due :root-cause true
+  {:node "design:board-lists" :kind :claim :species :guarantee :status :due :root-cause true
    :why [{:because :no-valid-evidence}] :serves [ob] :footprint ["design:board" "sim.board/render"]
    :doc "Lists every run."})
 
@@ -128,7 +128,7 @@
       (is (empty? (:judge-truth r)))
       (is (= ["design:board-lists"] (:waiting r)))))
   (testing "the argument a claim the design rests on is due for is the judge's, though it argues for no part"
-    (let [rely     (assoc claim :assumption true :root-cause false
+    (let [rely     (assoc claim :species :rely :assumption true :root-cause false
                           :why [{:because :argument-not-met :justifications ["discharge"]}])
           judged   (fn [status & {:as more}]
                      (:judge-just (ev/route (reading rely (assoc argument :status :holds) (obligation :due)
@@ -143,7 +143,7 @@
       (is (= [] (:serving r)))))
   (testing "an unaccepted assumption is the person's, and does not hold clearance back"
     (let [all-served (assoc design :serves {"board" [1 2]})
-          rows [(assoc claim :assumption true :root-cause false :why [{:because :unaccepted}])
+          rows [(assoc claim :species :rely :assumption true :root-cause false :why [{:because :unaccepted}])
                 (assoc argument :status :holds)
                 (obligation :live)
                 {:node "ws-1:realizes:board:2⊗ws-1:done-when-2" :kind :obligation :status :live}]
@@ -591,7 +591,7 @@
       (is (some #(= {:id ob :why :unargued} %) (:designer r)))
       (is (false? (:cleared? r)))))
   (testing "an assumption nobody accepted still holds back the obligation resting on it"
-    (let [assumed (assoc claim :node "design:assumed" :assumption true :root-cause false
+    (let [assumed (assoc claim :node "design:assumed" :species :rely :assumption true :root-cause false
                          :why [{:because :unaccepted}])
           r (ev/route (assoc (reading (failing claim) assumed
                                       (assoc (held-argument) :premises ["design:board-lists" "design:assumed"])
@@ -611,6 +611,98 @@
       (let [held-back (ev/route (assoc (reading waits own-premise (held-argument) (obligation :due)) :own [])
                                 ws one-part design)]
         (is (false? (:cleared? held-back)) "the premise is main's, and unjudged: the judge's first")))))
+
+;; a rely the change's part is argued through, discharged from the change's own new guarantee
+
+(def ^:private promise
+  {:node "design:promise" :kind :claim :species :guarantee :status :due :root-cause true
+   :why [{:because :no-valid-evidence}] :serves [ob] :footprint ["design:store"] :doc "The store keeps every run."})
+
+(def ^:private rely
+  {:node "design:rely" :kind :claim :species :rely :assumption true :status :due :root-cause false
+   :why [{:because :premise-not-met :justification "discharge" :premises ["design:promise"]}]
+   :serves [ob] :footprint ["design:board"] :doc "The store the board reads keeps every run."})
+
+(def ^:private discharge
+  {:node "discharge" :kind :justification :target "design:rely" :premises ["design:promise"] :status :holds :serves []})
+
+(defn- route-rely
+  "The routing of a part argued only through `rely`, itself discharged from `promise`, both the
+   change's own unless `own` says otherwise."
+  [{r :rely p :promise d :discharge :keys [own more flags]
+    :or {r rely p promise d discharge own ["design:rely" "design:promise"]}}]
+  (ev/route (-> (apply reading (remove nil? (concat [r p d (assoc (held-argument) :premises ["design:rely"])
+                                                     (obligation :due)] more)))
+                (assoc :own own)
+                (update :flags merge flags))
+            ws one-part design))
+
+(deftest a-rely-waits-on-the-build-only-with-the-guarantees-that-discharge-it
+  (testing "its discharge holds and rests on the change's own unbuilt guarantee: the design clears"
+    (let [r (route-rely {})]
+      (is (true? (:cleared? r)))
+      (is (= ["design:promise" "design:rely"] (:waiting r)))
+      (is (= [] (:held-by r) (:awaited r) (:person r) (:judge-truth r) (:judge-just r) (:designer r))))
+    (is (true? (:cleared? (route-rely {:rely (assoc rely :species :claim)}))) "a rely stated as a bare assumption")
+    (is (true? (:cleared? (route-rely {:own ["design:promise"]}))) "main's own rely, waiting on the same")
+    (is (true? (:cleared? (route-rely {:rely (assoc-in rely [:why 0 :premises] ["design:between"])
+                                       :more [(assoc rely :node "design:between")]})))
+        "through another rely between"))
+  (testing "nothing discharges it: the person's"
+    (let [r (route-rely {:rely (assoc rely :why [{:because :unaccepted}]) :discharge nil})]
+      (is (false? (:cleared? r)))
+      (is (= ["design:rely"] (:person r) (:awaited r)))))
+  (testing "its discharge is not judged, or was judged not to hold"
+    (let [owes     (assoc rely :why [{:because :argument-not-met :justifications ["discharge"]}])
+          unjudged (route-rely {:rely owes :discharge (assoc discharge :status :unjudged)})
+          refuted  (route-rely {:rely owes :discharge (assoc discharge :status :rebutted :failed true :rebutted-by ["rb-9"])})]
+      (is (false? (:cleared? unjudged)))
+      (is (= ["discharge"] (:judge-just unjudged)))
+      (is (false? (:cleared? refuted)))
+      (is (= [{:id "discharge" :status :rebutted :because []}] (:held-by refuted)))))
+  (testing "a premise of its discharge is main's, and unjudged, refuted or read by nothing"
+    (is (= [false ["design:promise"]] ((juxt :cleared? :judge-truth) (route-rely {:own ["design:rely"]}))))
+    (let [r (route-rely {:own ["design:rely"] :promise (failing promise)})]
+      (is (false? (:cleared? r)))
+      (is (= [{:id "design:promise" :why :refuted}] (:designer r))))
+    (is (= [false [{:id "design:promise" :status :moot :because []}]]
+           ((juxt :cleared? :held-by) (route-rely {:promise (assoc promise :status :moot :why [])}))))
+    (is (= [false [{:id "design:promise" :status :absent :because []}]]
+           ((juxt :cleared? :held-by) (route-rely {:promise nil})))))
+  (testing "a premise of its discharge is the change's own, and owed for its form"
+    (is (false? (:cleared? (route-rely {:promise (assoc promise :why [{:because :compound}])
+                                        :flags {:compound [{:claim "design:promise"}]}})))))
+  (testing "a premise of its discharge is the change's own, and no guarantee: the build does not make it true"
+    (doseq [p [(assoc promise :species :requirement) (assoc promise :species :some-new-type)]]
+      (let [r (route-rely {:promise p})]
+        (is (false? (:cleared? r)))
+        (is (= [{:id "design:promise" :status :due :because [:no-valid-evidence]}] (:held-by r)))))
+    (is (true? (:cleared? (route-rely {:promise (assoc promise :species :claim)})))
+        "a guarantee by its kind alone is one")
+    (is (true? (:cleared? (ev/route (assoc (reading (dissoc claim :species) (held-argument) (obligation :due))
+                                           :own ["design:board-lists"])
+                                    ws one-part design)))
+        "so is every claim that is no assumption where the project's fukan tells no type"))
+  (testing "a premise of its discharge is an assumption nobody accepted"
+    (let [r (route-rely {:promise (assoc promise :species :assumption :assumption true :why [{:because :unaccepted}])})]
+      (is (false? (:cleared? r)))
+      (is (= ["design:promise"] (:person r) (:awaited r)))))
+  (testing "something else is wrong with the rely itself"
+    (doseq [b [:rebutted :failed :compound :broken :some-new-reason]]
+      (let [r (route-rely {:rely (update rely :why conj {:because b})})]
+        (is (false? (:cleared? r)) (str b))
+        (is (some #{"design:rely"} (map :id (:held-by r))) (str b)))))
+  (testing "a world assumption is met by acceptance alone, whatever argues for it"
+    (is (false? (:cleared? (route-rely {:rely (assoc rely :species :assumption)})))))
+  (testing "a reading that does not say what the rely waits for, or what sort of claim it is"
+    (is (false? (:cleared? (route-rely {:rely (assoc rely :why [{:because :premise-not-met :justification "discharge"}])}))))
+    (is (false? (:cleared? (route-rely {:rely (assoc rely :why [])}))))
+    (is (false? (:cleared? (route-rely {:rely (dissoc rely :species)})))))
+  (testing "relies discharged from each other"
+    (let [r (route-rely {:rely (assoc-in rely [:why 0 :premises] ["design:other"])
+                         :more [(assoc-in (assoc rely :node "design:other") [:why 0 :premises] ["design:rely"])]})]
+      (is (false? (:cleared? r)))
+      (is (= ["design:other" "design:rely" ob] (map :id (:held-by r)))))))
 
 (deftest what-holds-a-design-back-is-named-where-nobody-is-asked-for-it
   (is (= [] (:held-by (ev/route (reading claim (held-argument) (obligation :due)) ws one-part design)))

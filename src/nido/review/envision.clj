@@ -1045,23 +1045,43 @@
   "Why a claim is due when what is in question is only whether it holds of the code."
   #{:no-valid-evidence :failed :rebutted})
 
+(defn- truth-is-the-build-s?
+  "Whether the truth of the claim a reading's `row` describes is the build's to make: the change
+   states it itself (`own`), and it is a guarantee — by its type, or a claim of no statement type
+   (`:claim`) that is no assumption. A fukan older than the statement types tells no row's type, and
+   every claim it reads that is no assumption is a guarantee: a project pins the fukan that answers
+   for it. A requirement, which says what must come to hold and not what the code does, is not one,
+   nor is a row of any other type."
+  [own row]
+  (and (contains? own (:node row))
+       (not (:assumption row))
+       (contains? #{nil :guarantee :claim} (:species row))))
+
 (defn- build-waiting?
-  "Whether the due claim `id` is due only for want of the build: the change states it itself
-   (`own`), it is a guarantee whose form stands — neither compound nor a computed claim no rule
+  "Whether the due claim `id` is due only for want of the build: it is a guarantee the
+   change states itself (`truth-is-the-build-s?`) whose form stands — neither compound nor a computed claim no rule
    answers — and every reason it is due is its truth, or a premise that is live or itself waits on
    the build. A claim main already holds waits on the build only through such a premise: its own
-   truth is judged as it always was. `seen` guards a cycle of premises, which never waits."
+   truth is judged as it always was. A rely waits only through such a premise too, whoever states
+   it: fukan names a premise not met only of an argument that itself holds, so its discharge stands
+   and what is missing is the build. Any other reason a rely is due is the judge's, the person's or
+   the agent's to answer. A world assumption never waits, since no argument meets it; nor does a row
+   that names no premise it waits for, or an assumption whose sort is not told. `seen` guards a cycle
+   of premises, which never waits."
   [by-id own id seen]
   (let [r (by-id id)]
     (boolean
-     (and r (= :due (:status r)) (not (:assumption r)) (not (contains? seen id))
+     (and r (= :due (:status r)) (seq (:why r)) (not (contains? seen id))
+          ;; `:claim` is a claim of no statement type, whose kind alone makes it a rely
+          (or (not (:assumption r)) (#{:rely :claim} (:species r)))
           (let [seen (conj seen id)]
             (every? (fn [{:keys [because premises]}]
                       (cond
-                        (truth-reasons because)      (contains? own id)
-                        (= :premise-not-met because) (every? #(or (= :live (:status (by-id %)))
-                                                                  (build-waiting? by-id own % seen))
-                                                             premises)
+                        (truth-reasons because)      (truth-is-the-build-s? own r)
+                        (= :premise-not-met because) (and (seq premises)
+                                                          (every? #(or (= :live (:status (by-id %)))
+                                                                       (build-waiting? by-id own % seen))
+                                                                  premises))
                         :else                        false))
                     (:why r)))))))
 
@@ -1101,7 +1121,7 @@
                                     (mapcat #(concat (:premises %) (:justifications %)) (:why r))))))
         itself? (fn [id]
                   (some #(not (or (#{:premise-not-met :argument-not-met} %)
-                                  (and (truth-reasons %) (own id) (not (:assumption (by-id id))))))
+                                  (and (truth-reasons %) (truth-is-the-build-s? own (by-id id)))))
                         (map :because (:why (by-id id)))))
         [passed named]
         (loop [[id & more] (seq ids), seen #{}, named #{}]

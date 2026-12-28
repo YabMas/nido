@@ -27,6 +27,9 @@
   (Operation converge-cmd
     "Converge the workstream's governing design, and clear it when it converges."
     {:signature [:=> [:catn [:args [:* :any]]] :any]}
+    (Claim a-rely-waits-for-the-build-only-through-its-discharge
+      "converge-cmd lets a design clear while a rely it rests on is due only where every reason the reading gives for that is an unmet premise of an argument for the rely that itself holds, and each such premise is live or is due only for want of the build: a guarantee the change states whose form stands and of which nothing but its truth is in question, or a claim waiting in this same way."
+      {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim an-uncleared-design-names-what-holds-it
       "Where converge-cmd reads a design that does not clear and asks the judge nothing more, it prints at least one reason: an item the workstream's agent owes, an assumption the person is to answer, a claim or argument that holds the design back with the state it is in, or that the reading holds no part of the goal as an obligation."
       {:evidence "test" :kind "guarantee" :source "judged"}))
