@@ -27,9 +27,13 @@
   "Why `name` cannot be a project's, or nil. A project's name keys what the home keeps for it, beside
    what other modules keep: a runtime's id is `<project>--<key>`, so a name holding `--` would make
    one id two projects'; and chats/<project>/ shares chats/ with the chat image store at
-   chats/images/, so `images` would put a project's chats inside the store."
+   chats/images/, so `images` would put a project's chats inside the store. The rest is of the form
+   the dashboard reads out of an address (`nido.ui.view-state`), which names no project in another."
   [name]
   (cond
+    (not (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*" name))
+    (str "a project's name is made of letters, digits, dots, dashes and underscores, and starts with a letter or a digit: "
+         (pr-str name))
     (str/includes? name "--") (str "a project's name cannot contain --: " name)
     (= "images" name)         "a project cannot be named images: chats/images is the chat image store"))
 
@@ -37,7 +41,7 @@
                        [:=> [:cat :string :string] [:maybe :string]]]}
   add-refusal
   "Why add! would refuse registering `name`, or nil — at `directory` when given, otherwise the name
-   alone: a name holding `--` or naming the chat image store, the nido project in a clutch other
+   alone: a name of another form than an address can name, holding `--` or naming the chat image store, the nido project in a clutch other
    than the mothership, a directory that does not exist. The one statement of what add! refuses,
    so a caller that must not start what it cannot finish (a split, whose new clutch registers the
    projects it moves) asks it before anything moves."

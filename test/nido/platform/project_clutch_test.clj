@@ -46,5 +46,7 @@
           "a runtime's id <project>--<key> would be two projects'")
       (is (= :project-name (refusal #(project/add! "images" h)))
           "chats/images is the chat image store")
+      (doseq [bad ["_demo" "a b" "x')" "../x" "-a" "" "$x" "a\nb"]]
+        (is (= :project-name (refusal #(project/add! bad h))) (pr-str bad)))
       (is (empty? (project/list-projects)) "nothing written")
       (is (= h (:directory (project/add! "a-b" h))) "a single - is a name like any other"))))

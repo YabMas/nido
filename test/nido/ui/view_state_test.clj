@@ -1,5 +1,7 @@
 (ns nido.ui.view-state-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
+            [nido.platform.project :as project]
             [nido.ui.view-state :as vs]))
 
 (deftest parse-defaults
@@ -34,6 +36,18 @@
     (is (= "brian" (:scope v)))
     (is (= {:project "brian" :ws-id "ws-1"} (:selection v)))
     (is (= 3 (:entry v)))))
+
+(deftest what-is-no-name-names-nothing
+  (doseq [bad ["x') || marker(1) || ('" "a b" "a\"b" "$x" "@x" "../x" "a%b" ".." "-a" "é"]
+          :let [e (java.net.URLEncoder/encode bad "UTF-8")]]
+    (is (project/add-refusal bad) (str "no project is registered under " bad))
+    (is (nil? (:selection (vs/parse {:uri "/" :query-string (str "sel=nido%3A" e)}))) bad)
+    (is (nil? (:selection (vs/parse {:uri "/" :query-string (str "sel=" e "%3Aws-1")}))) bad)
+    (is (nil? (:selection (vs/parse {:uri (str "/workstreams/nido/" (str/replace e "+" "%20"))}))) bad)
+    (is (nil? (:scope (vs/parse {:uri "/" :query-string (str "scope=" e)}))) bad)
+    (is (nil? (:scope (vs/parse {:uri "/" :headers {"cookie" (str "nido-focus=" e)}}))) bad))
+  (is (= {:project "brian.next_2" :ws-id "ws-20261226-0714e8"}
+         (:selection (vs/parse {:uri "/" :query-string "sel=brian.next_2%3Aws-20261226-0714e8"})))))
 
 (deftest parse-reading-position-in-the-pane
   (let [v (vs/parse {:uri "/workstreams" :query-string "entry=3&rounds=1,3"})]

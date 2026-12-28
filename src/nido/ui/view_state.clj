@@ -26,20 +26,30 @@
       "development"   :development
       :other)))
 
+(defn- known-form
+  "`s` where it could be the name of a project or the id of a workstream — letters, digits, dots, dashes
+   and underscores, starting with a letter or a digit — else nil. What is no name is read as none
+   named: it can name nothing nido holds."
+  [s]
+  (when (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*" (str s)) s))
+
 (defn- selection
   "The workstream the request has open: the one a /workstreams/:project/:ws-id
    deep link names, or `?sel=<project>:<ws-id>` — the pane Needs you opens beside its
    list — so either way of reaching a workstream parses to it. `<project>/<ws-id>`
    reads as the colon does: neither part can hold either separator. The path wins
-   when both are present: it is the page, and a `?sel=` beside it names no other."
+   when both are present: it is the page, and a `?sel=` beside it names no other. nil where a part
+   is of no known form."
   [uri ps]
-  (or (let [[root project ws-id & more] (remove str/blank? (str/split (or uri "") #"/"))]
-        (when (and (= "workstreams" root) (seq project) (seq ws-id) (empty? more))
-          {:project (decode project) :ws-id (decode ws-id)}))
-      (when-let [raw (some (fn [[k v]] (when (= k "sel") v)) ps)]
-        (let [[project ws-id] (str/split (decode raw) #"[:/]" 2)]
-          (when (and (seq project) (seq ws-id))
-            {:project project :ws-id ws-id})))))
+  (let [named (fn [project ws-id]
+                (when (and (known-form project) (known-form ws-id))
+                  {:project project :ws-id ws-id}))]
+    (or (let [[root project ws-id & more] (remove str/blank? (str/split (or uri "") #"/"))]
+          (when (and (= "workstreams" root) (seq project) (seq ws-id) (empty? more))
+            (named (decode project) (decode ws-id))))
+        (when-let [raw (some (fn [[k v]] (when (= k "sel") v)) ps)]
+          (let [[project ws-id] (str/split (decode raw) #"[:/]" 2)]
+            (named project ws-id))))))
 
 (def focus-cookie
   "The cookie that remembers the focused project between visits."
@@ -59,9 +69,9 @@
    which projects exist. `?scope=all` is a link from before every view had one
    project, and says nothing."
   [ps selection headers]
-  (or (some (fn [[k v]] (when (and (= k "scope") (not= "all" v)) (not-empty (decode v)))) ps)
+  (or (some (fn [[k v]] (when (and (= k "scope") (not= "all" v)) (known-form (decode v)))) ps)
       (:project selection)
-      (cookie headers focus-cookie)))
+      (known-form (cookie headers focus-cookie))))
 
 (defn- rounds
   "`?rounds=1,3` -> #{1 3}: which review rounds the workstream pane has unfolded

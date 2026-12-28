@@ -369,7 +369,9 @@
       ":sel composes with the rest")
   (is (= "?scope=brian&sel=brian:w1"
          (#'views/screen-query {:scope "brian"} {:sel "brian:w1"}))
-      "scope and selection compose"))
+      "scope and selection compose")
+  (is (= "?scope=a%27%29b&sel=brian:%27%29%24x%40%28" (#'views/screen-query {:scope "a')b"} {:sel "brian:')$x@("}))
+      "a value closes no string and calls nothing in the expression the query is spelled into"))
 
 (deftest workstreams-page-renders-no-tab-row
   (let [html (views/workstreams-page {:active :workstreams :needs-count 0 :daemon {:state :up}

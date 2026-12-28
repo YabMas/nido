@@ -31,8 +31,8 @@
   (Operation add!
     "Register a project and create its definitions directory, with the rest of the entry it had in
      another clutch's registry when given one, as a split gives it. Refuses a directory that does not
-     exist — a registry entry pointing nowhere fails later, further from the cause — a name holding
-     `--`, which would make a runtime's id `<project>--<key>` two projects', or `images`, the chat
+     exist — a registry entry pointing nowhere fails later, further from the cause — a name not made of
+     letters, digits, dots, dashes and underscores, starting with a letter or a digit, or holding `--`, which would make a runtime's id `<project>--<key>` two projects', or `images`, the chat
      image store's directory beside chats/<project>/, and the nido project in a clutch other than
      the mothership."
     {:signature [:function

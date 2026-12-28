@@ -23,7 +23,7 @@
   {:evidence "round" :owner ui-place :reads [ui-place] :kind "guarantee" :source "judged"})
 
 (Claim deep-link-parses-to-selection
-  "ViewState's parse reads a /workstreams/:project/:ws-id path as the Workstreams surface with that workstream selected, as it reads ?sel=, so a page reached by its deep link parses to the workstream it shows."
+  "ViewState's parse reads a /workstreams/:project/:ws-id path as the Workstreams surface with that workstream selected, as it reads ?sel=, where both are of the form nido registers a project and mints a workstream id in, so a page reached by its deep link parses to the workstream it shows."
   {:evidence "round" :owner ui-view-state :reads [ui-view-state] :kind "guarantee" :source "judged"})
 
 (Claim pane-position-in-location

@@ -632,13 +632,15 @@
    optional overrides. `:sel` adds the selection (\"project:ws-id\"). The single
    place scope and selection are serialized — so a row link, a poll refresh, and
    a deep link all carry the identical view-state. Scope \"all\" is omitted,
-   keeping /workstreams clean."
+   keeping /workstreams clean. Each value is encoded, quotes and parentheses too: the query is
+   spelled into Datastar expressions, inside a string."
   [{:keys [scope kind]} & [overrides]]
-  (let [sel   (:sel overrides)
+  (let [enc   (fn [v] (str/replace (java.net.URLEncoder/encode (str v) "UTF-8") "%3A" ":"))
+        sel   (:sel overrides)
         pairs (cond-> []
-                (and scope (not= "all" scope)) (conj (str "scope=" scope))
+                (and scope (not= "all" scope)) (conj (str "scope=" (enc scope)))
                 kind (conj (str "kind=" (name kind)))
-                sel (conj (str "sel=" sel)))]
+                sel (conj (str "sel=" (enc sel))))]
     (if (seq pairs) (str "?" (str/join "&" pairs)) "")))
 
 ;; The workstream pane's READING POSITION —
