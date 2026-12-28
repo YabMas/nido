@@ -316,14 +316,18 @@
   (with-parent
     (fn [parent]
       (let [m (str parent "/.nido") children (atom [])]
-        (with-redefs [nc/machine      (constantly m)
-                      clutch/current  (constantly [:legacy m])
-                      nc/run-child!   (fn [c form _] (swap! children conj [c form]) (pr-str [:moved {:moved [] :failed {}}]))
-                      nc/exit!        (fn [c] (throw (ex-info "exited" {:code c})))]
-          (nc/adopt)
+        ;; which clutch it acts for is resolved as it is, never stubbed: once the list exists this
+        ;; process, started before the new home was, acts for none
+        (with-redefs-fn {#'clutch/env     (constantly {:machine m :cwd parent})
+                         #'release/set-up! (fn [_ _ env] (swap! children conj env))
+                         #'nc/run-child!  (fn [c form _] (swap! children conj [c form]) "")
+                         #'nc/exit!       (fn [c] (throw (ex-info "exited" {:code c})))}
+          #(is (str/includes? (with-out-str (nc/adopt)) "adopt ok")))
+        (testing "every step of it acts for the new clutch"
+          (is (= {"NIDO_HOME" (str m "/homes/mothership") "NIDO_MACHINE" m} (first @children)) "set up acting for the new clutch")
           (is (fs/directory? (str parent "/.nido/homes/mothership")))
           (is (= "mothership" (:mothership (edn-at m "clutches.edn"))))
-          (is (str/includes? (second (first @children)) "nido.platform.project/add!")
+          (is (str/includes? (second (second @children)) "nido.platform.project/add!")
               "the nido project is registered by a child acting for the new home"))))))
 
 (deftest a-setup-verb-records-its-operator-before-any-call

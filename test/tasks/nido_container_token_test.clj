@@ -7,6 +7,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
+   [nido.platform.admission :as admission]
    [nido.platform.launch :as launch]
    [tasks.nido-container :as nido-container]))
 
@@ -31,6 +32,14 @@
         (is (str/starts-with? (get env k) home) k))
       (is (= home (:dir opts)) "run in a directory of its own, so no project settings are read")
       (is (not (fs/exists? home)) "the throwaway HOME is removed after the check"))))
+
+(deftest a-token-check-is-admitted-as-the-agent-run-it-is
+  ;; [bypass-is-closed]: it runs claude, in a light verb nothing else admits
+  (let [covered (atom nil)]
+    (with-redefs [launch/call! (fn [_ _] (reset! covered (admission/covered? :agent-run)) {:exit 0 :out "ok" :err ""})]
+      (#'nido-container/ping "tok"))
+    (is (true? @covered))
+    (is (false? (admission/covered? :agent-run)) "for as long as it runs")))
 
 (deftest a-failed-token-check-still-removes-its-home
   (let [home (atom nil)]

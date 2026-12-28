@@ -295,7 +295,8 @@
    effects read from the clutch's cli container `container` — on this machine
    when `host` is nil, else on the runtime of ssh host `host`: a terminal effect
    for a session becomes a local tab running `nido shell :project <p> <session>`
-   — the host's `nido`, a shell in the session's container — in the requested
+   — the host's `nido`, a shell in the session's container, told the clutch `container`
+   is of whichever one the person's shell names (NIDO_RUNTIME_CLUTCH) — in the requested
    directory, the runtime's, with its command run there when it has one; for a
    remote runtime the tab runs the same over `ssh -t host` (`remote-session-shell`),
    since this machine's `nido` reaches only its own runtime. A terminal effect
@@ -314,7 +315,9 @@
                :command (cond
                           (and project name host) (ssh (remote-session-shell container project name (:dir e) cmd))
                           (and project name)
-                          (str "nido shell :project " (sh-quote project) " " (sh-quote name)
+                          (str (when-let [clutch (second (re-matches #"nido-(.+)-cli" container))]
+                                 (str "NIDO_RUNTIME_CLUTCH=" (sh-quote clutch) " "))
+                               "nido shell :project " (sh-quote project) " " (sh-quote name)
                                " -- env TERM=\"${TERM:-xterm-256color}\" bash -lc " (sh-quote (in-dir (:dir e) cmd)))
                           host (ssh cli)
                           :else cli)}

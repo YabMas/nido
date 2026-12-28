@@ -41,8 +41,8 @@
      reading tree with review-tree's remove-reading!; a directory under the legacy projects/
      whose project the legacy registry does not register it moves to the mothership's
      archive/projects/ rather than its projects/; register! writes clutches.edn naming the
-     mothership and, in the same write, the owner of the legacy triggers' Slack sources; it moves
-     no credential — the host hands each into the clutch's file backend; on a fresh machine the
+     mothership and, in the same write, the owner of the legacy triggers' Slack sources; it hands
+     over no credential — those under the home's secrets/ move as its other files do; on a fresh machine the
      nido project is added with platform-project's add!, in a child given the mothership's
      child-env. It starts no service: it names the `bb nido:runtime:up` that brings the clutch's
      containers up."

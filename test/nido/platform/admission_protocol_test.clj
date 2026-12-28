@@ -202,6 +202,7 @@
           :waiting-asked      #{:lock :grace}
           :process            #{:lock}
           :unplaced           #{:lock :job-end}
+          :reservation        #{:lock}
           :awaiting-enclosure #{:enclosure :lock :grace :job-end}
           :began              #{:enclosure :grace :job-end}
           :foreign-enclosure  #{:lock :job-end}

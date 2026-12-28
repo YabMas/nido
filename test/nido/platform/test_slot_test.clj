@@ -205,6 +205,15 @@
         (is (= [] (filter #(str/includes? (fs/file-name %) ".job-") (fs/list-dir (fs/path @dir "slot"))))))
       (finally (p/destroy-tree holder)))))
 
+(deftest a-hold-whose-lock-cannot-be-tested-stands
+  (let [rec {:id "h" :pid 1 :arrival 1 :worktree "/w/h" :command "h" :state :holding :since 1}
+        at  (fn [n] (fs/path @dir "slot" n))]
+    ;; a lock file that cannot be opened: a directory of its name
+    (fs/create-dirs (at "h.lock"))
+    (spit (str (at "h.edn")) (pr-str rec))
+    (is (= [rec] (records)) "read as held, never as let go")
+    (is (fs/exists? (at "h.edn")))))
+
 (deftest a-relative-slot-root-reaches-a-child-in-another-cwd
   ;; The holder names its slot relatively; its child starts in another directory, where the same
   ;; name would be another slot — one where the lease names no live hold, so the child would start

@@ -211,8 +211,9 @@
    host did not say — is the one `records` name by its pid (the export's scan's: :file, and where the
    entry says so when it was written, :at, the directories it names, :dirs, and its :instance-id). A
    pid the host gave to another process since is in a record too, and the file a registry is kept in
-   is written again for any session, so its time alone shows nothing.
-   :recorded — by one record, it started no later than the entry says and its command line or its
+   is written again for any session, so its time alone shows nothing: of an entry that gives none, nothing
+   shows that the process is older than it.
+   :recorded — by one record, it started no later than the time the entry gives and its command line or its
    directory names the clutch: one of `roots` (the home, its projects' checkouts and worktrees), a
    directory of the entry's, or its session's instance. :other — by every record, it started after
    the entry was written and names none of it. Else :doubt. Pure."
@@ -224,9 +225,9 @@
                              (and inst (re-find (re-pattern (str "(?<![\\w.-])" (java.util.regex.Pattern/quote inst) "(?![\\w.-])"))
                                                 (str args " " cwd))))
                    late  (and at started (> started (+ at 2000)))]
-               (cond (and named started (not late)) :recorded
-                     (and late (not named))         :other
-                     :else                          :doubt)))
+               (cond (and named at started (not late)) :recorded
+                     (and late (not named))            :other
+                     :else                             :doubt)))
         by (map of records)]
     (cond (some #{:recorded} by) :recorded
           (and (seq by) (every? #{:other} by)) :other

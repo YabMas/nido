@@ -30,7 +30,7 @@
     {:signature [:=> [:catn [:recorded [:sequential :map]]] [:vector :map]]})
   (Operation standing-of
     "Whether a running process is the one records name by its pid: recorded, where it started no
-     later than an entry says and its command line or directory names the clutch; another's, where it
+     later than the time an entry gives and its command line or directory names the clutch; another's, where it
      started after every entry and names none of it; else in doubt. Pure."
     {:signature [:=> [:catn [:proc :map] [:records [:sequential :map]] [:roots [:sequential :string]]] [:enum :recorded :doubt :other]]
      :delegates [clutch/relocator]})

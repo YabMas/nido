@@ -37,6 +37,9 @@
 (Module ui-view-state
   "Turning a request into view-state."
   {:child [ViewState]}
+  (Operation known-form
+    "A text where it has the form of a project's or a workstream's name, nil where it can be the name of none."
+    {:signature [:=> [:cat [:maybe :string]] [:maybe :string]]})
   (Operation parse "A request as view-state."
     {:signature [:=> [:catn [:req :map]] ViewState]}))
 

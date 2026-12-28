@@ -16,7 +16,7 @@
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim ui-verbs-run-for-the-clutch
-  "The UI specialist's instructions, rendered at each of its agent starts, give the one command through which it runs nido's verbs: the shell-env of the dashboard clutch's child-env, then `bb --config '<nido-source-dir>/bb.edn'` — the clutch the operator's briefing names and the bb.edn its directory links — so a verb it runs acts in the dashboard's clutch from the source of the release the dashboard runs, never through its worktree's own bb.edn."
+  "The UI specialist's instructions, rendered at each of its agent starts, give the one command through which it runs nido's verbs: the shell-env of the dashboard clutch's child-env, then `bb --config '<nido-source-dir>/bb.edn'` — the clutch the operator's briefing names and the bb.edn its directory links — so a verb it runs acts in the dashboard's clutch from the source of the release the dashboard runs, never through its worktree's own bb.edn. A dashboard that resolves no clutch gives no command and says so."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim ui-reach-tested

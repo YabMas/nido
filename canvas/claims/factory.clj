@@ -148,7 +148,7 @@
   {:evidence "round" :owner machine/view-machine :reads [machine/view-machine machine/gather machine/model] :kind "guarantee" :source "judged"})
 
 (Claim accounting-is-the-read-metrology-knows-no-work
-  "Metrology measures named units and knows no work: an Enclosure's usage is recorded under the Enclosure's id as its unit name."
+  "Metrology's samplers and store measure named units and know no work: the usage of an Enclosure that is a container is recorded under the Enclosure's id, the container's name, as its unit name, and whose it is is for a reader to tell."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/unit-census] :kind "guarantee" :source "judged"})
 
 (Claim cap-read-from-capabilities
@@ -184,7 +184,7 @@
   {:evidence "round" :owner job/core-job :reads [job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim operator-day-row
-  "The operator chat, which is neither a Job nor a Session, is accounted one AccountingRow per finished UTC day: the collector's :operator-days pass, hourly, reads each conversation its clutch's chats recorded on its operator, as it ran in its clutch's operator directory that day, off its transcripts and commits that day's row as one keyed command, which the core refuses for a day not yet over or one already accounted; it looks back seven days."
+  "The operator chat, which is neither a Job nor a Session, is accounted at most one AccountingRow per finished UTC day: the collector's :operator-days pass, hourly, reads each Claude conversation its clutch's chats recorded on its operator, as it ran in its clutch's operator directory that day, off its transcripts and commits that day's row as one keyed command, which the core refuses for a day not yet over or one already accounted. It looks back seven days, so a day no pass could account within them has no row."
   {:evidence "round" :owner job/core-job :reads [job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim status-agrees-with-machine
@@ -204,11 +204,11 @@
   {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
 
 (Claim jobs-by-type
-  "Every kind of work whose concurrent starts make the host's memory spikes — agent judges, fukan checks, test suites, the build and refresh steps of a project's declared services, landings and the core's own agent work — runs as Jobs of a named JobType and is never made as a bounded call, a short command such as a jj, git, gh, psql or sysctl call. A session's services are no Jobs: they run in the session's container, and what waits for the machine's admission is its bring-up. What else starts as no Job is work done once at a time by its nature: a bounded call, which a Job waiting on its own call would deadlock behind other Jobs; the core, intake and dashboard processes [operator-enclosure]; an upgrade, its release image's build included, in the one upgrader container a clutch runs; the read-only core a clutch's adopt or import starts; the store-opening process a clutch's setup starts before its core exists; a dashboard preview, which waits for the machine's admission as itself [a-preview-is-admitted]; and the process or container a Session's verb runs in, whose bring-up waits so too."
+  "Every kind of work whose concurrent starts make the host's memory spikes — agent judges, fukan checks, test suites, the build and refresh steps of a project's declared services, landings and the core's own agent work — runs, where nido starts it, as Jobs of a named JobType and is never made as a bounded call, a short command such as a jj, git, gh, psql or sysctl call. What a session's own services and shells start in the session's container is no Job: what waits for the machine's admission is the session's bring-up, and a project's command run through nido that declares its memory waits for that memory. Of the rest nido starts as no Job, what takes much memory runs one at a time in a clutch or waits for the machine's admission as itself: an upgrade, its release image's build included, runs in the one upgrader container a clutch has; a dashboard preview waits [a-preview-is-admitted], and so does the bring-up a Session's verb makes. A chat's agent, a session's or the operator's, waits for nothing: it runs in a container of its own under a memory cap. What a person's setup, adopt or import of a clutch starts is that one verb's, before the clutch's core admits anything. A bounded call is no Job because a Job waiting on its own call would deadlock behind other Jobs."
   {:evidence "round" :owner job/core-job :reads [job/JobType job/Job job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim session-row
-  "When a down of a Session is committed [service-launch-unawaited], its Enclosure yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying what was metered in it since the down before — the tokens of the chats of every session it carried since then, one stopped while another was up among them — while each of its services that starts a program is accounted on its own Job's row."
+  "When a down of a Session is committed [service-launch-unawaited], that down yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying the tokens its chats spent since the down before — those of every session it carried since then, one stopped while another was up among them. Where those transcripts could not be read the row carries no tokens, and does not say so. A session stopped while the Session goes on for another commits no down of the Session, and no row. A service Job opened under the Session is accounted on its own row; what a service in the session's container uses is on none."
   {:evidence "round" :owner job/core-job :reads [job/session-row job/AccountingRow] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity
@@ -248,7 +248,7 @@
   {:evidence "round" :owner job/core-job :reads [job/AccountingRow job/accounting-row] :kind "guarantee" :source "judged"})
 
 (Claim kept-verb-outlives-starter
-  "A landing the dashboard starts outside nido's runtime is started by platform-kept-run through platform-launch's start-owned! in its clutch's operator Enclosure, ending with that Enclosure rather than its starter, its output and exit line kept in the file the dashboard names, so it lives until it exits or that Enclosure is ended, whatever becomes of the dashboard or the core. Inside the runtime such a landing is a :publish Job, which opens the :landing Job of its gate [published-landing-outlives-its-dashboard], and a core update runs in the clutch's upgrader container [update-reported-after-the-restart]."
+  "A landing the dashboard starts outside nido's runtime is started by platform-kept-run through platform-launch's start-owned! in its clutch's operator Enclosure, ending with that Enclosure rather than its starter, its output kept in the file the dashboard names, so it lives until it exits, is killed or that Enclosure is ended, whatever becomes of the dashboard or the core. A line with its exit code follows its output there however it ended but by SIGKILL, which leaves none; one that could not be started has why and an exit of -1. Inside the runtime such a landing is a :publish Job, which opens the :landing Job of its gate [published-landing-outlives-its-dashboard], and a core update runs in the clutch's upgrader container [update-reported-after-the-restart]."
   {:evidence "round" :owner kept-run/platform-kept-run :reads [kept-run/platform-kept-run kept-run/start! kept-run/outcome] :kind "guarantee" :source "judged"})
 
 (Claim kept-verb-outlives-starter-landing-job-launcher

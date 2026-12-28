@@ -69,7 +69,7 @@
     {:signature [:=> [:catn [:hook-input :map] [:project-of [:=> [:cat :string] [:maybe :string]]]] [:maybe :string]]
      :delegates [jobs]})
   (Claim a-hook-that-cannot-judge-is-named
-    "Where the repository behind a command's directory configures a hooks directory that is not there, or holds a commit-msg hook that cannot be read, run, or brought to an answer, the gate lets the command through and says to the person and the agent that it was not checked, and why; where git or jj gave no answer to whether there is such a hook, it refuses the command and says why."
+    "Where the repository behind a command's directory configures a hooks directory that is not there, or holds a commit-msg hook that cannot be read, run, or brought to an answer, the gate, unless the hook rejects another message of the same command, lets the command through and says to the person and the agent that it was not checked, and why; where git or jj gave no answer to whether there is such a hook, it refuses the command and says why."
     {:evidence "test" :reads [session-commit-gate judgement] :kind "guarantee" :source "judged"})
   (Claim the-projects-hook-runs-where-the-agents-commands-do
     "The gate runs the project's hook in the container the agent's own commands run in, and in none that holds the clutch's credentials."

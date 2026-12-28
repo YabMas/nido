@@ -623,7 +623,12 @@
       (let [dir (repo! tmp conventional-hook)]
         (fs/set-posix-file-permissions (fs/path dir ".git" "hooks" "commit-msg") "rw-r--r--")
         (is (nil? (gate/verdict (bash dir "jj git push -b b"))))
-        (is (str/includes? (:unheld (gate/judgement (bash dir "jj git push -b b"))) "cannot be read and run")))
+        (is (str/includes? (:unheld (gate/judgement (bash dir "jj git push -b b"))) "cannot be read and run"))
+        (testing "nor one whose interpreter is not there: that is no rejection"
+          (spit (str (fs/path dir ".git" "hooks" "commit-msg")) "#!/nowhere/sh\nexit 0\n")
+          (fs/set-posix-file-permissions (fs/path dir ".git" "hooks" "commit-msg") "rwxr-xr-x")
+          (is (nil? (gate/verdict (bash dir "jj git push -b b"))))
+          (is (str/includes? (str (:unheld (gate/judgement (bash dir "jj git push -b b")))) "gave no answer"))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest a-gate-that-could-not-ask-the-hook-says-so

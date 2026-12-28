@@ -409,6 +409,20 @@
                 "no free-space point, never a zero"))))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-hung-listing-of-the-containers-fails-the-fast-pass
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (let [docker (fixture-tool! tmp "docker" (str "echo $$ > " tmp "/pid; exec sleep " never-on-its-own))]
+        (with-redefs-fn {#'sut/runtime-cli (delay docker)
+                         #'nido.platform.enclosure.container/runtime? (constantly true)}
+          #(let [[r ms] (elapsed-ms (fn [] (sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root
+                                                               :home tmp :tool-limits-ms {"docker" limit-ms}})))]
+             (is (< ms within-ms) "it ends at the listing's limit")
+             (is (= :fast (:failed r)) "with no container known, every one would read as vanished")
+             (is (not (contains? r :points)))
+             (is (gone? (str tmp "/pid") 60000) "the hung listing is killed"))))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-hung-jstat-costs-only-its-jvms-points
   (let [tmp (str (fs/create-temp-dir)) procs (str tmp "/proc")]
     (try
@@ -537,6 +551,15 @@
   (is (every? #(= 7 (:t %)) agents) "a point's time is the pass's, never a message's")
   (is (= 7 (v agents "agent-pass" :agent/pass)) "one point marks that the pass ran, its value the pass's own time")
   (is (= 1 (count (filter #(= "agent-pass" (:unit %)) agents)))))
+
+(deftest a-conversation-s-totals-count-its-subagents
+  (is (= [20 66 374 28]
+         (mapv #(v agents conv-1 %) [:agent/conversation-input-tokens :agent/conversation-output-tokens
+                                     :agent/conversation-cache-read-tokens :agent/conversation-cache-write-tokens]))
+      "both its models and its two subagents: 10+3+3+4, 50+7+5+4, 100+200+70+4, 20+0+4+4")
+  (is (= [300 70 1200 0]
+         (mapv #(v agents codex-1 %) [:agent/conversation-input-tokens :agent/conversation-output-tokens
+                                      :agent/conversation-cache-read-tokens :agent/conversation-cache-write-tokens]))))
 
 (deftest only-conversations-changed-since-the-last-pass-are-read
   (let [tmp (str (fs/create-temp-dir))]

@@ -158,7 +158,7 @@
                                (:key-answer (meta @ctrs) {:exit 0 :out "ssh-ed25519 AAAA nido-b-signing\n"})
                                ;; what a release says its core folds: the same of each, unless a test says
                                (some #{"cat"} argv)
-                               {:exit 0 :out (pr-str (merge {:nido.core.store/format {:writes 1 :reads 1} :sources '{a "1"}}
+                               {:exit 0 :out (pr-str (merge {:nido.core.store/format {:writes 1 :reads 1} :sources '{a "1"} :pins "p"}
                                                              (get (:folds (meta @ctrs)) (nth argv (- (count argv) 2)) {:job-step [:ended]})))}
                                :else
                                (let [n (first (pairs argv "--name"))
@@ -219,6 +219,16 @@
       (is (:refused r))
       (is (not-any? #(= "stop" (second %)) @log))))
   (is (not (fs/exists? *aside*)) "nothing is left recorded set aside once a verdict is in")))
+
+(deftest a-cli-that-is-neither-replaced-nor-put-back-is-not-said-to-be-kept
+  (with-aside
+    (let [run (fn [broken]
+                (let [{:keys [call]} (fake-runtime "nido:one")]
+                  (upgrade (fn [argv o] (if (broken argv) {:exit 1 :err "disk full"} (call argv o))) #{"two"})))
+          run?    #(and (= "run" (second %)) (some #{"nido-b-cli"} %))
+          rename? #(= ["rename" "nido-b-cli-prev" "nido-b-cli"] (vec (take-last 3 %)))]
+      (is (re-find #"^the previous cli was kept" (:cli (run run?))))
+      (is (re-find #"could not be put back" (:cli (run (some-fn run? rename?))))))))
 
 (deftest an-upgrade-cut-off-is-put-back-by-whoever-finds-it
   (with-aside
@@ -860,10 +870,10 @@
 (defn- looking
   "`recover-if-cut-off!` as a core looks at `now`, the upgrader running where `running?`, each recovery
    started recorded in `started`."
-  [now started & {:keys [running? refused]}]
+  [now started & {:keys [running? refused unanswered]}]
   (with-redefs [runtime/now-ms         (constantly now)
                 runtime/upgrading?     (constantly (boolean running?))
-                runtime/start-upgrader! (fn [_ o] (if refused {:refused "busy"} (do (swap! started conj o) {:started "x"})))]
+                runtime/start-upgrader! (fn [_ o] (if (or refused unanswered) (cond-> {:refused "busy"} unanswered (assoc :unanswered true)) (do (swap! started conj o) {:started "x"})))]
     (binding [*err* (java.io.StringWriter.)]
       (runtime/recover-if-cut-off! (fn [& _] {:exit 0})))))
 
@@ -896,9 +906,14 @@
         (is (:refused (looking five-min started :refused true)))
         (looking (inc five-min) started)
         (is (= 2 (count @started))))
+      (testing "one the runtime did not answer for may have started: it counts, and the next waits"
+        (looking (* 3 five-min) started :unanswered true)
+        (is (nil? (looking (inc (* 3 five-min)) started)))
+        (is (= 2 (count @started)))
+        (is (= 3 (:tries (read-string (slurp (#'runtime/recoveries-file)))))))
       (is (nil? (runtime/recovery-given-up)))
-      (doseq [n (range 3 20)] (looking (* n five-min) started))
-      (is (= 5 (count @started)))
+      (doseq [n (range 4 20)] (looking (* n five-min) started))
+      (is (= 4 (count @started)) "five with the one nobody answered for")
       (let [{:keys [id words]} (runtime/recovery-given-up)]
         (is (= "u1" id))
         (is (re-find #"core, intake set aside, and 5 recoveries failed: " words)))
@@ -906,7 +921,7 @@
         (spit *aside* (pr-str (assoc record :id "u2")))
         (is (nil? (runtime/recovery-given-up)))
         (looking (* 30 five-min) started)
-        (is (= 6 (count @started)))
+        (is (= 5 (count @started)))
         (fs/delete *aside*)
         (is (nil? (runtime/recovery-given-up)))))))
 
@@ -1152,6 +1167,13 @@
           "nido-machine, nido-claude and nido-cache are every clutch's")
       (is (some #(some (fn [a] (str/starts-with? (str a) "d=/v/machine/homes/b; s=/v/machine/.imports/b; for i in 1 2 3; do rm -rf \"$d\" \"$s\"")) %) @calls)
           "its home leaves the machine volume, and what a failed import streamed of one, tried again where a writer raced it"))))
+
+(deftest a-clutch-taken-down-says-its-key-is-gone-though-nobody-said-it-was-there
+  (let [said (fn [res] (some #(when (= "nido-b-signer-key" (:name %)) (:why %))
+                             (runtime/down! (fn [argv _] (if (= ["volume" "inspect"] (subvec (vec argv) 1 3)) res {:exit 0 :out ""})) settings true)))]
+    (is (string? (said {:exit 0})))
+    (is (string? (said {:timed-out true})) "not read is not that there was none")
+    (is (nil? (said {:exit 1 :err "Error response from daemon: get nido-b-signer-key: no such volume"})))))
 
 (def ^:private carried
   "What `down!`'s reading of a home's projects prints: two of clutch b's, one with no project service."
@@ -1502,7 +1524,7 @@
                                                                             (runtime/landing-unread (call {:exit 0} #{}) c false "dev")))
         "the person is told which release, and what settles it")
     (with-redefs [runtime/dashboard-release (constantly {:image "i" :release "bbbbbbbbbbbb"})]
-      (is (nil? (runtime/landing-onto (call {:timed-out true} #{c}) c)) "nor is it known then what the landing goes onto"))
+      (is (nil? (runtime/landing-onto (call {:timed-out true} #{c}) c true)) "nor is it known then what the landing goes onto"))
     (testing "what main holds"
       (let [main (fn [r-main r-rev in] (runtime/origin-reading
                                         (fn [argv _] (cond (some #{"--is-ancestor"} argv) in
@@ -1588,12 +1610,21 @@
   (let [holds (fn [& pairs] (fn [argv _] (cond (some #{"--is-ancestor"} argv) {:exit (if (some #{(vec (take-last 2 argv))} pairs) 0 1)}
                                                (some #{"rev-parse"} argv) {:exit 0 :out (str/replace (last argv) "^{commit}" "")}
                                                :else {:exit 1 :out ""})))
-        onto  (fn [dash call] (with-redefs [runtime/dashboard-release (constantly (when dash {:image "i" :release dash}))]
-                                (runtime/landing-onto call "aaaaaaaaaaaa")))]
+        onto  (fn [dash call & [dash-only? core]]
+                (with-redefs [runtime/dashboard-release (constantly (when dash {:image "i" :release dash}))]
+                  (runtime/landing-onto call "aaaaaaaaaaaa" (boolean dash-only?) (or core "000000000000"))))]
     (is (= "aaaaaaaaaaaa" (onto nil (holds))))
     (is (= "bbbbbbbbbbbb" (onto "bbbbbbbbbbbb" (holds ["aaaaaaaaaaaa" "bbbbbbbbbbbb"] ["bbbbbbbbbbbb" "refs/heads/main"]))) "not taken back")
     (is (nil? (onto "bbbbbbbbbbbb" (holds ["aaaaaaaaaaaa" "bbbbbbbbbbbb"]))) "nor onto a commit nido's main does not hold")
-    (is (= "aaaaaaaaaaaa" (onto "bbbbbbbbbbbb" (holds))) "an older one is")))
+    (is (= "aaaaaaaaaaaa" (onto "bbbbbbbbbbbb" (holds))) "an older one is")
+    (testing "a core past it, whose upgrade left the dashboard behind, is not taken back either"
+      (let [core "cccccccccccc" past (holds ["aaaaaaaaaaaa" core] [core "refs/heads/main"])]
+        (is (= core (onto "bbbbbbbbbbbb" past false core)))
+        (is (= "aaaaaaaaaaaa" (onto "bbbbbbbbbbbb" past true core)) "the dashboard alone goes onto its landing")))
+    (testing "of two past it, the one further on"
+      (let [call (holds ["aaaaaaaaaaaa" "bbbbbbbbbbbb"] ["aaaaaaaaaaaa" "cccccccccccc"] ["bbbbbbbbbbbb" "cccccccccccc"]
+                        ["bbbbbbbbbbbb" "refs/heads/main"] ["cccccccccccc" "refs/heads/main"])]
+        (is (= "cccccccccccc" (onto "bbbbbbbbbbbb" call false "cccccccccccc") (onto "cccccccccccc" call false "bbbbbbbbbbbb")))))))
 
 (deftest a-landing-s-upgrade-goes-onto-the-image-its-data-was-made-by
   (let [c "0123abcd" image (str "sha256:" (apply str (repeat 64 "a")))
@@ -1613,10 +1644,11 @@
     (is (= [none nil] (run {} nil)) "nothing is built or moved without it")
     (is (= [none nil] (run {} made :onto "ffffffff")) "nor onto another commit than it was made of")
     (is (= [none nil] (run {} made :image? false)) "nor where its image is gone")
+    (is (= [none nil] (run {} (assoc made :image "nido:two"))) "nor onto what a tag names")
     (is (= [{:started "u"} [:upgrader {:only "dashboard" :landed c}]] (run {:surface-only? true} nil)) "the dashboard goes on from nothing")
     (testing "nothing is moved while it is not known whether a service would be taken back"
       (is (= [{:refused "unread"} nil] (run {} made :unread "unread")))
-      (is (= [{:refused "whether the dashboard runs a release past the landing could not be read"} nil] (run {} made :onto nil)))
+      (is (= [{:refused "whether what serves runs a release past the landing could not be read"} nil] (run {} made :onto nil)))
       (is (= [{:started "m"} [:maker {:prepare true :landed c}]] (run {:prepare? true} nil :unread "unread"))
           "one that fetches main first asks it itself, once it has"))
     (doseq [arg [{} {:prepare? true} {:surface-only? true}]]
@@ -1671,6 +1703,13 @@
         (is (= "one" (:unrestored r)) (pr-str r))
         (is (not (contains? r :restored)))
         (is (str/includes? (:why r) "the previous dashboard gives no answer") (pr-str r))
+        (fs/delete-if-exists *aside*)))
+    (testing "nor can the one put back be asked: that is answered too, never thrown"
+      (let [{:keys [call]} (fake-runtime "nido:one") asked (atom 0)
+            r (runtime/upgrade-dashboard! call {:clutch "b" :image "nido:two" :log (fn [_])
+                                                :dashboard-serves (fn [_] (if (= 1 (swap! asked inc)) "no answer" (throw (ex-info "no name" {}))))})]
+        (is (= "one" (:unrestored r)) (pr-str r))
+        (is (re-find #"the previous dashboard could not be asked: .*no name" (:why r)))
         (fs/delete-if-exists *aside*)))
     (testing "an upgrade cut off is put back before a move: nothing is stopped"
       (let [{:keys [call log]} (fake-runtime "nido:one")]
@@ -2042,7 +2081,44 @@
           (is (= "c" (:id @held))))
         (testing "one that ended gives way"
           (reset! held {:id "old" :running false})
-          (is (= {:started n} (runtime/start-upgrader! call {:id "e"}))))))))
+          (is (= {:started n} (runtime/start-upgrader! call {:id "e"}))))
+        (testing "one that runs is what a second is told of, the core's container read or not"
+          (is (:running (runtime/start-upgrader! (fn [argv o] (if (= "nido-b-upgrade" (last argv)) (call argv o) {:exit 1 :err "No such container"}))
+                                                 {:id "f"}))))))))
+
+(deftest a-store-that-could-not-be-deleted-is-not-forgotten-in-silence
+  (let [home (str (fs/create-temp-dir {:prefix "forget"})) ps (release/paths home)
+        dir  (fs/create-dirs (fs/path (:core ps) "readings-next"))]
+    (try (release/forget-readings! ps "g1")
+         (doseq [n ["g1.db" "g1.db.whole" "g2.db" "prepared.edn"]] (spit (str (fs/path dir n)) "x"))
+         (release/forget-readings! ps "g1")
+         (is (= ["g2.db"] (map fs/file-name (fs/list-dir dir))))
+         (fs/create-dirs (fs/path dir "g1.db" "held"))
+         (is (thrown? Exception (release/forget-readings! ps "g1")))
+         (finally (fs/delete-tree home)))))
+
+(deftest a-start-nobody-answered-is-not-one-that-did-not-start
+  (let [n    "nido-b-upgrade"
+        ask  (fn [res now]
+               (with-redefs-fn {#'runtime/own-settings (constantly {:clutch "b" :image "nido:one" :release "one"})}
+                 (fn []
+                   (let [ran (atom false)]
+                     (runtime/start-upgrader!
+                      (fn [[_ verb & more] _]
+                        (cond (= "run" verb) (do (reset! ran true) res)
+                              (= "nido-b-core" (last more)) {:exit 0 :out (json/generate-string [{"Id" "core" "Config" {"Image" "nido:one" "Labels" core-labels}
+                                                                                                  "State" {"Running" true}}])}
+                              (and @ran now (= n (last more))) {:exit 0 :out (json/generate-string [{"Id" "x" "Config" {"Cmd" ["bb" ":id" now]} "State" {"Running" true}}])}
+                              :else {:exit 1 :err "Error: No such container"}))
+                      {:id "u7"})))))]
+    (is (= {:started n} (ask {:timed-out true} "u7")) "its own runs: it started")
+    (is (:running (ask {:timed-out true} "u8")) "another's")
+    (doseq [res [{:timed-out true} {:exit 1 :err "error during connect: EOF"}
+                 {:exit 125 :err "docker: Error response from daemon: nido gate: the runtime did not answer in time"}]]
+      (is (:unanswered (ask res nil)) (pr-str res)))
+    (doseq [res [{:not-started true :message "no docker"} {:exit 125 :err "docker: Error response from daemon: no space left on device"}
+                 {:exit 125 :err "docker: Error response from daemon: nido gate: refused"}]]
+      (is (= [true nil] ((juxt #(string? (:refused %)) :unanswered) (ask res nil))) (pr-str res)))))
 
 (deftest nothing-on-a-gates-network-opens-a-raw-socket
   ;; a gate knows its caller by its address, which raw sockets could answer for in another's place

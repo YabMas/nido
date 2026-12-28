@@ -26,7 +26,8 @@
       "development"   :development
       :other)))
 
-(defn- known-form
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
+  known-form
   "`s` where it could be the name of a project or the id of a workstream — letters, digits, dots, dashes
    and underscores, starting with a letter or a digit — else nil. What is no name is read as none
    named: it can name nothing nido holds."

@@ -36,7 +36,7 @@
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/clutches clutch/machine-dir clutch/home-of clutch/Band] :kind "guarantee" :source "judged"})
 
 (Claim clutch-registry-list-written-whole
-  "A machine directory's list of clutches is one file, the path clutches-file answers, and every writer of it updates it whole. Updates of one list are serialised across processes: a writer acts only while it holds the lock on the lock file then standing beside the machine directory, and remove-machine!, which deletes the directory and then that file, does so holding it. Each writer replaces the file in one rename, so a reader never sees part of a list and no update is lost to another."
+  "A machine directory's list of clutches is one file, the path clutches-file answers, and every writer of it updates it whole. Updates of one list are serialised across processes: a writer acts only while it holds the lock on the lock file then standing beside the machine directory, or in it where its parent may not be written, as in nido's runtime, and remove-machine!, which deletes the directory's files and that one last of them, does so holding it. Each writer replaces the file in one rename, so a reader never sees part of a list and no update is lost to another."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/clutches-file clutch/register! clutch/claim-source! clutch/remove-machine!] :kind "guarantee" :source "judged"})
 
 (Claim clutch-registry-paths-from-own-home
@@ -76,7 +76,7 @@
   {:evidence "round" :owner core/platform-core :reads [core/loaded-root core/platform-core] :kind "guarantee" :source "judged"})
 
 (Claim services-run-a-release-verbs-run-the-checkout
-  "The skills, hooks and verbs a clutch's services hand an agent or run for it are the source of the release the service runs, never a checkout on the code volume: nido-source-dir is loaded-root, in nido's runtime the release image's /opt/nido/src, for the intake host, the dashboard and a session's launcher alike, and the core takes the same tree as nido-dir, its run argument — so a verb, a hook or a skill changes only when a release does. What must agree with the core that runs — the conductor's tools, the executor's hook and ask tool, and the nido verbs a core turn is told to run — comes from that same tree."
+  "The skills, hooks and verbs of nido's own that a clutch's services hand an agent or run for it are the source of the release the service runs, never a checkout on the code volume: nido-source-dir is loaded-root, in nido's runtime the release image's /opt/nido/src, for the intake host, the dashboard and a session's launcher alike, and the core takes the same tree as nido-dir, its run argument — so a verb, a hook or a skill changes only when a release does. What must agree with the core that runs — the conductor's tools, the executor's hook and ask tool, and the nido verbs a core turn is told to run — comes from that same tree."
   {:evidence "round" :owner core/platform-core :reads [core/nido-source-dir core/platform-core] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership
@@ -84,11 +84,11 @@
   {:evidence "round" :owner t-land/gate! :reads [t-land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-services
-  "What the upgrade the landings owe does to services, it does to the mothership's alone, by asking its core by the landed commit; what is built is a clean export of nido's main in the origin store on the control volume, never a checkout or the projects registry, which decides nothing about the landing. Acting for any other clutch, or outside nido's runtime, restart-daemon! upgrades nothing."
+  "What the upgrade the landings owe does to services, it does to the mothership's alone, by asking its core by the landed commit; what is built is a clean export of a commit nido's main holds in the origin store on the control volume, never a checkout or the projects registry, which decides nothing about the landing. Acting for any other clutch, or outside nido's runtime, restart-daemon! upgrades nothing."
   {:evidence "round" :owner t-land/restart-daemon! :reads [t-land/restart-daemon!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-services-other-clutches-upgrade-themselves
-  "Any clutch other than the mothership takes a new release only when its own nido:core:upgrade is run."
+  "No landing puts a release on a clutch other than the mothership: run for another clutch, the step that upgrades the services onto a landing upgrades nothing, and names that clutch's own `nido core:upgrade` as what puts it onto a new release."
   {:evidence "round" :owner t-land/nido-land :reads [t-land/restart-daemon! t-land/nido-land] :kind "guarantee" :source "judged"})
 
 (Claim clutch-owns-its-sources
@@ -152,7 +152,7 @@
   {:evidence "round" :owner src-phonehome/source-phonehome :reads [src-phonehome/poll-once! src-phonehome/start-instance!] :kind "guarantee" :source "judged"})
 
 (Claim one-mothership
-  "Every list of clutches names exactly one mothership, the one its clutches' phonehome messages go to: register! names the first clutch a machine registers the mothership and no later one, and a mothership that moves to another machine leaves behind the record of where it lives now, so mothership then answers that and no clutch listed there is one."
+  "Every list of clutches names exactly one mothership, the one its clutches' phonehome messages go to: register! names the first clutch a machine registers the mothership, unless that registration says the mothership lives on another machine, which it records instead, and no later one, and a mothership that moves to another machine leaves behind the record of where it lives now, so mothership then answers that and no clutch listed there is one."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/register! clutch/mothership] :kind "guarantee" :source "judged"})
 
 (Claim one-mothership-holds-the-nido-project
@@ -168,7 +168,7 @@
   {:evidence "round" :owner t-clutch/split :reads [t-clutch/split] :kind "guarantee" :source "judged"})
 
 (Claim adopt-makes-the-mothership
-  "nido:clutch:adopt turns the legacy ~/.nido into the mothership, handing each thing another module keeps to that module. It refuses while any session or turn of the legacy home runs, or any of its services. It removes every checkout a repository records under the home, whatever made it, together with that record — and each generated session home, whose hooks name the clutch they were made in and which session:up writes again. It moves every other file of the home into the mothership's home, <machine directory>/homes/mothership, a directory under projects/ whose project the legacy registry does not register going to its archive/projects/ instead. register! then writes clutches.edn naming the mothership with its band and, in the same write, as the owner of every Slack source the legacy home's triggers declare. It moves no credential and starts no service, naming the bb nido:runtime:up that brings the mothership's containers up."
+  "nido:clutch:adopt turns the legacy ~/.nido into the mothership, handing each thing another module keeps to that module. It refuses while any session or turn of the legacy home runs, or any of its services. It removes every checkout a repository records under the home, whatever made it, together with that record — and each generated session home, whose hooks name the clutch they were made in and which session:up writes again. It moves every other file of the home into the mothership's home, <machine directory>/homes/mothership, a directory under projects/ whose project the legacy registry does not register going to its archive/projects/ instead. register! then writes clutches.edn naming the mothership with its band and, in the same write, as the owner of every Slack source the legacy home's triggers declare. It reads no credential and hands none over: those the home keeps under secrets/ move with it as its other files do, and any kept elsewhere stay there. It starts no service, naming the bb nido:runtime:up that brings the mothership's containers up."
   {:evidence "round" :owner t-clutch/adopt :reads [t-clutch/adopt] :kind "guarantee" :source "judged"})
 
 (Claim across-clutches-by-owner
@@ -180,7 +180,7 @@
   {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/adopt t-clutch/split] :kind "guarantee" :source "judged"})
 
 (Claim operator-per-clutch
-  "The dashboard's operator belongs to the clutch, not to a project, so it runs in every clutch alike: its agent runs in <home>/operator/, which the side chat writes before each agent start — a briefing naming the clutch and the projects it registers, every command it gives carrying that clutch's NIDO_HOME, and a bb.edn linked to that of the release the dashboard runs — with no session brought up. A chat with the operator keeps everything that is its own in its directory under <home>/side-chats/<id>/, its ACP conversation id and its dashboard history included, so whatever moves the directory moves both with it, and one kept where an earlier release put it is moved there the first time the chat reads it. The agent's own transcript is not the clutch's: it lies outside every home, keyed by the directory the operator ran in, so a chat moved to another home begins a fresh conversation at its next start and says so."
+  "The dashboard's operator belongs to the clutch, not to a project, so it runs in every clutch alike: its agent runs in <home>/operator/, which the side chat writes before each agent start — a briefing naming the clutch and the projects it registers, every command it gives carrying that clutch's NIDO_HOME, and a bb.edn linked to that of the release the dashboard runs — with no session brought up. A chat with the operator keeps its ACP conversation id and its dashboard history in its directory under <home>/side-chats/<id>/, so whatever moves the directory moves both with it, and a conversation id kept where an earlier release put it is moved there the first time the chat reads it. The images attached to it lie beside, in the one store of the home's chats, <home>/chats/images, and its history names them. The agent's own transcript is not the clutch's: it lies outside every home, keyed by the directory the operator ran in, so a chat moved to another home begins a fresh conversation at its next start and says so."
   {:evidence "round" :owner side-chat/ui-side-chat :reads [side-chat/ui-side-chat side-chat/write-operator! side-chat/kept-for] :kind "guarantee" :source "judged"})
 
 (Claim records-name-their-home-relatively
@@ -224,5 +224,5 @@
   {:evidence "round" :owner runtime/platform-runtime :reads [runtime/platform-runtime runtime/names runtime/role-argv runtime/gate-argv runtime/ci-gate-argv runtime/signer-argv runtime/up! runtime/down! runtime/upgrade! runtime/replace-gates!] :kind "guarantee" :source "judged"})
 
 (Claim one-supervisor-door
-  "Each of a clutch's long-lived containers — the core, the intake host, the dashboard, the cli, the two gates and the signer — is created with the runtime's restart policy unless-stopped, the one thing that starts nido's own services again after a crash or a reboot; a session's container and a Job's carry none."
+  "Each of a clutch's long-lived containers — the core, the intake host, the dashboard, the cli, the two gates and the signer — is created with the runtime's restart policy unless-stopped, the one thing that starts nido's own services again after a crash or a reboot, but for one an upgrade cut off left stopped, which that upgrade's recovery or intake's look starts; a session's container and a Job's carry none."
   {:evidence "test" :owner runtime/platform-runtime :reads [runtime/platform-runtime runtime/up!] :kind "guarantee" :source "judged"})

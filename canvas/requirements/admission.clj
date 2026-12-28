@@ -71,7 +71,7 @@
    opened."
   {:owner HeavyStart :reads [HeavyStart] :source "judged" :stakeholder Person :priority "must"
    :characteristic "reliability"
-   :fit "No running process but an explorer is stopped, signalled or throttled to admit another start, and nothing else may be ended for room; an explorer is ended only by the process that owns it, where its room lets a waiting start in, and starts again when its page is opened; no work is ended for the memory it uses but by the kernel, at its own container's declared cap."})
+   :fit "No running process but an explorer is stopped, signalled or throttled to admit another start, and nothing else may be ended for room; an explorer is ended for room only by the process that owns it, where its room lets a waiting start in, and starts again when its page is opened; nido ends no work for the memory it uses: the kernel alone does, at its own container's declared cap or where the machine itself has run out."})
 
 (Requirement no-start-around-the-gate
   "No heavy start gets around the gate."
@@ -96,7 +96,7 @@
    nothing twice."
   {:owner HeavyStart :reads [HeavyStart] :source "judged" :stakeholder Person :priority "must"
    :characteristic "reliability"
-   :fit "After the core, the intake host or a waiting process is stopped, killed or restarted, every start whose process began is admitted exactly as long as its container (a Job's Enclosure, or its wrapper process) has a process, none is admitted twice, and an admission whose process never began is withdrawn with the process that took it and asked again."})
+   :fit "After the core, the intake host or a waiting process is stopped, killed or restarted, every start whose process began is admitted exactly as long as its container (a Job's Enclosure, or its wrapper process) has a process, none is admitted twice, and an admission whose process never began is withdrawn with the process that took it, or a minute after its Attempt's record where that process was the core, and asked again."})
 
 (Requirement the-gate-is-visible
   "The person can see what the gate does and why."

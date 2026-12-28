@@ -706,3 +706,118 @@
           (is (some #(and (str/includes? % "does not read") (str/includes? % (str "remove " f))) @said))
           (when fail-on (is (some #(str/includes? % "DROP DATABASE") @said) "and what could not be, said"))
           (is (thrown-with-msg? Exception #"does not read" (declared/provision! (runtime-stub calls) where decl "s1" state))))))))
+
+(deftest a-release-held-for-a-copy-that-was-undone-is-made-at-the-next-bring-up
+  (with-homes
+    (fn [_ state]
+      (let [calls (atom []) where {:clutch "b" :project "brian"}
+            of    (fn [verb] (assoc-in pg-decl [:services 0 :session] {:provision [["make" "x"]] :release [[verb "x"]]}))
+            verbs #(let [r (mapv (comp first (partial take-last 2)) (execs @calls))] (reset! calls []) r)
+            dead  (runtime-stub calls :fail-on "olddrop")
+            f     (#'declared/owed-file where "pg" (declared/session-id "s1"))
+            both  (fn [argv o] (if (some #{"make"} argv) (do (swap! calls conj argv) {:exit 1 :err "boom"}) (dead argv o)))]
+        (declared/provision! dead where (of "olddrop") "s1" state)
+        (declared/release! dead where (of "newdrop") "s1" state)
+        (verbs)
+        (is (thrown-with-msg? Exception #"boom" (declared/provision! both where (of "newdrop") "s1" state)))
+        (is (= ["olddrop" "newdrop" "make" "newdrop"] (verbs)) "the copy it was held for is undone")
+        (is (not (fs/exists? (fs/path state "provisioned-pg"))))
+        (is (= [(declared/session-id "s1")] (#'declared/pay-owed-releases! (runtime-stub calls) where "pg")))
+        (is (= ["olddrop"] (verbs)))
+        (is (not (fs/exists? f)))
+        (testing "and stays held where the undoing failed, since the copy may be there"
+          (declared/provision! dead where (of "olddrop") "s1" state)
+          (declared/release! dead where (of "newdrop") "s1" state)
+          (let [made? (atom false)
+                worse (fn [argv o] (cond (some #{"make"} argv) (do (reset! made? true) {:exit 1 :err "boom"})
+                                         (and @made? (some #{"newdrop"} argv)) {:exit 1 :err "no"}
+                                         :else (dead argv o)))]
+            (is (thrown? Exception (declared/provision! worse where (of "newdrop") "s1" state))))
+          (is (= [] (#'declared/pay-owed-releases! (runtime-stub calls) where "pg")))
+          (is (fs/exists? f)))))))
+
+(deftest a-bring-ups-looks-share-its-time-for-owed-releases
+  (with-homes
+    (fn [_ state]
+      (let [calls (atom []) given (atom []) stub (runtime-stub calls) where {:clutch "b" :project "brian"}
+            call  (fn [argv o] (swap! given conj [(second argv) (:timeout-ms o)]) (stub argv o))]
+        (declared/release! (runtime-stub calls :running? (constantly false)) where decl "s1" state)
+        (is (= [(declared/session-id "s1")] (#'declared/pay-owed-releases! call where "pg")))
+        (is (some (comp #{"inspect"} first) @given))
+        (is (every? #(<= 1000 (second %) 10000) @given) (pr-str @given))
+        (testing "a look the time ran out on leaves the release owed, no command begun"
+          (declared/release! (runtime-stub calls :running? (constantly false)) where decl "s1" state)
+          (reset! calls [])
+          (with-redefs [declared/pay-ms 1500]
+            (is (= [] (#'declared/pay-owed-releases!
+                       (fn [argv o] (Thread/sleep (long (min 700 (:timeout-ms o)))) (stub argv o)) where "pg"))))
+          (is (= [] (execs @calls)))
+          (is (fs/exists? (#'declared/owed-file where "pg" (declared/session-id "s1")))))))))
+
+(deftest a-bring-up-says-what-stays-owed-but-not-what-it-had-no-time-to-begin
+  (with-homes
+    (fn [_ state]
+      (let [calls (atom []) said (atom []) stub (runtime-stub calls)
+            where {:clutch "b" :project "brian" :log #(swap! said conj %)}
+            quiet (dissoc where :log)
+            f     (#'declared/owed-file where "pg" (declared/session-id "s1"))
+            owe!  #(declared/release! (runtime-stub calls :running? (constantly false)) quiet % "s1" state)
+            slow  (fn [argv o] (when (= "exec" (second argv)) (Thread/sleep 2100)) (stub argv o))
+            pay   (fn [call ms] (reset! said []) (reset! calls [])
+                    (with-redefs [declared/pay-ms ms] (#'declared/pay-owed-releases! call where "pg")))
+            tells #(some (fn [s] (and (str/includes? s %) (str/includes? s (str "remove " f)))) @said)]
+        (testing "no time to begin it"
+          (owe! decl)
+          (is (= [] (pay (fn [argv o] (Thread/sleep 700) (stub argv o)) 1500)))
+          (is (= [] (execs @calls)))
+          (is (= [] @said))
+          (is (fs/exists? f)))
+        (testing "begun, and its time out before its last command"
+          (fs/delete f)
+          (owe! (assoc-in decl [:services 0 :session :release] [["DROP" "a"] ["DROP" "b"] ["DROP" "c"]]))
+          (is (= [] (pay slow 3000)))
+          (is (tells "stays owed")))
+        (testing "one that fails, with why where nothing was run"
+          (is (= [] (pay (runtime-stub calls :fail-on "DROP") 10000)))
+          (is (tells "stays owed"))
+          (is (= [] (pay (unread-stub calls {:exit 1 :err "Cannot connect to the Docker daemon"}) 10000)))
+          (is (tells "could not be read")))
+        (testing "a record that does not read is kept, and said"
+          (doseq [text ["{:service \"pg\" :rel" "{}" "[]"]]
+            (spit f text)
+            (is (= [] (pay stub 10000)))
+            (is (tells "does not read") text)
+            (is (= text (slurp f)))
+            (is (= [] (execs @calls)))))))))
+
+(deftest a-release-runs-in-no-container-that-is-anothers-by-now
+  (with-homes
+    (fn [_ state]
+      (let [calls (atom []) said (atom []) stub (runtime-stub calls) n "nido-b-brian-pg"
+            where {:clutch "b" :project "brian" :log #(swap! said conj %)}
+            whose (fn [role of id] (fn [argv o]
+                                     (if (containers/whose? argv)
+                                       (do (swap! calls conj argv)
+                                           {:exit 0 :out (str/join "\t" [id "b" role (if (= role "session") of "") (if (= role "service") of "")])})
+                                       (stub argv o))))
+            f     (#'declared/owed-file where "pg" (declared/session-id "s1"))
+            away  (runtime-stub calls :running? (constantly false))
+            other (whose "session" "brian/pg" "i1")
+            ours  (whose "service" "brian/pg" "i2")]
+        (declared/release! away where decl "s1" state)
+        (reset! calls [])
+        (testing "a bring-up's"
+          (is (= [] (#'declared/pay-owed-releases! other where "pg")))
+          (is (= [] (execs @calls)))
+          (is (fs/exists? f))
+          (is (some #(and (str/includes? % "is session brian/pg of clutch b") (str/includes? % (str "remove " f))) @said)))
+        (testing "a provision's, nor the copy's own steps"
+          (is (thrown-with-msg? Exception #"owed and failed again.*is session brian/pg of clutch b, not service brian/pg" (declared/provision! other where decl "s1" state)))
+          (fs/delete f)
+          (is (thrown-with-msg? Exception #"is session brian/pg of clutch b" (declared/provision! other where decl "s1" state)))
+          (is (= [] (execs @calls))))
+        (testing "its own is run in by the id read with its labels"
+          (is (= ["pg"] (declared/provision! ours where decl "s1" state)))
+          (declared/release! ours where decl "s1" state)
+          (is (seq (execs @calls)))
+          (is (every? #(and (some #{"i2"} %) (not-any? #{n} %)) (execs @calls))))))))

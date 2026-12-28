@@ -1968,6 +1968,19 @@
         (with-out-str (land/land ":cwd" "/nowhere" ":rev" rev)))
       (is (= rev (second @seen)) rev))))
 
+(deftest an-upgrade-lock-that-could-not-be-taken-spends-no-landing-s-upgrade
+  ;; nothing was asked, so nothing is known against the landing: one more try, never a failed upgrade
+  (let [calls (atom [])]
+    (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)
+                  nido.core.release/with-upgrade-lock (fn [_ _] {:refused "the upgrade lock could not be taken: no space"})
+                  nido.core.client/runtime! (fn [& a] (swap! calls conj a) {:started "x" :id "y"})]
+      (doseq [r [(#'land/restart-daemon! "tip") (#'land/move-dashboard! "tip")]]
+        (is (re-find #"no space" (str (:failed r))) "it says why")
+        (is (:way-out r))
+        (is (not (:another? r)))
+        (is (= 1 (:tries (#'land/not-paid {} r))) "a try that started no upgrade")
+        (is (empty? @calls) "and asks the core nothing")))))
+
 (deftest a-landing-asks-nothing-while-another-upgrade-holds-the-lock
   (let [calls (atom [])]
     (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)

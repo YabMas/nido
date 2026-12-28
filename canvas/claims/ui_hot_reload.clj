@@ -27,7 +27,7 @@
   {:evidence "round" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
 
 (Claim surface-landing-moves-the-dashboard-alone-read-by-the-upgrader
-  "upgrade-dashboard! moves the dashboard's container alone onto a release only where every namespace outside the Surface band, and the pinned dependencies, are what the release the running core's container runs says it holds, whoever asked. Any other release, or one of the two that does not say, is refused, naming what differs, and nothing is stopped by it."
+  "upgrade-dashboard! moves the dashboard's container alone onto a release only where every namespace outside the Surface band, and the pinned dependencies, are what the release the running core's container runs says it holds, whoever asked. Any other release is refused, naming what differs, as is the move where one of the two does not say, and nothing is stopped by it."
   {:evidence "test" :owner runtime/platform-runtime :reads [runtime/upgrade-dashboard! runtime/outside-difference] :kind "guarantee" :source "judged"})
 
 (Claim a-dashboard-landing-s-release-is-of-its-commit
@@ -47,7 +47,7 @@
   {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-moves-all-three
-  "upgrade! replaces the dashboard's container with the others onto the release it moves the core onto, so an upgrade that goes live leaves every role on one release whatever a Surface-only landing moved the dashboard onto before it, and drops the record of the dashboard's own release; a restore puts each container back as it ran before the upgrade."
+  "upgrade! replaces the dashboard's container with the others onto the release it moves the core onto, so an upgrade that goes live leaves the core, intake and the dashboard on one release whatever a Surface-only landing moved the dashboard onto before it, and the cli too unless it could not be replaced, which the answer says, and drops the record of the dashboard's own release; a restore puts each container back as it ran before the upgrade."
   {:evidence "round" :owner runtime/upgrade! :reads [runtime/upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim status-names-each-services-release

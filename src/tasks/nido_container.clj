@@ -64,15 +64,19 @@
 (defn- ping
   "What `token` says to a one-word call (`token-answer`) — run by the claude of the process asking (the cli
    container's), under a private throwaway HOME (`private-env`), in a directory of its own, so no
-   settings, hooks, MCP servers or project files anything else wrote are read."
+   settings, hooks, MCP servers or project files anything else wrote are read. Admitted as the agent run
+   it is, its two minutes counted from then."
   [token]
   (let [home (str (fs/create-temp-dir {:prefix "nido-token-check-"}))]
     (try
       (fs/create-dirs (fs/path home ".claude"))
       (token-answer
-       (launch/call! ["claude" "-p" "--model" "haiku" "--strict-mcp-config" "--output-format" "stream-json" "--verbose"
-                      "Reply with the single word: ok"]
-                     {:timeout-ms 120000 :dir home :env (private-env home token)}))
+       (admission/with-lease :agent-run
+         {:class :person
+          :on-wait #(binding [*out* *err*] (println "the check of the token waits for the machine's memory:" %) (flush))}
+         #(launch/call! ["claude" "-p" "--model" "haiku" "--strict-mcp-config" "--output-format" "stream-json" "--verbose"
+                         "Reply with the single word: ok"]
+                        {:timeout-ms 120000 :dir home :env (private-env home token)})))
       (finally (fs/delete-tree home)))))
 
 (defn- show-time [ms]
@@ -832,7 +836,7 @@
         decide! (fn [r]
                   (when-not @decided
                     (reset! decided r)
-                    (say (verdict-line r))
+                    (say (verdict-line (cond-> r dashboard-only (assoc :dashboard-only true))))
                     (record-verdict! id (when landed (landing-result landed r dashboard-only)) (boolean (:live r)))
                     ;; the person's verb reads the verdict from the cli, which is replaced next
                     (let [end (+ (System/currentTimeMillis) 20000)]
@@ -852,7 +856,7 @@
         ;; the next try of a landing's (`landing-result`)
         refuse! (fn [why & [again?]]
                   (drop-export!)
-                  (decide! (cond-> {:refused (str why ", so nothing is upgraded") :dashboard-only dashboard-only}
+                  (decide! (cond-> {:refused (str why ", so nothing is upgraded")}
                              again? (assoc :again? true)))
                   (exit! 1))
         _ (when (and make? (nil? from))
@@ -872,8 +876,8 @@
                                               unread (or unread (when commit (runtime/landing-unread launch/call! landed dashboard-only)))]
                                           (when unread (refuse! unread true))
                                           (when commit
-                                            (or (runtime/landing-onto launch/call! landed)
-                                                (refuse! "whether the dashboard runs a release past the landing could not be read" true))))
+                                            (or (runtime/landing-onto launch/call! landed dashboard-only)
+                                                (refuse! "whether what serves runs a release past the landing could not be read" true))))
                                  (:commit o) (runtime/origin-commit launch/call! (str (:commit o)))
                                  :else (let [t (runtime/release-target launch/call! (runtime/follows-releases? (clutch/current)))]
                                          (when-let [why (:refused t)] (refuse! why))
@@ -907,8 +911,7 @@
                                        (or pin tag)) @lines)
                         _ (reset! release-name (some #(second (re-find #"^built nido:(\S+)" %)) @lines))]
                     (when-not (and (= 0 (:exit r)) built)
-                      (decide! (cond-> {:refused (str "the release image did not build: " (build-refusal r @lines))
-                                        :dashboard-only dashboard-only}
+                      (decide! (cond-> {:refused (str "the release image did not build: " (build-refusal r @lines))}
                                  (not (own-step-failed? @lines)) (assoc :again? true)))
                       (exit! 1))
                     built))
@@ -949,11 +952,10 @@
                       :why     #(release/readings-refusal (assoc ps :rev %) release/upgrade-timeout-ms)
                       :forget! #(when-not shared? (release/forget-readings! ps g))}))
         r (if dashboard-only
-            (assoc (try (release/while-swapping
-                         ps #(runtime/upgrade-dashboard! launch/call! {:id id :image image :release release-named
-                                                                       :dashboard-serves dashboard-serves :log say}))
-                        (catch Exception e (swap-failed e "the dashboard's move failed: ")))
-                   :dashboard-only true)
+            (try (release/while-swapping
+                  ps #(runtime/upgrade-dashboard! launch/call! {:id id :image image :release release-named
+                                                                :dashboard-serves dashboard-serves :log say}))
+                 (catch Exception e (swap-failed e "the dashboard's move failed: ")))
             (try (release/while-swapping
                   ps #(runtime/upgrade! launch/call! (cond-> {:id id :image image :release release-named
                                                               :serving? core-serves? :others-serve others-serve
@@ -1016,10 +1018,10 @@
       ;; the core never said: what it started meanwhile, if anything, says so in its log
       (:silent r) (if (fs/exists? (upgrade-file id "log"))
                     (follow-log id wait-ms made?)
-                    (do (println (str "core upgrade FAILED — " (get-in r [:unavailable :message]))) 1))
+                    (do (println (str (if only "dashboard move" "core upgrade") " FAILED — " (get-in r [:unavailable :message]))) 1))
       :else
-      (do (println (str "core upgrade REFUSED — " (or (:refused r) (some->> (:error r) (str (:message r) " ")) (get-in r [:unavailable :message]) (pr-str r))
-                        " — nothing was stopped"))
+      (do (println (verdict-line {:refused (or (:refused r) (some->> (:error r) (str (:message r) " ")) (get-in r [:unavailable :message]) (pr-str r))
+                                  :dashboard-only (some? only)}))
           1))))
 
 ;; ── the clutch's credentials, carried in from the host ──────────────────────

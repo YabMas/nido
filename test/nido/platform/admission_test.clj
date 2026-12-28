@@ -610,8 +610,9 @@
                           container [nil {:pid 4242} enc {:enclosure "4242"}]
                           awaits    [nil enc {:enclosure "4242"}]
                           began-at  [nil 1]
-                          asked-at  [nil 1]]
-                      (#'admission/lease-kind {:state state :container container :awaits awaits
+                          asked-at  [nil 1]
+                          pool      [nil "containers"]]
+                      (#'admission/lease-kind {:state state :container container :awaits awaits :pool pool
                                                :began-at began-at :asked-at asked-at})))]
     (is (= kinds (set (keys admission/lease-ends))) "every kind is named, and no name is of none")
     (doseq [[k {:keys [held-by ends]}] admission/lease-ends]
@@ -959,6 +960,9 @@
     (is (= (:never-fits r) (:starved r)))
     (doseq [w ["heavy" "8192 MiB" "4096 MiB" "11264 MiB"]] (is (str/includes? (:never-fits r) w))))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"can never start here" (admission/admit! :heavy {})))
+  (let [said (try (admission/enter! :heavy {:owner {:kind :verb :id "x"}}) (catch clojure.lang.ExceptionInfo e (ex-message e)))]
+    (is (str/includes? (str said) "can never start here"))
+    (is (not (str/includes? (str said) "could not be written")) "nor is it told that the gate failed"))
   (is (empty? (:waiters (admission/status))) "it leaves no place behind")
   (is (:id (doto (admission/try-admit! :light {:nest? false}) admission/release!)))
   (swap! reading dissoc :total-bytes)
@@ -1117,6 +1121,26 @@
             (is (settles? w 2000))
             (is (not (admission/room-wanted? e1)) "admitted, it wants nothing")
             (admission/release! @w)))))))
+
+(deftest of-several-explorers-only-the-fewest-that-let-a-waiter-in-are-wanted
+  ;; Two small ones, the oldest, and two large: the large two are enough, the small two are not needed.
+  (let [encs (mapv #(str "nido-ctr-00000000000000" %) ["b1" "b2" "c1" "c2"])
+        size {"nido-ctr-00000000000000b1" 1 "nido-ctr-00000000000000b2" 1
+              "nido-ctr-00000000000000c1" 3 "nido-ctr-00000000000000c2" 3}]
+    (with-redefs-fn {#'admission/*read-container* (fn [{:keys [enclosure]}] {:live? true :used-bytes (* (size enclosure) GiB)})}
+      (fn []
+        (doseq [e encs]
+          (let [l    (admission/contain! (admission/admit! :explorer {:nest? false :cap-bytes (* (size e) GiB)}) {:enclosure e})
+                file (fs/file @root (str (:id l) ".edn"))]
+            (spit file (pr-str (update (edn/read-string (slurp file)) :admitted-at - (* 2 admission/yield-after-ms))))))
+        ;; 2 GiB free beside the headroom, 8 wanted: 6 to be given up
+        (swap! reading assoc :available-bytes (+ headroom (* 2 GiB)))
+        (let [w (admit-async :heavy {:nest? false})]
+          (is (wait-until #(some admission/room-wanted? encs)))
+          (is (= [false false true true] (mapv admission/room-wanted? encs)))
+          (swap! reading assoc :available-bytes (+ headroom (* 8 GiB)))
+          (is (settles? w 2000))
+          (admission/release! @w))))))
 
 (deftest an-explorer-never-wants-another-s-room
   ;; Two dashboards on one machine: the second's explorer waits, it does not end the first's.
@@ -2021,6 +2045,17 @@
         "the ACP adapter a chat's agent runs as, through npx and as its script")
     (is (every? #(= :agent-run (:kind %)) (:started-by-services c)))))
 
+(deftest the-census-reads-a-preview-s-container-as-the-one-its-lease-runs-in
+  ;; what a preview's wrapper writes in the Job container it is started in: its own process, and the
+  ;; Enclosure that carries it
+  (let [own "nido-ctr-0123456789abcdef" free "nido-ctr-fedcba9876543210"
+        rec {:id "p1" :kind :preview :state :admitted :holder 7 :arrival 1 :host "c0ffee"
+             :container {:pid 7 :start 5 :tag own}}
+        seen (fn [r] (map :enclosure (:jobs-slice (#'admission/census-of [r] [] #{} #{own free} (constantly nil)))))]
+    (is (= [free] (seen rec)))
+    (is (= [free] (seen (assoc rec :state :waiting))) "nor is one that waits at the gate around it")
+    (is (= [own free] (seen (assoc rec :pool "containers"))) "a reservation covers nothing")))
+
 (deftest the-readings-bench-enters-admission
   (is (contains? (#'admission/heavy-verbs) "nido:bench:readings")
       "its guard replaces the verb's own process with a JVM test, so the verb is admitted before
@@ -2555,6 +2590,17 @@
   (let [outer (admission/admit! :light {})]
     (admission/reserve-container! {:memory-bytes GiB})
     (is (= (:id outer) (:nested-in (admission/admit! :light {}))))))
+
+(deftest a-reservation-is-not-held-back-by-what-the-allocation-asking-for-it-has-not-used
+  ;; [no-hold-and-wait]: two openers' unspent requests would hold each other's containers back for good
+  (let [allocation @#'admission/allocation]
+    (with-redefs-fn {#'admission/allocation (constantly nil)}
+      #(admission/enter! :heavy {:owner {:kind :verb :id "x"}}))
+    (swap! reading assoc :available-bytes (+ headroom (* 8 GiB)))
+    (is (settles? (reserve-async "a" 8) 5000) "the 8 GiB its allocation owes are not counted while it waits")
+    (is (empty? (#'admission/aside-marks)) "and are owed again once it has them")
+    (is (some? (allocation)))
+    (ends! "a")))
 
 (deftest a-reservation-whose-script-ends-while-it-waits-is-given-up
   (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes (* 12 GiB)})

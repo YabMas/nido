@@ -24,7 +24,8 @@ git() {
 
 # The Claude account in use now, asked of the core at each agent start — never the token the
 # container was given when it was created, which a `token:use` or a spent account has since
-# replaced. One that could not be read is said, and the start's stays. Exported into this shell's environment, never written into an argv.
+# replaced. Exported into this shell's environment, never written into an argv: where a later one
+# cannot be read, which is said, the last one learnt here goes on, being newer than the container's.
 _nido_fresh_claude_token() {
   local t
   t=$(command nido session:claude-token) && [ -n "$t" ] && export CLAUDE_CODE_OAUTH_TOKEN="$t"

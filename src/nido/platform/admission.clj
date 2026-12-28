@@ -822,6 +822,8 @@
                         :ends    "the process that took it ends: a verb, a wrapper, a session's start"}
    :unplaced           {:held-by #{:lock :job-end}
                         :ends    "its taker releases it or ends"}
+   :reservation        {:held-by #{:lock}
+                        :ends    "the process that runs the containers it is for ends"}
    :awaiting-enclosure {:held-by #{:enclosure :lock :grace :job-end}
                         :ends    "its Enclosure ran and emptied; or, before anything ran there, its taker withdraws it, or its taker ended `await-start-grace-ms` ago"}
    :began              {:held-by #{:enclosure :grace :job-end}
@@ -839,9 +841,10 @@
 
 (defn- lease-kind
   "The kind of start `rec` describes, a key of `lease-ends`."
-  [{:keys [state container awaits began-at asked-at]}]
+  [{:keys [state container awaits began-at asked-at pool]}]
   (cond
     (= :waiting state)     (if asked-at :waiting-asked :waiting)
+    pool                   :reservation
     (:pid container)       :process
     (:enclosure container) :enclosure
     (nil? awaits)          :unplaced
@@ -1384,11 +1387,18 @@
 
       :else {:admit? true :unmeasured unmeasured :excess (:excess cpu)})))
 
+(defn- choices
+  "Every way to take `n` of `xs`, those of its earlier members first."
+  [n xs]
+  (cond (zero? n)   [()]
+        (empty? xs) nil
+        :else       (lazy-cat (map #(cons (first xs) %) (choices (dec n) (rest xs))) (choices n (rest xs)))))
+
 (defn- wants
   "The ids of the leases whose work, ended, would let waiter `rec` in now: none where it is
    admitted, waits behind another, or is held on memory pressure; else, among the starts of
-   `yielding-kinds` held for `yield-after-ms`, the one that is enough, else the fewest, oldest
-   first, that together are — and none where all of them are not, so nothing is ended for a start
+   `yielding-kinds` held for `yield-after-ms`, the fewest that together are enough, the oldest of
+   as few — and none where all of them are not, so nothing is ended for a start
    it would not let in. A start of a yielding kind wants none."
   [rec records {:keys [available-bytes processes] :as reading} now]
   (let [offered (->> records
@@ -1402,11 +1412,9 @@
                                      (cond-> reading
                                        available-bytes (update :available-bytes + (reduce + 0 (map #(get @used % 0) ids))))
                                      now))))]
-    (if (or (empty? offered) (yielding-kinds (:kind rec)) (in? []))
+    (if (or (empty? offered) (yielding-kinds (:kind rec)) (in? []) (not (in? offered)))
       []
-      (mapv :id (or (some #(when (in? [%]) [%]) offered)
-                    (some #(when (in? %) %) (map #(take % offered) (range 2 (inc (count offered)))))
-                    [])))))
+      (mapv :id (some #(when (in? %) %) (mapcat #(choices % offered) (range 1 (inc (count offered)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The gate lock
@@ -1859,7 +1867,8 @@
    nothing releases it but the process's own end, however it comes. `:class`, `:cap-bytes` and `:on-wait` are `admit!`'s.
 
    Otherwise it fails before admitting anything, naming why — the process could not be made an
-   allocation, or its description could not be written or the gate's lock taken — and leaves
+   allocation, its request can never fit (`never-fits`), or its description could not be written or
+   the gate's lock taken — and leaves
    nothing behind [one-description-parse]."
   [kind {:keys [owner class cap-bytes on-wait]}]
   (if (allocation)
@@ -1874,7 +1883,11 @@
                                         (pos-int? cap-bytes) (assoc :cap-bytes cap-bytes))
                                  true)
                          (catch InterruptedException t (throw t))
-                         (catch Throwable t (throw (why "its description could not be written or the gate's lock taken" t))))]
+                         (catch Throwable t
+                           (throw (why (if (:never-fits (ex-data t))
+                                         "no wait would let it in"
+                                         "its description could not be written or the gate's lock taken")
+                                       t))))]
       (reset! entered (:id lease))
       :admitted)))
 
@@ -2210,7 +2223,9 @@
    start's taker holds [held-is-read-off-the-kernel]. The request is what the caller states, the
    memory limit it gives the container [request-is-the-kinds-peak]. It is asked for inside an
    allocation too, and nested in none: a container is the daemon's child, so it runs on no
-   allocation of its starter's [pool-holds-whole-requests].
+   allocation of its starter's [pool-holds-whole-requests]. While it waits, the allocation it is asked
+   for in stands aside (`stand-aside`), so no two hold back each other's containers by what neither
+   has used [no-hold-and-wait].
 
    Throws, admitting nothing, where none would end well: this process, or one it descends from,
    already holds a reservation — it asks once, for all the containers it runs — or the request is over
@@ -2225,7 +2240,9 @@
                     {:reason :never-fits :memory-bytes memory-bytes})))
   (refuse-never-fits! {:pool container-pool :request-bytes memory-bytes})
   (when (locked?) (refuse-under-lock! :container))
-  (admit* :container {:class class :on-wait on-wait :nest? false :request-bytes memory-bytes :pool container-pool} true))
+  (stand-aside
+   (fn [_]
+     (admit* :container {:class class :on-wait on-wait :nest? false :request-bytes memory-bytes :pool container-pool} true))))
 
 (defn- bb-binary
   "The babashka running this process — the same one runs the wrapper, whatever PATH a service has."
@@ -2533,7 +2550,8 @@
   "What runs around the gate, given the starts that hold now (`records`), this container's
    processes `procs`, the nido verbs that are not light (`verbs`) and the Job Enclosures that run
    (`jobs`): `{:jobs-slice [...] :started-by-services [...]}` — every running Job container no
-   admitted start names as its container or awaits, `{:enclosure id}`; and every process one of
+   admitted start names as its container or awaits, nor any start, admitted or waiting, is taken in by
+   a process of (a preview's wrapper), `{:enclosure id}`; and every process one of
    nido's long-running services in this container started, directly or not, that is of a named
    kind (`named-kind`) and that no admitted start's allocation holds, `{:pid :started :command
    :service :kind}`. A service's own processes, its tool calls, the light verbs it runs and a
@@ -2542,7 +2560,9 @@
   [records procs verbs jobs cgroup-of]
   (let [admitted (filter #(and (= :admitted (:state %)) (nil? (:pool %))) records)
         waiting  (set (keep #(when (and (= :waiting (:state %)) (nil? (:pool %))) (:holder %)) records))
-        held     (into #{} (keep #(some-> (or (:container %) (:awaits %)) :enclosure str)) admitted)
+        held     (-> #{}
+                     (into (keep #(some-> (or (:container %) (:awaits %)) :enclosure str)) admitted)
+                     (into (comp (remove :pool) (keep #(get-in % [:container :tag]))) records))
         parent   (into {} (map (juxt :pid :ppid)) procs)
         tag-of   (into {} (map (juxt :pid :tag)) procs)
         chain    (fn [pid] (loop [p pid acc [] seen #{}]

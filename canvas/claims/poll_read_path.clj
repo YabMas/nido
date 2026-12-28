@@ -34,11 +34,11 @@
   {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [sweep! refresh-selected! hold! live-session-names workstream] :kind "guarantee" :source "judged"})
 
 (Claim shown-from-the-log-acted-on-by-the-runtime
-  "What says on the dashboard or in the TUI that a session is up — the board, its winding-down band, a pane's machine facts, the revives owed, the fleet card — goes by live-session-names, read from what the core committed, which asks no heartbeat, port or registry. Two say what the runtime holds instead: the machine page, whose rows are the memory of what runs, and the dev environment's control in a workstream's pane, which says what its start or stop would act on."
+  "What says on the dashboard or in the TUI that a session is up — the board, its winding-down band, a pane's machine facts, the revives owed, the fleet card — goes by live-session-names, read from what the core committed, which asks no heartbeat, port or registry. A revive owed also ends once the registry names its session as registered since it was lost. Two say what the runtime holds instead: the machine page, whose rows are the memory of what runs, and the dev environment's control and status in a workstream's pane or its TUI screen, which say what its start or stop would act on."
   {:evidence "test" :owner live-session-names :reads [live-session-names] :kind "guarantee" :source "judged"})
 
 (Claim a-workstream-s-stop-asks-the-runtime
-  "bring-down! stops each session of a workstream that runs now — whose heartbeat is fresh, or which runs no service and is registered in this host boot — whatever the core last committed of it."
+  "bring-down! asks to stop each session of a workstream that runs now — whose container's heartbeat is fresh, or which runs no service and is not known to have been registered before this host boot — whatever the core last committed of it. It tries every one, and throws naming each whose stop failed."
   {:evidence "test" :owner bring-down! :reads [bring-down!] :kind "guarantee" :source "judged"})
 
 (Claim held-rows-staleness-read-per-call

@@ -245,6 +245,16 @@
         (is (= (str (fs/canonicalize dir)) (last (str/split-lines (at host dir)))) (str "runtime of " (or host "this machine")))
         (is (= "/" (last (str/split-lines (at host (str dir "/gone"))))) "one that is not there leaves a shell where it stands")))))
 
+(deftest a-session-s-tab-reaches-the-clutch-the-desk-reads-from-not-the-one-the-shell-names
+  (fs/with-temp-dir [d {}]
+    (spit (str (fs/path d "rc")) "nido() { printf '%s %s' \"nido-$NIDO_RUNTIME_CLUTCH-cli\" \"$1\"; }\n")
+    (let [cmd (:command (desk/localize-container nil "nido-brian-cli" {:kind :terminal :dir "/w" :session {:project "p" :name "s"}}))]
+      (doseq [shell ["bash" "zsh"] :when (fs/which shell)]
+        (is (= "nido-brian-cli shell"
+               (:out (p/shell {:out :string :extra-env {"NIDO_RUNTIME_CLUTCH" "mothership"}}
+                              shell "-c" (str ". " (fs/path d "rc") "; " cmd))))
+            shell)))))
+
 (deftest a-host-s-name-tells-it-apart-only-from-a-machine-whose-own-is-known
   (is (= "devbox" (#'desk/told-apart "devbox" "mac")))
   (is (nil? (#'desk/told-apart "mac" "mac")))

@@ -288,11 +288,11 @@
 ;; ── what a clutch follows ────────────────────────────────────────────────────
 
 (Claim follows-main-or-releases
-  "release-target answers nido's main for a clutch that does not follow releases, and for one that does the greatest release/<yyyy-mm-dd>-<n> tag the origin store holds — by date, then n — among those that name a commit main holds and are dated no later than today, with the commit it names, or a refusal when there is none; it never answers main for a clutch that follows releases."
+  "release-target answers nido's main for a clutch that does not follow releases, and for one that does the greatest release/<yyyy-mm-dd>-<n> tag the origin store holds — by date, then n — among those that name a commit main holds and are dated no later than today, with the commit it names, or a refusal when there is none; it never answers main for a clutch that follows releases. Where git does not say which tags there are, or what a tag that comes before the first such one names, it refuses, saying so, rather than answer an older; and so for main itself."
   {:evidence "round" :owner runtime/release-target :reads [runtime/release-target] :kind "guarantee" :source "judged"})
 
 (Claim only-the-mothership-lands
-  "start-landing! starts no upgrader and answers a refusal for a clutch that follows release tags (follows-releases? of the current clutch), whatever commit the request names; only the mothership is put onto a landing."
+  "start-landing! starts no upgrader and answers a refusal for a clutch that follows release tags (follows-releases? of the current clutch), whatever commit the request names; it puts only the mothership onto a landing, or the home of a machine not yet adopted."
   {:evidence "round" :owner runtime/start-landing! :reads [runtime/start-landing!] :kind "guarantee" :source "judged"})
 
 (Claim only-the-mothership-follows-main

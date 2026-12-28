@@ -81,7 +81,7 @@
                                                    only (assoc :only :dashboard)
                                                    without? (assoc :without-data true)))
                   (catch Exception e
-                    (line! (str "core upgrade FAILED — the upgrade failed: " (or (ex-message e) (str (class e)))))
+                    (line! (str (if only "dashboard move" "core upgrade") " FAILED — the upgrade failed: " (or (ex-message e) (str (class e)))))
                     1))]
     (when (pos? code) (exit! code))))
 

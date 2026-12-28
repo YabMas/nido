@@ -79,7 +79,7 @@
     {:signature [:=> [:catn [:cwd :string] [:rev [:? :string]]] :map]
      :delegates [check review/rejudge! clutch/current]})
   (Claim nothing-unsigned-is-landed
-    "In nido's runtime a landing pushes no commit without a good signature of the clutch's signer: a signer that does not sign ends the attempt interrupted before anything is copied, each copy still unsigned is signed before the arc's tip is read, and one that is not then ends the attempt interrupted before its check, its suite and its push, naming the commit. Nothing is learnt of the change from either, so the landing is tried again."
+    "In nido's runtime a landing pushes no commit without a good signature of the clutch's signer: a signer that does not sign ends the attempt interrupted before anything is copied, each copy still unsigned is signed before the arc's tip is read, and one that is not then ends the attempt interrupted before its check, its suite and its push, naming the commit, or saying that jj did not tell whether they are signed. Nothing is learnt of the change from either, so the landing is tried again."
     {:evidence "round" :reads [nido-land prepare! gate! unsigned-of] :kind "guarantee" :source "judged"})
   (Operation unsigned-of
     "The commits of a listing that carry no good signature, each with its title and why. Pure."

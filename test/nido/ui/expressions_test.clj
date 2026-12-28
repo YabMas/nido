@@ -16,14 +16,17 @@
    [clojure.walk :as walk]
    [edamame.core :as e]
    [hiccup2.core :as h]
+   [nido.coordinator.control :as control]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.work :as work]
    [nido.libraries.ui.action :as action]
    [nido.platform.core :as core]
    [nido.ui.catalog.scenes :as scenes]
    [nido.ui.components.ask :as ui-ask]
    [nido.ui.components.chat :as panel]
    [nido.ui.chat-host :as host]
+   [nido.ui.dev :as dev]
    [nido.ui.domain :as domain]
    [nido.ui.presentation :as presentation]
    [nido.ui.server :as server]
@@ -330,3 +333,33 @@
                                     {:request-method :get :uri "/workstreams"
                                      :query-string "sel=nido:x%27)%20%7C%7C%20pwned(1)%20%7C%7C%20(%27"})))))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-name-in-an-address-is-read-only-where-it-has-the-form-of-one
+  (let [seen (atom [])
+        note (fn [& xs] (swap! seen conj xs) nil)]
+    (with-redefs [work/workstream note work/drain note work/pause! note work/resume! note
+                  work/bring-down! note work/pickup! note work/drain-act! note work/establish-act! note
+                  dev/dev-action! note dev/stop-session! note
+                  control/fire! note control/fire-held! note control/clear-breaker! note
+                  structure/forward note domain/forward note presentation/forward note]
+      (doseq [bad ["..", ".", "-x", "a%2Fb", "a'b", "a%00", "%2e%2e"]
+              [method path] (concat
+                             (for [p ["/_fragment/workstream/%s/ws-1" "/_fragment/workstream/nido/%s"
+                                      "/_fragment/workstream-page/%s/ws-1" "/_fragment/workstream-page/nido/%s"
+                                      "/_fragment/drain/%s/ws-1" "/_fragment/drain/nido/%s"
+                                      "/structure/drains/%s/ws-1" "/structure/drains/nido/%s"
+                                      "/workstreams/%s/ws-1" "/workstreams/nido/%s"
+                                      "/gate/%s/ws-1" "/gate/nido/%s"
+                                      "/structure/explorer/%s/x" "/domain/explorer/%s/x" "/presentation/app/%s/x"]]
+                               [:get p])
+                             (for [p ["/workstreams/%s/ws-1/gate/apply" "/workstreams/nido/%s/pause"
+                                      "/workstreams/%s/ws-1/winddown" "/workstreams/%s/ws-1/sessions/s/dev/stop"
+                                      "/workstreams/pickup/%s" "/drains/%s/ws-1/land" "/drains/nido/%s/census"
+                                      "/establish/%s/ws-1/confirm/1" "/ops/fleet/%s/s/down" "/ops/fire/%s/t"
+                                      "/ops/breakers/%s/t/clear" "/ops/held/%s/t/i/fire"
+                                      "/operations/review-queue/%s/run" "/presentation/app/%s/x"]]
+                               [:post p]))
+              :let [uri (format path bad)]]
+        (testing (str method " " uri)
+          (is (= 404 (:status (server/handle-request {:request-method method :uri uri :headers {}}))))))
+      (is (= [] @seen) "nothing was looked up by one"))))

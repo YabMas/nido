@@ -187,8 +187,9 @@
   "How long after a first try that said nothing the current token is asked for again."
   1000)
 
-(defn- started-with
-  "The Claude token this container was given when it started, or nil."
+(defn- known-token
+  "The newest Claude token known here, or nil: the last one the shell this was called from learnt
+   (nido-shellrc exports each), else the one the container was given when it started."
   []
   (not-empty (System/getenv "CLAUDE_CODE_OAUTH_TOKEN")))
 
@@ -210,20 +211,20 @@
    a call now would go to (`accounts/for-call`) — asked of the core, which reads the clutch's
    secrets, over core.sock with this container's own token where this process reaches no runtime
    itself (a session's container, a Job's); read directly where it reaches the secrets — else the
-   token this container was given when it started. So a session that outlives a `token:use` or a
+   newest one known here (`known-token`). So a session that outlives a `token:use` or a
    spent account starts its next agent on the account in use now, not the one it was created
-   with (r2-sessions 8). One that could not be learnt is asked for once more, and then the start's is
-   answered and stderr says so: it may be of an account the person has moved off."
+   with (r2-sessions 8). One that could not be learnt is asked for once more, and then the newest
+   known is answered and stderr says so: it may be of an account the person has moved off."
   []
   (let [{:keys [token why]} (let [r (current-account)]
                               (if (:why r) (do (Thread/sleep (long token-retry-ms)) (current-account)) r))]
     (when why
       (binding [*out* *err*]
         (println (str "nido: the Claude account in use now could not be read (" why "): "
-                      (if (started-with) "going on with the token this container was started with, perhaps another account's"
+                      (if (known-token) "going on with the newest token known here, perhaps another account's"
                                          "there is none")))
         (flush)))
-    (or (not-empty (str token)) (started-with))))
+    (or (not-empty (str token)) (known-token))))
 
 (defn- sq
   "`s` quoted for a POSIX shell."

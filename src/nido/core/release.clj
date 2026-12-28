@@ -853,14 +853,14 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :any]} forget-readings!
   "Have the readings' store named `groups` stand as ready no longer: it is deleted, and no commit is said
-   to have its stores made."
+   to have its stores made. Throws where one of its files could not be deleted."
   [ps groups]
   ;; what says it is whole goes first: a kill on the way leaves none that says so of a store that is gone
   (doseq [^java.io.File f (sort-by #(let [n (.getName ^java.io.File %)] (cond (str/ends-with? n ".whole") 0 (str/ends-with? n ".db") 1 :else 2))
                                    (mapcat #(.listFiles (io/file (:core ps) %)) ["readings" "readings-next"]))
           :when (str/starts-with? (.getName f) groups)]
-    (io/delete-file f true))
-  (io/delete-file (prepared-file ps) true))
+    (java.nio.file.Files/deleteIfExists (.toPath f)))
+  (java.nio.file.Files/deleteIfExists (.toPath (prepared-file ps))))
 
 (defn- before-main?
   "Whether a JVM that exited 1 and wrote `err` was ended by the machine before the release's `-main` could
@@ -883,7 +883,8 @@
 
 (defn- made-readings
   "One try of `make-readings!`: {:ready <the store's name>}, :stood? where it was found
-   standing, or {:failed why}, :again? where the cause is not of the release's own code."
+   standing, or {:failed why}, :again? where the cause is not of the release's own code, or nothing was
+   said of it."
   [run]
   (try (let [budget-ms (policy/of [:landing :readings-budget-ms])
              {:keys [exit out err timed-out not-started message]}
@@ -898,8 +899,9 @@
            :else
            (cond-> {:failed (or (last-said out) (last-said err) (str "it exited " exit))}
              ;; `-main` exits 1 for the release's own code, as clojure does for source that does not load;
-             ;; a JVM the machine had no memory for says so on its stdout
-             (or (not= 1 exit) (before-main? (str err "\n" out))) (assoc :again? true))))
+             ;; a JVM the machine had no memory for says so on its stdout. Both say why: an exit 1 that
+             ;; says nothing is neither's
+             (or (not= 1 exit) (not (or (last-said out) (last-said err))) (before-main? (str err "\n" out))) (assoc :again? true))))
        (catch Exception e {:failed (or (ex-message e) (str (class e))) :again? true})))
 
 (defn ^{:malli/schema [:=> [:cat fn? fn?] :map]} make-readings!

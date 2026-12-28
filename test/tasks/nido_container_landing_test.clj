@@ -33,7 +33,7 @@
       (put! "src/app/core/more.clj" "(ns app.core.more)\n")
       (is (= "app.core.model and 1 more" (runtime/outside-difference was (said))))))
   (is (= "a pinned dependency" (runtime/outside-difference {:sources {} :pins "a"} {:sources {} :pins "b"})))
-  (doseq [[a b] [[nil {:sources {}}] [{:sources {}} nil]]]
+  (doseq [[a b] [[nil {:sources {} :pins "a"}] [{:sources {} :pins "a"} nil] [{:sources {}} {:sources {}}]]]
     (is (string? (runtime/outside-difference a b)) "one that says nothing is not said to be the same tree")))
 
 (deftest a-failed-image-build-is-told-by-what-its-step-said

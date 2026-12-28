@@ -15,7 +15,7 @@
    On a host it uses the machine's own login, and in a Job or a session the token the core gave
    that container; the clutch's own processes hand each call the clutch's token."
   (Claim gh-is-asked-with-the-clutchs-token-or-not-at-all
-    "In a process of nido's runtime that holds the clutch's credentials, intake's among them, every gh call is handed the clutch's GitHub token in its own environment alone, never in an argument and never in that process's, and reads no configuration another container could have written. Where the clutch keeps no such token, or it could not be read, gh is not run and the call answers an error saying which, never an empty listing."
+    "In a process of nido's runtime that holds the clutch's credentials, intake's among them, every gh call is handed the clutch's GitHub token in its own environment alone, never in an argument and never in that process's, and reads no configuration another container could have written. Where the clutch keeps no such token, or it could not be read, gh is not run and the call answers an error saying which, never an empty listing. A process that holds no credentials of the clutch's, a Job's or a session's or one on a host, runs gh with whatever login gh itself finds there."
     {:evidence "test" :reads [github-client sh! list-merged-prs] :kind "guarantee" :source "judged"})
   (Operation sh! "Shell out to gh. A redef seam."
     {:signature [:=> [:catn [:args :any]] :map]})

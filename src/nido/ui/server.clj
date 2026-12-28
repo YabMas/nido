@@ -1506,7 +1506,7 @@
         (and (= 4 (count segments)) (= "_fragment" (first segments)) (= "workstream-page" (nth segments 1)))
         (ws-page-fragment-response (nth segments 2) (nth segments 3) (view-state req))
 
-        ;; GET /_wire/datastar.js — Datastar, the release's own copy
+        ;; GET wire/bundle-path — the script every page loads, the release's own copy
         (= wire/bundle-path uri)
         (wire/bundle)
 
@@ -1699,15 +1699,39 @@
                                        :else wire/inert-headers)
                                  %))))))
 
+(def ^:private named-in-paths
+  "Where a path names a project, and behind it a workstream: what the path begins with, and how many
+   names follow."
+  [[["workstreams"] 2] [["gate"] 2] [["drains"] 2] [["establish"] 2] [["structure" "drains"] 2]
+   [["_fragment" "workstream"] 2] [["_fragment" "workstream-page"] 2] [["_fragment" "drain"] 2]
+   [["ops" "fleet"] 1] [["ops" "fire"] 1] [["ops" "breakers"] 1] [["ops" "held"] 1]
+   [["operations" "review-queue"] 1]
+   [["structure" "explorer"] 1] [["domain" "explorer"] 1] [["presentation" "app"] 1]])
+
+(defn- names-nothing?
+  "Whether path `uri` has, where a project or a workstream is named, what can be the name of none
+   (`view-state/known-form`). Such a name is looked up nowhere."
+  [uri]
+  (let [segs (parse-path uri)]
+    (boolean (some (fn [[start n]]
+                     (when (= start (take (count start) segs))
+                       (some (complement view-state/known-form) (take n (drop (count start) segs)))))
+                   named-in-paths))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
-  handle-request [{:keys [request-method] :as req}]
-  (if (or (person-key/guest? req)
-          ;; in a preview's process: its frame's request, which a dashboard passed on
-          (and (preview/for-a-guest? req) (not (catalog-chat/of-the-scenes? req))))
+  handle-request [{:keys [request-method uri] :as req}]
+  (cond
+    (names-nothing? uri)
+    {:status 404 :headers {"Content-Type" "text/plain; charset=utf-8"} :body "nido: no project or workstream has that name.\n"}
+
+    (or (person-key/guest? req)
+        ;; in a preview's process: its frame's request, which a dashboard passed on
+        (and (preview/for-a-guest? req) (not (catalog-chat/of-the-scenes? req))))
     ;; no guest reaches what follows, whatever its path names
     (or (person-key/preflight req)
         (when (person-key/guest? req) (guest-forward req))
         {:status 404 :headers {"Content-Type" "text/plain; charset=utf-8"} :body "nido: nothing is served here.\n"})
+    :else
     ;; The streams first: theirs are the responses that stay open.
     (or (when (and (= :get request-method) (= "/_live" (:uri req)))
           ;; through the var, so a redefined handler renders the next pass
@@ -1750,7 +1774,8 @@
      clicked. A link followed into the dashboard is answered.
    A guest is a page of no origin (`person-key/as-guest`), so it says of itself what another site's
    page would; what tells them apart is the address it was handed. A request under one
-   (`person-key/guest?`) whose Origin names none is the guest's, and goes to its app alone.
+   (`person-key/guest?`) whose Origin names none is the guest's, and goes to its app alone; one whose
+   Origin names another page's is that page's, and refused whatever it does.
    A request that says nothing of these comes from no browser page, and is answered."
   [{:keys [request-method headers] :as req}]
   (let [header  (fn [k] (some-> (get headers k) str/trim not-empty str/lower-case))
@@ -1764,6 +1789,9 @@
 
       (and (contains? #{nil "null"} origin) (person-key/guest? req))
       nil
+
+      (and (person-key/guest? req) (not= origin (str "http://" host)))
+      (str "only the app's own page may ask here; this came from " origin)
 
       (#{:get :head} request-method)
       (when (and foreign (not= "document" (header "sec-fetch-dest")))

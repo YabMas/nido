@@ -1452,7 +1452,8 @@
                              (concat (:made ci-nets) [(:network ns) (:api-network ns) (:ci-network ns)]))
               gone-volume #(gone call [(cli) "volume" "rm" "-f" %] %)
               ci-data  (mapv gone-volume (:made ci-vols))
-              key?     (ok? (call [(cli) "volume" "inspect" key] {:timeout-ms call-ms}))
+              ;; one that was not read counts as there: that a key is gone is said rather than not
+              key?     (not (re-find #"(?i)no such volume" (str (:err (call [(cli) "volume" "inspect" key] {:timeout-ms call-ms})))))
               row      (gone-volume key)
               signer   [(gone-volume socket)
                         (cond-> row
@@ -1858,7 +1859,7 @@
    runs, which says `old` — a dashboard of it could expect rows that core does not serve — or nil where
    both are one tree outside the dashboard. Where either says nothing, that is named. Pure."
   [old new]
-  (if-not (and (:sources old) (:sources new))
+  (if-not (and (:sources old) (:sources new) (:pins old) (:pins new))
     "one of the two does not say what it holds there"
     (let [differ (sort-by str (filter #(not= (get-in old [:sources %]) (get-in new [:sources %]))
                                       (distinct (concat (keys (:sources old)) (keys (:sources new))))))]
@@ -2089,8 +2090,12 @@
                            (call [(cli) "rm" "-f" (prev-name n)] {:timeout-ms call-ms})
                            {:live new-tag :cli "replaced"}
                            (catch Exception e
-                             (try (put-back! call n) (settle-aside! :cli) (catch Exception _ nil))
-                             {:live new-tag :cli (str "the previous cli was kept: " (ex-message e))}))))))))))))))
+                             {:live new-tag
+                              :cli (try (put-back! call n) (settle-aside! :cli)
+                                        (str "the previous cli was kept: " (ex-message e))
+                                        (catch Exception e2 (str "it was not replaced (" (ex-message e) "), and the previous one"
+                                                                 " could not be put back: " (ex-message e2)
+                                                                 " — the core's next look puts it back")))}))))))))))))))
 
 (defn ^{:malli/schema [:=> [:cat fn?] [:maybe [:map [:image :string] [:release [:maybe :string]]]]]}
   dashboard-release
@@ -2159,7 +2164,9 @@
                        (log (str "putting the dashboard back on " old-tag ": " why))
                        (let [put (try (put-back! call n) (settle-aside! :dashboard) nil
                                       (catch Exception e (str "putting back the dashboard: " (ex-message e))))
-                             again (when-not put (dashboard-serves (System/currentTimeMillis)))]
+                             again (when-not put
+                                     (let [a (asked-of #(dashboard-serves (System/currentTimeMillis)) "it serves")]
+                                       (if (map? a) (str "could not be asked: " (:unread a)) a)))]
                          (if (or put again)
                            {:unrestored old-tag :why (str why "; " (or put (str "the previous dashboard " again)))}
                            {:restored old-tag :why why})))]
@@ -2193,12 +2200,22 @@
         (Thread/sleep 250)
         (recur (inc i))))))
 
+(defn- unanswered?
+  "Whether `res`, of a container that was to start, leaves it open whether it does: the runtime gave no
+   answer, by deadline, a lost connection or the gate's word that it did not. A command that never ran, and
+   a refusal in the runtime's or the gate's words, do not. Pure."
+  [{:keys [timed-out not-started err]}]
+  (boolean (and (not not-started)
+                (or timed-out (not (re-find #"(?i)daemon: " (str err)))
+                    (re-find #"nido gate: the runtime did not answer" (str err))))))
+
 (defn ^{:malli/schema [:=> [:cat fn? :map] :map]}
   start-upgrader!
   "Start the upgrade of the clutch this core belongs to in nido-<c>-upgrade, from the release
    that runs — its settings the running core's labels, its image this process's own — with `opts`
    {:id :image :commit …} (`upgrader-argv`). Answers {:started name} or {:refused why}: one already running is a
-   refusal naming it, with :running."
+   refusal naming it, with :running; a start the runtime did not answer, and of which nothing is seen
+   running, is one with :unanswered, since it may still come through."
   [call opts]
   (let [own (own-settings)
         ns  (names (str (:clutch own)))
@@ -2209,23 +2226,25 @@
         up  (try (inspect call (:upgrade ns)) (catch Exception _ nil))]
     (cond
       (nil? own) {:refused "this process runs in no clutch of the runtime"}
-      (nil? old) {:refused "the running core carries no settings to upgrade it with"}
       ;; the upgrader's container is the upgrade's lock: one runs while it runs
       (and up (running? up)) runs
+      (nil? old) {:refused "the running core carries no settings to upgrade it with"}
       :else
       (do
         ;; one left by a runtime that stopped before it removed it holds nothing; one that just
         ;; ended may still be being removed (--rm), so its name is awaited free
         (when up
           (free-name! call (:upgrade ns) up))
-        (let [res (call (upgrader-argv (assoc old :image (:image own) :release (:release own)) opts) {:timeout-ms call-ms})]
+        (let [res (call (upgrader-argv (assoc old :image (:image own) :release (:release own)) opts) {:timeout-ms call-ms})
+              now (when-not (ok? res) (try (inspect call (:upgrade ns)) (catch Exception _ nil)))]
           (cond
             (ok? res) {:started (:upgrade ns)}
+            ;; its own, whose start was not answered: its command line names this upgrade
+            (and (running? now) (:id opts) (some #{(str (:id opts))} (get-in now ["Config" "Cmd"]))) {:started (:upgrade ns)}
             ;; the name went to another asker's upgrader since it was looked at
-            (when-let [now (try (inspect call (:upgrade ns)) (catch Exception _ nil))]
-              (or (running? now)
-                  (and (not= (get now "Id") (get up "Id")) (re-find #"(?i)already in use" (str (:err res)))))) runs
-            :else {:refused (why "starting the upgrade" res)}))))))
+            (or (running? now)
+                (and now (not= (get now "Id") (get up "Id")) (re-find #"(?i)already in use" (str (:err res))))) runs
+            :else (cond-> {:refused (why "starting the upgrade" res)} (unanswered? res) (assoc :unanswered true))))))))
 
 (defn ^{:malli/schema [:=> [:cat fn?] [:maybe :string]]}
   core-image
@@ -2435,11 +2454,13 @@
                 ;; counted before it starts: this core may be the first thing it removes
                 _  (write-whole! (recoveries-file) (assoc was :tries (inc tries) :at now :id id))
                 r  (start-upgrader! call {:id id :recover true})]
-            (if (:started r)
-              (say! "an upgrade was cut off with " (aside-words m) "; recovery " (inc tries) " of " recovery-tries
-                    " started, " id)
-              (do (write-whole! (recoveries-file) was)
-                  (say! "a recovery did not start: " (:refused r))))
+            (cond
+              (:started r) (say! "an upgrade was cut off with " (aside-words m) "; recovery " (inc tries) " of " recovery-tries
+                                 " started, " id)
+              ;; it may still come through: counted, as one that ran
+              (:unanswered r) (say! "whether recovery " (inc tries) " of " recovery-tries " started is not known, " id ": " (:refused r))
+              :else (do (write-whole! (recoveries-file) was)
+                        (say! "a recovery did not start: " (:refused r))))
             r))))))
 
 (defn- start-refused?
@@ -2683,16 +2704,21 @@
   (let [[tag c] current]
     (not (or (= :legacy tag) (and (= :clutch tag) (true? (:mothership? c)))))))
 
+(defn- tags-read
+  "The release tags `origin-store` holds, oldest first, {:tags [tag …]}, or {:unread why}."
+  [call]
+  (let [r (git-in-store call ["for-each-ref" "--format=%(refname:strip=2)" "refs/tags/release/"])]
+    (if (ok? r)
+      {:tags (->> (str/split-lines (str (:out r))) (map str/trim) (filter release-tag-key) distinct
+                  (sort-by release-tag-key) vec)}
+      {:unread (str "nido's release tags could not be read (" (why "git in the origin store" r) ")")})))
+
 (defn ^{:malli/schema [:=> [:cat fn?] [:vector :string]]}
   release-tags
   "The release tags (`release/<yyyy-mm-dd>-<n>`) `origin-store` holds, as last fetched from origin
    (`fetch-origin!`), oldest first: by date, then n."
   [call]
-  (let [r (git-in-store call ["for-each-ref" "--format=%(refname:strip=2)" "refs/tags/release/"])]
-    (if (ok? r)
-      (->> (str/split-lines (str (:out r))) (map str/trim) (filter release-tag-key) distinct
-           (sort-by release-tag-key) vec)
-      [])))
+  (:tags (tags-read call) []))
 
 (defn ^{:malli/schema [:=> [:cat fn? :boolean [:? :string]]
                         [:or [:map [:target :string] [:commit :string]] [:map [:refused :string]]]]}
@@ -2704,18 +2730,22 @@
    today by default): {:target <tag> :commit <the commit it names>}. A tag dated in the future, or
    naming a commit off main, is passed over rather than followed or let freeze every follower — any
    holder of the clutch's GitHub token can push a release/* name. Never main for a clutch that
-   follows releases: with no such tag, {:refused why}."
+   follows releases: with no such tag, {:refused why}; and so where git did not say which tags there are,
+   or what one newer than the first it answers for names, since an older one is no answer then."
   [call releases? & [today]]
   (if-not releases?
     (if-let [c (origin-commit call nil)]
       {:target "main@origin" :commit c}
       {:refused (str "nido's main could not be read in " origin-store)})
     (let [today (or today (str (java.time.LocalDate/now java.time.ZoneOffset/UTC)))
-          tags  (release-tags call)
+          {:keys [tags unread]} (tags-read call)
           dated (remove #(pos? (compare (first (release-tag-key %)) today)) tags)
-          hit   (some (fn [t] (when-let [c (origin-commit call (str "refs/tags/" t))] {:target t :commit c}))
+          hit   (some (fn [t] (let [{:keys [commit unread]} (origin-reading call (str "refs/tags/" t))]
+                                (cond commit {:target t :commit commit}
+                                      unread {:refused (str "what the release tag " t " names is not known: " unread)})))
                       (reverse dated))]
-      (or hit
+      (or (when unread {:refused unread})
+          hit
           {:refused (cond (empty? tags) "origin holds no release tag (release/<yyyy-mm-dd>-<n>), and this clutch follows releases, never main"
                           (empty? dated) (str "every release tag origin holds is dated after " today ", and this clutch follows releases, never main")
                           :else (str "no release tag origin holds names a commit nido's main holds (newest: " (last tags) "), and this clutch follows releases, never main"))}))))
@@ -2766,19 +2796,20 @@
     (not (or (nil? surface-only?) (boolean? surface-only?))) (str "a landing's :surface-only? is true or false: " (pr-str surface-only?))
     (not (or (nil? prepare?) (boolean? prepare?))) (str "a landing's :prepare? is true or false: " (pr-str prepare?))))
 
-(defn ^{:malli/schema [:=> [:cat fn? :string] [:maybe :string]]}
+(defn ^{:malli/schema [:=> [:cat fn? :string [:? :boolean] [:? [:maybe :string]]] [:maybe :string]]}
   landing-onto
-  "The commit an upgrade that landed commit `commit` is owed goes onto: the one the dashboard runs, where a
-   landing of the dashboard alone moved it past `commit`, so it is not moved back; else `commit` itself —
-   never main's tip, whose data nobody made. In full where `origin-store` holds it. Nil where it cannot be
-   read whether the dashboard's is past it, or where it is, on a commit nido's main is not read to hold."
-  [call commit]
-  (let [dash  (:release (dashboard-release call))
-        past? (when dash (holds call commit dash))]
-    (when-not (and dash (nil? past?))
-      (if past?
-        (origin-commit call (re-find #"^[0-9a-f]{7,64}" (str dash)))
-        (or (origin-commit call commit) commit)))))
+  "The commit an upgrade that landed commit `commit` is owed goes onto: the furthest on of those the services
+   it moves run (`serving`), where one is past `commit`, so none is moved back; else `commit` itself — never
+   main's tip, whose data nobody made. In full where `origin-store` holds it. Nil where it cannot be read
+   whether one is past it, or where one is, on a commit nido's main is not read to hold."
+  [call commit & [dashboard-only? release]]
+  (reduce (fn [onto rel]
+            (let [past? (holds call onto rel)]
+              (cond (nil? past?) (reduced nil)
+                    past?        (or (origin-commit call (re-find #"^[0-9a-f]{7,64}" (str rel))) (reduced nil))
+                    :else        onto)))
+          (or (origin-commit call commit) commit)
+          (distinct (serving call dashboard-only? release))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map [:? :any] [:? fn?]] :map]}
   start-landing!
@@ -2817,8 +2848,8 @@
                 unread (landing-unread call commit false)
                 now    (when-not unread (landing-onto call commit))]
             (cond
-              (nil? now) {:refused (or unread "whether the dashboard runs a release past the landing could not be read")}
-              (not (and image (= onto now) (image-id call image)))
+              (nil? now) {:refused (or unread "whether what serves runs a release past the landing could not be read")}
+              (not (and (pinned? (str image)) (= onto now) (image-id call image)))
               {:refused "the board's data for it does not stand" :unprepared? true}
               :else (start! start-upgrader! (cond-> {:image image :release release} groups (assoc :readings groups))))))))))
 

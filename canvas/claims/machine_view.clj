@@ -90,7 +90,7 @@
   {:evidence "round" :owner vm/view-machine :reads [vm/view-machine] :kind "guarantee" :source "judged"})
 
 (Claim show-names-units
-  "bb nido:machine:show prints, for every live session, each of its service scopes' unit name beside its current memory, so a person can read the same container with docker stats."
+  "bb nido:machine:show prints, for every live session, the unit name of each live Enclosure of its Session the store holds beside its current memory, so a person can read the same container with docker stats. A session with none is printed saying so, and where the sessions could not be read it prints that instead."
   {:evidence "round" :owner cmd/show-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
 
 (Claim gather-parses
@@ -98,7 +98,7 @@
   {:evidence "round" :owner vm/view-machine :reads [vm/gather vm/MachineInput vm/WorkFacts] :kind "guarantee" :source "judged"})
 
 (Claim jvms-by-label
-  "Each JVM is a member of its unit by pid, and the model gives each its own row under its unit's owner: its heap used and capacity, GC seconds, threads and metaspace, from its own labelled series. A JVM's memory now and peak, CPU-seconds and I/O are unavailable on its row, with the reason that Metrology samples them per unit, and its unit's row carries them. A metric a member's series does not hold is unavailable on its row, never dropped with the owner."
+  "Each JVM Metrology read is a member of its unit by pid, and the model gives each that still runs — its unit is live and the newest pass that read any JVM of that unit read it — its own row under its unit's owner: its heap used and capacity, GC seconds, threads and metaspace, from its own labelled series. A JVM's memory now and peak, CPU-seconds and I/O are unavailable on its row, with the reason that Metrology samples them per unit, and its unit's row carries them. A metric a member's series does not hold is unavailable on its row, never dropped with the owner."
   {:evidence "round" :owner vm/view-machine :reads [vm/model vm/Labelled] :kind "guarantee" :source "judged"})
 
 

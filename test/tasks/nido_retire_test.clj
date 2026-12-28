@@ -268,20 +268,21 @@
         entry {:file "state/sessions.edn" :at t :dirs #{"/c/nido-worktrees/s1"} :instance-id "nido--s1"}
         of    (fn [proc & records] (retire/standing-of (merge {:started (- t 5000) :args "java -jar x" :cwd "/"} proc) records roots))]
     (is (= :recorded (of {:cwd "/c/nido-worktrees/s1"} entry)))
-    (is (= :recorded (of {:args "postgres -D /h/.nido/homes/m/shared/brian/pg-data"} {:file "shared/brian/pg-data/postmaster.pid"})))
+    (is (= :recorded (of {:args "postgres -D /h/.nido/homes/m/shared/brian/pg-data"} {:file "shared/brian/pg-data/postmaster.pid" :at t})))
     (is (= :recorded (of {:args "front --instance nido--s1"} entry)) "by its session's instance")
-    (is (= :recorded (of {:args "front nido--s2"} {:file "state/nido--s2/repl-front.pid"})) "which a pid file's own directory names too")
+    (is (= :recorded (of {:args "front nido--s2"} {:file "state/nido--s2/repl-front.pid" :at t})) "which a pid file's own directory names too")
     (testing "started after the entry was written, though before its file was, and naming nothing of the clutch: another's"
       (is (= :other (of {:started (+ t 60000) :args "/Applications/Mail.app" :cwd "/"} entry))))
     (testing "in doubt"
       (is (= :doubt (of {:args "vim notes" :cwd "/Users/p"} entry)) "old enough, and nothing names the clutch")
-      (is (= :doubt (of {:args "sleep 9"} {:file "state/nido--s1/repl-front.pid"})) "a pid file says nothing of when")
+      (is (= :doubt (of {:args "sleep 9"} {:file "state/nido--s1/repl-front.pid" :at t})) "a pid file's time shows nothing of what the process is")
+      (is (= :doubt (of {:cwd "/c/nido-worktrees/s1"} (dissoc entry :at))) "it names the session, and the entry does not say when it was written")
       (is (= :doubt (of {:started (+ t 60000) :cwd "/c/nido-worktrees/s1"} entry)) "it names the session, and is younger than the entry")
       (is (= :doubt (of {:started nil :cwd "/c/nido-worktrees/s1"} entry)) "the host does not say when it started")
       (is (= :doubt (of {:args nil :cwd nil} entry)))
       (is (= :doubt (of {:cwd "/c/nido-old"} entry)) "a sibling's directory is not the clutch's")
       (is (= :doubt (of {:args "x nido--s10"} entry)) "nor another instance's name"))
-    (is (= :recorded (of {:started (+ t 60000) :cwd "/c/nido-worktrees/s1"} entry {:file "state/nido--s1/repl.pid"}))
+    (is (= :recorded (of {:started (+ t 60000) :cwd "/c/nido-worktrees/s1"} entry {:file "state/nido--s1/repl.pid" :at (+ t 90000)}))
         "a REPL started again on demand: its own pid file, written since, shows it")))
 
 (deftest the-retire-never-signals-a-process-that-only-reuses-a-recorded-pid

@@ -36,11 +36,11 @@
   {:evidence "round" :owner misc/measure-costs! :reads [misc/measure-costs!] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-bench
-  "Every sample the cost bench starts runs as a Job of its kind and does not start before admission, and a bench sample's measured peak is its Job's container's memory alone."
+  "Every sample the cost bench starts runs as a Job of its kind, but a session's start, which runs as every bring-up does; none starts before admission, and a sample's measured peak is the memory of one container alone, its Job's or its session's."
   {:evidence "round" :owner misc/measure-costs! :reads [misc/measure-costs!] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped
-  "The dashboard's Machine page lists the gate's status and every session up and idle past a declared period, with its Enclosures' current memory, as a candidate to stop."
+  "The dashboard's Machine page lists the gate's status and, as candidates to stop, every session that is up and that no agent has touched for a declared period, or ever, as its agents' transcripts tell, with its Enclosures' current memory. Where the transcripts or the containers' memory could not be read it says so and offers none. It stops none itself."
   {:evidence "round" :owner machine-view/view-machine :reads [machine-view/model machine-view/gather] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped-never-stopped

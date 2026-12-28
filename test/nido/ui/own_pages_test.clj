@@ -100,6 +100,14 @@
         (is (some? (server/foreign-refusal (person-key/guest-asked {:request-method method :uri (person-key/guest-address "/presentation/app/brian/x")
                                                                     :headers (assoc headers "host" host)})))
             (str method " " host))))
+    (testing "a page that says it is another site's is no guest, whatever it does; the dashboard's own is no stranger"
+      (let [refused? (fn [method origin more]
+                       (refused? method (person-key/guest-address "/presentation/app/brian/x") nil (assoc more "origin" origin)))]
+        (doseq [method [:get :head :post :options]]
+          (doseq [origin ["https://evil.example" "http://s1.brian.localhost:8800" "http://localhost:9999"]
+                  more   [{} {"sec-fetch-site" "same-origin"} {"sec-fetch-site" "cross-site" "sec-fetch-dest" "document"}]]
+            (is (refused? method origin more) (str method " " origin " " more)))
+          (is (not (refused? method "http://localhost:8800" {"sec-fetch-site" "same-origin"}))))))
     (testing "the dashboard's own scene page, its dead end and Datastar's script are its own pages' alone"
       (doseq [[method uri query] [[:get "/_catalog" "block=chat&embed=1"] [:post "/_catalog/nowhere/x" nil] [:options "/_catalog/nowhere/x" nil]
                                   [:get wire/bundle-path nil]]

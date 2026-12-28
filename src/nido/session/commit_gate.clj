@@ -612,12 +612,15 @@
 (defn- run-hook
   "Run `hook` on `message` as git would — the message in a file, its path the
    one argument — from `dir`. `{:rejected? b :output s}`, or nil when the hook
-   could not be run to an answer."
+   could not be run to an answer — one that could not be started among them, as where its
+   interpreter is not there: the bounded call then ends with 127 and says so itself
+   (`launch/call!`), which is no word of the hook's."
   [hook dir message]
   (let [f (fs/create-temp-file {:prefix "nido-commit-msg-"})]
     (try
       (spit (str f) message)
-      (when-let [r (run dir [hook (str f)])]
+      (when-let [r (let [{:keys [exit out] :as r} (run dir [hook (str f)])]
+                     (when-not (and (= 127 exit) (str/starts-with? out (str "could not start " hook ": "))) r))]
         {:rejected? (not (zero? (:exit r))) :output (str/trim (:out r))})
       (finally (fs/delete-if-exists f)))))
 

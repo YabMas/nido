@@ -2,6 +2,7 @@
   "A session in nido's runtime as a container: its name, the argv it starts with, the scripts that
    supervise its services, its session image's tag, and what up, down and destroy ask the runtime."
   (:require [babashka.fs :as fs]
+            [babashka.process :as process]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.platform.enclosure.container :as enclosure]
@@ -598,21 +599,21 @@
                 (binding [*err* err]
                   (with-redefs [enclosure/delegated? (constantly true)
                                 csession/token-retry-ms 1
-                                csession/started-with (constantly "of-the-start")
+                                csession/known-token (constantly "known-here")
                                 service-job/claude-token (fn [] (let [a (nth answers (min @asked (dec (count answers))))] (swap! asked inc) (if (fn? a) (a) a)))]
                     [(csession/claude-token) @asked (str err)]))))]
     (is (= ["b" 1 ""] (run [{:account "b" :token "b"}])))
     (testing "asked once more, and its answer taken"
       (is (= ["b" 2 ""] (run [{:refused "could not be read" :unread true} {:account "b" :token "b"}])))
       (is (= ["b" 2 ""] (run [#(throw (ex-info "x" {})) {:account "b" :token "b"}]))))
-    (testing "then the start's, and it says so"
+    (testing "then the newest known here, and it says so"
       (doseq [a [{:refused "it could not be read" :unread true} {:unavailable true :why "the core does not answer"} #(throw (ex-info "no port" {}))]]
         (let [[t n said] (run [a])]
-          (is (= ["of-the-start" 2] [t n]))
-          (is (re-find #"token this container was started with" said))
-          (is (not (str/includes? said "of-the-start"))))))
+          (is (= ["known-here" 2] [t n]))
+          (is (re-find #"newest token known here" said))
+          (is (not (str/includes? said "known-here"))))))
     (testing "no account to name is an answer"
-      (is (= ["of-the-start" 1 ""] (run [{:refused "no Claude account is listed, or every one is spent"}]))))))
+      (is (= ["known-here" 1 ""] (run [{:refused "no Claude account is listed, or every one is spent"}]))))))
 
 (deftest what-acts-on-a-sessions-container-leaves-one-that-is-anothers
   (doseq [[what project session whose] [["its project's service" "p" "pg" {:id "i1" :clutch "b" :role "service" :of "p/pg"}]
@@ -671,3 +672,17 @@
                                        [{:container "nido-b-p-q-r" :project-name "p-q" :session-name "r"}])))
   (is (nil? (csession/refuse-a-taken-name! {:clutch "b" :project "p" :session "q-r"} {:services []}
                                            [{:container "nido-b-p-q-r" :project-name "p" :session-name "q-r"}]))))
+
+(deftest a-shell-goes-on-with-the-newest-token-it-learnt
+  ;; `nido session:claude-token` answers its caller's own token where the current one cannot be read
+  (let [bin (str (fs/create-temp-dir {:prefix "shellrc-"}))
+        script! (fn [n text] (let [f (str (fs/path bin n))] (spit f (str "#!/bin/sh\n" text)) (fs/set-posix-file-permissions f "rwx------")))]
+    (try
+      (script! "nido" (str "if [ -e " bin "/lost ]; then printf %s \"$CLAUDE_CODE_OAUTH_TOKEN\"; else printf newer; fi\n"))
+      (script! "claude" "echo \"$CLAUDE_CODE_OAUTH_TOKEN\"\n")
+      (is (= ["newer" "newer"]
+             (str/split-lines
+              (:out (process/shell {:out :string :extra-env {"PATH" (str bin ":" (System/getenv "PATH")) "CLAUDE_CODE_OAUTH_TOKEN" "of-the-start"}}
+                                   "bash" "--noprofile" "--norc" "-c"
+                                   (str ". resources/runtime/nido-shellrc; claude; : > " bin "/lost; claude"))))))
+      (finally (fs/delete-tree bin)))))

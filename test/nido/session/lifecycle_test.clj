@@ -79,7 +79,7 @@
         (is (= session-home (lifecycle/spawn-tab! "feat-x" {:project "fakeproj"})))
         (is (= {:kind :terminal :dir session-home :session {:project "fakeproj" :name "feat-x"}} @asked))
         (let [cmd (:command (nido.platform.desk/localize-container nil "nido-m-cli" @asked))]
-          (is (str/starts-with? cmd "nido shell :project 'fakeproj' 'feat-x' ")
+          (is (str/starts-with? cmd "NIDO_RUNTIME_CLUTCH='m' nido shell :project 'fakeproj' 'feat-x' ")
               "the person's desk opens it as a shell in the session's container")
           (is (str/includes? cmd session-home) "at the directory asked for")))
       (finally (fs/delete-tree tmp)))))

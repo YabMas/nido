@@ -2290,14 +2290,14 @@
 
 (defn- lock-refusal
   "`r`, what a step run under the clutch's upgrade lock answered — or, when the lock refused it
-   because another process holds it, the step's failure: it asked for nothing, and says which
-   process holds the lock."
+   because another process holds it or it could not be taken, the step's failure: it asked for
+   nothing, which says nothing of the landing, and says why, another holder (:another?) by name."
   [r]
-  (if (and (map? r) (contains? r :held-by) (:refused r))
-    {:held? true :another? true
-     :failed  (str (:refused r) ", so nothing was asked of the core")
-     :way-out (str "once it has finished: " upgrade-by-hand)}
-
+  (if-let [why (when (map? r) (:refused r))]
+    (cond-> {:held?   true
+             :failed  (str why ", so nothing was asked of the core")
+             :way-out (str (if (:held-by r) "once it has finished: " "once it can be: ") upgrade-by-hand)}
+      (:held-by r) (assoc :another? true))
     r))
 
 (defn- upgrade-file [id ext] (str (fs/path (:core (release/paths)) "upgrades" (str id "." ext))))

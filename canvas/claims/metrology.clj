@@ -27,11 +27,11 @@
   {:evidence "round" :owner agent/launch! :reads [agent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim metrology-measures-named-units
-  "Every Point Metrology reads or stores names its unit as one of: a cgroup unit's name — one of nido.slice's class slices (nido-jobs.slice, nido-sessions.slice, nido-operator.slice), a cgroup directly under one (an Enclosure, or a scope an older release placed); for a JVM the :jvm pass reads, the deepest unit in that process's cgroup path, whichever unit that is, since the pass reads every Java process the host runs; \"host\"; a whole block device, or the device a filesystem's df line names; a named directory's path; an agent conversation or subagent, agent/<provider>/… (read back only by agent-unit); or agent-pass, the mark of an :agents pass. metrology-sample resolves no unit to a session, run or workstream: a unit's owner is decoded only by Metrology's readers — Machine, from the Enclosure the core records under its name, and the throughput reading, which reads a unit's class and owner kind off its name (enclosure owner-of, process scope-owner)."
+  "Every Point Metrology's samplers read names its unit as one of: a class slice (nido-jobs.slice, nido-sessions.slice); a container of the clutch, by the name the runtime lists it under, which for an Enclosure is the Enclosure's id, and for the core's readings the core's container; for a JVM the :jvm pass reads, the container that pass runs in, since a container sees its own processes alone, or \"host\" outside one; \"host\"; a whole block device, or the device a filesystem's df line names, less its /dev/; a named directory's path; an agent conversation or subagent, agent/<provider>/… (read back only by agent-unit); or agent-pass, the mark of an :agents pass. metrology-sample resolves no unit to a session, run or workstream: a unit's owner is decoded only by Metrology's readers — Machine, from the Enclosure the core records under its name, and the throughput reading, which reads a unit's class and owner kind off its name (enclosure owner-of, process scope-owner)."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/Point] :kind "guarantee" :source "judged"})
 
 (Claim samplers-read-fixtures
-  "host-points, unit-points, jvm-points and dir-points are pure functions of a root directory or a captured tool output and a time; only sample! reads the live host or runs a tool. A figure with no source at all (a JVM without hsperfdata) yields no point, never a zero."
+  "host-points, unit-points, jvm-points and dir-points answer from what they are handed alone — a root directory or a walk of one, a captured tool output — and a time; only sample! runs a tool or chooses the live host's roots. A figure with no source at all (a JVM without hsperfdata) yields no point, never a zero."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/host-points sample/unit-points sample/jvm-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
 
 (Claim the-catalog-covers-the-survey
@@ -47,7 +47,7 @@
   {:evidence "round" :owner sample/metrology-sample :reads [sample/unit-points sample/host-points] :kind "guarantee" :source "judged"})
 
 (Claim sampler-tools-are-time-limited
-  "Every subprocess sample! starts — df on a :fast pass, jstat twice per JVM on a :jvm pass, du once per directory on a :dirs pass — runs under a per-call time limit (df 5 s, jstat 10 s, du 300 s). A call that has not exited at its limit is killed with every process it started and answers nothing: it costs that pass only the points that call would have read — the host's free-space points for df, that JVM's for jstat, that directory's for du — and sample! still answers every other point, so the pass appends as any pass does and the :fast pass, the downsample after it and the store's 15-minute hold deadline never wait on a hung tool. A test runs each of the three through a fixture tool that hangs and asserts the pass ends within the limit, with that call's points missing and the others present."
+  "Every subprocess sample! starts — the runtime's listing of the clutch's containers and df on a :fast pass, jstat twice per JVM on a :jvm pass, du once per directory on a :dirs pass — runs under a per-call time limit (the listing 10 s, df 5 s, jstat 10 s, du 300 s). A call that has not exited at its limit is killed with every process it started and answers nothing. The listing's silence fails its :fast pass, which then appends nothing, since a pass that knew no container would record every one as vanished. Any other costs its pass only the points that call would have read — the host's free-space points for df, that JVM's for jstat, that directory's for du — and sample! still answers every other point, so the pass appends as any pass does. No pass, the downsample after a :fast one or the store's 15-minute hold deadline waits on a hung tool past those limits. A test runs each of the four through a fixture tool that hangs and asserts the pass ends at the limit: failed for the listing, and for the others with that call's points missing and the others present."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/sample! sample/metrology-sample] :kind "guarantee" :source "judged"})
 
 (Claim counters-at-rest-rates-derived
@@ -83,7 +83,7 @@
   {:evidence "round" :owner series/metrology-series :reads [series/window-stats series/rates series/spikes] :kind "guarantee" :source "judged"})
 
 (Claim units-appear-and-vanish
-  "append! derives lifecycle events from :fast passes alone: each unit a :fast pass covers that the newest :fast pass before it, across collector restarts, did not cover is recorded as appeared, and each unit that one covered and this one does not as vanished, each event carrying the unit name and this pass's :at; the first :fast pass the store ever holds records every unit it covers as appeared, a :jvm or :dirs pass records no lifecycle event whatever it covered, and events reads them back."
+  "append! derives lifecycle events from :fast passes alone: each unit a :fast pass covers that the newest :fast pass the store still holds before it, across collector restarts, did not cover is recorded as appeared, and each unit that one covered and this one does not as vanished, each event carrying the unit name and this pass's :at; a :fast pass before which the store holds none — the first ever, or the first after a gap longer than raw :fast passes are kept — records every unit it covers as appeared, a :jvm, :dirs or :agents pass records no lifecycle event whatever it covered, and events reads them back."
   {:evidence "round" :owner store/metrology-store :reads [store/append! store/events] :kind "guarantee" :source "judged"})
 
 (Claim units-appear-and-vanish-one-append-per-pass
@@ -115,7 +115,7 @@
   {:evidence "round" :owner store/metrology-store :reads [store/append! store/downsample! store/read-window store/latest] :kind "guarantee" :source "judged"})
 
 (Claim each-jvm-and-database-is-a-series-labelled
-  "jvm-points answers one point per JVM per figure, labelled with that JVM's pid and never summed over a unit's JVMs. Any point's :label is what metric-catalog says that metric's label names, and a metric whose entry names none carries none."
+  "jvm-points answers one point per JVM per figure, labelled with that JVM's pid and never summed over a unit's JVMs, and beside them how many JVMs run, one point with no label. Any point's :label is what metric-catalog says that metric's label names, and a metric whose entry names none carries none."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/Point sample/jvm-points] :kind "guarantee" :source "judged"})
 
 (Claim a-catalog-entry-says-its-source

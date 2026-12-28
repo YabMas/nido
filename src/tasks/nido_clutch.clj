@@ -145,9 +145,11 @@
   "A setup verb's act before its first bounded call, once it has read what it is refused on: where
    the store under `home` — the existing home the verb's calls are confirmed against — records no
    operator yet, open it and record its operator (`release/set-up!`), so those calls run in that
-   operator's Enclosure with it durable. Refuses, saying why, when the setup fails."
-  [home]
-  (try (release/set-up! home (str (core/nido-source-dir)) (clutch/child-env))
+   operator's Enclosure with it durable. The setup acts for `c`, whose home that is, as `clutch/child-env`
+   takes it: this process may act for no clutch, a new one's home being none it was started for. Refuses,
+   saying why, when the setup fails."
+  [home c]
+  (try (release/set-up! home (str (core/nido-source-dir)) (clutch/child-env c))
        (catch clojure.lang.ExceptionInfo e (refuse! (ex-message e)))))
 
 (defn- runtime-up!
@@ -384,7 +386,7 @@
 
 (defn- recorded-pids
   "The pids file `f` records, whatever its format, each as `pid-entries` answers it: a pid file
-   (`*.pid`, a turn's `pid`) holds one, and says nothing more of it; any other record — an `.edn` or
+   (`*.pid`, a turn's `pid`) holds one alone, so when the file was written is its entry's :at; any other record — an `.edn` or
    `.lock` file small enough to be one, read as EDN — holds one wherever `pid-entries` finds it: a
    preview's {:pid :port}, a lock's owner, a boot placeholder's :boot-pid, a runtime's service
    states. No other file is read: a home holds hundreds of thousands (a cluster's data, blobs, logs,
@@ -393,7 +395,7 @@
   (let [n (str (fs/file-name f))]
     (if (or (= "pid" n) (str/ends-with? n ".pid"))
       (for [pid [(some-> (try (slurp (str f)) (catch Exception _ nil)) str/trim str/split-lines first parse-long)] :when pid]
-        {:pid pid :dirs #{}})
+        {:pid pid :dirs #{} :at (.toMillis (fs/last-modified-time f))})
       (when (and (re-find #"\.(edn|lock)$" n) (< (fs/size f) 65536))
         (pid-entries (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))))))
 
@@ -684,7 +686,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :string :string] :string]}
   whole-credential
-  "Credential `svc`'s value `v` as it is carried: byte for byte, but that one of nido's ssh files
+  "Credential `svc`'s value `v` as it is carried: as it was read, but that one of nido's ssh files
    (`nido-ssh-…`), which OpenSSH refuses without its last newline, is given it where an earlier
    release kept it without. Pure."
   [svc v]
@@ -758,8 +760,9 @@
    the legacy ~/.nido where there is one, else as a new home whose registry holds the nido project
    at the checkout adopt runs in. Refused once clutches.edn exists, while any session or turn
    of the legacy home runs, and while a first turn queued before specs kept their
-   paths waits (`legacy-first-turns`). It moves no credential: the host hands each one into
-   the clutch's file backend (`bb nido:runtime:secret:put`). Once it has read what it is
+   paths waits (`legacy-first-turns`). It hands over no credential: those the home keeps
+   under secrets/ move with it as its other files do, any other the host hands into the clutch's file
+   backend (`bb nido:runtime:secret:put`). Once it has read what it is
    refused on, and before its first bounded call, it records the operator of the home those calls
    are confirmed against — the legacy home, or the fresh one once made — where its store records
    none (`set-up!`), so they run in its operator Enclosure with that Owner durable. Exits 1 on a
@@ -781,7 +784,7 @@
                                 " — adopt moves the machine directory's home; run it without NIDO_HOME"))))
               (when (fs/exists? home) (refuse! (str home " already exists — move it aside first")))
               (if legacy
-                (let [_        (set-up! legacy)
+                (let [_        (set-up! legacy legacy)
                       registry (project/list-projects)
                       srcs     (:sources (sources-and-secrets (keys registry)))]
                   (when-not (contains? registry "nido")
@@ -815,7 +818,7 @@
                   (println "adopt · a fresh mothership at" home)
                   ;; Its calls are the new home's: set up once that home exists, and confirmed
                   ;; against its store, never a home the machine directory would then read as legacy.
-                  (set-up! home)
+                  (set-up! home c)
                   (binding [launch/*recorder* (store-recorder home)]
                     (print (run-child! c (pr-str `(do (require 'nido.platform.core 'nido.platform.project)
                                                       ((resolve 'nido.platform.core/ensure-nido-home!))
@@ -1613,7 +1616,8 @@
               ;; the named ones from wherever this process keeps credentials, and every one the
               ;; home's own secrets/ holds — what an export run in the release image, the old home
               ;; bound in, finds there: the Claude accounts', the ssh key, whatever was kept
-              ;; each by value, untouched (`whole-credential`): a file's own bytes where it is one
+              ;; each as `whole-credential` has it: a file's own bytes where it is one, else as read-secret
+              ;; answers, trimmed, as every reader of it reads it
               creds    (merge (into (sorted-map) (keep (fn [svc] (some->> (secrets/read-secret svc) (vector svc)))) carried-secrets)
                               (into (sorted-map)
                                     (for [f (when (fs/directory? (fs/path home "secrets")) (fs/list-dir (fs/path home "secrets")))
@@ -2393,7 +2397,7 @@
                 (println "import · relocated" (relocate-agent-files! uh moves) "agent file(s) (~/.claude, ~/.codex, nido-claude.json)"))))
             ;; Its calls are the imported home's: set up once that home is here, and confirmed
             ;; against its store, never the machine directory's.
-            (set-up! home)
+            (set-up! home {:home home :machine m})
             (binding [launch/*recorder* (store-recorder home)]
             (when-not resume?
               (let [ss (fs/path from "sessions.edn")

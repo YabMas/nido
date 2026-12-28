@@ -44,7 +44,7 @@
 
    HIDES the container names, networks, labels, mounts and argv, and the order of the upgrade."
   (Claim the-signing-key-stays-with-the-signer
-    "A clutch's signing key is made inside the volume its signer alone mounts, in a container on no network, and only its public half is ever printed; a key that is there is never replaced, and one that is lost only where the person asks for a new one. The volume leaves with the clutch only where its volumes are removed on purpose, which says that the key went with it."
+    "A clutch's signing key is made inside a volume that only its signer and the container that makes the key mount, in that container, on no network, and only its public half is ever printed; a key that is there is never replaced, and one that is lost while its public half still lies on the signer's socket volume only where the person asks for a new one. The volume leaves with the clutch only where its volumes are removed on purpose, which says that the key went with it unless the runtime said there was none."
     {:evidence "round" :reads [platform-runtime ensure-signer! signer-argv signer-key-argv down!] :kind "guarantee" :source "judged"})
   (Claim the-signer-signs-before-anything-commits
     "Bringing a clutch up, and importing one, has its signer sign before any container that commits starts, and stops, naming the signer, where it does not; an upgrade leaves it running, and only the person replaces it, with the gates, from the runtime's host."
@@ -233,9 +233,9 @@
     {:signature [:=> [:catn [:call fn?] [:arg :map] [:current [:? :any]] [:prepared [:? fn?]]] :map]
      :delegates [landing-refusal follows-releases? landing-served? landing-unread landing-onto start-maker! start-upgrader!]})
   (Operation landing-onto
-    "The commit an upgrade a landing is owed goes onto: its own, or the one the dashboard runs where a
-     landing of the dashboard alone moved it past that; nil where that cannot be read."
-    {:signature [:=> [:catn [:call fn?] [:commit :string]] [:maybe :string]]
+    "The commit an upgrade a landing is owed goes onto: its own, or that of the furthest on of the
+     releases the services it is for run past that; nil where that cannot be read."
+    {:signature [:=> [:catn [:call fn?] [:commit :string] [:dashboard-only? [:? :boolean]] [:release [:? [:maybe :string]]]] [:maybe :string]]
      :delegates [dashboard-release origin-commit]})
   (Operation landing-unread
     "Why it is not known whether what serves holds a landed commit, or nil where it is."

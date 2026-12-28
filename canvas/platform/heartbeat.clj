@@ -14,7 +14,7 @@
 
    HIDES the file's name, and how a heartbeat that stopped is told from one that cannot be read."
   (Claim a-missing-heartbeat-is-silent-and-an-unreadable-one-is-not
-    "beats answers nil for a session whose heartbeat file is not there while others can be read, leaves out one whose file's time cannot be read for any other reason, answering for the others, and throws, answering for none, where the home shows no session's state directory at all, whatever else lies there."
+    "beats answers nil for a session whose heartbeat file is not there while others can be read, leaves out one whose file's time cannot be read for any other reason, answering for the others, and throws, answering for none, where the home's state directory holds no directory at all, whatever files lie there."
     {:evidence "test" :reads [platform-heartbeat beats last-beat] :kind "guarantee" :source "judged"})
   (Operation file "The heartbeat of a session, by its state directory."
     {:signature [:=> [:catn [:state-dir Path]] Path]})

@@ -59,6 +59,16 @@
     (let [s (store! {"release/2026-12-10-1" :off})]
       (in-store s #(is (re-find #"no release tag origin holds names a commit nido's main holds" (:refused (runtime/release-target call true))))))))
 
+(deftest a-tag-that-could-not-be-read-is-not-passed-over-for-an-older-release
+  (let [s    (store! {"release/2026-12-09-1" 1 "release/2026-12-10-1" 2})
+        deaf (fn [part] (fn [argv opts] (if (some #(str/includes? (str %) part) argv) {:timed-out true} (call argv opts))))]
+    (in-store s
+      (fn []
+        (doseq [part ["refs/tags/release/2026-12-10-1" "for-each-ref"]]
+          (let [r (runtime/release-target (deaf part) true "2026-12-21")]
+            (is (nil? (:target r)) part)
+            (is (re-find #"did not answer within its deadline" (str (:refused r))) part)))))))
+
 (deftest a-pushed-tag-off-main-or-from-the-future-is-passed-over-never-followed-nor-freezing
   ;; core N5 (round 6): any holder of the clutch's GitHub token can push a release/* name
   (let [{:keys [main] :as s} (store! {"release/2026-12-09-1" 1 "release/2026-12-10-1" :off

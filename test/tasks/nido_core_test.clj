@@ -123,6 +123,13 @@
     (let [out (deref (future (with-out-str (#'nido-core/role-releases!))) 5000 "held")]
       (is (re-find #"roles: .*unread — the core did not answer within" out)))))
 
+(deftest a-dashboard-s-move-never-begun-is-said-as-the-dashboard-s
+  (let [said (fn [o answer] (with-redefs [container/delegated? (constantly true) client/runtime! (fn [& _] answer)]
+                              (with-out-str (is (= 1 (nido-container/follow-upgrade o))))))]
+    (is (= "dashboard move REFUSED — an upgrade runs — nothing was stopped\n" (said {:only :dashboard} {:refused "an upgrade runs"})))
+    (is (= "dashboard move FAILED — no word\n" (said {:only :dashboard} {:silent true :unavailable {:message "no word"}})))
+    (is (= "core upgrade REFUSED — an upgrade runs — nothing was stopped\n" (said {} {:refused "an upgrade runs"})))))
+
 (deftest an-upgrade-the-core-never-answered-is-followed-where-it-began
   (let [dir (str (fs/create-temp-dir {:prefix "nido-silent-upgrade"}))]
     (try

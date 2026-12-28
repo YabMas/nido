@@ -25,7 +25,7 @@
   {:evidence "round" :owner ck/unfollowed :reads [ck/unfollowed] :kind "guarantee" :source "judged"})
 
 (Claim readings-reach-no-io
-  "readings' check refuses a tree whose declared reading's closure holds a namespace the declaration names as I/O (by name or prefix), naming the path its edges take there, or a resolve code-key's scanner cannot follow — a runtime value unquoted into a syntax quote, (requiring-resolve `~s), among them — outside a function the declaration exempts, or a root the tree does not hold; a tree with no readings declaration is never refused; record-release-facts! throws the refusal of a refused release, so its image is never built; a test asserts each, on synthetic trees and on nido's own, whose declared readings (ws-state, parse, standing, pipeline, board) pass."
+  "readings' check refuses a tree whose declared reading's closure holds a namespace the declaration names as I/O (by name or prefix), naming the path its edges take there, or a resolve code-key's scanner cannot follow — a runtime value unquoted into a syntax quote, (requiring-resolve `~s), among them — outside a function the declaration exempts, or a root the tree does not hold; a tree with no readings declaration is never refused; record-release-facts! throws the refusal of a refused release, so its image is never built; a test asserts each on synthetic trees, and that every reading nido itself declares passes."
   {:evidence "round" :owner readings/core-readings :reads [readings/check readings/refusals readings/declaration] :kind "guarantee" :source "judged"})
 
 (Claim murmur-resolve-exemption-sound

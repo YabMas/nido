@@ -145,7 +145,8 @@
         (sealed/write-new! (io/file root (str id ".job-" (random-uuid))) enclosure)))))
 
 (defn- locked?
-  "Whether another process holds the lock of record `id`. A lock that can be taken was let go."
+  "Whether another process holds the lock of record `id`. A lock that can be taken was let go; one
+   that cannot be tested reads as held, so no slot is given away on a file that could not be read."
   [id]
   (let [f (lock-file id)]
     (and (.exists f)
@@ -154,7 +155,7 @@
              (nil? (.tryLock ch)))
            ;; OverlappingFileLockException: another thread here is probing it this instant.
            (catch IllegalStateException _ true)
-           (catch Exception _ false)))))
+           (catch Exception _ true)))))
 
 (defn- live?
   "Whether the process that wrote `id` still holds its lock, or a Job started under it may still run

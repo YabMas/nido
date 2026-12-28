@@ -30,7 +30,7 @@
   {:evidence "round" :owner host-model :reads [host-model] :kind "guarantee" :source "judged"})
 
 (Claim host-read-cached-off-tick
-  "ui-server answers every request for the Operations host card — every viewer — with the newest reading of the host held, for the volume the clutch's home lives on, and never reads it in the request: a request that finds the reading due starts its renewal in the background [request-never-waits-on-a-reading], and the card says when the reading was taken once it is old, and that the last refresh failed where it did [failed-renewal-is-told]; before the first reading it says it is being read, and where none ever succeeded that the host could not be read. The card is a live glance: the Machine page it links to renders the metrology store's history, a separate reading on purpose, and never this one."
+  "ui-server answers every request for the Operations host card — every viewer — with the newest reading of the host held, for the volume the clutch's home lives on, and never reads it in the request: a request that finds the reading due starts its renewal in the background [request-never-waits-on-a-reading], and the card says when the reading was taken once it is old, and that the last refresh failed where it did [failed-renewal-is-told]; before the first reading it says it is being read, and where none ever succeeded that the host could not be read. The card is a live glance: the Machine page it links to is worked out from the metrology store's history, beside the sessions and the memory gate as they stood when it was, a separate reading on purpose, and never this one."
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim operations-home-goes-through-no-history
@@ -38,7 +38,7 @@
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim operations-pages-measure-nothing
-  "No request for an Operations page, its fragment or the ops panel measures the host, the memory gate, the sessions' processes or the release's standing itself: each is shown from the reading held, however old, and no reading a page shows measures the CPU: the gate's load is the kernel's own average. The Update action's own check of the release is not a page's request: it is made when a person presses it."
+  "No request for an Operations page, its fragment or the ops panel measures the host, the memory gate, the sessions' processes or the release's standing itself: each is shown from the reading held, however old. No reading a page shows waits to sample the CPU: the gate's load is the kernel's own average, and the coordinator's share is worked out from the CPU time in two readings [coordinator-share-from-two-readings]. The Update action's own check of the release is not a page's request: it is made when a person presses it."
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim a-stopped-session-is-not-offered-again

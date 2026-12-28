@@ -137,7 +137,7 @@
   {:evidence "round" :owner chat/session-change :reads [chat/carried chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim carried-workspace-occupied-is-not-moved
-  "bring-onto! changes nothing when the rebase would rewrite a commit on which the working copy of another workspace stands that occupancy does not answer :vacant for: it answers :occupied where occupancy says somebody is there, and :failed, saying so, where it could not tell."
+  "bring-onto! moves no working copy when the rebase would rewrite a commit on which the working copy of another workspace stands that occupancy does not answer :vacant for: by the first such workspace it finds, it answers :occupied where occupancy says somebody is there, and :failed, saying so, where it could not tell."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim hold-leaves-a-running-core-rebase
@@ -283,7 +283,7 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim occupied-is-no-failure
-  "settled counts an :occupied outcome toward no cap, and one between two :failed outcomes onto a main leaves the row of them as it was."
+  "settled counts an :occupied outcome toward no cap, and one onto the main the :failed outcomes in a row were onto leaves the row of them as it was."
   {:evidence "round" :owner rebase/settled :reads [rebase/settled] :kind "guarantee" :source "judged"})
 
 (Claim occupied-is-tried-again-later
@@ -291,7 +291,7 @@
   {:evidence "round" :owner rebase/settled :reads [rebase/settled] :kind "guarantee" :source "judged"})
 
 (Claim held-back-is-told
-  "held-back answers since when a try first did not bring the unit on, whatever its reason and whatever main came since, and what the newest try said, once that is as long as the policy says and for as long as the core owes the rebase; nothing once it is made or handed over."
+  "held-back answers since when a try first did not bring the unit on after its rebase was last made or handed over, whatever the try's reason and whatever main came since, and what the newest try said, once that is as long as the policy says and for as long as the core owes the rebase; nothing once it is made or handed over."
   {:evidence "test" :owner rebase/core-rebase :reads [rebase/settled rebase/held-back] :kind "guarantee" :source "judged"})
 
 (Claim newer-main-starts-over

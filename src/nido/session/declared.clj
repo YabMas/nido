@@ -247,14 +247,24 @@
   "The deadline of one of a service's own commands: a step of its init, of a copy's provision or release."
   600000)
 
+(defn- time-left
+  "How long a call `where` makes may take: `most`, or what is left to `where`'s `:until` (epoch ms) where that is
+   less; nil with less than a second left, when none is begun."
+  [{:keys [until]} most]
+  (let [left (if until (min most (- until (System/currentTimeMillis))) most)]
+    (when (<= 1000 left) left)))
+
+(defn- call-within!
+  "`call` with `argv`, for `time-left`; not started where there is none."
+  [call where argv most]
+  (if-let [left (time-left where most)]
+    (call argv {:timeout-ms left})
+    {:not-started true :message "no time was left for it"}))
+
 (defn- call-own!
-  "Run a service's own command `argv` in its container `n`, to the end of `where`'s `:until` (epoch ms)
-   where it has one: not started with less than a second left of it."
-  [call {:keys [until] :as where} n argv]
-  (let [left (if until (- until (System/currentTimeMillis)) own-ms)]
-    (if (< left 1000)
-      {:not-started true :message "no time was left for it"}
-      (call (container/own-exec :works (cli where) n argv {}) {:timeout-ms left}))))
+  "Run a service's own command `argv` in its container `n`, within `where`'s time (`time-left`)."
+  [call where n argv]
+  (call-within! call where (container/own-exec :works (cli where) n argv {}) own-ms))
 
 (defn- must-own!
   "`call-own!`, thrown where it fails."
@@ -269,7 +279,7 @@
    its own words, that it holds none. Throws, its data's `::unread` saying why, where it could not be
    read: a service that runs is never taken for one that is stopped or gone."
   [call where n format]
-  (let [r (call [(cli where) "inspect" "--type" "container" "-f" format n] {:timeout-ms call-ms})]
+  (let [r (call-within! call where [(cli where) "inspect" "--type" "container" "-f" format n] call-ms)]
     (cond (ok? r) (str/trim (str (:out r)))
           (and (not (:timed-out r))
                (re-find #"(?i)no such (container|object)" (str (:err r) " " (:out r)))) nil
@@ -292,7 +302,7 @@
    service `pg` and its session `pg` would be named alike, as would `p-q`/`r` and `p`/`q-r`. Throws, naming both,
    where it is another's (its data's `:another`, who), and where it could not be read."
   [call {:keys [clutch] :as where} n role of]
-  (let [r (call [(cli where) "inspect" "--type" "container" "-f" owner-format n] {:timeout-ms call-ms})]
+  (let [r (call-within! call where [(cli where) "inspect" "--type" "container" "-f" owner-format n] call-ms)]
     (cond
       (ok? r)
       (let [[id c r' session service] (map str/trim (str/split (str/trim (str (:out r))) #"\t" -1))
@@ -618,14 +628,19 @@
                               (str (:err r))))))))
 
 (defn- run-on-copy!
-  "Run `argvs` in container `n`, on session `sid`'s copy of service `svc`, in order, up to one that fails: nil
-   where each exited 0, else the failing one's result with its `:argv`, and `:may-run` where it may run on.
-   Where an earlier one may still run (`may-run`), none is run."
-  [call where svc sid n argvs]
+  "Run `argvs` in service `svc`'s container `n`, on session `sid`'s copy of it, in order, up to one that fails:
+   nil where each exited 0, else the failing one's result with its `:argv`, `:begun` where one was run, and
+   `:may-run` where it may run on. Where an earlier one may still run (`may-run`), or the container is not that
+   service's by its labels (`own-container`), none is run; they run in the one of the id read with those."
+  [call {:keys [project] :as where} svc sid n argvs]
   (when (seq argvs)
     (let [before (may-run call where svc sid)
-          now    (when-not before
-                   (try (look-at call where n)
+          id     (when-not before
+                   (try (own-container call where n "service" (str project "/" svc))
+                        (catch clojure.lang.ExceptionInfo e (if (::unread (ex-data e)) e (throw e)))))
+          now    (if (or (nil? id) (instance? Throwable id))
+                   id
+                   (try (look-at call where id)
                         (catch clojure.lang.ExceptionInfo e (if (::unread (ex-data e)) e (throw e)))))]
       (if-not (:start now)
         {:not-started true :argv (first argvs)
@@ -633,45 +648,66 @@
         (let [f (str (owed-file where svc sid) ".running")]
           (fs/create-dirs (owed-dir where))
           (io/write-edn! f {:container n :start (:start now)})
-          (let [bad (some #(let [r (call-own! call where n %)] (when-not (ok? r) (assoc r :argv (vec %)))) argvs)]
+          (let [bad (some (fn [[i argv]]
+                            (let [r (call-own! call where id argv)]
+                              (when-not (ok? r)
+                                (cond-> (assoc r :argv (vec argv)) (or (pos? i) (not (:not-started r))) (assoc :begun true)))))
+                          (map-indexed vector argvs))]
             (if (or (nil? bad) (seen-to-end? bad))
               (do (fs/delete-if-exists f) bad)
               (assoc bad :may-run (may-run call where svc sid)))))))))
 
-(defn- failed-releases
+(defn- try-releases
   "Run each of `releases` of session `sid`'s copy of `svc` in container `n`, whatever the others did, and
-   answer those that failed. One is made where each of its argvs exited 0."
+   answer [release result] of each that failed. One is made where each of its argvs exited 0."
   [call where svc sid n releases]
-  (filterv #(run-on-copy! call where svc sid n %) releases))
+  (vec (for [release releases
+             :let [bad (run-on-copy! call where svc sid n release)]
+             :when bad]
+         [release bad])))
+
+(defn- failed-releases
+  "`try-releases`'s failed ones alone."
+  [call where svc sid n releases]
+  (mapv first (try-releases call where svc sid n releases)))
 
 (defn- if-never [f]
   (str "; if it never can be made, clear by hand what that copy left and remove " f))
 
 (def ^:private pay-ms
-  "How long one bring-up of a service may spend on the releases owed of it, which are other sessions'."
+  "How long one bring-up of a service may spend on the releases owed of it, which are other sessions', its looks
+   at the container included."
   10000)
 
 (defn- pay-owed-releases!
   "Make the releases owed of service `svc` of `where`'s project, now that it answers, for as long as `pay-ms`:
-   answers the session ids whose every one was made; one that fails stays owed, and is said. A record another
-   is at work on is left to it, and what outlasts the time is left running and settled at a later look
+   answers the session ids whose every one was made; one that fails stays owed, and is said, as is a record that
+   does not read, which is kept. A record another is at work on is left to it, one there was no time to begin on
+   is left owed, neither said, and what outlasts the time is left running and settled at a later look
    (`may-run`): no session's bring-up waits for another's release longer than that."
   [call {:keys [log] :or {log (fn [_])} :as where} svc]
   (let [d     (owed-dir where)
         where (assoc where :until (+ (System/currentTimeMillis) pay-ms))]
     (vec (for [f     (when (fs/exists? d) (fs/list-dir d (str svc "--*.edn")))
                :let  [sid (subs (str (fs/file-name f)) (count (str svc "--")) (- (count (str (fs/file-name f))) 4))]
-               :when (and (< (System/currentTimeMillis) (:until where))
-                          (with-owed where svc sid {:unless-held? true}
-                            #(let [{:keys [container releases session-id held]} (owed-release f)]
-                               (when (and container (= sid session-id) (not held))
-                                 (let [failed (failed-releases call where svc sid container releases)
-                                       still  (may-run call where svc sid)]
-                                   (owe-releases! where svc sid container failed false)
-                                   (when (seq failed)
-                                     (log (str "warning: " svc ": a release owed of " sid " failed again and stays owed"
-                                               (when still (str "; " still)) (if-never f))))
-                                   (empty? failed))))))]
+               :when (with-owed where svc sid {:unless-held? true}
+                       #(let [{:keys [container releases session-id held] :as owed} (owed-release f)]
+                          (cond
+                            (nil? owed)
+                            (when (presence/present? (str f))
+                              (log (str "warning: " svc ": the release owed of " sid " does not read, and is kept" (if-never f)))
+                              nil)
+                            (and (= sid session-id) (not held) (time-left where call-ms))
+                            (let [failed (try-releases call where svc sid container releases)
+                                  ;; none of its commands was run, for want of time
+                                  unbegun? (fn [[_ r]] (and (:not-started r) (not (:begun r)) (nil? (time-left where call-ms))))
+                                  tell   (first (remove unbegun? failed))
+                                  still  (when tell (may-run call where svc sid))]
+                              (owe-releases! where svc sid container (map first failed) false)
+                              (when-let [[_ r] tell]
+                                (log (str "warning: " svc ": a release owed of " sid " was not made and stays owed"
+                                          (cond still (str "; " still) (:not-started r) (str "; " (:message r))) (if-never f))))
+                              (empty? failed)))))]
            sid))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map :map] [:sequential :map]]}
@@ -771,7 +807,8 @@
         before (vec (distinct (concat (:releases owed) (when marker [(or (:release marker) declared)]))))]
     (when marker (log (str svc ": a provision of " session " that did not finish is undone first")))
     (when (seq before)
-      (let [failed (failed-releases call where svc sid n before)
+      (let [tried  (try-releases call where svc sid n before)
+            failed (mapv first tried)
             made?  (or (empty? failed)
                        (and (seq declared)
                             (not-any? #{declared} failed)
@@ -785,7 +822,8 @@
             (log (str "warning: " svc ": an earlier release of " session "'s previous copy failed and stays owed, and the "
                       "one declared now was made, so its copy is made again" (if-never f)))
             (throw (ex-info (str svc ": the release of " session "'s previous copy is owed and failed again — "
-                                 (or still "fix what it trips on, then up again") (if-never f))
+                                 (or still (some (fn [[_ r]] (when (:not-started r) (:message r))) tried)
+                                     "fix what it trips on, then up again") (if-never f))
                             {:service svc :owed f}))))))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map :map :string :string] [:vector :string]]}
@@ -819,6 +857,10 @@
            (when-let [{:keys [argv may-run] :as r}
                       (run-on-copy! call where svc sid n (map #(mapv str (render-all % vars)) (steps pv)))]
              (when-not (run-on-copy! call where svc sid n rel)
+               ;; what waited for this copy's own release waits no more
+               (with-owed where svc sid {}
+                 #(when-let [{:keys [releases held container]} (owed-release (owed-file where svc sid))]
+                    (when held (owe-releases! where svc sid container releases false))))
                (fs/delete-if-exists (marker-file state-dir svc)))
              (throw (ex-info (str (why (str (cli where) " exec " n " " (first argv)) r) (when may-run (str "; " may-run)))
                              {:argv argv :container n})))
@@ -867,8 +909,8 @@
                      container (:container (last of))
                      releases  (distinct (mapcat :releases of))
                      st (when container
-                          (try (own-container call where container "service" (str project "/" svc))
-                               (state-of call where container)
+                          (try (some->> (own-container call where container "service" (str project "/" svc))
+                                        (state-of call where))
                                (catch clojure.lang.ExceptionInfo e
                                  (if (::unread (ex-data e)) e (throw e)))))
                      owe! #(if lost

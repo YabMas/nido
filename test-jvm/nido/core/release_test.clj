@@ -214,6 +214,7 @@
         (is (= [{:failed why :again? true} 0 [(said why once) (said why later)]] (run answer answer)))))
     (is (= 0 (second (run {:exit 1 :err "" :out "# There is insufficient memory for the Java Runtime Environment to continue.\n"} made)))
         "a JVM the machine had no memory for says so on its stdout")
+    (is (= [{:ready "g.db"} 0 [(said "it exited 1" once)]] (run {:exit 1 :out "\n" :err ""} made)) "one that says nothing says nothing of the release")
     (is (= [{:failed "it threw" :again? true} 0 [(said "it threw" once) (said "it threw" later)]] (run (ex-info "it threw" {}) (ex-info "it threw" {}))))
     (is (= [{:failed "no such relation"} 1 [(said "no such relation" fault)]] (run {:exit 1 :out "no such relation\n" :err "trace"} made))
         "the release's own code would fail again")

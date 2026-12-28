@@ -405,7 +405,7 @@
   {:evidence "test" :owner land/nido-land :reads [land/upgrade-cmd land/restart-daemon!] :kind "guarantee" :source "judged"})
 
 (Claim an-upgrade-begins-only-while-its-data-stands
-  "upgrade!, told the board's data a release goes on from, looks whether it stands before it stops anything, and where it does not it stops nothing and answers that the data is what is missing."
+  "upgrade!, told the board's data a release goes on from, looks whether it stands before it stops anything of its own, once no earlier upgrade is left cut off [upgrade-refuses-before-it-stops], and where it does not it stops nothing and answers that the data is what is missing."
   {:evidence "test" :owner runtime/upgrade! :reads [runtime/upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim busy-day-puts-no-upgrade-off
@@ -417,7 +417,7 @@
   {:evidence "test" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-moved-alone-reads-the-rows-it-expects
-  "The dashboard is moved alone for landings only onto a tree in which every namespace outside the Surface band is the one the core serving it runs, since a Surface-only landing changes none and any other landing unpaid beside it makes the upgrade a full one, and the upgrader moves the dashboard alone onto no other tree, a landing's upgrade that finds one being made a whole one and one asked for by hand refused [surface-landing-moves-the-dashboard-alone-read-by-the-upgrader]: what defines a relation and shapes its rows lies outside Surface, so the rows it expects are of the form that core serves."
+  "The dashboard is moved alone for landings only while every landing the upgrade stands for is Surface-only, since any other one unpaid beside them makes the upgrade a full one; and the upgrader moves it alone only onto a tree in which every namespace outside the Surface band is the one the core serving it runs [surface-landing-moves-the-dashboard-alone-read-by-the-upgrader]. What defines a relation and shapes its rows lies outside Surface, so the rows the dashboard expects are of the form that core serves."
   {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-move-due-at-once
@@ -449,8 +449,12 @@
   {:evidence "test" :owner release/core-release :reads [release/core-release] :kind "guarantee" :source "judged"})
 
 (Claim a-making-given-up-on-is-the-release-s-own-fault
-  "An upgrade's maker answers that what a landing is owed cannot be made only where a step of the release's own build, or its own code making the data, failed, where nido's main does not hold the landing, or where the clutch follows release tags. A fetch, an export, a build or a making of the data that failed for anything else, or for what cannot be told from it, is answered as one to be tried again."
+  "An upgrade's maker answers that what a landing is owed cannot be made only where a step of the release's own build, or its own code making the data, failed, where nido's main does not hold the landing, or where the clutch follows release tags. A fetch, an export, a build or a making of the data that failed for anything else, or for what cannot be told from it, is answered as one to be tried again. For the build's own is taken a Dockerfile that does not parse, or its last step, which fetches nothing, ending by itself with a failure and the build saying nothing of a full disk. What is taken for its own code's the making itself says [a-making-of-the-data-says-whose-its-failure-is]."
   {:evidence "test" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
+
+(Claim a-making-of-the-data-says-whose-its-failure-is
+  "A making of the board's data that failed is taken for the fault of the release's own code only where the program that makes it exited 1 and said something, and what it said is not that the JVM did not start, that memory, disk or open files ran out, or that its libraries could not be fetched. Any other failure, one that said nothing included, is tried once more there, and where that fails so too it is answered as one to be tried again."
+  {:evidence "test" :owner release/make-readings! :reads [release/make-readings!] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-tries-are-counted
   "pay-upgrade! submits, before it starts another, every run for the owed upgrade, the making of its data among them, that did not start or ended without a word of how it went, as one more try in a row, with its reason. A run that ended well, and one that ended saying that the upgrade stays owed, because its data stands no longer or because it is now the whole clutch's, is no try [a-run-that-says-how-it-went-is-no-try]."
@@ -461,7 +465,7 @@
   {:evidence "round" :owner reconcile/pay-upgrade! :reads [reconcile/pay-upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-tries-are-the-owed-upgrades
-  "Joining another landing to the owed upgrade changes neither how many tries in a row it has had nor when its next is due, and a landing whose upgrade failed brings it no tries."
+  "Joining a landing no try has stood for to the owed upgrade changes neither how many tries in a row it has had nor when its next is due. Of landings that tries have stood for, the upgrade has the most tries and the latest wait any of them has, never their sum, and a landing whose upgrade failed brings it neither."
   {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-tries-are-bounded

@@ -15,16 +15,16 @@
    cookie would go to every port of the host name — the script that sends it, the headers that have a
    browser hold a guest as a page of no origin, and how a guest's address is made and read."
   (Claim a-guest-reads-no-key
-    "Whatever the dashboard answers from a guest's app, a session's app or preview or fukan's explorer, a browser holds as a page of no origin: it reads none of the storage the person's key is kept in."
+    "Whatever the dashboard answers from a guest's app, under its own names, a browser holds as a page of no origin: a session's app, the catalog's preview or fukan's explorer, it reads none of the storage the person's key is kept in. An app or a preview opened under its own host name is a page of that name's origin, whose storage is another."
     {:evidence "test" :reads [ui-person-key as-guest] :kind "guarantee" :source "judged"})
   (Claim a-guest-address-stands-for-one-app
-    "A guest address cannot be guessed, tells nothing of the person's key, and stands for one app: one project's explorer, one project's session app, or the catalog's preview. Under any other path its token stands for nothing. The guest shown there knows it and can hand it on, and it stands for that app until the dashboard's key changes."
+    "A guest address cannot be guessed, tells nothing of the person's key, and stands for one app: one of a project's two explorers, one project's session app, or the catalog's preview. Under any other path its token stands for nothing. The guest shown there knows it and can hand it on, and it stands for that app until the dashboard's key changes or, where it has none, until the dashboard restarts."
     {:evidence "test" :reads [ui-person-key guest-address guest-asked] :kind "guarantee" :source "judged"})
   (Claim a-guest-address-is-in-no-referrer
-    "Whatever the dashboard answers from a guest's app carries a referrer policy under which a browser tells no other site the guest's address. A guest that sends its address itself is not held by this."
+    "Whatever the dashboard answers from a guest's app carries a referrer policy under which a browser tells no other site the guest's address. A guest that sends its address itself, or states another policy in its own page, is not held by this."
     {:evidence "test" :reads [ui-person-key as-guest] :kind "guarantee" :source "judged"})
   (Claim a-guest-page-asks-its-own-address-alone
-    "Whatever the dashboard passes on from a guest's app carries a policy under which a browser lets its page connect, post a form and open a frame under that guest's own address and nowhere else; nowhere at all where that address cannot be told. It is a second fence: what a guest may reach is refused by each server it could ask."
+    "Whatever the dashboard passes on from a guest's app carries a policy under which a browser lets its page connect, post a form and open a frame under the address that app was asked at and nowhere else: the guest's own, or the app's plain path where a person opened that; nowhere at all where that address cannot be told. It is a second fence: what a guest may reach is refused by each server it could ask."
     {:evidence "test" :reads [ui-person-key passed-on] :kind "guarantee" :source "judged"})
   (Claim a-guests-answer-is-held-up-to-a-limit
     "The dashboard holds no more than 32 MB of an answer of a guest's app, a session's app or fukan's explorer, and waits no longer than half a minute for its body: one that is larger or longer is given up and said to be, and never passed on in part."
