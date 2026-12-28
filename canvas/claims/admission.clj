@@ -40,11 +40,11 @@
   {:evidence "round" :owner misc/measure-costs! :reads [misc/measure-costs!] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped
-  "The dashboard's Machine page lists the gate's status and, as candidates to stop, every session that is up and that no agent has touched for a declared period, or ever, as its agents' transcripts tell, with its Enclosures' current memory. Where the transcripts, or the memory of any session's container, could not be read it says so and offers none. It stops none itself."
+  "The dashboard's Machine page lists the gate's status and, as candidates to stop, every session that is up and for which no Claude Code or Codex conversation begun in or below its worktree or its session home has written for a declared period, or ever, with its Enclosures' current memory. Where either agent's transcripts, or the memory of any session's container, could not be read it says so and offers none. It stops none itself."
   {:evidence "round" :owner machine-view/view-machine :reads [machine-view/model machine-view/gather] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped-never-stopped
-  "A session whose own container's memory was not read is no session-fleet stop candidate, and neither is any where the transcripts cannot be read. A candidate is only offered: nido never stops a session itself for being one."
+  "A session whose own container's memory was not read is no session-fleet stop candidate, and neither is any where Claude Code's or Codex's transcripts cannot be read. A candidate is only offered: nido never stops a session itself for being one."
   {:evidence "round" :owner fleet/session-fleet :reads [fleet/candidates fleet/candidate?] :kind "guarantee" :source "judged"})
 
 

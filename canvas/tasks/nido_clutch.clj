@@ -236,7 +236,8 @@
      ends, which names what could not be read and fails for it. Pure."
     {:signature [:=> [:catn [:settings :map] [:agent :keyword] [:dir :string]] [:vector :string]]})
   (Operation import-cmd
-    "`bb nido:clutch:import :from <dir> [:home <dir>]`: run here a clutch another machine exported —
+    "`bb nido:clutch:import :from <dir> :claim <id> [:home <dir>]`: the step of `bb nido:runtime:import` that,
+     refused unless handed the claim that verb took (claim-import!), runs here a clutch another machine exported —
      its home (where the runtime's import streamed it, or an older export's own) moved into this
      machine directory, every path it names under the source's home or a
      project's checkout relocated with relocator in its files and core-store rows (its Murmur log's

@@ -93,10 +93,12 @@
 
 (Requirement restarts-lose-no-decision
   "Restarting or killing any nido process loses no admission of work that started, and admits
-   nothing twice."
+   nothing twice — but the Jobs a run of nido's own test suite starts as process groups inside the
+   Enclosure it runs in, which lose theirs when the core stops and are admitted, and counted,
+   again."
   {:owner HeavyStart :reads [HeavyStart] :source "judged" :stakeholder Person :priority "must"
    :characteristic "reliability"
-   :fit "After the core, the intake host or a waiting process is stopped, killed or restarted, every start whose process began is admitted exactly as long as its container (a Job's Enclosure, or its wrapper process) has a process, none is admitted twice, and an admission whose process never began is withdrawn with the process that took it, or a minute after its Attempt's record where that process was the core, and asked again."})
+   :fit "After the core, the intake host or a waiting process is stopped, killed or restarted, every start whose process began is admitted exactly as long as its container (a Job's Enclosure, or its wrapper process) has a process, none is admitted twice, and an admission whose process never began is withdrawn with the process that took it, or a minute after its Attempt's record where that process was the core, and asked again. Excepted, where the core is what stopped, are the Jobs a run of nido's own test suite (bb nido:test's bb shards and its JVM suite) starts as process groups inside the Enclosure it runs in: the admission of each ends with the core that took it, and the core that starts again has each one still running admitted anew, and counted again, as soon as the gate can admit it. No other Job is excepted: a project's test command, a fukan check, a judge and a landing step each keep theirs."})
 
 (Requirement the-gate-is-visible
   "The person can see what the gate does and why."
@@ -108,7 +110,8 @@
   "Heavy work starts only when the machine can take it, destroys nothing to make room and waits in
    order, since a start begins only when it fits, making room destroys nothing, nothing gets
    around the gate, waiting is ordered and not charged as work, and a restart loses no admission
-   of work that started."
+   of work that started but those of the Jobs nido's own test suite starts inside its Enclosure,
+   which are admitted again."
   {:owner HeavyStart :form "refinement" :target heavy-work-is-safe-and-fair
    :premises [starts-only-when-it-fits room-never-destroys-work no-start-around-the-gate
               waiting-is-ordered waiting-is-not-work restarts-lose-no-decision]})
@@ -158,7 +161,8 @@
 (Justification discharge-core-keeps-no-decision
   "The core keeps the leases it took only in memory and records only each Job's own state, reading
    its leases back off the gate by their keys when it starts again, so its restart loses no
-   decision of the gate."
+   decision of the gate but the leases of the Jobs nido's own test suite starts inside its
+   Enclosure, which it takes anew."
   {:owner admission/platform-admission :form "discharge" :target admission/core-keeps-no-decision
    :premises [ha/core-keeps-no-admission-state]})
 
@@ -256,7 +260,8 @@
 (Justification fulfil-restarts-lose-no-decision
   "What a start holds is read off the kernel, its description is parsed in one place, and the core
    keeps no admission decision of its own, so no process's restart has a decision of its own to
-   lose."
+   lose; the core's ends only the leases of the Jobs nido's own test suite starts inside its
+   Enclosure, which the requirement excepts."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim restarts-lose-no-decision})
    :premises [admission/held-is-read-off-the-kernel admission/one-description-parse admission/core-keeps-no-decision]})

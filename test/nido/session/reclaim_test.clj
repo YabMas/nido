@@ -12,6 +12,7 @@
    [nido.session.reclaim :as reclaim]
    [nido.session.state :as state]
    [nido.test.containers :as containers]
+   [nido.test.locks :as locks]
    [nido.test.repos :as repos]))
 
 (defn- mk-dir! [root id mtime-ms]
@@ -405,12 +406,8 @@
           @held
           (is (= #{"p--b"} (try (two-orphans sweep (fn [& _])) (finally (deliver done true) @verb))))))
       (testing "or one of another process"
-        (let [other (p/process ["sleep" "60"]) f (#'lock/lock-path (str "session-" (state/file-safe "p--b")))]
-          (try
-            (fs/create-dirs (fs/parent f))
-            (spit (str f) (pr-str {:pid (.pid ^Process (:proc other)) :label "up p--b"}))
-            (is (= #{"p--b"} (two-orphans sweep (fn [& _]))))
-            (finally (p/destroy other) (fs/delete-if-exists f)))))
+        (locks/held-elsewhere (lock/locks-dir) (str "session-" (state/file-safe "p--b")) "up p--b"
+          (fn [_] (is (= #{"p--b"} (two-orphans sweep (fn [& _])))))))
       (testing "and no verb of it begins meanwhile"
         (let [refused (atom 0)]
           (is (= #{} (two-orphans sweep (fn [n _] @(future (try (lifecycle/holding-session! (str "p--" n) :up (fn []))

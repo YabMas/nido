@@ -51,6 +51,20 @@
       (is (= 4 (count rows)))
       (is (= #{:not-measured} (set (map :status rows))) "a parameterised page not sought is not measured"))))
 
+(deftest no-round-starts-once-the-budget-is-spent
+  ;; however many loads are asked for: the rounds left are not walked, and a page that failed is told
+  (let [clock (atom 0)]
+    (with-redefs [bench/now-ms       (fn [] @clock)
+                  server/page-routes (constantly {:pages [{:path "/a"} {:path "/b"}] :left-out []})]
+      (let [rows (deref (future (bench/census* {:base "http://h" :loads Long/MAX_VALUE :project "nido"
+                                                :deadline-ms 1000 :budget-ms 5000}
+                                               (fn [url _] (swap! clock + 600)
+                                                 (if (= url "http://h/b") {:error "500"} {:ms 5}))))
+                        20000 nil)]
+        (is (= [:not-measured :failed] (mapv :status rows)))
+        (is (= 4 (count (:samples (first rows)))))
+        (is (= "1 of 2 pages did not load: /b" (some-> rows bench/census-failure)))))))
+
 (deftest a-load-never-waits-past-its-deadline
   (let [asked (atom [])]
     (with-redefs [bench/browser (fn [_ ms & args]

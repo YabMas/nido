@@ -19,7 +19,7 @@
   {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
 (Claim blocking-up-is-the-default
-  "up! without :wait false, of a session whose profile provisions services, returns only after the session's container is up and each of its services answered healthy by the check its declaration names, or throws. One that provisions none has no container, and returns once its worktree and its home are made and it is registered."
+  "up! without :wait false returns only once the session's worktree and its home are made, it is registered and, where its profile provisions services, its container is up and each of its services answered healthy by the check its declaration names. Otherwise it throws."
   {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
 (Claim blocking-up-is-the-default-person-facing-callers
@@ -43,7 +43,7 @@
   {:evidence "round" :owner session-launcher :reads [session-launcher session-briefing write-artifacts!] :kind "guarantee" :source "judged"})
 
 (Claim a-failed-boot-is-kept-and-cleared
-  "A background boot whose start throws keeps the failure as any start does and removes its placeholder, in nido's runtime putting back the entry of a stopped container it replaced while that container is not known to be gone; the container it made or started is stopped and kept with its log, one that ran before is left running, and a start that throws once the session's own entry was written leaves the session up, recorded."
+  "A background boot whose start throws keeps the failure as any start does and removes its placeholder — which, where the registry cannot be written, stays and reads down, its boot having ended — in nido's runtime putting back the entry of a stopped container it replaced while that container is not known to be gone; the container it made or started is stopped and kept with its log, one that ran before is left running, and a start that throws once the session's own entry was written leaves the session up, recorded."
   {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
 

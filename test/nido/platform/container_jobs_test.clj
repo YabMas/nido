@@ -474,6 +474,27 @@
             (is (= {:ended :exited :exit 3}
                    (launch/await-outcome! {:job "j" :attempt 1 :started-at (System/currentTimeMillis)})))))))))
 
+(deftest an-attempt-taken-back-counts-refusals-to-its-end-only-where-it-was-seen-running
+  ;; [a-refused-run-is-resource-exhausted]
+  (doseq [[what first-look counted?] [["its driver did not say" {:unavailable true :why "no answer"} false]
+                                      ["it had a member" {:members [4242]} true]]]
+    (with-root
+      (fn [root]
+        (let [dir (fs/file root "launch" "jobs" "j" "attempt-1") looks (atom 0)]
+          (fs/create-dirs dir)
+          (spit (fs/file dir "spec.edn") (pr-str {:enclosure {:id "nido-ctr-0123456789abcdef" :driver :container :class :job}
+                                                  :timeouts {} :started-at (System/currentTimeMillis)}))
+          (spit (fs/file dir "pid-refusals-before") "5")
+          (swap! @#'launch/apart-read-at dissoc ["j" 1])
+          (with-redefs [launch/apart-read-ms 0
+                        launch/cgroup-pid-refusals (constantly 7)
+                        enclosure/members (fn [_ _] (if (= 1 (swap! looks inc)) first-look {:members []}))
+                        enclosure/exit-status (fn [_ _] {:exit 137})
+                        enclosure/sample (constantly {:usage {}})]
+            (is (= {:ended :exited :exit 137}
+                   (launch/await-outcome! {:job "j" :attempt 1 :started-at (System/currentTimeMillis)})) what)
+            (is (= (when counted? 2) (:forks-refused (launch/kept-record "j" 1))) what)))))))
+
 (deftest a-process-that-reaches-no-runtime-asks-the-core-and-passes-only-names
   (with-redefs [nido.platform.enclosure/host-registered (constantly nil)
                 container/runtime? (constantly true)
@@ -938,7 +959,10 @@
 (deftest a-list-a-job-inherits-loses-only-what-lies-in-its-openers-own-container
   (is (= {"PATH" "/nido/code/bin:/usr/bin" "LIST" "/nido/code/a" "PLAIN" "x,y" "NIL" nil}
          (#'container/without-private {"PATH" "/tmp/x/bin:/nido/code/bin:/usr/bin" "LIST" "/nido/code/a,/tmp/y" "PLAIN" "x,y" "NIL" nil
-                                       "ONE" "/tmp/x" "ALL" "/tmp/x:/tmp/y" "OPT" "a=/tmp/x"}))))
+                                       "ONE" "/tmp/x" "ALL" "/tmp/x:/tmp/y" "OPT" "a=/tmp/x"})))
+  (doseq [v ["/nido/a,/tmp/y:/z" "/nido/a:/tmp/b,/z" "/nido/a b,/tmp/y" "/tmp/a b:/c,/tmp/d" "x=/tmp/a:b" "/nido/a,/nido/../tmp/x y"]
+          :let [kept (get (#'container/without-private {"X" v}) "X")]]
+    (is (nil? (some-> kept (#'container/private-path))) (str v " leaves " kept))))
 
 (deftest the-core-refuses-a-job-asked-with-such-a-path
   (let [ran (atom [])

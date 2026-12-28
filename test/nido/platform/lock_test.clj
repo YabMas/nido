@@ -4,7 +4,8 @@
    [babashka.process]
    [clojure.edn :as edn]
    [clojure.test :refer [deftest is testing use-fixtures]]
-   [nido.platform.lock :as lock]))
+   [nido.platform.lock :as lock]
+   [nido.test.locks :as locks]))
 
 (def ^:private tmp (atom nil))
 
@@ -51,7 +52,7 @@
 
 (deftest a-lock-held-by-a-dead-process-reads-as-free
   (testing "debris from a killed run is not a lock"
-    (lock/acquire! "ci" "mine" {})
+    (fs/create-dirs (lock/locks-dir))
     (spit (fs/file (fs/path (lock/locks-dir) "ci.lock"))
           (pr-str {:pid (dead-pid) :label "killed-run" :since "2020-01-01T00:00:00Z"}))
     (is (nil? (lock/holder "ci")))
@@ -73,6 +74,7 @@
       (is (true? (lock/acquire! "ci" "outer" {})))
       (is (true? (lock/acquire! "ci" "inner" {:wait-ms 0 :on-wait #(reset! heard %)})))
       (is (nil? @heard) "no wait happens when the lock is already ours")
+      (lock/release! "ci")
       (lock/release! "ci"))))
 
 (deftest with-lock-releases-even-when-the-body-throws
@@ -82,34 +84,74 @@
 
 (defn- write-owner! [lock-name owner]
   (fs/create-dirs (lock/locks-dir))
-  (spit (str (fs/path (lock/locks-dir) (str lock-name ".lock"))) (pr-str owner)))
+  (spit (str (fs/path (lock/locks-dir) (str lock-name ".lock"))) (if (string? owner) owner (pr-str owner))))
 
-(defn- age! [lock-name ms]
-  (.setLastModified (fs/file (fs/path (lock/locks-dir) (str lock-name ".lock")))
-                    (- (System/currentTimeMillis) ms)))
+(defn- overlaps
+  "How often two of three processes that take the lock named for each of `rounds` rounds at the same
+   moment held it at once, each round's file saying `debris` first."
+  [rounds debris]
+  (let [dir (str (lock/locks-dir)) in (str (fs/create-dirs (fs/path @tmp "in")))
+        at  (+ (System/currentTimeMillis) 4000)]
+    (when debris (dotimes [n rounds] (write-owner! (str "r" n) debris)))
+    (->> (repeatedly 3 #(locks/process dir
+                          (list 'println
+                                (list 'count (list 'filter 'true?
+                                  (list 'for ['n (list 'range rounds)]
+                                    (list 'do
+                                      (list 'Thread/sleep (list 'max 0 (list '- (list '+ at (list '* 'n 12)) '(System/currentTimeMillis))))
+                                      (list 'when '(lock/acquire! (str "r" n) "one" {})
+                                        (list 'let ['mine (list 'fs/path in '(str n))
+                                                    'two? '(try (fs/create-file mine) (Thread/sleep 4) (fs/delete mine) false
+                                                                (catch java.nio.file.FileAlreadyExistsException _ true))]
+                                          '(lock/release! (str "r" n))
+                                          'two?)))))))))
+         vec
+         (mapv (fn [p] (let [{:keys [exit out err]} @p]
+                         (is (zero? exit) err)
+                         (parse-long (re-find #"\d+" out)))))
+         (reduce +))))
 
-(deftest a-lock-held-in-another-container-is-held-while-its-heartbeat-is-fresh
-  ;; Containers of one clutch share the locks directory but not a pid namespace: a holder's pid,
-  ;; read from another container, names nothing — or another process.
-  (write-owner! "svc" {:pid 1 :host "nido-c-verb-0123456789ab" :label "other"})
-  (is (= "other" (:label (lock/holder "svc"))) "fresh: held, whatever pid 1 is here")
-  (is (false? (lock/acquire! "svc" "me" {})))
-  (age! "svc" 60000)
-  (is (nil? (lock/holder "svc")) "its heartbeat is past the lease: its holder is gone")
-  (is (true? (lock/acquire! "svc" "me" {})) "and the lock is taken over")
+(deftest two-processes-never-hold-one-lock-at-once
+  (is (= 0 (overlaps 300 nil)) "taken as another process takes it")
+  (is (= 0 (overlaps 300 {:pid (dead-pid) :label "killed" :since "2020-01-01T00:00:00Z"}))
+      "nor where both find the claim of a run that is gone")
+  (is (= 0 (overlaps 300 "")) "nor one torn as it was written"))
+
+(deftest a-lock-another-process-holds-is-free-as-soon-as-that-process-is-gone
+  (locks/held-elsewhere (lock/locks-dir) "svc" "other"
+    (fn [pid]
+      (is (= {:pid pid :label "other"} (select-keys (lock/holder "svc") [:pid :label])))
+      (is (false? (lock/acquire! "svc" "me" {})))
+      (is (false? (lock/release! "svc")) "nor is it cleared away")
+      (is (= "other" (:label (lock/holder "svc"))))
+      (.setLastModified (fs/file (fs/path (lock/locks-dir) "svc.lock")) 0)
+      (is (= "other" (:label (lock/holder "svc"))) "however long ago it was taken, by any clock")
+      (spit (fs/file (fs/path (lock/locks-dir) "svc.lock")) "")
+      (is (false? (lock/acquire! "svc" "me" {})) "and whatever its file says")
+      (is (= {} (lock/holder "svc")))))
+  (is (nil? (lock/holder "svc")) "killed, it holds nothing")
+  (is (true? (lock/acquire! "svc" "me" {})))
   (lock/release! "svc"))
 
-(deftest a-lock-whose-pid-was-reused-on-this-host-reads-free
-  (let [me (.pid (java.lang.ProcessHandle/current))
-        host (or (not-empty (System/getenv "HOSTNAME"))
-                 (.getHostName (java.net.InetAddress/getLocalHost)))]
-    (write-owner! "reused" {:pid me :host host :started "1970-01-01T00:00:00Z" :label "old"})
-    (is (nil? (lock/holder "reused")) "a live pid started after the holder recorded is another process")))
+(deftest a-claim-that-names-a-live-process-holds-nothing-by-itself
+  (write-owner! "reused" {:pid (.pid (java.lang.ProcessHandle/current)) :label "old"})
+  (is (nil? (lock/holder "reused")) "a pid repeats, on one host and between containers"))
 
-(deftest a-claim-records-its-host-and-start-and-keeps-its-heartbeat
-  (is (true? (lock/acquire! "hb" "me" {})))
-  (let [o (lock/holder "hb")]
-    (is (string? (:host o)))
-    (is (string? (:started o))))
-  (lock/release! "hb")
-  (is (nil? (lock/holder "hb"))))
+(deftest a-lock-is-its-threads-and-free-once-each-taking-was-dropped
+  (is (true? (lock/acquire! "t" "outer" {})))
+  (is (true? (lock/acquire! "t" "inner" {})))
+  (is (false? @(future (lock/acquire! "t" "another thread" {}))))
+  (is (false? @(future (lock/release! "t"))))
+  (lock/release! "t")
+  (is (= "outer" (:label (lock/holder "t"))) "what the inner taking drops is its own")
+  (is (true? (lock/release! "t")))
+  (is (nil? (lock/holder "t")))
+  (is (not (fs/exists? (fs/path (lock/locks-dir) "t.lock")))))
+
+(deftest an-interrupted-thread-still-drops-its-lock
+  (let [left (promise)
+        t (Thread. #(deliver left (do (lock/with-lock* "i" "interrupted" {} (fn [] (.interrupt (Thread/currentThread))))
+                                      (.isInterrupted (Thread/currentThread)))))]
+    (.start t)
+    (is (true? (deref left 10000 :never)) "and stays interrupted")
+    (is (nil? (lock/holder "i")))))

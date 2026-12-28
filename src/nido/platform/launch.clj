@@ -1619,21 +1619,24 @@
   ;; [job n] -> when its Enclosure was last read through its driver
   (atom {}))
 
-(defn- ended?
-  "Whether the Attempt in `dir` has ended: its Process, when this process started it; else its
-   wrapper's exit written, wherever it ran; else, for one apart from this process — read every
-   `apart-read-ms` — its Enclosure holding no member; else its wrapper's lock, once the wrapper has
-   written its pid."
+(defn- seen
+  "What a look at the Attempt in `dir` shows: `:ended`, `:runs`, or nil where it does not say. By its
+   Process, when this process started it; else its wrapper's exit written, wherever it ran; else, for
+   one apart from this process — read every `apart-read-ms` — whether its Enclosure holds a member,
+   as its driver answers; else its wrapper's lock, once the wrapper has written its pid."
   [k ^File dir]
   (if-let [^Process p (get @live-attempts k)]
-    (not (.isAlive p))
-    (or (.exists (file-in dir "exit"))
-        (if-let [enc (let [e (kept-enclosure dir)] (when (apart? e) e))]
-          (let [now (System/currentTimeMillis)]
-            (when (> (- now (get @apart-read-at k 0)) apart-read-ms)
-              (swap! apart-read-at assoc k now)
-              (not (members-live? enc))))
-          (and (.exists (file-in dir "pid")) (lock-free? dir))))))
+    (if (.isAlive p) :runs :ended)
+    (if (.exists (file-in dir "exit"))
+      :ended
+      (if-let [enc (let [e (kept-enclosure dir)] (when (apart? e) e))]
+        (let [now (System/currentTimeMillis)]
+          (when (> (- now (get @apart-read-at k 0)) apart-read-ms)
+            (swap! apart-read-at assoc k now)
+            (when-let [members (:members (try (enclosure/members call! (:id enc)) (catch Exception _ nil)))]
+              (if (seq members) :runs :ended))))
+        (when (.exists (file-in dir "pid"))
+          (if (lock-free? dir) :ended :runs))))))
 
 (def ^:dynamic *exit-ask-ms*
   "How long an ended Attempt's exit is asked of a driver that does not answer: 60000ms unless a
@@ -1821,16 +1824,17 @@
       ;; its first sample a second in, so a short Attempt is measured while it lives too
       (loop [last-watch (- (System/currentTimeMillis) (- sample-ms 1000)) excused-since nil]
         (let [now (System/currentTimeMillis)
+              look (seen k dir)
               quiet-since (when heartbeat
                             (let [{:keys [started-ms last-write-ms]} (kept-record job attempt)]
                               (max started-at (or started-ms 0) (or last-write-ms 0))))
               ;; a silence past the heartbeat that was not ended was excused
               excused-next (if (and heartbeat (> (- now quiet-since) heartbeat)) quiet-since excused-since)]
           (cond
-            (ended? k dir)
+            (= :ended look)
             (done! (exited))
 
-            (not @watched?)
+            (and (= :runs look) (not @watched?))
             (do (reset! watched? true) (recur last-watch excused-since))
 
             (and start-to-close (> (- now started-at) start-to-close))

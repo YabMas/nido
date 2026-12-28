@@ -6,7 +6,7 @@
      bb nido:clutch:adopt [:band [lo hi]]
      bb nido:clutch:split :name <clutch> :projects [<p> …] [:band [lo hi]]
      bb nido:clutch:export :to <dir> [:user-home <dir>] [:source-machine <dir>]
-     bb nido:clutch:import :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:remote-host <h>]
+     bb nido:clutch:import — a step of bb nido:runtime:import, which alone runs it
      bb nido:clutch:moved-away :name <clutch> [:host <ssh host> :home <its home there>]
      bb nido:phonehome :kind defect :body <text> [:asked <the person's words>]
 
@@ -2273,8 +2273,11 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   import-cmd
-  "`bb nido:clutch:import :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <checkout> …}]
-   [:declarations <dir>] [:remote-host <ssh host>]`: run here a clutch another machine's
+  "`bb nido:clutch:import :from <dir> :claim <id> [:name <c>] [:band [lo hi]] [:projects {<p> <checkout> …}]
+   [:declarations <dir>] [:remote-host <ssh host>]`: the step of `bb nido:runtime:import` that runs in a
+   container of the clutch, refused unless handed as :claim what that verb took for this one import
+   (`claim-import!`): that verb alone sees that one import writes at a time and that the old home was not
+   used since its export. Run here a clutch another machine's
    `bb nido:clutch:export` wrote into `dir` (copied here whole). Its home is moved into this machine
    directory's homes/ — under its own name unless given another — every path its files and core
    store name under the source's home or a project's checkout or worktrees relocated to this
@@ -2304,9 +2307,12 @@
    where its store records none (`set-up!`), its calls confirmed against that store, so they run in
    its operator Enclosure with that Owner durable. Exits 1 on a refusal."
   [& args]
-  (let [[_ opts] (task-args/split-args args #{:from :home :remote-host :remote-machine :remote-volume :name :declarations})]
+  (let [[_ opts] (task-args/split-args args #{:from :home :claim :remote-host :remote-machine :remote-volume :name :declarations})]
     (do
       (try
+        (when (str/blank? (str (:claim opts)))
+          (refuse! (str "this is a step of bb nido:runtime:import, which first sees that no other import of the clutch runs"
+                        " and that its old home was not used since the export: run that (docs/reference/cutover.md)")))
         (let [from (some-> (:from opts) str fs/absolutize str)
               ;; the home: where the runtime's import streamed it (:home, on this machine volume),
               ;; else an export's own home/ (one written by an earlier release)
@@ -2960,7 +2966,7 @@
           _    (when (and (= :fresh standing) (:refused plan))
                  (fail! (str/join "; " (:refused plan)) "— nothing was copied"))
           sources (vec (concat (map :dir (:copies plan)) (keep #(some-> (get o %) str) [:claude :codex :claude-json])))
-          import-args (cond-> [":name" nm]
+          import-args (cond-> [":name" nm ":claim" (str @claim)]
                         (:from-home man) (into [":home" (import-staging nm)])
                         (seq (:copied plan)) (into [":copied" (pr-str (:copied plan))])
                         (seq (:lay plan)) (into [":lay" (pr-str (:lay plan))])
@@ -3061,8 +3067,7 @@
                               stood? "the board's data stands"
                               :else  "the board's data is made"))))
         (doseq [{:keys [name did why]} (up! (fn [argv opts] (launch/call! argv opts))
-                                            (cond-> settings (:zone-asked settings) (assoc :zone (:zone-asked settings)))
-                                            {:gate? true})]
+                                            (cond-> settings (:zone-asked settings) (assoc :zone (:zone-asked settings))))]
           (println (str "  " name ": " (clojure.core/name did) (some->> why (str " — ")))))
         ;; its containers running says nothing: a core its store refused stays up serving nothing
         (println "runtime:import · waiting for the core to serve")

@@ -469,7 +469,21 @@
       (main-moves! wt "m.txt" "m\n")
       (main-moves! wt "n.txt" "n\n")
       (let [out (with-out-str (#'land/rejoin-worktree! wt))]
-        (is (= #{"m.txt" "n.txt"} (set (re-seq #"[mn]\.txt" out))) out)))))
+        (is (= #{"m.txt" "n.txt"} (set (re-seq #"[mn]\.txt" out))) out))
+      (testing "and what jj cannot list of them is said, beside what it can"
+        (let [jj-out @#'land/jj-out
+              failing (fn [fails? f]
+                        (with-redefs [land/jj-out (fn [dir & args] (when-not (fails? args) (apply jj-out dir args)))] (f)))
+              paths  #(#'land/conflicted-paths wt "all()")
+              lists? #(= "resolve" (first %))
+              one    (let [n (atom 0)] (failing #(and (lists? %) (= 1 (swap! n inc))) paths))
+              none   (failing lists? paths)
+              blind  (failing (fn [args] (some #(str/includes? (str %) "conflicts()") args))
+                              #(with-out-str (#'land/rejoin-worktree! wt)))]
+          (is (= 1 (count (set (re-seq #"[mn]\.txt" one)))) one)
+          (is (re-find #"could not list the paths conflicted in [0-9a-f]{12}$" one))
+          (is (re-find #"could not list the paths conflicted in [0-9a-f]{12}, [0-9a-f]{12}$" none))
+          (is (re-find #"not cleanly on main: it was rebased, and whether that left conflicts is not known" blind)))))))
 
 (deftest a-change-main-already-holds-is-nothing-to-land
   (let [wt (repo!)

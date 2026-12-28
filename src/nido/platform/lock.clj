@@ -1,5 +1,5 @@
 (ns nido.platform.lock
-  "A machine-wide advisory mutex, keyed by name.
+  "A clutch-wide mutex, keyed by name.
 
    nido runs many sessions on one laptop, and some of the things a session does
    size themselves as if they owned it — a full Dockerized CI suite is eight
@@ -9,31 +9,29 @@
    project declare that one of its commands is machine-exclusive, without
    either caller having to know the other exists.
 
-   The lock is a FILE created with CREATE_NEW, and the owner's pid is written
-   into that same open. Creation is atomic and fails if the path exists, so
-   there is no instant at which the lock exists without saying who holds it —
-   which a mkdir followed by a separate write cannot promise: a second caller
-   arriving in that gap sees a lock with no owner, reads it as debris, and
-   deletes the winner's claim.
+   A name is held by the thread that took it, which may take it again; every other
+   thread of its process waits for it as another process does.
 
-   A holder that is killed leaves its file behind, so a lock whose holder is
-   gone reads as free. Who the holder is depends on where it runs, since in
-   nido's runtime every container has a pid namespace of its own — pids there are
-   small, repeat across containers, and repeat in one container started again:
-     - in this process's own host (container): its pid is alive AND that process
-       started when the record says, so a pid reused after a restart is no holder;
-     - in another host: the file's modification time is fresh. A holder touches
-       its lock every `heartbeat-ms` while it holds it, so one whose container was
-       killed stops touching it and its lock reads as free `lease-ms` later.
-   Recovering a dead holder's lock races benignly: two callers may both clear it,
-   and one of them wins the CREATE_NEW that follows."
+   HIDES what says that a name is held: an OS lock on the name's file, which the
+   holding process keeps for as long as it holds the name. The kernel gives it up as
+   that process ends, however it ends, so a killed holder's claim is free at once and
+   nothing is judged by a pid, which repeats between containers, or by a clock, which
+   jumps as a laptop wakes. What the file says — who holds it, since when — is for
+   people to read and decides nothing: a claim torn as it was written wedges nobody.
+
+   Taking, dropping and looking at names is done one at a time, under one more OS lock,
+   held for no longer than that takes. So a claim appears with its holder's record or
+   not at all, and a file is only ever deleted by its holder or while nobody holds it."
   (:require
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
-   [nido.platform.clutch :as clutch])
+   [nido.platform.clutch :as clutch]
+   [nido.platform.io :as io])
   (:import
-   [java.nio.file Files OpenOption StandardOpenOption]))
+   [java.nio ByteBuffer]
+   [java.nio.channels FileChannel]
+   [java.nio.file OpenOption StandardOpenOption]))
 
 (defn ^{:malli/schema [:=> [:cat] :Path]}
   locks-dir
@@ -49,137 +47,98 @@
   (fs/path (locks-dir)
            (str (str/replace (str lock-name) #"[^A-Za-z0-9._-]" "_") ".lock")))
 
-(def ^:private heartbeat-ms 10000)
+(defonce ^:private held
+  ;; lock file -> {:thread :holds :channel :record}: the names this process holds. The OS lock is the
+  ;; process's and is lost when it closes any channel on the file, so no file named here is opened.
+  (atom {}))
 
-(def ^:private lease-ms
-  "How long after its last heartbeat a lock held from another host reads as free."
-  45000)
+(defn- one-at-a-time
+  "Run `f` on lock `lock-name`'s file while no other thread or process looks at, takes or drops a name.
+   An interrupt never keeps `f` from being run — a drop that was not made would hold the name for as
+   long as this process lives — and is kept for the caller."
+  [lock-name f]
+  (let [path         (str (lock-path lock-name))
+        guard        (str (fs/path (locks-dir) ".guard"))
+        interrupted? (volatile! false)
+        started?     (volatile! false)]
+    (try
+      (loop []
+        (when (Thread/interrupted) (vreset! interrupted? true))
+        (let [r (try (io/with-file-lock guard #(do (vreset! started? true) (f path)))
+                     ;; an interrupt while the guard is waited for closes its file
+                     (catch Exception e
+                       (if (and (not @started?) (Thread/interrupted))
+                         (do (vreset! interrupted? true) ::again)
+                         (throw e))))]
+          (if (= ::again r) (recur) r)))
+      (finally (when @interrupted? (.interrupt (Thread/currentThread)))))))
 
-(defn- own-host []
-  (or (not-empty (System/getenv "HOSTNAME"))
-      (try (.getHostName (java.net.InetAddress/getLocalHost)) (catch Exception _ nil))
-      "host"))
-
-(defn- started-of
-  "When process `pid` of this host started, as an instant string, or nil where it cannot be read."
-  [pid]
-  (try (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) .info .startInstant
-               (.orElse nil) str)
-       (catch Exception _ nil)))
-
-(def ^:private own-pid (.pid (java.lang.ProcessHandle/current)))
-
-(defn- ours? [owner]
-  (and (= own-pid (:pid owner)) (or (nil? (:host owner)) (= (own-host) (:host owner)))))
-
-(defonce ^:private heartbeats (atom {}))
-
-(defn- pid-alive?
-  "Whether `pid` names a live process. Guards pid <= 0 explicitly: macOS reports
-   pid 0 (the kernel task) as alive, so a corrupted or hand-written owner file
-   claiming it would pin the lock permanently with nothing able to clear it."
-  [pid]
-  (boolean (and pid
-                (pos? (long pid))
-                (some-> (java.lang.ProcessHandle/of (long pid))
-                        (.orElse nil)
-                        (.isAlive)))))
-
-(defn- read-owner
-  "The record written into the lock file, or nil if it is absent or unreadable.
-   An unreadable file is treated as absent rather than as a held lock: a
-   half-written or corrupted lock nobody can parse must not wedge the machine."
-  [lock-name]
-  (let [p (lock-path lock-name)]
-    (when (fs/exists? p)
-      (try (edn/read-string (slurp (fs/file p)))
-           (catch Exception _ nil)))))
-
-(defn- alive? [lock-name owner]
-  (cond
-    (nil? owner) false
-    (or (nil? (:host owner)) (= (own-host) (:host owner)))
-    (and (pid-alive? (:pid owner))
-         (or (nil? (:started owner)) (= (:started owner) (started-of (:pid owner)))))
-    :else
-    (let [f (fs/file (lock-path lock-name))]
-      (and (.exists f) (< (- (System/currentTimeMillis) (.lastModified f)) lease-ms)))))
+(defn- open-locked
+  "A channel on `path`, which `options` open, that holds its OS lock; nil where another process does."
+  ^FileChannel [path & options]
+  (let [ch (FileChannel/open (fs/path path) (into-array OpenOption options))
+        ok (volatile! false)]
+    (try (when (.tryLock ch) (vreset! ok true) ch)
+         (finally (when-not @ok (.close ch))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
   holder
-  "Who holds `lock-name`, or nil if nobody does. A lock whose owner is gone
-   reads as free — callers never have to reason about staleness themselves."
+  "Who holds `lock-name`, as its claim says — {:pid :host :label :since}, empty where the claim does
+   not read — or nil if nobody does. A lock whose owner is gone reads as free — callers never have to
+   reason about staleness themselves."
   [lock-name]
-  (let [owner (read-owner lock-name)]
-    (when (alive? lock-name owner)
-      owner)))
+  (one-at-a-time lock-name
+    (fn [path]
+      (or (:record (get @held path))
+          (when (fs/exists? path)
+            (if-let [ch (open-locked path StandardOpenOption/WRITE)]
+              (.close ch)
+              (let [r (try (edn/read-string (slurp path)) (catch Exception _ nil))]
+                (if (map? r) r {}))))))))
 
-(defn- start-heartbeat!
-  "Touch `lock-name`'s file every `heartbeat-ms` while this process holds it, so a holder in
-   another host reads it held."
-  [lock-name]
-  (when-not (get @heartbeats lock-name)
-    (let [f (fs/file (lock-path lock-name))
-          t (doto (Thread. ^Runnable
-                           (fn []
-                             (try (loop []
-                                    (Thread/sleep (long heartbeat-ms))
-                                    (when (.exists f) (.setLastModified f (System/currentTimeMillis)))
-                                    (recur))
-                                  (catch InterruptedException _ nil)))
-                           (str "nido-lock-" lock-name))
-              (.setDaemon true))]
-      (swap! heartbeats assoc lock-name t)
-      (.start t))))
+(defn- write-record! [^FileChannel ch record]
+  (let [bytes (ByteBuffer/wrap (.getBytes (pr-str record) "UTF-8"))]
+    (.truncate ch 0)
+    (while (.hasRemaining bytes) (.write ch bytes))))
+
+(defn- claim!
+  "One attempt. True if this thread now holds the lock, once more where it held it already: a
+   command may be composed by another command."
+  [lock-name label]
+  (one-at-a-time lock-name
+    (fn [path]
+      (if-let [mine (get @held path)]
+        (when (= (Thread/currentThread) (:thread mine))
+          (swap! held update-in [path :holds] inc)
+          true)
+        (when-let [ch (open-locked path StandardOpenOption/CREATE StandardOpenOption/WRITE)]
+          (let [record {:pid   (.pid (java.lang.ProcessHandle/current))
+                        :host  (or (not-empty (System/getenv "HOSTNAME"))
+                                   (try (.getHostName (java.net.InetAddress/getLocalHost)) (catch Exception _ "host")))
+                        :label label
+                        :since (str (java.time.Instant/now))}]
+            (try (write-record! ch record)
+                 (catch Throwable t (.close ch) (throw t)))
+            (swap! held assoc path {:thread (Thread/currentThread) :holds 1 :channel ch :record record})
+            true))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :boolean]}
   release!
-  "Drop `lock-name`. Safe to call when not held."
+  "Drop this thread's hold on `lock-name` — free once each of its takings was dropped — or clear away
+   the claim of a holder that is gone. One that another thread or process holds is left to it. Whether
+   the lock was freed or cleared away."
   [lock-name]
-  (when-let [t (get @heartbeats lock-name)]
-    (.interrupt ^Thread t)
-    (swap! heartbeats dissoc lock-name))
-  (boolean (fs/delete-if-exists (lock-path lock-name))))
-
-(defn- write-claim!
-  "Create the lock file and record the owner in the same operation. True if
-   this process created it; false if someone else already had."
-  [lock-name label]
-  (let [p (fs/path (lock-path lock-name))]
-    (try
-      (with-open [out (Files/newOutputStream
-                       p (into-array OpenOption [StandardOpenOption/CREATE_NEW
-                                                 StandardOpenOption/WRITE]))]
-        (.write out (.getBytes (pr-str {:pid own-pid
-                                        :host (own-host)
-                                        :started (started-of own-pid)
-                                        :label label
-                                        :since (str (java.time.Instant/now))})
-                               "UTF-8")))
-      (start-heartbeat! lock-name)
-      true
-      (catch java.nio.file.FileAlreadyExistsException _ false))))
-
-(defn- claim!
-  "One attempt. True if this process now owns the lock."
-  [lock-name label]
-  (fs/create-dirs (locks-dir))
-  (cond
-    ;; Ours already — re-entrant within a process, which matters because a
-    ;; command may be composed by another command.
-    (ours? (read-owner lock-name))
-    true
-
-    (write-claim! lock-name label)
-    true
-
-    ;; The file exists. If its owner is gone it is debris from a killed run,
-    ;; and clearing it is the whole recovery story.
-    (nil? (holder lock-name))
-    (do (release! lock-name)
-        (write-claim! lock-name label))
-
-    :else false))
+  (one-at-a-time lock-name
+    (fn [path]
+      (if-let [{:keys [thread holds channel]} (get @held path)]
+        (cond
+          (not= (Thread/currentThread) thread) false
+          (< 1 holds) (do (swap! held update-in [path :holds] dec) false)
+          :else (try (fs/delete-if-exists path) true
+                     (finally (swap! held dissoc path) (.close ^FileChannel channel))))
+        (if-let [ch (when (fs/exists? path) (open-locked path StandardOpenOption/WRITE))]
+          (try (fs/delete-if-exists path) true (finally (.close ch)))
+          false)))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :map] :boolean]}
   acquire!

@@ -58,6 +58,38 @@
       (with-redefs [core/nido-root (constantly a)] (is (= "a's" (secrets/read-secret "nido-slack"))))
       (finally (fs/delete-tree a) (fs/delete-tree b)))))
 
+(deftest a-host-s-credential-is-read-through-no-link-and-one-out-of-reach-is-not-none
+  ;; [credentials-per-clutch] [none-is-not-unreadable]
+  (with-home
+    (fn [homes]
+      (let [a (str homes "/a") b (str homes "/b") at #(str (apply fs/path %&))
+            as    (fn [home f] (with-redefs [core/nido-root (constantly home)] (f)))
+            asked (fn [] (as a #(try (secrets/read-secret "nido-github")
+                                     (catch clojure.lang.ExceptionInfo e [(:credential (ex-data e)) (ex-message e)]))))]
+        (as b #(secrets/store-secret! "nido-github" "b's"))
+        (testing "a link in the credential's place"
+          (fs/create-dirs (at a "secrets"))
+          (fs/create-sym-link (at a "secrets" "nido-github") (at b "secrets" "nido-github"))
+          (let [[kind why] (asked)] (is (= :unreadable kind)) (is (re-find #"is a link" (str why))))
+          (is (= 0 (:exit (as a #(secrets/store-secret! "nido-github" "a's")))) "is replaced by a store")
+          (is (= "a's" (asked)))
+          (is (= "b's" (as b #(secrets/read-secret "nido-github")))))
+        (testing "a directory that may not be searched, and a file that may not be read"
+          (doseq [[p mode] [[(at a "secrets") "rw-------"] [(at a "secrets" "nido-github") "-w-------"]]
+                  :let [was (fs/posix-file-permissions p)]]
+            (fs/set-posix-file-permissions p mode)
+            (try (is (= :unreadable (first (asked))) p)
+                 (finally (fs/set-posix-file-permissions p was)))))
+        (testing "a link in the directory's place"
+          (fs/delete-tree (at a "secrets"))
+          (is (nil? (asked)) "no directory is no credential")
+          (fs/create-sym-link (at a "secrets") (at b "secrets"))
+          (is (= :unreadable (first (asked))))
+          (doseq [r [(as a #(secrets/store-secret! "nido-github" "x")) (as a #(secrets/delete-secret! "nido-github"))]]
+            (is (= 1 (:exit r)))
+            (is (re-find #"is a link" (str (:err r)))))
+          (is (= "b's" (as b #(secrets/read-secret "nido-github")))))))))
+
 (deftest a-name-no-credential-can-have-is-refused-wherever-it-is-kept
   (with-home
     (fn [homes]

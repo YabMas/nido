@@ -162,19 +162,21 @@
                                        :errors (if lost [lost] []))
                           spent (assoc :unsought true))))
                     (:pages (server/page-routes)))
-        rows  (reduce
-               (fn [rows _round]
-                 (mapv (fn [{:keys [url] :as r}]
-                         (cond
-                           (nil? url) r
-                           (< (left) 1000) (update r :skipped (fnil inc 0))
-                           :else (let [o (load! url (min deadline-ms (left)))]
-                                   (if (:ms o)
-                                     (update r :samples conj (:ms o))
-                                     (update r :errors conj (:error o))))))
-                       rows))
-               pages (range loads))]
-    (mapv (fn [{:keys [url samples errors skipped unsought] :as r}]
+        spent? #(< (left) 1000)
+        rows  (loop [rows pages round 0]
+                ;; no round starts once the budget is spent, however many were asked for
+                (if (or (>= round loads) (spent?) (not-any? :url rows))
+                  rows
+                  (recur (mapv (fn [{:keys [url] :as r}]
+                                 (if (or (nil? url) (spent?))
+                                   r
+                                   (let [o (load! url (min deadline-ms (left)))]
+                                     (if (:ms o)
+                                       (update r :samples conj (:ms o))
+                                       (update r :errors conj (:error o))))))
+                               rows)
+                         (inc round))))]
+    (mapv (fn [{:keys [url samples errors unsought] :as r}]
             (-> (select-keys r [:path :title :url :samples :errors :found-by])
                 (assoc :median (when (<= least-samples (count samples)) (median samples))
                        :status (cond
@@ -182,7 +184,7 @@
                                  unsought :not-measured
                                  (seq errors) :failed
                                  (nil? url) :no-instance
-                                 (and skipped (< (count samples) loads)) :not-measured
+                                 (< (count samples) loads) :not-measured
                                  :else :ok))))
           rows)))
 

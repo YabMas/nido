@@ -294,7 +294,7 @@
   (Operation up!
     "Bring a clutch up, idempotently, its signer first, and say what was done to each container: a missing dashboard
      is started on the release a dashboard-only upgrade moved it onto, where one is recorded."
-    {:signature [:=> [:catn [:call fn?] [:settings :map] [:opts :map]] [:sequential :map]]})
+    {:signature [:=> [:catn [:call fn?] [:settings :map]] [:sequential :map]]})
   (Operation drop-history!
     "Stop a cut-over clutch reading the history it left on the host: its gate and each role
      container removed and brought up again (up!) with the rest of its history, so nothing of

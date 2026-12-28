@@ -158,7 +158,7 @@
   nido:clutch:import
   {:admission :light
    :requires ([tasks.nido-clutch :as nido-clutch])
-   :doc "Run here a clutch another machine exported: move its home in, relocate the paths it names to this machine's checkouts and home, register it and store its credentials; bring its containers up with bb nido:runtime:up. :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:mothership {:host :home}] [:remote-host <ssh host> :remote-machine <dir> :remote-volume <v>]"
+   :doc "A step of bb nido:runtime:import, refused run by hand: move an exported clutch's home in, relocate the paths it names, register it and store its credentials"
    :task (apply nido-clutch/import-cmd *command-line-args*)}
 
   nido:clutch:moved-away

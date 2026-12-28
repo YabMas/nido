@@ -23,6 +23,8 @@
    machine holds is the runtime's memory, read from its /proc wherever this runs."
   (:require
    [babashka.fs :as fs]
+   [cheshire.core :as json]
+   [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.platform.host :as host]
    [nido.session.state :as state]))
@@ -78,12 +80,17 @@
 
 (def ^:private transcript-root
   "Claude Code writes one JSONL per conversation under a directory named after
-   the cwd, with `/` and `.` flattened to `-`."
+   the cwd, with every character but a letter or digit written `-`."
   (fs/path (fs/home) ".claude" "projects"))
+
+(def ^:private codex-root
+  "Codex's directory: it writes one JSONL per conversation, a rollout, under `sessions` by the day it
+   began — moved to `archived_sessions` once archived — whose first line names the cwd."
+  (fs/path (fs/home) ".codex"))
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   transcripts-available?
-  "Whether the agent-transcript signal can be read at all.
+  "Whether Claude Code's transcripts can be read at all; Codex's are `codex-last-seen`'s to say.
 
    Guarded because its absence is ambiguous in the dangerous direction: if the
    directory is gone or Claude Code changes where it writes, every session
@@ -93,38 +100,81 @@
   (fs/exists? transcript-root))
 
 (defn- encode-path [p]
-  (str/replace (str p) #"[/.]" "-"))
+  (str/replace (str p) #"[^A-Za-z0-9]" "-"))
+
+(defn- in-or-below?
+  "Whether path `p` is directory `dir` or lies below it, by their parts: /w/feat-2 is not in /w/feat."
+  [p dir]
+  (fs/starts-with? (fs/normalize p) (fs/normalize dir)))
+
+(def ^:private transcript-cwds
+  "The cwd each transcript read so far began in, by its path: its first lines never change."
+  (atom {}))
+
+(defn- transcript-cwd
+  "The cwd transcript `f` began in, the first any of its first lines names, or nil where none does
+   or it does not read."
+  [f]
+  (let [k (str f)]
+    (or (get @transcript-cwds k)
+        (when-let [cwd (try (with-open [r (io/reader k)]
+                              (some (fn [line]
+                                      (let [c (try (get (json/parse-string line) "cwd") (catch Exception _ nil))]
+                                        (when (string? c) c)))
+                                    (take 50 (line-seq r))))
+                            (catch Exception _ nil))]
+          (swap! transcript-cwds assoc k cwd)
+          cwd))))
+
+(defn- of-dir?
+  "Whether transcript `f`, in the directory Claude named `project`, may be of a conversation begun in
+   `dir` or below it, `project` starting as `dir`'s own name does. The name alone cannot tell
+   /w/feat/src from /w/feat-src, so the cwd the transcript names does; one that names none, or one
+   the directory is not named after — a move renames the directory and leaves what is in it — counts:
+   a session wrongly held back from the offer costs nothing."
+  [f project dir]
+  (let [cwd (transcript-cwd f)]
+    (or (nil? cwd)
+        (not= project (encode-path cwd))
+        (in-or-below? cwd dir))))
+
+(defn- transcript-dirs
+  "The directories Claude Code keeps transcripts in, one per cwd, by their names."
+  []
+  (when (fs/exists? transcript-root)
+    (mapv #(str (fs/file-name %)) (fs/list-dir transcript-root))))
 
 (defn- newest-mtime
-  "Newest mtime in ms across the JSONL transcripts for `dir`, or nil if that
-   cwd has no transcripts."
-  [dir]
-  (let [d (fs/path transcript-root (encode-path dir))]
-    (when (fs/exists? d)
-      (->> (fs/glob d "*.jsonl")
-           (map #(.toMillis (fs/last-modified-time %)))
-           (reduce max 0)
-           (#(when (pos? %) %))))))
+  "Newest mtime in ms across the JSONL transcripts of conversations begun in `dir` or below it, of
+   those in the directories named `projects`, or nil if there is none. Newest first, so only what is
+   newer than the answer is opened."
+  [dir projects]
+  (let [enc (encode-path dir)]
+    (->> projects
+         (filter #(or (= enc %) (str/starts-with? % (str enc "-"))))
+         (mapcat (fn [p] (map (fn [f] [(.toMillis (fs/last-modified-time f)) f p])
+                              (fs/glob (fs/path transcript-root p) "*.jsonl"))))
+         (sort-by (comp - first))
+         (some (fn [[ms f p]] (when (of-dir? f p dir) ms))))))
 
-(defn ^{:malli/schema [:=> [:cat :Path :Path] [:maybe :int]]}
-  agent-last-seen
-  "Newest agent-transcript mtime across a session's worktree and session-home,
-   in ms, or nil when no agent has ever run in either.
+(def ^:private rollout-dirs
+  "The cwd each rollout read so far names, by its path: its first line never changes."
+  (atom {}))
 
-   This is the signal the old idle-watchdog lacked, and the reason it misfired.
-   Worktree mtime misses an agent that is reading, grepping or thinking, and an
-   agent holds no nREPL socket — but Claude Code appends to its transcript once
-   per turn, so a working agent touches this file whatever it is doing. On a
-   live fleet it separated cleanly: driven sessions read minutes, abandoned
-   ones read tens of hours, with nothing in between."
-  [worktree home]
-  (->> [worktree home]
-       (remove nil?)
-       (keep newest-mtime)
-       (reduce max 0)
-       (#(when (pos? %) %))))
-
-;; ── the snapshot ────────────────────────────────────────────────────────────
+(defn- rollout-dir
+  "The cwd rollout `f` names in its first line, or nil where it does not read. Near the line's
+   start, ahead of the instructions that make it long, so only its first characters are read."
+  [f]
+  (let [k (str f)]
+    (or (get @rollout-dirs k)
+        (when-let [dir (try (with-open [r (io/reader k)]
+                              (let [buf (char-array 4096)
+                                    n   (.read r buf 0 4096)]
+                                (some-> (re-find #"^\{[^\n]*?\"cwd\"\s*:\s*(\"(?:[^\"\\]|\\.)*\")" (String. buf 0 (max 0 n)))
+                                        second json/parse-string)))
+                            (catch Exception _ nil))]
+          (swap! rollout-dirs assoc k dir)
+          dir))))
 
 (def stale-agent-ms
   "How long a session must go untouched before it is offered as a candidate.
@@ -137,6 +187,59 @@
    and the abandoned one was 44 hours wide."
   (* 24 60 60 1000))
 
+(defn- codex-last-seen
+  "When Codex last wrote a conversation run in each directory, {cwd epoch-ms}, by its rollouts — or
+   nil where that cannot be told: its directory is not there, or a rollout written within
+   `stale-agent-ms` does not say where it ran, which could be any session's. One Codex never ran
+   in is absent."
+  []
+  (try
+    (when (fs/exists? codex-root)
+      (let [recent (- (System/currentTimeMillis) stale-agent-ms)]
+        (reduce (fn [acc f]
+                  (let [ms (.toMillis (fs/last-modified-time f))
+                        dir (rollout-dir f)]
+                    (cond dir            (update acc dir (fnil max 0) ms)
+                          (<= recent ms) (reduced nil)
+                          :else          acc)))
+                {}
+                (mapcat #(when (fs/exists? %) (fs/glob % "**rollout-*.jsonl"))
+                        [(fs/path codex-root "sessions") (fs/path codex-root "archived_sessions")]))))
+    (catch Exception _ nil)))
+
+(defn- agents-last-seen
+  "What the agents wrote, read once for a whole snapshot: {:claude the names of Claude Code's
+   transcript directories, :codex what `codex-last-seen` says}, or nil where either cannot be read."
+  []
+  (when (transcripts-available?)
+    (when-let [codex (codex-last-seen)]
+      {:claude (transcript-dirs) :codex codex})))
+
+(defn ^{:malli/schema [:=> [:cat :Path :Path :map] [:maybe :int]]}
+  agent-last-seen
+  "When an agent last wrote a conversation begun in a session's worktree or session-home, or below
+   either, in ms, or nil when none has: the newest of Claude Code's transcripts and Codex's rollouts
+   `seen` (`agents-last-seen`) holds. An agent records the directory it runs in with its links
+   resolved, so a worktree that is itself a link is looked for where it points too.
+
+   This is the signal the old idle-watchdog lacked, and the reason it misfired.
+   Worktree mtime misses an agent that is reading, grepping or thinking, and an
+   agent holds no nREPL socket — but both agents append to their transcript as
+   they work, so a working agent touches this file whatever it is doing. On a
+   live fleet it separated cleanly: driven sessions read minutes, abandoned
+   ones read tens of hours, with nothing in between."
+  [worktree home {:keys [claude codex]}]
+  (let [dirs (->> [worktree home]
+                  (remove nil?)
+                  (mapcat (fn [d] [(str d) (try (str (fs/real-path d)) (catch Exception _ (str d)))]))
+                  distinct)]
+    (->> (concat (keep #(newest-mtime % claude) dirs)
+                 (for [[cwd ms] codex :when (some #(in-or-below? cwd %) dirs)] ms))
+         (reduce max 0)
+         (#(when (pos? %) %)))))
+
+;; ── the snapshot ────────────────────────────────────────────────────────────
+
 (defn ^{:malli/schema [:=> [:cat :map :map] :boolean]}
   candidate?
   "Whether nobody appears to be driving this session.
@@ -146,7 +249,7 @@
    reading makes every session look free to stop: a guard that reads a POSITIVE signal is
    disarmed by the very failure that suppresses that signal, and disarmed silently. Absence has to
    block, not clear. A process of a session's container (a shell, an editor, an nREPL client) is
-   not seen from the container this runs in, so the transcript is the one activity signal — and
+   not seen from the container this runs in, so what the agents wrote is the one activity signal — and
    why a candidate is only ever offered."
   [{:keys [idle-ms agent-seen-ms]}
    {:keys [transcripts? usage?]}]
@@ -186,14 +289,15 @@
   ([usage] (snapshot usage state/container-alive?))
   ([usage up?]
    (let [homes   (session-homes)
-         seen?   (transcripts-available?)
+         wrote   (agents-last-seen)
+         seen?   (some? wrote)
          now     (System/currentTimeMillis)
          live    (->> (state/read-registry) vals (filter :container) (filter up?))
          on      (frequencies (map :container live))]
      (->> live
           (map (fn [{:keys [instance-id project-name project-dir session-name container]}]
                  (let [home (get homes project-dir)
-                       seen (when seen? (agent-last-seen project-dir home))
+                       seen (when seen? (agent-last-seen project-dir home wrote))
                        held (get usage container)
                        ;; its own container's reading: one that is missing vetoes this session alone
                        signals {:transcripts? seen? :usage? (some? held)}

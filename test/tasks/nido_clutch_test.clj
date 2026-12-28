@@ -1175,7 +1175,7 @@
                     (with-redefs [nc/machine (constantly m) clutch/machine-dir (constantly m)
                                   clutch/current (constantly [:legacy m])
                                   nc/exit! (fn [c] (throw (ex-info "exited" {:code c})))]
-                      (with-out-str (try (apply nc/import-cmd ":from" out ":home" (str parent "/none") ":check" "true" args)
+                      (with-out-str (try (apply nc/import-cmd ":from" out ":claim" "c1" ":home" (str parent "/none") ":check" "true" args)
                                          (catch clojure.lang.ExceptionInfo e (when-not (:code (ex-data e)) (throw e)))))))]
         (fs/create-dirs m)
         (clutch/register! {:name "z" :band [12800 16799]} m)
@@ -1324,7 +1324,7 @@
                       clutch/machine-dir    (constantly dst-m)]
           (let [said (with-out-str
                        (with-redefs [nc/rebased-dir (fn [_ d] (str/replace d src-u dst-u))]
-                         (nc/import-cmd ":from" out ":home" (str parent "/runtime-machine/.imports/mothership/home")
+                         (nc/import-cmd ":from" out ":claim" "c1" ":home" (str parent "/runtime-machine/.imports/mothership/home")
                                         ":remote-host" "devbox")))]
             (is (str/includes? said "bb nido:runtime:up :clutch mothership") "import names the containers that serve the clutch")
             (is (re-find #"1 link\(s\) inside \S+/Code/nido-worktrees/s1 left as they are, .*: kin" said))))
@@ -1510,6 +1510,23 @@
               (is (str/includes? text (str "ran while it was exported: " role " ")))
               (is (not manifest?)))))))))
 
+(deftest an-import-runtime-import-did-not-start-is-refused-before-anything-is-changed
+  ;; [one-writer-across-cutover]: that verb's claim and its reading of the old home are the protection
+  (with-parent
+    (fn [parent]
+      (let [m (str parent "/machine") out (str parent "/export")]
+        (fs/create-dirs m)
+        (put-file! out "manifest.edn" (pr-str {:clutch "b" :band [8800 8899] :projects {} :source {}}))
+        (put-file! out "home" "projects.edn" "{}")
+        (with-redefs [nc/machine (constantly m) clutch/machine-dir (constantly m) clutch/current (constantly [:legacy m])
+                      nc/run-child! (fn [_ _ _] "")
+                      nc/exit! (fn [c] (throw (ex-info "exited" {:code c})))]
+          (doseq [args [[] [":claim" ""] [":check" "true"]]
+                  :let [said (with-out-str (try (apply nc/import-cmd ":from" out args) (catch Exception _ nil)))]]
+            (is (re-find #"import REFUSED · this is a step of bb nido:runtime:import" said) (pr-str args))
+            (is (= [] (map str (fs/list-dir m))))
+            (is (fs/exists? (fs/path out "home" "projects.edn")))))))))
+
 (deftest import-refuses-a-machine-holding-a-home-not-yet-adopted
   (with-parent
     (fn [parent]
@@ -1521,7 +1538,7 @@
                       clutch/current (constantly [:legacy m])
                       nc/exit! (fn [c] (throw (ex-info "exited" {:code c})))]
           (is (re-find #"holds a home not yet adopted"
-                       (with-out-str (try (nc/import-cmd ":from" out) (catch Exception _ nil))))))))))
+                       (with-out-str (try (nc/import-cmd ":from" out ":claim" "c1") (catch Exception _ nil))))))))))
 
 (deftest the-store-reader-s-start-is-confirmed-by-the-store-not-a-stopped-core
   (with-parent
@@ -1593,7 +1610,7 @@
                       nc/exit!            (fn [c] (throw (ex-info "exited" {:code c})))]
           ;; nido's runtime made the home ready and empty before the import moves it in
           (fs/create-dirs (fs/path dst-m "homes" "brian"))
-          (is (str/includes? (with-out-str (nc/import-cmd ":from" out ":home" (str parent "/st/.imports/brian/home")
+          (is (str/includes? (with-out-str (nc/import-cmd ":from" out ":claim" "c1" ":home" (str parent "/st/.imports/brian/home")
                                                           ":projects" (pr-str {"brian" dst-dir})))
                              "import ok")))
         (let [home (str dst-m "/homes/brian")
@@ -1919,7 +1936,10 @@
               (is (= [] exited) "its own interrupted run copies again")
               (is (copied? calls))
               (is (ran? calls "type=bind,src=/h/Code/p,dst=/nido/sources/0,readonly") "each source is looked for")
-              (is (ran? calls ":copied {\"/h/Code/p\" \"/nido/code/p\"}") "what was copied where is what relocates"))))
+              (is (ran? calls ":copied {\"/h/Code/p\" \"/nido/code/p\"}") "what was copied where is what relocates")
+              (is (= [true true] (for [c calls :when (and (vector? c) (some #{"nido:clutch:import"} c))]
+                                   (str/includes? (str/join " " c) ":claim claim1")))
+                  "its check and the import are handed the claim it took"))))
         (testing "a container an interrupted import left holds no name against the next"
           (let [left (fn [clutch-label up]
                        (run #(if (and (vector? %) (= "inspect" (second %)) (re-find #"-(data|core)-import$" (str (last %))))

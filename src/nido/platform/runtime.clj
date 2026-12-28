@@ -1217,13 +1217,13 @@
       (zone-named? asked) (assoc settings :zone asked)
       :else               (refuse! (str (pr-str asked) " is no zone this image knows")))))
 
-(defn ^{:malli/schema [:=> [:cat fn? :map :map] [:sequential :map]]}
+(defn ^{:malli/schema [:=> [:cat fn? :map] [:sequential :map]]}
   up!
   "Bring clutch `settings` up, idempotently: its networks and volumes made where missing, the
    volumes made ready for its user, the clutch registered in the machine's list where it is not
-   (`register-argv`) — an imported clutch is already — then, where `opts` :gate? (only a caller holding
-   the runtime's own socket can start them), its signer, before anything that commits
-   (`ensure-signer!`, whose answer comes first), and the gates; and each role, in order: one an
+   (`register-argv`) — an imported clutch is already — then its signer,
+   before anything that commits (`ensure-signer!`, whose answer comes first); and the gates and each
+   role, in order: one an
    upgrade cut off left set aside
    under its -prev name is put back (and one an upgrade running is replacing left to it — never a gate,
    which no upgrade replaces); one missing is started from
@@ -1233,7 +1233,7 @@
    under its -prev name is the clutch's core: none is started beside it. An image not named by its content id is
    refused before anything is made (`pinned-settings`), and so is a clutch whose zone nobody names
    (`settled-zone`). Answers what it did, one {:name :did} each, a zone asked for and not applied last."
-  [call settings {:keys [gate?]}]
+  [call settings]
   (pinned! settings)
   (let [ns (names (:clutch settings))
         {:keys [zone zone-asked] :as settings} (settled-zone call settings)
@@ -1248,9 +1248,10 @@
         upgrading? (some-> (inspect call (:upgrade ns)) running?)]
     (prepare! call settings)
     (must! call (register-argv settings) 300000)
-    (-> (if gate? [(ensure-signer! call settings)] [])
-        (into (for [[role argv] (cond->> (mapv (fn [r] [r (role-argv settings r)]) roles)
-                                  gate? (concat [[:gate (gate-argv settings)] [:ci-gate (ci-gate-argv settings)]]))
+    (-> [(ensure-signer! call settings)]
+        (into (for [[role argv] (into [[:gate (gate-argv settings)] [:ci-gate (ci-gate-argv settings)]]
+                                      (map (fn [r] [r (role-argv settings r)]))
+                                      roles)
                     :let [n (get ns role) i (inspect call n)
                           ;; an upgrade cut off after it set this role aside and before it started the
                           ;; next: the one set aside is the clutch's, and is put back
@@ -1321,7 +1322,7 @@
     (when-let [left (seq (filter #(= :left (:did %)) removed))]
       (throw (ex-info (str/join "; " (map :why left)) {:left left})))
     ;; an empty :history is no history: `up!` takes none from labels the core no longer carries
-    (into removed (up! call (assoc settings :history keep) {:gate? true}))))
+    (into removed (up! call (assoc settings :history keep)))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :string] :string]}
   service-volume

@@ -28,10 +28,12 @@
     {:signature [:=> [:catn] [:maybe :int]]})
   (Operation session-homes "Worktree to session-home, from the registry."
     {:signature [:=> [:catn] :map]})
-  (Operation transcripts-available? "Whether the agent-activity signal can be read at all."
+  (Operation transcripts-available? "Whether Claude Code's transcripts can be read at all."
     {:signature [:=> [:catn] :boolean]})
-  (Operation agent-last-seen "When an agent last touched a session."
-    {:signature [:=> [:catn [:worktree Path] [:home Path]] [:maybe :int]]})
+  (Operation agent-last-seen
+    "When an agent last wrote a conversation begun in or below a session's worktree or home: the
+     newest of Claude Code's transcripts and Codex's rollouts, both listed once and handed in."
+    {:signature [:=> [:catn [:worktree Path] [:home Path] [:seen :map]] [:maybe :int]]})
   (Operation candidate?
     "Whether nobody appears to be driving a session. Only answers yes when the signals that
      would have said otherwise actually answered."

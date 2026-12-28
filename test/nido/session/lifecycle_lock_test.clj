@@ -3,8 +3,6 @@
    one copy of each of its project's services, so the first one's stop or release would land
    under the second's up."
   (:require
-   [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.lock :as lock]
    [nido.session.engine :as engine]
@@ -12,7 +10,8 @@
    [nido.session.run-link]
    [nido.session.service-job]
    [nido.session.state]
-   [nido.test.lifecycle :refer [lock-name with-session]]))
+   [nido.test.lifecycle :refer [lock-name with-session]]
+   [nido.test.locks :as locks]))
 
 (defn- overlapping
   "Run `a` and `b` on two threads, each bring-up taking 150 ms, and answer the most bring-ups
@@ -39,21 +38,17 @@
       "the session's own lock holds whatever runtime each start names"))
 
 (deftest a-verb-another-process-holds-is-waited-for-then-refused
-  (let [other (p/process ["sleep" "30"])]
-    (try
-      (with-session {:up (fn [_] (throw (ex-info "must not start" {})))}
-        (fn [_ {:keys [kept up]}]
-          (fs/create-dirs (lock/locks-dir))
-          (spit (str (fs/path (lock/locks-dir) (str lock-name ".lock")))
-                (pr-str {:pid (.pid (:proc other)) :label "reset brian--feat"}))
+  (with-session {:up (fn [_] (throw (ex-info "must not start" {})))}
+    (fn [_ {:keys [kept up]}]
+      (locks/held-elsewhere (lock/locks-dir) lock-name "reset brian--feat"
+        (fn [_]
           (with-redefs [nido.session.lifecycle/session-wait-ms 50]
             (let [e (try (lifecycle/up! "feat" {:project "brian"}) nil
                          (catch Exception e e))]
               (is (re-find #"Could not acquire lock" (str (ex-message e))))
               (is (empty? @up))
               (is (empty? @kept)
-                  "being refused the lock is the caller told no, not a failed start")))))
-      (finally (p/destroy other)))))
+                  "being refused the lock is the caller told no, not a failed start"))))))))
 
 (deftest a-nested-verb-keeps-the-outer-hold
   (testing "restart! composes up!; the file lock must still be held when the bring-up runs"

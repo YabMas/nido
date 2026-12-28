@@ -40,9 +40,33 @@
                                 (lifecycle/up! "feat" {:project "brian" :wait false})))
           (is (= [[] []] [@up @spawned]) "nothing is started behind it")
           (is (not (contains? (state/read-registry) wt)) "nothing says it is coming up")
-          (is (= 1 (count @kept)))
-          (testing "one brought up is up whatever becomes of its home"
-            (is (some? (lifecycle/up! "feat" {:project "brian" :wait true})))))))))
+          (is (= 1 (count @kept))))))))
+
+(deftest a-placeholder-whose-registration-fails-is-not-left
+  ;; the registry held the entry before the state directory's record was written, which can throw
+  (doseq [stale? [false true]]
+    (with-session {}
+      (fn [wt {:keys [up kept]}]
+        (when stale?
+          (state/upsert-registry! wt {:instance-id "brian--feat" :container "c" :project-dir wt
+                                      :project-name "brian" :created-at "2026-12-20T09:00:00Z"}))
+        (with-redefs [state/container-alive? (constantly false)
+                      lifecycle/verb-id (constantly "nido-b-verb-1")
+                      nido.session.container/gone? (constantly false)
+                      state/write-session! (fn [& _] (throw (ex-info "disk full" {})))]
+          (is (thrown-with-msg? Exception #"disk full" (lifecycle/up! "feat" {:project "brian" :wait false}))))
+        (is (= (when stale? "c") (:container (get (state/read-registry) wt))))
+        (is (not= :booting (some-> (get (state/read-registry) wt) state/entry-phase)))
+        (is (empty? @up))
+        (is (= 1 (count @kept)))))))
+
+(deftest a-registry-that-cannot-be-cleaned-hides-no-cause
+  (with-session {:up (fn [_] (throw (ex-info "the app did not answer healthy" {})))}
+    (fn [wt _]
+      (state/upsert-registry! wt {:instance-id "brian--feat" :boot-pid 4321})
+      (with-redefs [state/remove-from-registry! (fn [_] (throw (ex-info "disk full" {})))]
+        (is (thrown-with-msg? Exception #"did not answer healthy"
+                              (lifecycle/up! "feat" {:project "brian" :wait true})))))))
 
 (deftest a-start-handed-over-briefs-no-services-an-earlier-up-recorded
   ;; [briefing-never-claims-unstarted-services]: a container that stopped without a down, by a
@@ -274,10 +298,21 @@
           (with-redefs [nido.session.lifecycle/register! (fn [& _] (throw (ex-info "disk full" {})))]
             (is (thrown-with-msg? Exception #"disk full" (lifecycle/up! "feat" {:project "brian"}))))
           (is (= stops (count @down)))))))
-  (testing "one whose home could not be written is up and recorded, and stays up"
+  (testing "one whose state directory could not be recorded has no entry naming the stopped container"
     (with-session {:up (fn [_] {:container "c" :started? true})}
       (fn [wt {:keys [down]}]
+        (let [n (atom 0)]
+          ;; the first write is before anything is provisioned, the second the registration's
+          (with-redefs [state/write-session! (fn [& _] (when (= 2 (swap! n inc)) (throw (ex-info "disk full" {}))))]
+            (is (thrown-with-msg? Exception #"disk full" (lifecycle/up! "feat" {:project "brian"})))))
+        (is (= 1 (count @down)))
+        (is (not (contains? (state/read-registry) wt))))))
+  (testing "one whose home could not be written is up and recorded, and the start says it has none"
+    (with-session {:up (fn [_] {:container "c" :started? true})}
+      (fn [wt {:keys [down kept]}]
         (with-redefs [nido.session.launcher/write-artifacts! (fn [& _] (throw (ex-info "disk full" {})))]
-          (is (= "c" (:container (lifecycle/up! "feat" {:project "brian"})))))
+          (is (thrown-with-msg? Exception #"brian/feat is up, but its session home could not be made: disk full"
+                                (lifecycle/up! "feat" {:project "brian"}))))
+        (is (= 1 (count @kept)))
         (is (empty? @down))
         (is (= "c" (:container (get (nido.session.state/read-registry) wt))))))))

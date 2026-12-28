@@ -21,7 +21,7 @@
    [nido.platform.core :as core]
    [nido.platform.sealed :as sealed])
   (:import
-   [java.nio.file Files OpenOption StandardOpenOption]))
+   [java.nio.file Files NoSuchFileException OpenOption StandardOpenOption]))
 
 (defn- env [k] (System/getenv k))
 
@@ -46,12 +46,31 @@
   []
   (or (kept?) (not= "1" (env "NIDO_RUNTIME"))))
 
+(defn- unreadable! [service why]
+  (throw (ex-info (str "credential " service " could not be reached: " why) {:credential :unreadable :service service})))
+
 (defn- secret-file
   "The file a host keeps credential `service` in; nil in nido's runtime, where a process that mounts
-   no secrets volume reaches none — never the home's, which every container mounts."
+   no secrets volume reaches none — never the home's, which every container mounts. Throws where the
+   directory is a link: it could lead to another clutch's."
   [service]
   (when-not (= "1" (env "NIDO_RUNTIME"))
-    (str (fs/path (core/nido-root) "secrets" service))))
+    (let [dir (fs/path (core/nido-root) "secrets")]
+      (when (fs/sym-link? dir) (unreadable! service (str dir " is a link")))
+      (str (fs/path dir service)))))
+
+(defn- file-text
+  "What the host's file of credential `service` holds, or nil where there is none. Throws where one is
+   there that cannot be read, and where a link or anything but a file lies there. Whether it is there is
+   asked so that a directory that may not be searched fails it: `fs/exists?` answers false for one."
+  [service]
+  (when-let [f (secret-file service)]
+    (try
+      (if (:isRegularFile (fs/read-attributes f "isRegularFile" {:nofollow-links true}))
+        (slurp f)
+        (unreadable! service (str f " is " (if (fs/sym-link? f) "a link" "no file"))))
+      (catch NoSuchFileException _ nil)
+      (catch java.io.IOException e (unreadable! service (str e))))))
 
 (defn- trimmed [raw]
   (when raw (let [t (str/trim raw)] (when-not (str/blank? t) t))))
@@ -95,7 +114,7 @@
   (named! service)
   (trimmed (if (kept?)
              (ask! service ["get" service] nil)
-             (when-let [f (secret-file service)] (when (fs/exists? f) (slurp f))))))
+             (file-text service))))
 
 (defn- changes-dir [] (fs/path (core/nido-root) "credential-changes"))
 

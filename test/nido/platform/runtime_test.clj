@@ -660,7 +660,7 @@
         (let [{:keys [ctrs call]} (fake-runtime "nido:one")]
           (swap! ctrs #(-> % (assoc "nido-b-core-prev" (assoc (get % "nido-b-core") :running false)) (dissoc "nido-b-core")))
           (spit *aside* (pr-str (:record cut-at-the-core)))
-          (is (some #(= {:name "nido-b-core" :did :put-back} %) (runtime/up! call (runtime/pinned-settings call settings) {:gate? false})))
+          (is (some #(= {:name "nido-b-core" :did :put-back} %) (runtime/up! call (runtime/pinned-settings call settings))))
           (is (= [:core] (:roles (record)))))))))
 
 (deftest a-new-core-that-serves-is-not-taken-down-for-one-that-may-not-read-its-log
@@ -744,7 +744,7 @@
 (deftest a-bring-up-starts-nothing-from-an-image-a-tag-names
   (let [{:keys [ctrs call log]} (fake-runtime "nido:one")]
     (reset! ctrs {})
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"never from \"nido:one\"" (runtime/up! call settings {:gate? true})))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"never from \"nido:one\"" (runtime/up! call settings)))
     (is (thrown? clojure.lang.ExceptionInfo (runtime/ensure-signer! call settings)))
     (is (= [] @log) "nothing was asked of the runtime")
     (is (= {:image (pinned "nido:one") :release "one"} (select-keys (runtime/pinned-settings call settings) [:image :release])))
@@ -824,7 +824,7 @@
             pin  (runtime/pinned-settings call settings)
             _    (swap! ctrs dissoc "nido-b-intake")
             was  @ctrs]
-        (is (thrown? clojure.lang.ExceptionInfo (runtime/up! (deaf-to call (inspects? n) res) pin {:gate? false})) (str n " " what))
+        (is (thrown? clojure.lang.ExceptionInfo (runtime/up! (deaf-to call (inspects? n) res) pin)) (str n " " what))
         (is (= was @ctrs) (str n " " what))))))
 
 (deftest a-down-that-cannot-list-the-containers-removes-nothing
@@ -1081,7 +1081,7 @@
     (let [{:keys [ctrs call log]} (fake-runtime "nido:one")]
       (swap! ctrs #(-> % (dissoc "nido-b-dashboard")
                        (assoc "nido-b-dashboard-prev" {:image "nido:one" :running false :labels {}})))
-      (let [did (runtime/up! call (runtime/pinned-settings call settings) {:gate? false})]
+      (let [did (runtime/up! call (runtime/pinned-settings call settings))]
         (is (some #(= {:name "nido-b-dashboard" :did :put-back} %) did) (pr-str did))
         (is (contains? @ctrs "nido-b-dashboard"))
         (is (not-any? #(and (= "rm" (second %)) (some #{"nido-b-dashboard-prev"} %)) @log))))))
@@ -1093,7 +1093,7 @@
     (let [{:keys [ctrs call log]} (fake-runtime "nido:one")]
       (swap! ctrs #(-> % (assoc-in ["nido-b-dashboard" :running] false)
                        (assoc "nido-b-upgrade" {:image "nido:two" :running true :labels {}})))
-      (let [did (runtime/up! call (runtime/pinned-settings call settings) {:gate? false})]
+      (let [did (runtime/up! call (runtime/pinned-settings call settings))]
         (is (some #(= {:name "nido-b-dashboard" :did :upgrading} %) did) (pr-str did))
         (is (not-any? #(and (= "start" (second %)) (some #{"nido-b-dashboard"} %)) @log) "not started again")))))
 
@@ -1787,8 +1787,7 @@
   (with-aside
     (let [up (fn [f zone]
                (runtime/up! (:call f) (cond-> (dissoc (runtime/pinned-settings (:call f) settings) :zone)
-                                        zone (assoc :zone zone))
-                            {:gate? false}))
+                                        zone (assoc :zone zone))))
           bare #(let [f (fake-runtime "nido:one")] (swap! (:ctrs f) (fn [m] (with-meta {} (meta m)))) (reset! (:log f) []) f)
           tz-of (fn [f n] (some (fn [a] (when (and (= "run" (second a)) (some #{n} (pairs a "--name")))
                                           (some #(second (re-matches #"TZ=(.*)" %)) (pairs a "-e"))))
@@ -1820,7 +1819,7 @@
     (let [{:keys [ctrs call]} (fake-runtime "nido:one")]
       (spit (runtime/releases-file) (pr-str {:dashboard (pinned "nido:two") :dashboard-release "two"}))
       (swap! ctrs dissoc "nido-b-dashboard")
-      (let [did (runtime/up! call (runtime/pinned-settings call settings) {:gate? false})]
+      (let [did (runtime/up! call (runtime/pinned-settings call settings))]
         (is (some #(= {:name "nido-b-dashboard" :did :started} %) did) (pr-str did))
         (is (= (pinned "nido:two") (get-in @ctrs ["nido-b-dashboard" :image])))))))
 
@@ -2000,20 +1999,16 @@
           ran #(remove (fn [n] (re-find #"-(volume-init|keep-check|register)-" (str n)))
                        (keep (fn [a] (when (= "run" (second a)) (first (pairs a "--name")))) @log))]
       (swap! ctrs (fn [m] (with-meta {} (meta m))))
-      (let [did (runtime/up! call (runtime/pinned-settings call settings) {:gate? true})]
+      (let [did (runtime/up! call (runtime/pinned-settings call settings))]
         (is (= ["nido-b-signer" "nido-b-gate" "nido-b-ci-gate"] (take 3 (keep identity (ran)))))
         (is (= {:name "nido-b-signer" :did :started :public "ssh-ed25519 AAAA nido-b-signing" :made? false} (first did))))
       (testing "again: left as it is; stopped, started again"
-        (is (= :running (:did (first (runtime/up! call (runtime/pinned-settings call settings) {:gate? true})))))
+        (is (= :running (:did (first (runtime/up! call (runtime/pinned-settings call settings))))))
         (swap! ctrs assoc-in ["nido-b-signer" :running] false)
-        (is (= :restarted (:did (first (runtime/up! call (runtime/pinned-settings call settings) {:gate? true}))))))
-      (testing "from inside the clutch, where no signer can be started, it is not asked after"
-        (reset! log [])
-        (runtime/up! call (runtime/pinned-settings call settings) {:gate? false})
-        (is (not-any? #(some #{"nido-b-signer" "nido-b-signer-key"} %) @log)))
+        (is (= :restarted (:did (first (runtime/up! call (runtime/pinned-settings call settings)))))))
       (testing "a key that is lost is never replaced unsaid, and nothing is started"
         (swap! ctrs (fn [m] (with-meta {} (assoc (meta m) :key-answer {:exit 7 :out "" :err "its key volume holds no key"}))))
-        (let [e (try (runtime/up! call (runtime/pinned-settings call settings) {:gate? true}) nil (catch clojure.lang.ExceptionInfo e e))]
+        (let [e (try (runtime/up! call (runtime/pinned-settings call settings)) nil (catch clojure.lang.ExceptionInfo e e))]
           (is (true? (:lost? (ex-data e))))
           (is (str/includes? (ex-message e) ":new true"))
           (is (not-any? @ctrs (cons "nido-b-signer" (map (runtime/names "b") runtime/roles)))))))))
@@ -2209,7 +2204,7 @@
       (swap! ctrs #(-> % (assoc "nido-b-gate" {:image "nido:one" :running false :labels {}}
                                 "nido-b-ci-gate" {:image "nido:one" :running true :labels {}})
                        (assoc "nido-b-upgrade" {:image "nido:two" :running true :labels {}})))
-      (let [did (runtime/up! call (runtime/pinned-settings call settings) {:gate? true})]
+      (let [did (runtime/up! call (runtime/pinned-settings call settings))]
         (is (some #(= {:name "nido-b-gate" :did :restarted} %) did) (pr-str did))
         (is (some #(and (= "start" (second %)) (some #{"nido-b-gate"} %)) @log) "started again")))))
 
@@ -2301,7 +2296,7 @@
           asked (fn [r] (fn [argv & more] (if (keep? argv) (do (swap! log conj (vec argv)) r) (apply call argv more))))]
       (swap! ctrs (fn [m] (with-meta {} (meta m))))
       (let [e (try (runtime/up! (asked {:exit 5 :out "" :err "nido-keep: started with no-new-privileges"})
-                                (runtime/pinned-settings call settings) {:gate? true})
+                                (runtime/pinned-settings call settings))
                    nil (catch clojure.lang.ExceptionInfo e e))]
         (is (= :no-credentials (:refused (ex-data e))))
         (is (str/includes? (ex-message e) "no-new-privileges"))
@@ -2310,7 +2305,7 @@
         (is (= ["type=volume,src=nido-b-secrets,dst=/nido/secrets"] (pairs argv "--mount")))
         (is (= [(:user settings)] (pairs argv "-u")) "as the clutch's own user")
         (is (str/ends-with? (last argv) "> /dev/null") "it prints no key"))
-      (is (= :keeper (try (runtime/up! call (assoc (runtime/pinned-settings call settings) :user "970:970") {:gate? true})
+      (is (= :keeper (try (runtime/up! call (assoc (runtime/pinned-settings call settings) :user "970:970"))
                           nil (catch clojure.lang.ExceptionInfo e (:refused (ex-data e)))))
           "nor one that runs as the credentials' own user")
       (testing "nor as root, which no owner keeps out, however it is written"
@@ -2372,7 +2367,7 @@
               cannot (fn [argv o] (if (= ["start" "nido-b-core"] (rest argv)) {:exit 1 :err "Error response from daemon: no such entrypoint"} (call argv o)))]
           (cut! ctrs)
           (is (= :restored (runtime/restore-cut-off-core! cannot "b")))
-          (is (some #{{:name "nido-b-core-prev" :did :running}} (runtime/up! call (runtime/pinned-settings call settings) {:gate? false})))
+          (is (some #{{:name "nido-b-core-prev" :did :running}} (runtime/up! call (runtime/pinned-settings call settings))))
           (is (= #{"nido-b-core-prev"} (cores @ctrs)))
           (is (not-any? #(some #{"nido-b-core-setup"} %) @log) "nor its store set up, which would be refused beside it")
           (is (= {:recovered [:core]} (recover call)) "and its recovery still gives it its name")

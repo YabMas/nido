@@ -1141,11 +1141,10 @@
    project's services, so the first one's stop or release would land under the second's up.
 
    The lock has two layers. A thread-reentrant in-process lock covers the TUI and the dashboard,
-   which run verbs on several threads of one process. A file lock covers separate bb processes —
-   the core runs each verb as one. `nido.platform.lock` treats every thread of the owning pid as
-   the holder, so it cannot serialize threads on its own. It is taken only at the outermost hold,
-   because the file lock's release is not counted: a nested verb (reset! -> up!) would drop it
-   early."
+   which run verbs on several threads of one process, and wakes the next of them at once, where
+   `nido.platform.lock`, which covers separate bb processes — the core runs each verb as one — is
+   looked at again only every so often. That one is taken at the outermost hold alone: a nested verb
+   (reset! -> up!) holds it already."
   [lock-name key verb f & [{:keys [wait-ms] :or {wait-ms session-wait-ms}}]]
   (let [l     (local-lock lock-name)
         until (+ (System/currentTimeMillis) wait-ms)]
@@ -1335,8 +1334,11 @@
   "Record session `name` in the registry under its worktree — with its container and the route
    the dashboard serves its app on, once `up` answered them; with the pid of its background
    bring-up, a placeholder, while that runs — and in its state directory's record, which says whose
-   the directory is while the session is down, so no reclaim takes the copies it records."
+   the directory is while the session is down, so no reclaim takes the copies it records. The entry
+   is written last: where this throws, the registry says what it said before."
   [{:keys [project-name wt-path instance-id runtime-key name]} extra]
+  (state/write-session! (session-state-id project-name name)
+                        {:project-dir (str wt-path) :name name :project-name project-name})
   (state/upsert-registry! (str wt-path)
                           (merge {:project-dir  (str wt-path)
                                   :project-name project-name
@@ -1345,9 +1347,7 @@
                                   :session-name name
                                   :created-at   (core/now-iso)}
                                  (when-let [b (:id (proc/host-boot))] {:host-boot b})
-                                 extra))
-  (state/write-session! (session-state-id project-name name)
-                        {:project-dir (str wt-path) :name name :project-name project-name}))
+                                 extra)))
 
 (defn- write-home!
   "Write session `name`'s home: its briefing, MCP config and hooks; its app's URL where it has one.
@@ -1406,7 +1406,8 @@
   "Bring session `ctx`'s container and its project's services up (`csession/up!`) — unless its
    profile provisions no services — then register it and write its home. Blocking. Where its entry
    cannot be written, the container this made or started is stopped again: nothing would say it
-   runs. Once it is written the session is up, and stays so whatever its home's writing throws."
+   runs. Once it is written the session is up, and stays so whatever its home's writing throws —
+   which is answered as :home-error, for `up!` to throw once it has recorded the session up."
   [{:keys [project-name wt-path name] :as ctx} profile opts]
   ;; The state directory says whose it is before anything is provisioned into it: a first
   ;; bring-up that runs past the reclaim's grace (a session image build, a long setup) is then a
@@ -1420,12 +1421,12 @@
          (catch Throwable e
            (when (:started? r) (csession/stop-failed! launch/call! (runtime-ctx name opts)))
            (throw e)))
-    (try (write-home! ctx (:route r) opts)
-         (catch Exception e (core/log-step (str "warning: session home: " (ex-message e)))))
-    (core/log-step (str "Session " project-name "/" name " is up"
-                        (when r (str " in " (:container r)))
-                        (when (:route r) (str " — its app at " (app-url project-name name)))))
-    (assoc (dissoc r :started?) :session name :worktree (str wt-path))))
+    (let [home-error (try (write-home! ctx (:route r) opts) nil (catch Throwable e e))]
+     (core/log-step (str "Session " project-name "/" name " is up"
+                         (when r (str " in " (:container r)))
+                         (when (:route r) (str " — its app at " (app-url project-name name)))))
+     (cond-> (assoc (dissoc r :started?) :session name :worktree (str wt-path))
+       home-error (assoc :home-error home-error)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Bringing a session up in the background
@@ -1575,7 +1576,8 @@
    register and brief it. Idempotent — a running session is left running and briefed again. One
    registered on a runtime stays on it whatever `:runtime-key` says, until a down takes it off.
 
-   By default returns once the session's services answer healthy, or throws. `:wait false`
+   By default returns once the session's services answer healthy and its home is made, or throws;
+   where the home alone could not be made the session is up, and says so. `:wait false`
    returns as soon as the worktree, the session home and a registry placeholder exist, and brings
    the container up in a detached `nido:session:up :wait true` whose output is its state
    directory's `logs/up.log`, answering {:session :boot-pid :log}; a start that fails there is kept
@@ -1620,8 +1622,8 @@
                       ;; down (a reboot, a dockerd restart), kept so a failed bring-up puts it back
                       stale (let [e (registry-entry wt-path)]
                               (when (and bg? (:container e) (not= :booting (state/entry-phase e))) e))]
-                  (when bg? (open-here! ctx opts (verb-id)))
                   (try
+                    (when bg? (open-here! ctx opts (verb-id)))
                     ;; A running session is only briefed again: nothing to admit (r4-sessions N4).
                     ;; Admission is inside the try: one that throws leaves the session down as a
                     ;; failed bring-up does (r7-sessions N1). What waits for another start's admission
@@ -1632,6 +1634,11 @@
                         ;; what its last down ended may start again
                         ((of-preview 'allow!) project-name name)
                         (commit-up! ctx)
+                        (when-let [e (:home-error r)]
+                          (throw (ex-info (str "Session " project-name "/" name " is up, but its session home could not"
+                                               " be made: " (or (ex-message e) (str e))
+                                               ". Run the up again once what stopped it is repaired.")
+                                          {:reason :no-session-home :session name} e)))
                         r))
                     (catch Throwable e
                       ;; A bring-up that failed — by an Exception or an Error — leaves the session
@@ -1642,11 +1649,17 @@
                       ;; and an entry naming it would linger (r7-sessions N1). Only an answer that
                       ;; the container is gone drops it: a runtime that did not answer (the failure
                       ;; may be that very outage) keeps the entry (r8-sessions N1).
-                      (if (and stale (not (try (csession/gone? launch/call! nil (str (:container stale)))
-                                               (catch Exception _ false))))
-                        (when (= :booting (state/entry-phase (registry-entry wt-path)))
-                          (state/upsert-registry! (str wt-path) stale))
-                        (clear-placeholder! wt-path))
+                      ;; A registry that cannot be written now (a full disk, which may be the failure
+                      ;; itself) keeps the placeholder of a bring-up that has ended, which reads down.
+                      (try
+                        (if (and stale (not (try (csession/gone? launch/call! nil (str (:container stale)))
+                                                 (catch Exception _ false))))
+                          (when (= :booting (state/entry-phase (registry-entry wt-path)))
+                            (state/upsert-registry! (str wt-path) stale))
+                          (clear-placeholder! wt-path))
+                        (catch Exception t
+                          (core/log-step (str "warning: the registry entry of " name "'s failed start was not cleared: "
+                                              (ex-message t)))))
                       (throw e))))))))))))))))
 
 (defn- chat-dirs

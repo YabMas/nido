@@ -41,14 +41,14 @@
  {"verify-clutch.sh" ["desk"]}
 
  :not-run
- [["the runtime's own inner step, started by a verb that is run: core:upgrade, session:up, a service's, a Job's or a chat's agent's start"
-   ["bench:surfaces:measure" "chat:relay" "runtime:job" "runtime:upgrade:run" "session:claude-token" "session:exec" "session:provision"]]
+ [["the runtime's own inner step, started by a verb that is run: runtime:import, core:upgrade, session:up, a service's, a Job's or a chat's agent's start"
+   ["bench:surfaces:measure" "chat:relay" "clutch:import" "runtime:job" "runtime:upgrade:run" "session:claude-token" "session:exec" "session:provision"]]
   ["runs in the foreground until it is ended, and its program is what the clutch's own containers run"
    ["intake:run" "nrepl" "ui"]]
   ["needs a person's terminal"
    ["session:shell" "tui" "work"]]
   ["refused, or meant, for a host that runs no runtime: a clutch's life outside it"
-   ["clutch:adopt" "clutch:import" "clutch:moved-away" "clutch:split" "core:update" "notify:install"]]
+   ["clutch:adopt" "clutch:moved-away" "clutch:split" "core:update" "notify:install"]]
   ["the desk's own steps on the person's machine, which nido:desk starts"
    ["desk:person" "desk:stream"]]
   ["needs a Claude account of the person's that answers now: a token is tried before it is kept"

@@ -499,7 +499,7 @@
                       (catch clojure.lang.ExceptionInfo e (fail! (ex-message e))))
         ;; the calls that set the clutch up, made before any store of its records an Owner
         did (binding [launch/*bootstrapping* true]
-              (try (runtime/up! launch/call! settings {:gate? true})
+              (try (runtime/up! launch/call! settings)
                    (catch clojure.lang.ExceptionInfo e
                      (if (or (:signer (ex-data e)) (= :zone (:refused (ex-data e)))) (fail! (ex-message e)) (throw e)))))]
     (doseq [{:keys [name did why]} did] (println (str "  " name ": " (clojure.core/name did) (some->> why (str " — ")))))

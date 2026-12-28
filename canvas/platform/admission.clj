@@ -420,7 +420,8 @@
   (Rely core-keeps-no-decision
     "The core keeps no admission decision of its own: stopping, killing or restarting it changes no
    decision of the gate, and a core that starts again reads its leases back off the gate by their
-   keys."
+   keys — but those of the Jobs nido's own test suite starts inside its Enclosure, which end with
+   the core that took them and are taken anew."
     {:reads [buffer/core-buffer] :source "judged"})
   (Rely core-states-each-jobs-class
     "Every Job the core asks the machine's gate to admit is asked for in the admission class its

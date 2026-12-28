@@ -5,6 +5,7 @@
    failure was never in the primitives — it was that a signal gap read as
    idleness, and nothing pinned down which way each signal is allowed to fail."
   (:require
+   [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.session.fleet :as sut]
    [nido.session.state]))
@@ -125,6 +126,7 @@
                            nido.session.state/container-alive? (constantly true)
                            sut/session-homes          (constantly {})
                            sut/transcripts-available? (constantly true)
+                            sut/codex-last-seen        (constantly {})
                            sut/agent-last-seen        (constantly nil)]
                [(sut/snapshot {"nido-c-brian-a" (* 2 gb)}) (sut/snapshot)])]
     (is (= [["a" (* 2 gb) true]] (mapv (juxt :instance-id :bytes :candidate?) (first rows)))
@@ -139,11 +141,101 @@
                             nido.session.state/container-alive? (constantly true)
                             sut/session-homes          (constantly {})
                             sut/transcripts-available? (constantly true)
+                            sut/codex-last-seen        (constantly {})
                             sut/agent-last-seen        (constantly nil)]
                 (sut/snapshot {"nido-c-brian-a" gb}))]
     (is (= [["a" true] ["b" false]] (mapv (juxt :instance-id :candidate?) rows))
         "nothing says what stopping it frees, or that it is there")
     (is (not (sut/signals-ok? rows)) "so the page that shows them says not every probe answered")))
+
+(defn- rollout!
+  "A Codex rollout under `root` of a conversation run in `cwd`, last written `ago-ms` ago."
+  [root day id cwd ago-ms]
+  (let [f (fs/path (fs/create-dirs (fs/path root "sessions" "2026" "12" day)) (str "rollout-" id ".jsonl"))]
+    (spit (str f) (str "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"id\":\"" id "\",\"cwd\":\"" cwd
+                       "\",\"base_instructions\":\"" (apply str (repeat 9000 "x")) "\"}}\n{}\n"))
+    (fs/set-last-modified-time f (- (System/currentTimeMillis) ago-ms))
+    f))
+
+(deftest a-session-codex-drives-is-touched
+  (fs/with-temp-dir [root {}]
+    (let [entry (fn [i] {:instance-id i :project-name "brian" :project-dir (str "/w/" i)
+                         :session-name i :container i})
+          snap  #(with-redefs [nido.session.state/read-registry    (constantly (into {} (map (juxt identity entry)) ["a" "b" "c" "d"]))
+                               nido.session.state/container-alive? (constantly true)
+                               sut/codex-root             root
+                               sut/transcript-root        (fs/create-dirs (fs/path root "claude"))
+                               sut/session-homes          (constantly {"/w/b" "/h/b"})]
+                   (sut/snapshot {"a" 1 "b" 1 "c" 1 "d" 1}))
+          by    #(into {} (map (juxt :session identity)) %)]
+      (rollout! root "27" "1" "/w/a" hour)
+      (rollout! root "20" "2" "/w/a" (* 90 hour))
+      (rollout! root "27" "3" "/h/b" hour)
+      (rollout! root "20" "4" "/w/c" (* 50 hour))
+      (let [rows (by (snap))]
+        (is (= {"a" false "b" false "c" true "d" true} (update-vals rows :candidate?))
+            "in its worktree or its home, by its newest rollout; one it left two days ago, or never ran in, is offered")
+        (is (= 50 (quot (:idle-ms (rows "c")) hour)))
+        (is (nil? (:idle-ms (rows "d")))))
+      (testing "a rollout written lately that does not say where it ran could be any session's"
+        (spit (str (rollout! root "28" "5" "/w/x" 0)) "{\"type\":\"sess")
+        (is (not-any? :candidate? (snap)))
+        (is (not (sut/signals-ok? (snap)))))
+      (testing "an old one is nobody's activity"
+        (fs/set-last-modified-time (fs/path root "sessions/2026/12/28/rollout-5.jsonl")
+                                   (- (System/currentTimeMillis) (* 30 hour)))
+        (is (= 2 (count (sut/candidates (snap))))))
+      (testing "with Codex's directory not there to read, nothing is offered"
+        (with-redefs [sut/codex-root (fs/path root "none")]
+          (is (nil? (#'sut/codex-last-seen))))))))
+
+(defn- transcript!
+  "A Claude transcript under `root`, in the directory named `project`, of a conversation begun in
+   `cwd` (none named where nil), last written `ago-ms` ago."
+  [root project id cwd ago-ms]
+  (let [f (fs/path (fs/create-dirs (fs/path root project)) (str id ".jsonl"))]
+    (spit (str f) (str "{\"type\":\"summary\"}\n" (when cwd (str "{\"type\":\"user\",\"cwd\":\"" cwd "\"}\n"))))
+    (fs/set-last-modified-time f (- (System/currentTimeMillis) ago-ms))))
+
+(defn- idle-h
+  "Hours since an agent wrote for the session at `worktree` and `home`, nil for never."
+  [root worktree home]
+  (with-redefs [sut/codex-root      (fs/path root "codex")
+                sut/transcript-root (fs/path root "claude")]
+    (when-let [ms (sut/agent-last-seen worktree home (#'sut/agents-last-seen))]
+      (quot (- (System/currentTimeMillis) ms) hour))))
+
+(deftest an-agent-below-the-worktree-or-the-home-is-the-session-s
+  (fs/with-temp-dir [root {}]
+    (let [claude (fs/create-dirs (fs/path root "claude")) codex (fs/create-dirs (fs/path root "codex"))]
+      (testing "Codex, by the parts of the cwd its rollout names"
+        (rollout! codex "20" "1" "/w/feat/src/nido" (* 3 hour))
+        (rollout! codex "20" "2" "/w/feat-2" hour)
+        (is (= [3 1 nil] (map #(idle-h root % nil) ["/w/feat" "/w/feat-2" "/w/fea"])))
+        (is (= 3 (idle-h root "/none" "/w/feat")) "a home as a worktree"))
+      (testing "Claude, whose one name is a subdirectory's and a sibling's, by the cwd its transcript names"
+        (transcript! claude "-w-my-session-1-src" "a" "/w/my_session.1/src" (* 5 hour))
+        (transcript! claude "-w-my-session-1-src" "b" "/w/my_session.1-src" (* 2 hour))
+        (is (= [5 2] (map #(idle-h root % nil) ["/w/my_session.1" "/w/my_session.1-src"]))))
+      (testing "one that names no cwd, or whose directory a move renamed, counts"
+        (transcript! claude "-w-bare-src" "c" nil (* 4 hour))
+        (transcript! claude "-w-moved" "d" "/old/place" (* 6 hour))
+        (is (= [4 6] (map #(idle-h root % nil) ["/w/bare" "/w/moved"])))))))
+
+(deftest an-agent-started-through-a-link-is-the-session-s
+  (fs/with-temp-dir [tmp {}]
+    (let [root (fs/real-path tmp)
+          wt   (str (fs/create-dirs (fs/path root "wt")))
+          home (str (fs/create-dirs (fs/path root "home")))
+          lite (str (fs/create-sym-link (fs/path root "lite") wt))
+          _    (fs/create-sym-link (fs/path home "worktree") wt)
+          codex (fs/create-dirs (fs/path root "codex"))]
+      (fs/create-dirs (fs/path root "claude"))
+      (rollout! codex "20" "1" (str home "/worktree/src") (* 2 hour))
+      (is (= 2 (idle-h root wt home)) "recorded as it was typed, through the home's worktree/ link")
+      (rollout! codex "20" "2" (str wt "/src") hour)
+      (is (= 1 (idle-h root wt home)) "or with the link resolved")
+      (is (= 1 (idle-h root lite nil)) "a worktree that is a link, by where it points"))))
 
 (deftest over-budget-projects-the-incoming-session
   (let [machine (* 48 gb)]

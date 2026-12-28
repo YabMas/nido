@@ -1347,15 +1347,20 @@
 (defn- lines [s] (vec (remove str/blank? (str/split-lines (or s "")))))
 
 (defn- conflicted-paths
-  "The paths conflicted in any commit of `revset`, or nil when none is. Throws when jj cannot say:
-   a question nobody answered is neither a conflict nor the lack of one."
+  "The paths conflicted in any commit of `revset`, and the conflicted commits jj could not list the
+   paths of; or nil when none is conflicted. Throws when jj cannot say whether one is: a question nobody
+   answered is neither a conflict nor the lack of one."
   [dir revset]
   (let [out (jj-out dir "log" "--no-graph" "-r" (str "(" revset ") & conflicts()")
                    "-T" "commit_id ++ \"\\n\"")]
     (when (nil? out) (throw (ex-info "jj could not read whether the change is conflicted" {})))
     ;; every conflicted commit's: a layer above may conflict in paths the one below does not
     (when-let [cs (seq (lines out))]
-      (or (not-empty (str/join "\n" (distinct (mapcat #(lines (jj-out dir "resolve" "--list" "-r" %)) cs)))) "the arc"))))
+      (let [found  (mapv (fn [c] [c (lines (jj-out dir "resolve" "--list" "-r" c))]) cs)
+            unread (for [[c paths] found :when (empty? paths)] (subs c 0 (min 12 (count c))))]
+        (str/join "\n" (concat (distinct (mapcat second found))
+                               (when (seq unread)
+                                 [(str "jj could not list the paths conflicted in " (str/join ", " unread))])))))))
 
 (def ^:private ^:dynamic *hold-env*
   "The test slot's hold-env for the hold the landing runs under (`holding-slot`), handed to its
@@ -1647,14 +1652,15 @@
 (defn- rejoin!
   "Rebase `cwd`'s arc onto origin's main, dropping each commit main's content empties. Returns the
    paths left conflicted in any commit it rewrote, one standing above the working copy or on a
-   commit of the arc included, what kept the rebase from running, or nil."
+   commit of the arc included, or that they could not be read; what kept the rebase from running; or nil."
   [cwd]
   (let [;; by change, before it: a commit that stood on one the rebase drops stands on main after it
         moved (jj-out cwd "log" "--no-graph" "-r" "roots(main@origin..@)::" "-T" "change_id ++ \"\\n\"")
         _     (when (nil? moved) (throw (ex-info "jj could not read what stands on the worktree's change" {})))
         {:keys [exit err]} (jj/jj! cwd "rebase" "-b" "@" "-d" "main@origin" "--skip-emptied")]
     (if (zero? exit)
-      (conflicted-paths cwd (str/join " | " (cons "main@origin..@" (map #(str "change_id(" % ")") (lines moved)))))
+      (try (conflicted-paths cwd (str/join " | " (cons "main@origin..@" (map #(str "change_id(" % ")") (lines moved)))))
+           (catch clojure.lang.ExceptionInfo e (str "it was rebased, and whether that left conflicts is not known: " (ex-message e))))
       (str "jj refused the rebase, so the worktree is where it was: " (str/trim (str err))))))
 
 (defn- rejoin-worktree!

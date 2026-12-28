@@ -6,7 +6,8 @@
    [nido.platform.lock]
    [nido.platform.process]
    [clojure.test :refer [deftest is testing]]
-   [nido.session.commands :as commands]))
+   [nido.session.commands :as commands]
+   [nido.test.locks :as locks]))
 
 (deftest resolve-java-home-finds-real-jdk
   (testing "when a JDK is discoverable, the home contains bin/java"
@@ -51,19 +52,14 @@
           (is (= "ran" (:out (commands/run-command! commands :probe {} {:out :string}))))
           ;; A live foreign holder blocks it; :lock-wait-ms bounds the queue so
           ;; the test cannot hang, and the throw names who is in front.
-          (let [blocker (babashka.process/process {:out :string} "sleep" "30")]
-            (try
-              (fs/create-dirs (fs/path d "locks"))
-              (spit (fs/file (fs/path d "locks" "probe-lock.lock"))
-                    (pr-str {:pid (.pid ^java.lang.Process (:proc blocker))
-                             :label "someone-else" :since "now"}))
+          (locks/held-elsewhere (fs/path d "locks") "probe-lock" "someone-else"
+            (fn [_]
               (is (thrown-with-msg?
                    clojure.lang.ExceptionInfo #"Could not acquire lock"
                    (commands/run-command! {:probe {:cmd "printf ran"
                                                    :lock "probe-lock"
                                                    :lock-wait-ms 300}}
-                                          :probe {} {:out :string})))
-              (finally (.destroy ^java.lang.Process (:proc blocker)) @blocker)))
+                                          :probe {} {:out :string})))))
           (is (false? @waited))))
       (fs/delete-tree d))))
 

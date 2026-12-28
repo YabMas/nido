@@ -1235,9 +1235,10 @@ st=$(status); echo "$st" | grep -E "tag:" | sed 's/^/  | /'
 case "$st" in *"tag:      release/2026-12-20-2"*) ok "core:status names the release tag it runs";; *) bad "status: $st";; esac
 
 step "a release that writes what the previous core cannot read, and whose dashboard does not serve (round 10, decision 27)"
-# its core records its start with a value of :review-claim no release before it folds, and says so in
-# its fold values; its dashboard cannot start. Last before the teardown: no release before it opens
-# this store again
+# it records a release tag of its own, so what the core says is told from what the cli, kept on the
+# release before, holds. Its core records its start with a value of :review-claim no release before it
+# folds, and says so in its fold values; its dashboard cannot start. Last before the teardown: no
+# release before it opens this store again
 cat > $T/new-op.clj <<'E'
 (defn edit! [f a b]
   (let [s (slurp f)]
@@ -1249,7 +1250,7 @@ cat > $T/new-op.clj <<'E'
        ":released (ev :review-claim-released {}) :peeked (ev :running-release-recorded {:release (:loop (:claim r))})")
 (edit! "resources/nido/core/fold-values.edn" ":review-claim [:lapsed" ":review-claim [:peeked :lapsed")
 E
-{ printf 'FROM %s\nENV NIDO_RELEASE=%s-new-op\nWORKDIR /opt/nido/src\nRUN echo %s | base64 -d > /tmp/e.clj && bb /tmp/e.clj && rm /tmp/e.clj src/nido/ui/server.clj\n' \
+{ printf 'FROM %s\nENV NIDO_RELEASE=%s-new-op\nWORKDIR /opt/nido/src\nRUN echo %s | base64 -d > /tmp/e.clj && bb /tmp/e.clj && rm /tmp/e.clj src/nido/ui/server.clj && echo release/2026-12-20-3 > .nido-release-tag\n' \
     $TIMG $C "$(base64 < $T/new-op.clj | tr -d '\n')"; } | image_build --label nido.build=$P -t $RXN - \
   || { image_failed "$RXN, the release with a new value"; exit 1; }
 PINXN=$(pin $RXN)
@@ -1265,6 +1266,9 @@ for r in intake dashboard; do
   [ "$(docker inspect -f '{{.State.Running}} {{.Image}}' $P-$r)" = "true $TPIN" ] && ok "$P-$r is back on the release it ran" || bad "$P-$r: $(docker inspect -f '{{.State.Running}} {{.Image}}' $P-$r 2>&1)"
 done
 st=$(status); case "$st" in *"serving:  yes"*) ok "the core serves";; *) bad "status: $st";; esac
+# status runs in the cli, which this upgrade left on the release before
+ct=$(docker exec $P-cli cat /opt/nido/src/.nido-release-tag 2>&1 || true)
+case "$ct/$st" in "release/2026-12-20-2/"*"tag:      release/2026-12-20-3"*) ok "core:status names the running core's own tag, asked from a cli kept on $ct";; *) bad "the tag, asked from a cli on $ct: $st";; esac
 [ -z "$(docker ps -aq --filter name=^/$P-core-prev\$)" ] && settled && ok "no previous core kept to be put back, and the record settled" || bad "left: $(docker ps -a --filter name=-prev --format '{{.Names}}') / $(docker exec $P-core cat $A 2>&1)"
 # the way back is closed: the previous release's core refuses this store, says why, and does not loop
 # without data, which that release could no more make of this store: it is its core that is asked here
