@@ -249,10 +249,12 @@
 
 (defn- call-own!
   "Run a service's own command `argv` in its container `n`, to the end of `where`'s `:until` (epoch ms)
-   where it has one."
+   where it has one: not started with less than a second left of it."
   [call {:keys [until] :as where} n argv]
-  (call (container/own-exec :works (cli where) n argv {})
-        {:timeout-ms (if until (max 1000 (- until (System/currentTimeMillis))) own-ms)}))
+  (let [left (if until (- until (System/currentTimeMillis)) own-ms)]
+    (if (< left 1000)
+      {:not-started true :message "no time was left for it"}
+      (call (container/own-exec :works (cli where) n argv {}) {:timeout-ms left}))))
 
 (defn- must-own!
   "`call-own!`, thrown where it fails."
@@ -883,10 +885,10 @@
                    (instance? Throwable st)
                    (do (owe! releases)
                        (log (str "warning: " svc ": " (ex-message st) " — " session "'s release is owed to the next "
-                                 "bring-up of " svc ", and to " session "'s next provision")))
+                                 "bring-up of " svc ", and to " session "'s next provision" (if-never f))))
                    (not (str/starts-with? (str st) "true"))
                    (do (owe! releases)
-                       (log (str svc ": " container " does not run — " session "'s release is owed to its next up")))
+                       (log (str svc ": " container " does not run — " session "'s release is owed to its next up" (if-never f))))
                    ;; A release that fails stays owed, like one whose service did not answer: the copy
                    ;; is no longer the session's (its record goes, so the next up provisions again,
                    ;; paying the release first), and the verb that released it is not wedged.

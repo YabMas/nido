@@ -1294,6 +1294,36 @@
     (is (= {"NIDO_CORE_JOB" nil "NIDO_CORE_WS" nil "NIDO_CORE_WORK" nil}
            (select-keys @seen ["NIDO_CORE_JOB" "NIDO_CORE_WS" "NIDO_CORE_WORK"])))))
 
+(deftest what-the-wrapper-writes-follows-no-link
+  ;; the wrapper keeps an Attempt's record where Jobs write
+  (let [dir   (java.nio.file.Files/createTempDirectory "wrap" (make-array java.nio.file.attribute.FileAttribute 0))
+        kept  (io/file (str dir) "kept")
+        in    #(io/file (str dir) "run" %)
+        run   (fn [links]
+                (fs/delete-tree (io/file (str dir) "run"))
+                (fs/create-dirs (io/file (str dir) "run"))
+                (spit kept "kept")
+                (doseq [l links] (fs/create-sym-link (in l) kept))
+                (let [p (.start (doto (ProcessBuilder. ^java.util.List
+                                        (#'launch/wrapper-argv (str (io/file (str dir) "run"))
+                                                               {:lock 1 :piddir 0 :tether 0 :refusals 0 :in :other :out :kept :err :kept}
+                                                               nil ["sh" "-c" "echo out; echo err >&2"]))
+                                  (.redirectErrorStream true)))
+                      said (slurp (.getInputStream p))]
+                  {:exit (.waitFor p) :said said}))]
+    (try
+      (testing "the records', under the name each was made by or its own"
+        (is (= 0 (:exit (run ["pid.tmp" "launched.tmp" "exit.tmp" "pid" "launched" "exit"]))))
+        (is (= "kept" (slurp kept)))
+        (is (= "0" (slurp (in "exit"))))
+        (is (not (fs/sym-link? (in "exit"))) "a link in its place is replaced")
+        (is (= "out\n" (slurp (in "out")))))
+      (testing "the output's, and the lock's: refused"
+        (doseq [l ["out" "err" "lock"]]
+          (is (not= 0 (:exit (run [l]))) l)
+          (is (= "kept" (slurp kept)) l)))
+      (finally (fs/delete-tree dir)))))
+
 (deftest a-tethered-process-s-group-is-gone-before-its-wrapper-exits
   (let [marker (str *root* "/grandchild")
         argv   (#'launch/wrapper-argv "" {:lock 0 :piddir 0 :tether 1 :refusals 0 :in :kept :out :kept :err :kept}

@@ -18,6 +18,14 @@
   (is (= {:chunked true} (:framing (request "POST /build HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n"))))
   (is (nil? (http/read-head (in ""))) "a connection that says nothing"))
 
+(deftest a-host-is-a-plain-name-or-address
+  (let [ask #(request (str "GET /_ping HTTP/1.1\r\nHost: " % "\r\n\r\n"))]
+    ;; the last is what a docker client sends of a socket's path
+    (doseq [h ["d" "docker" "api.moby.localhost" "nido-c1-gate:2375" "127.0.0.1:2375" "[::1]:2375" "[fe80::1]" "%2Fvar%2Frun%2Fdocker.sock"]]
+      (is (= "/_ping" (:path (ask h))) h))
+    (doseq [h ["a b" "" "a,b" "d/x" "u@d" "d:" "d:x" "d:1:2" "[::1" "::1" "http://d"]]
+      (is (= "a request's Host is not a plain name or address" (:refused (ask h))) (pr-str h)))))
+
 (deftest a-request-that-reads-two-ways-is-refused
   (doseq [[what s]
           {"bare line feeds" "GET /_ping HTTP/1.1\nHost: d\n\n"

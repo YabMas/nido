@@ -128,6 +128,10 @@
       cl {:framing {:length (parse-long cl)}}
       :else {:framing nil})))
 
+(def ^:private plain-host
+  "What a Host names: a name or an IPv4 address, or an IPv6 one in brackets, each with a port or none."
+  #"([A-Za-z0-9._~%-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?")
+
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   parse-head
   "Request head `head` (`read-head`'s) as {:method :path :params :headers [[name value] …]
@@ -146,12 +150,14 @@
                        (keep (fn [[k n]] (when (< 1 n) k))) sort)
             {:keys [params] qwhy :refused} (parse-query q)
             {:keys [framing] fwhy :refused} (framing-of headers)
+            host   (header {:headers headers} "host")
             expect (header {:headers headers} "expect")]
         (cond
           (seq twice) {:refused (str "a request repeats its header " (str/join "," twice))}
           qwhy {:refused qwhy}
           fwhy {:refused fwhy}
-          (nil? (header {:headers headers} "host")) {:refused "a request names no Host"}
+          (nil? host) {:refused "a request names no Host"}
+          (not (re-matches plain-host host)) {:refused "a request's Host is not a plain name or address"}
           (and expect (not= "100-continue" expect)) {:refused "a request expects something other than 100-continue"}
           :else {:method method :path path :params params :headers headers :framing framing})))))
 

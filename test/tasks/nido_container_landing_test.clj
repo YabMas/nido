@@ -107,14 +107,15 @@
                     c/exit! (fn [code] (throw (ex-info "exit" {:code code})))
                     runtime/core-image (constantly core)
                     runtime/origin-url (constantly "url")
-                    runtime/fetch-origin! (constantly fetch)
+                    runtime/fetch-origin! (fn [_] (if (fn? fetch) (fetch) fetch))
                     runtime/follows-releases? (constantly false)
                     runtime/origin-reading (constantly reading)
                     runtime/origin-commit (constantly base)
                     runtime/landing-unread (constantly unread)
                     runtime/landing-onto (constantly onto)
                     runtime/tag-naming (constantly nil)
-                    runtime/export-origin! (constantly export)
+                    runtime/export-origin! (fn [& _] (if (fn? export) (export) export))
+                    runtime/pin-image (constantly nil)
                     launch/call! (fn [_ {:keys [on-line]}] (run! on-line lines) build)]
         (with-out-str
           (is (= {:code 1} (try (c/upgrade-run ":id" "u1" ":landed" "0123456789ab" ":make" "true" ":prepare" "true")
@@ -129,6 +130,9 @@
                         "what a service runs"       {:unread "whether release x holds the landing could not be read"}
                         "what it goes onto"         {:onto nil}
                         "the export"                {:export "git archive timed out"}
+                        "a fetch that threw"        {:fetch #(throw (ex-info "no space left on device" {}))}
+                        "an export that threw"      {:export #(throw (ex-info "no space left on device" {}))}
+                        "a built image not read"    {:build {:exit 0} :lines ["built nido:abc"]}
                         "the core's image"          {:core nil :lines ["dockerfile parse error line 1: unknown instruction: X"]}
                         "a build past its time"     {:build {:timed-out true}}
                         "a build that lost its way" {:lines ["The command 'apt-get update' returned a non-zero code: 100"]}}]

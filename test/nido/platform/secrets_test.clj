@@ -58,6 +58,34 @@
       (with-redefs [core/nido-root (constantly a)] (is (= "a's" (secrets/read-secret "nido-slack"))))
       (finally (fs/delete-tree a) (fs/delete-tree b)))))
 
+(deftest a-name-no-credential-can-have-is-refused-wherever-it-is-kept
+  (with-home
+    (fn [homes]
+      (let [a (str homes "/a") b (str homes "/b") kept (atom {})
+            refused (fn [f] (try (f) (catch clojure.lang.ExceptionInfo e [(:credential (ex-data e)) (ex-message e)])))
+            asks (fn []
+                   (doseq [n ["../../b/secrets/nido-github" "../../b/credential-changes/nido-github" "../invalid" "a/b" "/etc/passwd" ".." "." "" "-x"
+                              ".hidden" "a b" "a\n" "a\u0000" "\u00e9" (apply str (repeat 129 "a"))]]
+                     (testing (pr-str n)
+                       (doseq [ask [secrets/read-secret secrets/changed-at]
+                               :let [[kind said] (refused #(ask n))]]
+                         (is (= :refused kind))
+                         (is (= (str "credential " (pr-str n) " was refused: that is no name of a credential") said)))
+                       (doseq [r [(secrets/store-secret! n "x") (secrets/delete-secret! n)]]
+                         (is (= 1 (:exit r)))
+                         (is (re-find #"was refused: that is no name of a credential" (str (:err r))))))))]
+        (with-redefs [core/nido-root (constantly b)] (secrets/store-secret! "nido-github" "b's"))
+        (with-redefs [core/nido-root (constantly a)]
+          (secrets/store-secret! "nido-github" "a's")
+          (testing "on a host" (asks))
+          (is (= "a's" (secrets/read-secret "nido-github"))))
+        (with-redefs [core/nido-root (constantly b)]
+          (is (= "b's" (secrets/read-secret "nido-github")) "another clutch's is neither read, replaced nor removed"))
+        (testing "in the runtime, before nido-keep is asked"
+          (in-the-runtime a (fn [args _] (throw (ex-info "asked" {:args args}))) asks))
+        (doseq [n ["nido-github" "claude-token-a.b_c" "x@y" "ui-key" (apply str (repeat 128 "a"))]]
+          (in-the-runtime a (keeper kept) #(is (= 0 (:exit (secrets/store-secret! n "v"))) n)))))))
+
 (deftest in-the-runtime-a-credential-is-its-keepers-and-never-the-homes
   (with-home
     (fn [home]

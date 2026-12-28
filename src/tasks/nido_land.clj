@@ -1696,8 +1696,8 @@
 
 (defn- sign-refusal
   "In nido's runtime, sign every copy of `revset` in `dir` that carries no good signature — one of
-   another author's, which jj's own rewrite leaves unsigned, among them — and answer why the arc
-   may not be pushed where one still carries none, as how the attempt ends; nil where all do, and on a host."
+   another author's among them — and answer why the arc may not be pushed where one still carries none,
+   as how the attempt ends; nil where all do, and on a host."
   [dir revset]
   (when (vcs-guard/active?)
     (when-let [bad (let [u (unsigned-in dir revset)] (when-not (= [] u) (or u [])))]

@@ -742,6 +742,29 @@
     (is (= {} (container/scoped-env nil {"NIDO_CORE_WS" "ws-a" "NIDO_CORE_JOB" "j1" "NIDO_CORE_DEADLINE" "1"}))
         "a container whose labels cannot be read is a turn of none")))
 
+(deftest a-job-asked-for-with-an-account-starts-without-one-only-where-there-is-none
+  (let [ran  (atom [])
+        run! (fn [env for-call]
+               (reset! ran [])
+               (with-redefs [container/delegated? (constantly false)
+                             container/run-argv   (fn [_ _ {:keys [env]}] ["docker" "run" (get env "NIDO_CLAUDE_ACCOUNT")])
+                             container/image-for  (constantly "sha256:x")
+                             nido.platform.claude-accounts/for-call for-call
+                             nido.platform.claude-accounts/token-of (constantly nil)]
+                 (container/answer-delegated (fn [argv _] (swap! ran conj argv) {:exit 0 :out "" :err ""})
+                                             {:verb :run :env env :arg {:id "nido-ctr-0123456789abcdef" :argv ["true"]}}
+                                             {:asker "nido-c-nido-w1" :asker-labels {}})))
+        asks {"NIDO_CLAUDE_ACCOUNT" "its-own-choice"}
+        unread (fn [_] (throw (ex-info "credential claude-token-work could not be reached" {})))]
+    (let [{:keys [refused]} (run! asks unread)]
+      (is (re-find #"the Claude accounts could not be read.*could not be reached" (str refused)))
+      (is (= [] @ran) "and nothing is started"))
+    (is (= 0 (:exit (run! asks (constantly nil)))))
+    (is (= [["docker" "run" nil]] @ran) "none is listed, or every one is spent")
+    (is (= 0 (:exit (run! asks (constantly {:account "work" :token "t"})))))
+    (is (= [["docker" "run" "work"]] @ran) "the core's pick, never the asker's")
+    (is (= 0 (:exit (run! {} unread))) "a Job that runs no agent asks for none")))
+
 (deftest a-job-opened-from-a-session-s-shell-is-told-which-job-it-is-and-labelled-as-no-turn
   ;; Told nothing, a review verb run as its own Job opened a Job of itself, and so on without end.
   (let [ids   {"NIDO_CORE_WS" "nido/ws-a" "NIDO_CORE_JOB" "review-1"}

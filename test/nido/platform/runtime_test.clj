@@ -1586,11 +1586,13 @@
 
 (deftest a-landing-goes-onto-its-own-commit-or-the-one-the-dashboard-is-past-it-on
   (let [holds (fn [& pairs] (fn [argv _] (cond (some #{"--is-ancestor"} argv) {:exit (if (some #{(vec (take-last 2 argv))} pairs) 0 1)}
+                                               (some #{"rev-parse"} argv) {:exit 0 :out (str/replace (last argv) "^{commit}" "")}
                                                :else {:exit 1 :out ""})))
         onto  (fn [dash call] (with-redefs [runtime/dashboard-release (constantly (when dash {:image "i" :release dash}))]
                                 (runtime/landing-onto call "aaaaaaaaaaaa")))]
     (is (= "aaaaaaaaaaaa" (onto nil (holds))))
-    (is (= "bbbbbbbbbbbb" (onto "bbbbbbbbbbbb" (holds ["aaaaaaaaaaaa" "bbbbbbbbbbbb"]))) "not taken back")
+    (is (= "bbbbbbbbbbbb" (onto "bbbbbbbbbbbb" (holds ["aaaaaaaaaaaa" "bbbbbbbbbbbb"] ["bbbbbbbbbbbb" "refs/heads/main"]))) "not taken back")
+    (is (nil? (onto "bbbbbbbbbbbb" (holds ["aaaaaaaaaaaa" "bbbbbbbbbbbb"]))) "nor onto a commit nido's main does not hold")
     (is (= "aaaaaaaaaaaa" (onto "bbbbbbbbbbbb" (holds))) "an older one is")))
 
 (deftest a-landing-s-upgrade-goes-onto-the-image-its-data-was-made-by
@@ -2331,3 +2333,15 @@
     (is (= {:recovered [:core]} r))
     (is (= {:old "one" :kept nil :failed nil :unserved nil} told))
     (is (not aside))))
+
+(deftest a-session-verb-whose-credentials-cannot-be-read-is-refused-and-starts-nothing
+  (with-redefs-fn {#'runtime/own-settings (constantly {:clutch "b" :image "i" :release "r"})
+                   #'runtime/settings-of (constantly {})
+                   #'runtime/inspect (constantly {})
+                   #'runtime/sweep-verbs! (constantly nil)
+                   #'runtime/verb-dir (constantly (str (fs/create-temp-dir {:prefix "verb"})))
+                   #'container/session-credentials (fn [] (throw (ex-info "claude-accounts.edn, is there but" {})))}
+    #(binding [runtime/*image-records* (str (fs/create-temp-dir {:prefix "records"}))]
+       (is (re-find #"claude-accounts.edn, is there but"
+                    (str (:refused (runtime/start-session-verb! (fn [& _] (throw (ex-info "nothing is started" {})))
+                                                                {:verb "up" :session "s" :opts {}}))))))))

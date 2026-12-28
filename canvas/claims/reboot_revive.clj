@@ -28,7 +28,7 @@
   {:evidence "round" :owner session-reclaim :reads [session-reclaim canvas.session.misc/reclaim-orphans! canvas.session.misc/reclaim!] :kind "guarantee" :source "judged"})
 
 (Claim reclaim-spares-a-down-session-worktree-record
-  "Writing an instance's session record also writes its worktree record, a file of its own to which each writing adds and from which none takes away, so an instance state dir still names its sessions' worktrees once its session record is gone."
+  "Writing an instance's session record also writes its worktree record, a file of its own to which each writing adds and from which none takes away — one that no longer reads is written anew, with what that writing names —, so an instance state dir still names its sessions' worktrees once its session record is gone."
   {:evidence "round" :owner session-state :reads [session-state canvas.session.state/write-session! canvas.session.state/read-instance-worktrees] :kind "guarantee" :source "judged"})
 
 (Claim revive-plan-ranked-and-budgeted
@@ -40,11 +40,11 @@
   {:evidence "round" :owner nido-session :reads [nido-session] :kind "guarantee" :source "judged"})
 
 (Claim conflicted-worktree-never-started
-  "Revive never calls a lifecycle start on a casualty whose worktree holds unresolved jj conflicts, so it keeps no start failure for it and fires no recovery; it still reopens that casualty's conversation and says why its services stay down."
+  "Revive never calls a lifecycle start on a casualty whose worktree holds unresolved jj conflicts, so it keeps no start failure for it and fires no recovery; it still reopens that casualty's conversation, or in nido's runtime, where that runs in the container left down, says how to bring it up [conversation-reopened-where-it-ran], and says why its services stay down."
   {:evidence "round" :owner nido-session :reads [nido-session canvas.tasks.nido-session/revive] :kind "guarantee" :source "judged"})
 
 (Claim conversation-reopened-where-it-ran
-  "For every :revive and :conversation-only row, revive takes the conversation whose last recorded event is newest among those whose recorded cwd is the session's home or lies within its worktree, and runs nido's `bb nido:work :resume <id>` against the session's clutch — which records the conversation on the Session and starts it in the Session's chat Enclosure — from that recorded cwd: in nido's runtime in a tab it asks the person's desk to open in that session's container, printing the command as well; elsewhere as a typed command in a Warp tab, or, outside Warp, opening nothing and printing the command with its directory. A row with no such conversation, or whose conversation is already running, opens no tab and says so."
+  "For every :revive and :conversation-only row whose session it can name, revive takes the conversation whose last recorded event is newest among those whose recorded cwd is the session's home or lies within its worktree, and runs nido's `bb nido:work :resume <id>` against the session's clutch — which records the conversation on the Session and starts it in the Session's chat Enclosure — from that recorded cwd: in nido's runtime in a tab it asks the person's desk to open in that session's container, printing the command as well; elsewhere as a typed command in a Warp tab, or, outside Warp, opening nothing and printing the command with its directory. A row with no such conversation, or whose conversation was taken up again since its session was lost, opens no tab and says so. In nido's runtime neither does one whose container is not up — a :conversation-only row, or a :revive one whose start failed —: revive says that the conversation opens once the session is up, and leaves the casualty owed."
   {:evidence "round" :owner nido-session :reads [nido-session canvas.tasks.nido-session/revive] :kind "guarantee" :source "judged"})
 
 (Claim revive-owed-per-workstream

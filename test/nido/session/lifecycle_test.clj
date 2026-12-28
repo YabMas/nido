@@ -78,9 +78,10 @@
                     nido.platform.desk/request! (fn [e] (reset! asked e) true)]
         (is (= session-home (lifecycle/spawn-tab! "feat-x" {:project "fakeproj"})))
         (is (= {:kind :terminal :dir session-home :session {:project "fakeproj" :name "feat-x"}} @asked))
-        (is (= "nido shell :project 'fakeproj' 'feat-x'"
-               (:command (nido.platform.desk/localize-container nil "nido-m-cli" @asked)))
-            "the person's desk opens it as a shell in the session's container"))
+        (let [cmd (:command (nido.platform.desk/localize-container nil "nido-m-cli" @asked))]
+          (is (str/starts-with? cmd "nido shell :project 'fakeproj' 'feat-x' ")
+              "the person's desk opens it as a shell in the session's container")
+          (is (str/includes? cmd session-home) "at the directory asked for")))
       (finally (fs/delete-tree tmp)))))
 
 (deftest spawn-tab!-runs-a-command-through-a-tab-config-that-deletes-itself

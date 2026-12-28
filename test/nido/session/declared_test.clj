@@ -149,11 +149,14 @@
   (let [state (str (fs/create-temp-dir))
         home  (str (fs/create-temp-dir))
         calls (atom [])
-        where {:clutch "b" :project "brian"}]
+        said  (atom [])
+        where {:clutch "b" :project "brian" :log #(swap! said conj %)}]
     (try
       (with-redefs [nido.platform.core/nido-home (constantly home)]
         (is (= ["pg"] (declared/release! (runtime-stub calls :running? (constantly false)) where decl "s1" state))
             "never thrown")
+        (is (some #(str/includes? % (str "remove " (#'declared/owed-file where "pg" (declared/session-id "s1")))) @said)
+            "with the file that records it")
         (is (empty? (execs @calls)) "nothing is run in a container that does not run")
         (is (= 1 (count (fs/list-dir (fs/path home "runtime" "owed-releases" "b" "brian")))) "it is owed")
         (reset! calls [])
@@ -192,7 +195,7 @@
                 (is (= ["pg"] (declared/release! (unread-stub calls res) (assoc where :log #(swap! said conj %)) decl "s1" state)))
                 (is (empty? (execs @calls)))
                 (is (fs/exists? owed))
-                (is (some #(str/includes? % "could not be read") @said))
+                (is (some #(and (str/includes? % "could not be read") (str/includes? % (str "remove " owed))) @said))
                 (is (not-any? #(str/includes? % "does not run") @said))
                 (is (= [sid] (#'declared/pay-owed-releases! (runtime-stub calls) where "pg")))
                 (is (not (fs/exists? owed))))
@@ -674,6 +677,20 @@
         (is (= 2 (count @given)))
         (is (<= 1000 (first @given) 10000))
         (is (false? (second @given)))))))
+
+(deftest no-release-is-begun-once-a-bring-ups-time-for-them-is-out
+  (with-homes
+    (fn [_ state]
+      (let [calls (atom []) where {:clutch "b" :project "brian"}
+            three (assoc-in decl [:services 0 :session :release] [["DROP" "a"] ["DROP" "b"] ["DROP" "c"]])
+            slow  (fn [argv o] (when (= "exec" (second argv)) (Thread/sleep 2100)) ((runtime-stub calls) argv o))]
+        (declared/release! (runtime-stub calls :running? (constantly false)) where three "s1" state)
+        (with-redefs [declared/pay-ms 3000]
+          (is (= [] (#'declared/pay-owed-releases! slow where "pg"))))
+        (is (= ["a"] (mapv last (execs @calls))))
+        (reset! calls [])
+        (is (= [(declared/session-id "s1")] (#'declared/pay-owed-releases! (runtime-stub calls) where "pg"))
+            "it stays owed, and is made with time enough")))))
 
 (deftest a-record-of-what-is-owed-that-does-not-read-is-kept-by-a-release
   (doseq [fail-on [nil "DROP"]]

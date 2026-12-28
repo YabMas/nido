@@ -20,7 +20,7 @@
 
    HIDES how the registry is read and diffed against what the core holds."
   (Claim what-the-core-holds-is-read-again
-    "observe! compares the registry with what the core held when it last read it, with every change it recorded since applied, and reads the core again once a minute has passed since, and at the next pass after a change was refused, the first time, because the core holds a newer registration; one refused so again is said once and made again only when the core is read. So a member another process recorded, or one a late request put back, that the registry does not name is recorded left within a minute and a pass."
+    "observe! compares the registry with what the core held when it last read it, with every change it recorded since applied, and reads the core again once a minute has passed since, and at the next pass after a change was refused, the first time, because the core holds a newer registration; one refused so again is said once and made again only when the core is read. So a member another process recorded, or one a late request put back, that the registry does not name is recorded left within a minute and a pass, while the core answers and takes it; one refused for any other reason is said once and not asked again by that process."
     {:evidence "test" :reads [lane-session-members observe! changes] :kind "guarantee" :source "judged"})
   (Operation wanted
     "The members a registry says each Session carries."

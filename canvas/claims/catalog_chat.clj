@@ -64,7 +64,7 @@
   {:evidence "round" :owner ui-catalog-chat :reads [canvas.ui.catalog-chat/page canvas.ui.catalog-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim preview-is-the-sessions-code-refresh
-  "Each agent turn of the catalog's design session ends with refresh!, a restart of the preview process on the session's worktree as the turn left it; nothing is synced or copied."
+  "Each agent turn of the catalog's design session ends, while its chat is open and its session has not ended, with refresh!: a restart of the preview process on the session's worktree as the turn left it, or as it is once brought onto main where a landing had left it behind; nothing is synced or copied. A preview that does not start leaves none running, and the conversation says why."
   {:evidence "round" :owner session-preview :reads [canvas.session.preview/refresh! canvas.session.preview/url] :kind "guarantee" :source "judged"})
 
 (Claim streams-are-scoped-to-a-panel
@@ -77,5 +77,5 @@
 
 
 (Claim preview-holds-every-library-the-dashboard-needs
-  "A session's preview is started with everything the dashboard that starts it was started with: what lies in nido's own tree, its libraries included, is taken from the session's code and never from the tree that dashboard runs, and every dependency from outside that tree is taken as it is."
+  "A session's preview is started with every classpath entry the dashboard that starts it was started with: what lies in nido's own tree, its libraries included, is taken from the session's code and never from the tree that dashboard runs, and every dependency from outside that tree is taken as it is."
   {:evidence "test" :owner session-preview :reads [session-preview] :kind "guarantee" :source "judged"})

@@ -43,7 +43,7 @@
   {:evidence "round" :owner runtime/upgrade-dashboard! :reads [runtime/upgrade-dashboard!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-keeps-a-release-only-once-it-serves-printed
-  "Where the dashboard did not keep the release, upgrade-run's verdict line says it was not moved and why: `dashboard move REFUSED — <why> — restored <previous>` only where the one set aside serves again, and `dashboard move FAILED — <why> — previous <previous> not restored` where it serves on neither."
+  "Where the dashboard did not keep the release, upgrade-run's verdict line says it was not moved and why: `dashboard move REFUSED — <why> — nothing was stopped` where the move never began, `dashboard move REFUSED — <why> — restored <previous>` only where the one set aside serves again, and `dashboard move FAILED — <why> — previous <previous> not restored` where it serves on neither, or where that is not known, <previous> then being `unknown`."
   {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-moves-all-three
@@ -55,5 +55,5 @@
   {:evidence "round" :owner nido-core/status :reads [nido-core/status] :kind "guarantee" :source "judged"})
 
 (Claim published-landing-outlives-its-dashboard
-  "The end of the dashboard process that published a landing (publish!) does not end that landing. In nido's runtime the landing runs as a :publish Job, in a container of its own the core owns, which holds no merge lane — the :landing Job it opens for its gate takes it — and the Job itself appends the landing's output and its exit line to the publish's kept file, so a dashboard whose container was replaced, by the upgrade a landing leaves owed or any other, ends nothing, and the one that took its place reads how the landing ended from that file. Which Job it is is kept beside the file: where the Job recorded no exit — cancelled, its budget run out, reaped — the dashboard asks the core how it ended and records that end there, which then says the landing may have pushed."
+  "The end of the dashboard process that published a landing (publish!) does not end that landing. In nido's runtime the landing runs as a :publish Job, in a container of its own the core owns, which holds no merge lane — the :landing Job it opens for its gate takes it — and the Job itself appends the landing's output and its exit line to the publish's kept file, so a dashboard whose container was replaced, by the upgrade a landing leaves owed or any other, ends nothing, and the one that took its place reads how the landing ended from that file. Which Job it is is kept beside the file: where the Job recorded no exit — cancelled, its budget run out, reaped — the dashboard asks the core how it ended and records that end there, saying of a landing that had begun that it may have pushed."
   {:evidence "round" :owner chat/publish! :reads [chat/publish!] :kind "guarantee" :source "judged"})

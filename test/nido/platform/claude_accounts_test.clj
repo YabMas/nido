@@ -118,3 +118,25 @@
   (accounts/add! "work" "t-work")
   (is (= {:removed "work"} (accounts/remove! "work")))
   (is (not (contains? @*vault* "claude-token-work")) "its secret is gone, not blanked"))
+
+(deftest a-list-that-is-there-and-cannot-be-read-is-never-taken-for-none-nor-written-over
+  (let [f (str (core/nido-root) "/claude-accounts.edn")
+        said #"claude-accounts.edn, is there but .*repair it, or move it aside.*container:token:add"]
+    (is (= [] (accounts/listing 1)) "no file lists no account")
+    (doseq [[what text] {"cut short" "{:accounts [\"work\" \"ho" "empty" "" "no list" "[\"work\"]"
+                         "accounts of another shape" "{:accounts \"work\"}"}]
+      (testing what
+        (spit f text)
+        (reset! *vault* {"claude-token-work" "t1"})
+        (doseq [[verb g] {"add!" #(accounts/add! "home" "t2") "remove!" #(accounts/remove! "work")
+                          "use!" #(accounts/use! "work") "spent!" #(accounts/spent! "work" 5 "limit")
+                          "for-call" #(accounts/for-call 1) "token-of" #(accounts/token-of "work")
+                          "listing" #(accounts/listing 1)}]
+          (is (thrown-with-msg? Exception said (g)) verb))
+        (is (= text (slurp f)) "the file is as it was")
+        (is (= {"claude-token-work" "t1"} @*vault*) "and no token was kept or forgotten")))
+    (testing "one that cannot be read at all"
+      (fs/delete f)
+      (fs/create-dirs f)
+      (is (thrown-with-msg? Exception said (accounts/for-call 1)))
+      (is (fs/directory? f)))))

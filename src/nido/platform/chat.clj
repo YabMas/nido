@@ -276,13 +276,16 @@
           (sweep! call cli clutch)
           (let [k     (new-key)
                 token (container/asker-args)
-                creds (container/session-credentials)
+                creds (try (container/session-credentials)
+                           (catch Exception e {::unread (or (ex-message e) (str (class e)))}))
                 wait  (wait-file home n)
-                r     (call (run-argv (assoc s :names (keys creds) :token-args (:argv token)
-                                             :image (or (container/image-for dir) (:image s))
-                                             :env (merge (:env s) {"NIDO_ADMISSION_WAIT_FILE" wait}))
-                                      req)
-                            {:timeout-ms start-ms :env (merge creds (:env token) {key-var k})})]
+                r     (if-let [why (::unread creds)]
+                        {:message (str "its credentials could not be read: " why)}
+                        (call (run-argv (assoc s :names (keys creds) :token-args (:argv token)
+                                                 :image (or (container/image-for dir) (:image s))
+                                                 :env (merge (:env s) {"NIDO_ADMISSION_WAIT_FILE" wait}))
+                                          req)
+                                {:timeout-ms start-ms :env (merge creds (:env token) {key-var k})}))]
             (if (= 0 (:exit r))
               (at k false)
               {:refused (str "the chat's container did not start: " (str/trim (str (:err r) (:message r))))})))))))

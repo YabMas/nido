@@ -58,7 +58,7 @@
   {:evidence "round" :owner nido-land/restart-daemon! :reads [nido-land/restart-daemon!] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-builds-what-main-holds
-  "upgrade-run, where no image is named, fetches nido's main from the URL the running release's image carries into the origin store on the control volume (fetch-origin!) and builds the release from a clean export (export-origin!) of a commit main holds there (origin-commit) — for a landing the commit it goes onto [a-landing-goes-onto-its-own-commit], not always main's newest; else the named commit where main holds it, else what the clutch follows — main's tip on the mothership, and on every other clutch the newest release tag origin holds, never main, nothing being upgraded where origin holds none; a landing is refused on a clutch that follows release tags — and reads no checkout, git configuration, remote or projects registry on the code volume to decide what main is; a main that does not hold the commit builds and upgrades nothing, and no upgrade replaces a gate."
+  "upgrade-run, where no image is named, fetches nido's main from the URL the running release's image carries into the origin store on the control volume (fetch-origin!) and builds the release from a clean export (export-origin!) of a commit main holds there (origin-commit) — for a landing the commit it goes onto [a-landing-goes-onto-its-own-commit], not always main's newest; else the named commit where main holds it, else what the clutch follows — main's tip on the mothership, and on every other clutch the newest release tag origin holds that is dated no later than today (UTC) and names a commit main holds, never main's tip, nothing being upgraded where there is none such; a landing is refused on a clutch that follows release tags — and reads no checkout, git configuration, remote or projects registry on the code volume to decide what main is; a main that does not hold the commit builds and upgrades nothing, and no upgrade replaces a gate."
   {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim a-landing-goes-onto-its-own-commit
@@ -66,7 +66,7 @@
   {:evidence "test" :owner runtime/landing-onto :reads [runtime/landing-onto] :kind "guarantee" :source "judged"})
 
 (Claim publish-through-kept-run
-  "A landing publish! starts has its output kept, ends with a `publish exited · <code>` line and survives a restart of the dashboard: in nido's runtime, handed a runner of the :publish Job, as that Job, which writes that file itself [published-landing-outlives-its-dashboard], and otherwise through platform-kept-run's start! under the label publish."
+  "A landing publish! starts has its output kept, among the ten newest of its session, and survives a restart of the dashboard; that output ends with a `publish exited · <code>` line once the landing exited, save where what runs the landing was killed before it could write one: in nido's runtime, handed a runner of the :publish Job, as that Job, which writes that file itself [published-landing-outlives-its-dashboard], and otherwise through platform-kept-run's start! under the label publish."
   {:evidence "round" :owner chat/session-change :reads [chat/publish! chat/latest-output] :kind "guarantee" :source "judged"})
 
 (Claim release-reached-through-control
@@ -106,7 +106,7 @@
   {:evidence "test" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim an-upgrade-that-fetches-main-asks-again
-  "A maker, and the upgrader of the dashboard alone, ask once they have fetched nido's main whether what serves holds the landing and which commit it goes onto, before they build or move anything. Where the origin store does not answer, nothing is built or moved, and the upgrade is one to be tried again."
+  "For a landing, a maker and the upgrader of the dashboard alone ask, once they have fetched nido's main and before they build or move anything, whether it can be read that what serves holds the landing or does not, and which commit the upgrade goes onto. Where the origin store does not answer either, nothing is built or moved, and the upgrade is one to be tried again."
   {:evidence "test" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim a-maker-is-lost-only-where-it-runs-no-longer

@@ -751,7 +751,10 @@
           (or (seq old) (not (str/ends-with? st (str " " image))))
           (do (some->> (own-id call ctx) (conj [docker "rm" "-f" "-v"]) (must! call)) (make!)
               (log (str n ": made again on " image (when (seq old) (str ", for " (str/join ", " old))))))
-          :else (do (must! call [docker "start" (or (own-id call ctx) n)]) (log (str n ": started again"))))
+          ;; by its id: gone since it was looked at, its name may be another's by now
+          :else (if-let [id (own-id call ctx)]
+                  (do (must! call [docker "start" id]) (log (str n ": started again")))
+                  (do (make!) (log (str n ": gone meanwhile, made again on " image)))))
         ;; Setup runs once — and again at every later up while a step that need not succeed
         ;; failed (a registry's transient refusal): `setup-incomplete` names them (r2-sessions 9).
         ;; Every step is idempotent, and a `:skip-if-exists` sentinel makes a done one cheap.

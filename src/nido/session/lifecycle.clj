@@ -696,6 +696,35 @@
                               (str/join ", " (map str/trim (take 5 files)))
                               (when (seq (drop 5 files)) ", …")))))
 
+(defn- jj-unseen-problem
+  "That the jj workspace at `wt-path` holds repositories of their own outside what the project ignores,
+   in words; nil where it holds none. jj looks into no directory below its root that has a `.git` or a
+   `.jj` in it: its snapshot leaves out all that is there, files the project tracks included, and says
+   nothing of it. Which are ignored git says, by the rules jj reads; where git cannot, each counts."
+  [wt-path]
+  (let [root  (fs/path wt-path)
+        own   #{".git" ".jj"}
+        found (volatile! [])]
+    (fs/walk-file-tree root
+                       {:pre-visit-dir     (fn [d _]
+                                             (cond
+                                               (= (str d) (str root))          :continue
+                                               (own (str (fs/file-name d)))    :skip-subtree
+                                               (some #(fs/exists? (fs/path d %) {:nofollow-links true}) own)
+                                               (do (vswap! found conj (str (fs/relativize root d))) :skip-subtree)
+                                               :else                           :continue))
+                        :visit-file-failed (fn [_ _] :continue)})
+    (when (seq @found)
+      (let [git-dir (:out (jj! wt-path ["git" "root"] :continue? true))
+            {:keys [exit out]} (when (seq git-dir)
+                                 (git! wt-path ["--git-dir" (str/trim git-dir) "--work-tree" (str wt-path) "-c" "core.bare=false"
+                                                "check-ignore" "--no-index" "-z" "--stdin"]
+                                       :continue? true :in (str (str/join "\u0000" @found) "\u0000")))
+            ignored (if (= 0 exit) (set (str/split (str out) #"\u0000")) #{})]
+        (when-let [left (seq (remove ignored (sort @found)))]
+          (str "it holds a repository of its own at " (str/join ", " left) ", and jj takes nothing of what is in one, "
+               "so no commit would hold it. Move it out of the session, or delete it where nothing in it is needed"))))))
+
 (defn- kept-file
   "Where a destroy of session `ctx` records which commit its worktree's work is in: beside the
    session's state, which stays while the worktree does and goes with it."
@@ -746,7 +775,8 @@
   "Before the worktree of session `name` is removed: what a jj workspace holds uncommitted is set
    aside in the repository as a commit (`set-aside!`), which is logged with how to get it back; a git worktree has no such
    place, so one with uncommitted work is refused, as is any directory git cannot read. Throws {:reason :uncommitted-work :path …} for
-   that, and for a workspace jj could not take whole, unless `force?`. The refusal's message names
+   that, and for a workspace jj could not take whole or that holds a repository jj looks past
+   (`jj-unseen-problem`), unless `force?`. The refusal's message names
    both ways on; its :why-kept says the same without the one that loses the work. The commit a jj
    workspace's work is in is recorded (`record-kept!`) before anything of it goes, so a destroy that
    stops part-way is finished by the next one, not forced: that one looks again at what is still
@@ -759,7 +789,12 @@
         (cond
           (not (present? wt-path))             nil
           (and proved (emptied? wt-path))      nil
-          (jj-workspace? wt-path)              (set-aside! name wt-path workstream proved)
+          (jj-workspace? wt-path)
+          (let [unseen (jj-unseen-problem wt-path)]
+            ;; refused before jj is asked, leaving the workspace as it was; forced, all but that is still kept
+            (if (and unseen (not force?))
+              {:problem unseen}
+              (merge {:problem unseen} (set-aside! name wt-path workstream proved))))
           :else                                {:problem (git-work-problem wt-path)})]
     (when at (record-kept! ctx at))
     (when kept

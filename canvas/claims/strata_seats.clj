@@ -63,5 +63,5 @@
   {:evidence "round" :owner merge/merge! :reads [merge/merge!] :kind "guarantee" :source "judged"})
 
 (Claim sessions-told-workstream-runtime
-  "Every session is told, by its briefing and MCP config, its own runtime — the nREPL and the app its container serves and its own copy of each of its project's services — with its own worktree as its working directory, and never another session's, one of the same workstream included."
+  "Every session with services is told, once it is up, its own runtime: by its briefing the nREPL and the app its container serves and what its project's services export to it, its own copy of each that gives a session one, and by its MCP config its own copy of each database. Its briefing names its own worktree as where its code is. What nido writes there of a runtime or a worktree is never another session's, one of the same workstream included."
   {:evidence "round" :owner briefing/session-launcher :reads [briefing/session-launcher] :kind "guarantee" :source "judged"})

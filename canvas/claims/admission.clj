@@ -28,7 +28,7 @@
   {:evidence "round" :owner explorer/design-explorer :reads [explorer/start! explorer/design-explorer] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-lifecycle
-  "Every bring-up of a session's container and its services a session-lifecycle verb makes runs, in the verb container that makes it, under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. What the bring-up needs that another start's admission may hold back — its briefing's rendered design, a service of its project that has yet to be built — is had before that lease is asked for, so a start waits for admission holding none [no-hold-and-wait]."
+  "In nido's runtime every bring-up of a session's container and its services a session-lifecycle verb makes runs, in the verb container that makes it, under a session-start lease held for the start's duration and does not start before admission — save of a session that runs already, by its heartbeat, which is briefed again in place under none —, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. What the bring-up needs that another start's admission may hold back — its briefing's rendered design, a service of its project that has yet to be built — is had before that lease is asked for, so a start waits for admission holding none [no-hold-and-wait]."
   {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/up! lifecycle/restart! lifecycle/reset!] :kind "guarantee" :source "judged"})
 
 (Claim a-sample-counts-a-container-s-script

@@ -137,6 +137,8 @@
       "a local volume bound to the host's root is the runtime's socket a mount away")
   (is (seq (gate/volume-create-refusals clutch-cfg {"Name" "nido-c1-x" "Driver" "sshfs"})))
   (is (seq (gate/volume-create-refusals clutch-cfg {"Name" "nido-c2-home"})) "another clutch's name")
+  (doseq [v ["nido-c1-signer" "nido-c1-signer-key"] priv [true false]]
+    (is (seq (gate/volume-create-refusals (assoc clutch-cfg :privileged? priv) {"Name" v})) "its signer's, whoever asks"))
   (is (seq (gate/volume-create-refusals ci-cfg {"Name" "nido-c1-x"})) "CI names its volumes ci-*")
   (is (= [] (gate/volume-create-refusals ci-cfg {"Name" "ci-pgdata"})))
   (is (seq (gate/volume-create-refusals ci-cfg {"Name" "ci-other"})) "a name the gate read nothing of is no one's"))
@@ -1563,6 +1565,55 @@
              (is (< 400 (- (System/currentTimeMillis) t0) 4000) "once the hold's deadline has passed")
              (is (str/starts-with? @restart "HTTP/1.1 502"))
              (deliver stuck true)))))))
+
+(deftest a-runtime-stuck-while-a-request-is-judged-holds-no-name-for-ever
+  ;; the gate reads whose a name is once it holds it, and that reading had no end
+  (let [stuck (promise) asked (atom 0)
+        make  (post "/volumes/create" (json/generate-string {"Name" "ci-held"}))]
+    (with-redefs-fn {(resolve 'nido.platform.docker-gate/held-ms) 700
+                     #'known (let [k @#'known]
+                               (fn [mode line]
+                                 (when (and (str/starts-with? line "GET /volumes/ci-held") (= 1 (swap! asked inc))) (deref stuck 6000 nil))
+                                 (k mode line)))}
+      #(with-gate :ci (constantly (json-answer 201 {"Name" "ci-held"}))
+         (fn [port _]
+           (let [t0 (System/currentTimeMillis)
+                 first-ask (future (ask port make))]
+             (Thread/sleep 200)
+             (is (str/starts-with? (ask port make) "HTTP/1.1 201"))
+             (is (< 400 (- (System/currentTimeMillis) t0) 4000) "once the hold's deadline has passed")
+             (is (str/starts-with? @first-ask "HTTP/1.1 502"))
+             (is (str/includes? @first-ask "did not answer in time"))
+             (deliver stuck true)))))))
+
+(deftest a-network-is-removed-while-no-other-request-acts-by-its-name
+  (let [answer (fn [line _ _] (if (str/starts-with? line "DELETE") "HTTP/1.1 204 No Content\r\n\r\n" (json-answer 201 {"Id" "f0"})))
+        run    (post "/containers/create?name=ci-x" (json/generate-string {"Image" "alpine" "HostConfig" {"NetworkMode" "ci-net"}}))
+        delete #(str "DELETE /networks/" % " HTTP/1.1\r\nHost: d\r\n\r\n")]
+    (is (= [] (:meanwhile (during "POST /containers/create" answer run (delete "ci-net")))))
+    (is (= [] (:meanwhile (during "DELETE /networks/dd" answer (delete "ci-net") run))))
+    (testing "nor by an id, whose name is held"
+      (with-redefs-fn {#'known (let [k @#'known] (fn [mode line] (k mode (str/replace line "GET /networks/dd " "GET /networks/ci-net "))))}
+        #(is (= [] (:meanwhile (during "POST /containers/create" answer run (delete "dd")))))))
+    (testing "whose it is, is read once its name is held"
+      (let [reads (atom 0) mine {gate/owner-label "c1:/nido/code/w1"} theirs {gate/owner-label "c1:/nido/code/w2"}]
+        (with-redefs-fn {#'known (let [k @#'known]
+                                   (fn [mode line]
+                                     (if (str/starts-with? line "GET /networks/ci-net")
+                                       (json-answer 200 {"Name" "ci-net" "Id" "dd" "Labels" (if (= 1 (swap! reads inc)) mine theirs)})
+                                       (k mode line))))}
+          #(with-gate :ci answer (fn [port _] (is (str/starts-with? (ask port (delete "ci-net")) "HTTP/1.1 403")))))))))
+
+(deftest a-signers-volume-that-is-not-there-is-made-by-no-container-that-mounts-it
+  ;; the runtime makes a missing volume at a create, with what its image holds there
+  (let [create (post "/containers/create?name=nido-ctr-0123456789abcdef"
+                     (json/generate-string {"Image" "alpine" "Labels" {"nido.clutch" "c1" "nido.enclosure" "nido-ctr-0123456789abcdef"}
+                                            "HostConfig" {"Mounts" [{"Type" "volume" "Source" "nido-c1-signer" "Target" "/nido/signer" "ReadOnly" true}]}}))]
+    (doseq [[status answered] [["404" "403"] ["500" "403"] ["200" "201"]]]
+      (with-redefs-fn {#'known (let [k @#'known]
+                                 (fn [mode line] (if (str/starts-with? line "GET /volumes/nido-c1-signer") (json-answer status {"Name" "nido-c1-signer"}) (k mode line))))}
+        #(with-gate :clutch (constantly (json-answer 201 {"Id" "f0"}))
+           (fn [port _] (is (= answered (subs (ask port create) 9 12)) status)))))))
 
 (deftest the-gate-passes-a-job-that-only-reads
   ;; as docker sends what `nido.platform.enclosure.container/run-argv` makes for one

@@ -1749,7 +1749,9 @@
    :exit-status, :end! and :remove! answer as this driver does — for an asker that is not
    privileged, only of a Job container that asker opened. An :end! of one still being made for that
    asker, or not yet asked for, holds: it is ended and removed once made, or not made; a :remove! answers
-   that it is removed only once no such start is under way. :always-on, of no container,
+   that it is removed only once no such start is under way. A :run that names a Claude account runs
+   under the one a call goes to now, without one where the clutch has none to give, and is refused
+   where that could not be read. :always-on, of no container,
    answers {:bytes n} (`always-on`). Refuses anything that names no Job
    container of the runtime's — an :operator one included — or any other verb."
   ([call req] (answer-delegated call req {:privileged? true}))
@@ -1775,12 +1777,15 @@
              env   (if privileged? env (told-env scope attempt env))
              ;; an asker that wants its Job to run an agent names an account: the core picks the
              ;; one a call runs under now, as for its own Jobs — never the asker's choice
-             env (if (seq (get raw "NIDO_CLAUDE_ACCOUNT"))
-                   (if-let [a (:account (try (accounts/for-call (System/currentTimeMillis)) (catch Exception _ nil)))]
-                     (assoc env "NIDO_CLAUDE_ACCOUNT" a)
-                     env)
-                   env)]
+             {:keys [account unread]}
+             (when (seq (get raw "NIDO_CLAUDE_ACCOUNT"))
+               (try (accounts/for-call (System/currentTimeMillis))
+                    (catch Exception e {:unread (or (ex-message e) (str (class e)))})))
+             env (cond-> env account (assoc "NIDO_CLAUDE_ACCOUNT" account))]
          (cond
+           ;; that is no clutch without an account: a Job of the core's own does not start then either
+           unread
+           {:refused (str "the Claude accounts could not be read: " unread)}
            (not (and (sequential? argv) (seq argv) (every? string? argv)))
            {:refused "a Job's container is started with an argv of strings"}
            (not (or (nil? dir) (and (string? dir) (str/starts-with? dir "/") (not (str/includes? dir "\n")))))

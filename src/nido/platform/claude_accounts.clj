@@ -31,10 +31,23 @@
 
 (defn- service [account] (str "claude-token-" account))
 
-(defn- read-state []
-  (let [f (state-file)]
-    (merge {:accounts [] :current nil :spent {}}
-           (when (fs/exists? f) (try (edn/read-string (slurp f)) (catch Exception _ nil))))))
+(defn- read-state
+  "What the state file says; no account where there is no such file. Throws, naming it and the way
+   out, where it is there and cannot be read or is no such list: read as empty, the next change
+   would be written over the accounts it holds."
+  []
+  (let [f (state-file)
+        damaged (fn [why e]
+                  (ex-info (str "the list of Claude accounts, " f ", is there but " why
+                                " — repair it, or move it aside and add each account again"
+                                " (`nido container:token:add <account>`)")
+                           {:reason :claude-accounts-unreadable :file f} e))
+        st (try (edn/read-string (String. ^bytes (fs/read-all-bytes f) "UTF-8"))
+                (catch java.nio.file.NoSuchFileException _ {})
+                (catch Exception e (throw (damaged (str "could not be read (" (or (ex-message e) (class e)) ")") e))))]
+    (when-not (and (map? st) (sequential? (:accounts st [])) (map? (:spent st {})))
+      (throw (damaged "holds no list of accounts" nil)))
+    (merge {:accounts [] :current nil :spent {}} st)))
 
 (defonce ^:private lock (Object.))
 
@@ -71,7 +84,8 @@
   add!
   "Keep `token` as account `account`'s, whitespace trimmed — a token with a stray newline is
    refused by the API as a bad bearer — and list the account, last; it becomes current where none
-   is. Adding an account again replaces its token and clears its being spent."
+   is. Adding an account again replaces its token and clears its being spent. Throws, no token
+   stored, where the list is there and could not be read."
   [account token]
   (let [t (str/trim (str token))]
     (cond
@@ -80,7 +94,8 @@
       (str/blank? t) {:refused "the token is empty"}
       (re-find #"\s" t) {:refused "the token holds whitespace inside it"}
       :else
-      (let [{:keys [exit err]} (secrets/store-secret! (service account) t)]
+      (let [_ (read-state)
+            {:keys [exit err]} (secrets/store-secret! (service account) t)]
         (if-not (zero? exit)
           {:refused (str "could not store the token: " err)}
           (do (update-state! (fn [st]

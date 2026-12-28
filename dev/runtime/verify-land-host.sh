@@ -62,7 +62,8 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 #      repo, and the run says which commit it took), S (scratch dir; default
 #      /tmp/nido-build-a/land), LIVE_HOME (default ~/.nido/homes/mothership; LIVE_HOME=none
 #      reads no live home, and C is then PENDING), KEEP=1 keeps $S,
-#      CORE (main|tree, above).
+#      CORE (main|tree, above); REVIEW_STAND_IN=1 asks no agent: the
+#      review's outcome is recorded by hand, and its step is PENDING.
 # Exit: 0 when every check passed.
 set -uf          # -f: no pathname expansion (the core's -Sdeps EDN holds brackets)
 SRC=${SRC:-$(cd "$(dirname "$0")/../.." && pwd)}
@@ -205,6 +206,9 @@ grep -q "Run bb nido:review:loop" "$S/check-pre.log" && ok "B: land:check names 
   || bad "B: land:check does not name bb nido:review:loop"
 
 # the way out, run as named, from the same host checkout
+if [ -n "${REVIEW_STAND_IN:-}" ]; then
+  pending "B: bb nido:review:loop is not run (REVIEW_STAND_IN): it asks agents on the person's own account"
+else
 jobs_before=$(ls "$S/machine/launch/jobs" 2>/dev/null | wc -l | tr -d ' ')
 since=$(date +%s)
 (cd "$CO" && bb nido:review:loop) > "$S/review.log" 2>&1; rc=$?
@@ -222,6 +226,7 @@ elif why=$(cd "$CO" && bb --config "$CO/bb.edn" "$CO/dev/runtime/refused.clj" "$
   REVIEW_STAND_IN=1
 else
   bad "B: bb nido:review:loop exited $rc: $(echo "$why" | tail -1 | cut -c1-400)"
+fi
 fi
 
 if [ -n "${REVIEW_STAND_IN:-}" ]; then

@@ -758,6 +758,11 @@
     {:refused (ex-message e) :again? true}
     {:unrestored "unknown" :why (str said (ex-message e))}))
 
+(defn- or-why
+  "What `f` answers — nil, or why it failed — or what it threw says."
+  [f]
+  (try (f) (catch Exception e (or (ex-message e) (str (class e))))))
+
 (defn- exit! "End this process with `code`." [code] (System/exit code))
 
 (defn- made-again!
@@ -859,7 +864,7 @@
         followed (atom nil)
         target (when export
                  (say (str "fetching nido's main and its release tags from " (runtime/origin-url) " into " runtime/origin-store))
-                 (when-let [why (runtime/fetch-origin! launch/call!)] (refuse! why true))
+                 (when-let [why (or-why #(runtime/fetch-origin! launch/call!))] (refuse! why true))
                  (when (and landed (runtime/follows-releases? (clutch/current)))
                    (refuse! "only the mothership lands: this clutch follows nido's release tags, never main"))
                  (let [tip (runtime/origin-commit launch/call! nil)
@@ -887,7 +892,7 @@
                       (when (and landed (not (str/starts-with? target landed))) (str ", holding the landing " landed))
                       (when (and release-tag (not= release-tag @followed)) (str ", released as " release-tag))
                       ")"))
-            (when-let [why (runtime/export-origin! launch/call! target export)] (refuse! why true)))
+            (when-let [why (or-why #(runtime/export-origin! launch/call! target export))] (refuse! why true)))
         image (or (some-> (:image o) str)
                   (let [_ (say (str "building the release image of " (subs target 0 12)))
                         lines (atom [])
@@ -911,7 +916,7 @@
         ps  (release/paths)
         _   (when make?
               (let [pinned (or (runtime/pin-image launch/call! image)
-                               (do (decide! {:refused (str "there is no image " image " to upgrade onto")}) (exit! 1)))
+                               (do (decide! {:refused (str "there is no image " image " to upgrade onto") :again? true}) (exit! 1)))
                     _ (say (str "preparing the board's data for release " (or release-named (runtime/tag-of pinned))
                                 " · the current release goes on until it is ready"))
                     {:keys [ready failed again? stood?]} (made id pinned release-named (if landed :unit :person) say)]

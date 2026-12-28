@@ -32,7 +32,7 @@
     (let [vs (binding [factory/*json-factory* strict-json] (doall (json/parsed-seq (StringReader. s))))]
       (if (= 1 (count vs)) {:value (first vs)} {:refused "it is not one JSON value"}))
     (catch Exception e
-      {:refused (if-let [[_ k] (re-find #"Duplicate field '(.{0,80})'" (str (ex-message e)))]
+      {:refused (if-let [[_ k] (re-find #"(?s)Duplicate field '(.*)'" (str (ex-message e)))]
                   (str "it repeats its key " k)
                   "it is no plain JSON")})))
 

@@ -33,7 +33,7 @@
    Who may do what is read from what its asker cannot choose: a caller's container by its address
    on the gate's network — which no container there can take from another, since every one nido
    starts or either gate creates is without NET_RAW (`without-raw-sockets`) and none is given
-   NET_ADMIN — and its nido.role label, which the gate lets nobody else give a container —
+   NET_ADMIN — and its nido.role label: the core's, a role's or a chat's the gate lets nobody else give a container —
    not in a create, and not through an image's own labels, which it overrides
    (`without-image-roles`); a container acted on by the id the gate read it under, which is what it
    passes on. A container's NAME only ever costs a right. A volume or a network is judged and passed
@@ -116,7 +116,7 @@
             [nido.platform.plain-http :as http]
             [nido.platform.vcs-guard :as vcs-guard])
   (:import [java.io BufferedInputStream ByteArrayOutputStream InputStream OutputStream]
-           [java.net InetSocketAddress ServerSocket Socket URLEncoder UnixDomainSocketAddress]
+           [java.net InetSocketAddress ServerSocket Socket StandardProtocolFamily URLEncoder UnixDomainSocketAddress]
            [java.nio ByteBuffer]
            [java.nio.channels SocketChannel]
            [java.nio.charset StandardCharsets]
@@ -804,17 +804,24 @@
   (or (not-empty (api/body-refusals :container-create body))
       (rule-refusals cfg body query)))
 
+(defn- signers-volume?
+  "Whether volume `v` is one of the two of the clutch's signer (`nido.platform.vcs-guard/signer-volumes`)."
+  [{:keys [clutch]} v]
+  (boolean (some #{(str v)} (vals (vcs-guard/signer-volumes (str clutch))))))
+
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
   volume-create-refusals
   "Why a volume create of `body` is refused under `cfg`, or []: only the local driver with no
    options (a local volume's options can bind any host path — `type=none,o=bind,device=/`), named
-   as one of its own (`own-volume?`). Pure."
+   as one of its own (`own-volume?`) and never as its signer's, which the runtime's host makes. Pure."
   [cfg body]
   (cond-> (api/body-refusals :volume-create body)
     (not (contains? #{nil "" "local"} (get body "Driver"))) (conj (str "volume driver " (get body "Driver") " is refused"))
     (seq (get body "DriverOpts")) (conj "a volume's driver options are refused")
     (not (own-volume? cfg (get body "Name"))) (conj (str "a volume is created only under a name of its own, not "
                                                           (pr-str (get body "Name"))))
+    (signers-volume? cfg (get body "Name"))
+    (conj (str "volume " (get body "Name") " is the clutch's signer's, which the runtime's host makes"))
     true (into (label-refusals "a volume" (cond-> (get body "Labels") (not= :ci (:mode cfg)) (select-keys gates-own))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
@@ -1155,8 +1162,20 @@
    bytes unread, it would be reset, and the client would lose the answer."
   5000)
 
+(def ^:private ^:dynamic *serving*
+  "The request this thread serves, an atom of {:up :over}: its connection to the runtime, and whether
+   its time is over (`ended-after`), after which it opens no other. nil where none is served."
+  nil)
+
 (defn- open-upstream ^SocketChannel [socket]
-  (SocketChannel/open (UnixDomainSocketAddress/of (str socket))))
+  (let [ch (SocketChannel/open StandardProtocolFamily/UNIX)]
+    (try
+      ;; known before it is connected: a runtime that accepts nothing holds that up too
+      (when (and *serving* (:over (swap! *serving* assoc :up ch)))
+        (throw (java.io.IOException. "the request's time is over")))
+      (.connect ch (UnixDomainSocketAddress/of (str socket)))
+      ch
+      (catch Throwable t (.close ch) (throw t)))))
 
 (defn- write-all! [^SocketChannel ch ^bytes b]
   (let [bb (ByteBuffer/wrap b)] (while (.hasRemaining bb) (.write ch bb))))
@@ -1328,8 +1347,8 @@
   300)
 
 (def ^:private held-ms
-  "How long the runtime is given to answer a request that holds names: past any wait the gate passes
-   on (`stop-wait-s`), so only a runtime that does not answer reaches it."
+  "How long a request may hold names, from the moment it does: past any wait the gate passes on
+   (`stop-wait-s`), so only a runtime that does not answer reaches it."
   (* 1000 (+ stop-wait-s 60)))
 
 (def ^:private let-go-ms
@@ -1338,18 +1357,19 @@
   5000)
 
 (defn- ended-after
-  "What ends connection `up` once `ms` have passed, and `client` `let-go-ms` after that, which may hold
-   up the request by not reading its answer — unless it is closed first; nothing where `ms` is nil."
-  ^java.io.Closeable [^SocketChannel up ^Socket client ms]
+  "What ends the request `serving` (`*serving*`) once `ms` have passed — its connection to the runtime,
+   whichever of those it makes, and every later one — and `client` `let-go-ms` after that, which may
+   hold up the request by not reading its answer; unless it is closed first."
+  ^java.io.Closeable [serving ^Socket client ms]
   (let [done (java.util.concurrent.CountDownLatch. 1)
         over? #(not (.await done (long %) java.util.concurrent.TimeUnit/MILLISECONDS))]
-    (when ms
-      (doto (Thread. ^Runnable (fn [] (when (over? ms)
-                                        (try (.close up) (catch Exception _ nil))
-                                        (when (over? let-go-ms)
-                                          (try (.close client) (catch Exception _ nil)))))
-                     "nido-gate-hold-deadline")
-        (.setDaemon true) (.start)))
+    (doto (Thread. ^Runnable (fn [] (when (over? ms)
+                                      (when-let [up (:up (swap! serving assoc :over true))]
+                                        (try (.close ^SocketChannel up) (catch Exception _ nil)))
+                                      (when (over? let-go-ms)
+                                        (try (.close client) (catch Exception _ nil)))))
+                   "nido-gate-hold-deadline")
+      (.setDaemon true) (.start))
     (reify java.io.Closeable (close [_] (.countDown done)))))
 
 (defn- relay!
@@ -1357,13 +1377,11 @@
    body the gate wrote, else its body streams from `in`) and its answer back. The one place a
    client's bytes reach the runtime: its declared body, and after it nothing, until the runtime's
    answer has taken the connection over (`taken-over?`) — only then do both sides stream. Any other
-   answer is passed back whole, and both connections end. One that holds names (`hold!`) ends after
-   `held-ms` unanswered, as one the runtime closed does, and lets the names go then though its client
-   takes no answer. Its client leaving does not end it: the runtime goes on with
+   answer is passed back whole, and both connections end. One whose time is over (`ended-after`) ends
+   as one the runtime closed does. Its client leaving does not end it: the runtime goes on with
    what it was asked, and by the names it was asked it for."
   [cfg ^Socket client ^InputStream in ^OutputStream out req {:keys [framing hijack? bytes] :as pass}]
-  (with-open [up (open-upstream (:socket cfg))
-              _held (ended-after up client (when (seq @(:holds req)) held-ms))]
+  (with-open [up (open-upstream (:socket cfg))]
     ;; a runtime that takes no more may have answered already: its answer, or none, is read below
     (try (write-all! up (head-bytes req pass)) (catch java.io.IOException _ nil))
     (let [why    (atom nil)
@@ -1629,7 +1647,9 @@
                   (and ci? asker (= "/build" p))
                   (assoc :owners (owners-of socket "networks" [(get params "networkmode")])))
             ;; once a request: what it acts on by name is read only while it holds the names
-            hold (fn [alone? vols nets] (hold! cfg (:holds req) alone? (concat (map #(str "volumes/" %) vols) (map #(str "networks/" %) nets))))
+            hold (fn [alone? vols nets]
+                   (hold! cfg (:holds req) alone? (concat (map #(str "volumes/" %) vols) (map #(str "networks/" %) nets)))
+                   ((:held! req)))
             json-body (fn []
                         ((:before-body! req))
                         (let [{:keys [value refused]} (api/read-json (http/read-body in framing json-limit))]
@@ -1713,8 +1733,15 @@
                       cfg)
                 refusals (seq (create-refusals cfg m params))
                 image-labels (when-not refusals (image-labels-of socket (get m "Image")))
-                cfg (assoc cfg :image-labels image-labels)]
+                cfg (assoc cfg :image-labels image-labels)
+                ;; a volume that is not there the runtime would make, as its asker's image has it
+                socket-volume (:socket (vcs-guard/signer-volumes (str (:clutch cfg))))
+                signer (when (and (not ci?) (not refusals) (some #{socket-volume} (first (create-names m))))
+                         (looked (str "/volumes/" (enc socket-volume))))]
             (if-let [w (or refusals
+                           (when (or (::absent signer) (::unread signer))
+                             [(str "the volume of the clutch's signer " socket-volume " "
+                                   (if (::absent signer) "is not there: the runtime's host makes it" "could not be read: ask again"))])
                            (when-not image-labels
                              ["the runtime did not say what labels the image carries, which are its container's too: ask again"]))]
               (apply refuse w)
@@ -1787,13 +1814,16 @@
                 (or
                  (clears-ci? cfg v owner)
                  (and (own-name? (:clutch cfg) (:others cfg) v) (not (some #{v} (:volumes cfg)))
-                      (not (some #{v} (vals (vcs-guard/signer-volumes (str (:clutch cfg)))))))))
+                      (not (signers-volume? cfg v)))))
               (pass)
               :else (refuse (str "volume " v " is not one the gate removes"))))
 
           network-delete
-          (let [net (looked (str "/networks/" network-delete))
-                n (or (get net "Name") (str network-delete))
+          (let [there #(looked (str "/networks/" network-delete))
+                n (or (get (there) "Name") (str network-delete))
+                _ (hold true nil [n])
+                ;; read again now that its name is held: who has it may have changed until then
+                net (there)
                 cfg (cond-> cfg ci? (assoc :owners (owners-of socket "networks" [n])))]
             (cond
               (::unread net) (unread (str "network " n) (::unread net))
@@ -1877,7 +1907,12 @@
                 told (atom (nil? (http/header req "expect")))
                 ;; the names this request is acted on by, held until it is answered
                 holds (atom #{})
-                req (assoc req :holds holds :before-body! #(when (compare-and-set! told false true)
+                serving (atom {})
+                ;; from the first name held until the answer is out
+                deadline (atom nil)
+                req (assoc req :holds holds
+                           :held! #(when (and (seq @holds) (nil? @deadline)) (reset! deadline (ended-after serving client held-ms)))
+                           :before-body! #(when (compare-and-set! told false true)
                                                 (.write out (ascii "HTTP/1.1 100 Continue\r\n\r\n"))
                                                 (.flush out)))
                 judged
@@ -1887,13 +1922,20 @@
                           (:refused (ex-data e)) {:status 403 :body {"message" (str "nido gate: " (:refused (ex-data e)))}}
                           ;; the client left before its body was whole: there is no one to answer
                           (:cut (ex-data e)) nil
-                          :else (throw e))))]
-            (try
-              (let [{:keys [pass status body]} (judged)]
-                (cond
-                  pass (relay! cfg client in out req pass)
-                  status (respond! out status body)))
-              (finally (let-go! cfg holds)))))
+                          :else (throw e)))
+                      (catch java.io.IOException e
+                        (if (:over @serving)
+                          {:status 502 :body {"message" "nido gate: the runtime did not answer in time"}}
+                          (throw e))))]
+            (binding [*serving* serving]
+              (try
+                (let [{:keys [pass status body]} (judged)]
+                  (cond
+                    pass (relay! cfg client in out req pass)
+                    ;; nothing more is done by the names
+                    status (do (let-go! cfg holds) (respond! out status body))))
+                (finally (let-go! cfg holds)
+                         (some-> ^java.io.Closeable @deadline .close))))))
         (linger! client in)))))
 
 (defn ^{:malli/schema [:=> [:cat :int [:maybe :string]] :keyword]}

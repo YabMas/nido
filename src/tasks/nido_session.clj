@@ -433,7 +433,7 @@
    holding a session a person works in — bring the admitted ones up in order on that session, and
    reopen its latest conversation where it ran — on a host also when its services could not be
    started; in nido's runtime the conversation runs in the session's container, so there it waits for
-   them. Services that stay down are said to be, and the next revive tries them again. A workstream only Runs worked, and a conductor, are
+   them, and one whose services a conflicted worktree keeps down is told how to be brought up. Services that stay down are said to be, and the next revive tries them again. A workstream only Runs worked, and a conductor, are
    the daemon's, never revived here. A dry run prints the plan and changes nothing.
 
      bb nido:session:revive                       # newest first, under the memory budget
@@ -489,21 +489,32 @@
             (if-not s
               (println (str "    " (get-in facts [:casualty :instance-id])
                             ": no session name for its worktree — left down"))
-              (let [started? (or (= :conversation-only row)
-                                 (revived-services? (get-in facts [:casualty :project]) s))]
+              (let [{:keys [project instance-id]} (:casualty facts)
+                    started? (or (= :conversation-only row) (revived-services? project s))
+                    ;; in the runtime a conversation runs in the session's container, which this row leaves down
+                    opens?   (and started? (not (and (= :conversation-only row) (container/runtime?))))]
                 (try
                   ;; The reopened conversation is the Session's chat again: the command reopening it
                   ;; records it on the Session and starts it in the Session's chat Enclosure. On a
                   ;; host it needs none of the services, so a start that failed does not keep it
                   ;; closed; in the runtime it runs in the session's container, which such a start
                   ;; leaves down.
-                  (if (and (not started?) (container/runtime?))
+                  (cond
+                    (and (not started?) (container/runtime?))
                     (println (str "    " s ": its conversation opens once the session is up"))
-                    (reopen! (get-in facts [:casualty :project]) (get-in facts [:casualty :instance-id])
-                             s (:conversation facts) (running (:casualty facts))))
+
+                    (and started? (not opens?) (not ((running (:casualty facts)) (:id (:conversation facts)))))
+                    (println (str "    " s ": left down, and its conversation runs in its container — bring it up with "
+                                  "`nido session:up :project " project " " s "`"
+                                  (when-let [{:keys [id cwd]} (:conversation facts)]
+                                    (str ", then type: " (resume-command true {:project project :session s :instance-id instance-id
+                                                                               :id id :cwd cwd})))))
+
+                    :else
+                    (reopen! project instance-id s (:conversation facts) (running (:casualty facts))))
                   ;; Left unsettled, the casualty is offered again, and the next revive retries the
                   ;; services while it finds the conversation running.
-                  (when started? (casualties/settle! [(:casualty facts)]))
+                  (when opens? (casualties/settle! [(:casualty facts)]))
                   (catch Exception e
                     (println (str "    " s ": conversation could not be reopened — "
                                   (ex-message e)))))))))))

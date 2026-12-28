@@ -229,8 +229,9 @@
    ["ui.merge-editor" "\":builtin\""]
    ["ui.diff-formatter" "\":git\""]
    ["ui.show-cryptographic-signatures" "false"]
-   ;; signed through the clutch's signer, never by a program of the repository's
-   ["signing.behavior" "\"own\""]
+   ;; signed through the clutch's signer, never by a program of the repository's: whoever the author is,
+   ;; since the signature is the committer's, and what a rewrite commits is the clutch's to commit
+   ["signing.behavior" "\"force\""]
    ["signing.backend" "\"ssh\""]
    ["signing.key" (str "\"" signer-dir "/key.pub\"")]
    ["signing.backends.ssh.program" (str "\"" sign-program "\"")]
@@ -613,9 +614,11 @@
    to `now`, both lists of [key value] (`written-back`). Why that could not be done, or nil."
   [read common was now]
   (let [file (str common "/config")
-        gone (remove (set (map first now)) (distinct (map first was)))
-        new  (remove (set was) now)
-        ks   (distinct (concat gone (map first new)))
+        ;; by all the values a key has, in their order: one taken from a key that keeps another is a change
+        held (fn [pairs] (update-vals (group-by first pairs) #(map second %)))
+        a    (held was)
+        b    (held now)
+        ks   (filter #(not= (a %) (b %)) (distinct (map first (concat was now))))
         run! (fn [& args] (let [r (read (into ["git" "config" "--file" file] args) nil git-env)]
                             (when-not (#{0 5} (:exit r)) (str "git config " (str/join " " args) ": " (or (:message r) (str/trim (str (:err r))))))))]
     (cond

@@ -32,10 +32,10 @@
     "In nido's runtime a session's preview, which runs the session's code, runs in a container of its own that mounts neither the clutch's secrets nor its control volume, never in the dashboard's."
     {:evidence "test" :reads [session-preview url refresh! ensure!] :kind "guarantee" :source "judged"})
   (Claim a-preview-is-admitted
-    "No preview's process starts before admission leased it as a start of the :preview kind; one that waits says so to whoever asked for it, and starts once admitted with nothing asked again."
+    "No preview's process starts before admission leased it as a start of the :preview kind; one that waits longer than a few seconds says so to whoever asked for it, and starts once admitted with nothing asked again, unless it was ended meanwhile."
     {:evidence "test" :reads [session-preview ensure! refresh! waiting? standing] :kind "guarantee" :source "judged"})
   (Claim a-preview-ends
-    "No preview outlives the chat it was opened from, its session's down or destroy, or its clutch's down; and one no request, page or person has used for half an hour is stopped, whichever dashboard started it. None is stopped as unused while a connection is joined to it: one that opens as it is being stopped waits, and finds none running."
+    "A preview is ended with the chat it was opened from, with its session's down or destroy, and in nido's runtime with its clutch's down; and one no request, page or person has used for half an hour is stopped, whichever dashboard started it, counted from when the dashboard that runs now first saw it. One that could not be ended is tried again each minute by the clutch's dashboard until it is, and whoever ran the down or the destroy is told of it. None is stopped as unused while a connection is joined to it: one that opens as it is being stopped waits, and finds none running."
     {:evidence "test" :reads [session-preview stop! hold! unless-destroyed watch! joined!] :kind "guarantee" :source "judged"})
   (Claim a-recorded-preview-is-ended-only-as-itself
     "A preview recorded by its pid is ended only while the process of that pid on this host is the one recorded, by when it started; any other is forgotten and never signalled."

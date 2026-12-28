@@ -342,6 +342,42 @@
                 (is (= [:uncommitted-work (str wt) 1] ((juxt :refused :path ::exit) res)) (pr-str res))))
             (is (= "kept" (slurp (str (fs/path wt "new.txt")))))))))))
 
+(deftest a-destroy-refuses-a-jj-workspace-holding-a-repository-jj-looks-past
+  (with-layout
+    (fn [{:keys [proj wts touched]}]
+      (let [wt   (fs/path wts "nested")
+            repo (fn [& at] (let [d (apply fs/path wt at)]
+                              (fs/create-dirs d)
+                              (p/shell {:dir (str d) :out :string :err :string} "git" "init" "-q")
+                              (spit (str (fs/path d "f.txt")) "in no commit")))
+            f    (fs/path wt "deep" "sub" "f.txt")]
+        (jj! proj "workspace" "add" "--name" "nested" (str wt))
+        (spit (str (fs/path wt ".gitignore")) "ignored/\n")
+        (spit (str (fs/path wt "mine.txt")) "mine")
+        (repo "deep" "sub")
+        (repo "ignored" "lib")
+        (is (not (str/includes? (:out (jj! wt "file" "list")) "sub")) "jj says nothing of it")
+        (let [res (destroy-through-verb! "nested" wt)]
+          (is (= [:uncommitted-work (str wt) 1] ((juxt :refused :path ::exit) res)) (pr-str res))
+          (is (str/includes? (str res) "deep/sub"))
+          (is (not (str/includes? (str res) "ignored/lib")) "one the project ignores is no work")
+          (is (= "in no commit" (slurp (str f))))
+          (is (not-any? #{:destroy} (map first @touched)))
+          (is (not (lifecycle/removal-begun? "nested" {:project "proj"})) "no removal began"))
+        (testing "moved out, the destroy goes through"
+          (fs/delete-tree (fs/path wt "deep"))
+          (is (= {:destroyed true ::exit 0} (destroy-through-verb! "nested" wt)))
+          (is (not (fs/exists? wt))))
+        (testing "one told to force removes it, and still keeps what jj does take"
+          (let [wt (fs/path wts "forced")]
+            (jj! proj "workspace" "add" "--name" "forced" (str wt))
+            (spit (str (fs/path wt "mine.txt")) "mine")
+            (fs/create-dirs (fs/path wt "sub" ".git"))
+            (is (= {:destroyed true ::exit 0} (destroy-forced! "forced" wt)))
+            (is (not (fs/exists? wt)))
+            (is (str/includes? (:out (jj! proj "--ignore-working-copy" "log" "--no-graph" "-r" "all()" "-T" "description"))
+                               "Uncommitted work of session forced,"))))))))
+
 (deftest a-destroy-refuses-a-git-worktree-holding-uncommitted-work
   (with-layout
     (fn [{:keys [root wts touched]}]

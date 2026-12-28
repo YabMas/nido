@@ -2771,13 +2771,14 @@
   "The commit an upgrade that landed commit `commit` is owed goes onto: the one the dashboard runs, where a
    landing of the dashboard alone moved it past `commit`, so it is not moved back; else `commit` itself —
    never main's tip, whose data nobody made. In full where `origin-store` holds it. Nil where it cannot be
-   read whether the dashboard's is past it."
+   read whether the dashboard's is past it, or where it is, on a commit nido's main is not read to hold."
   [call commit]
   (let [dash  (:release (dashboard-release call))
         past? (when dash (holds call commit dash))]
     (when-not (and dash (nil? past?))
-      (let [onto (if past? (re-find #"^[0-9a-f]{7,64}" (str dash)) commit)]
-        (or (origin-commit call onto) onto)))))
+      (if past?
+        (origin-commit call (re-find #"^[0-9a-f]{7,64}" (str dash)))
+        (or (origin-commit call commit) commit)))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map [:? :any] [:? fn?]] :map]}
   start-landing!
@@ -3091,11 +3092,14 @@
         (.mkdirs (java.io.File. (verb-dir id)))
         ;; the subpath a verb's container mounts must exist (`clutch-mounts`)
         (.mkdirs (java.io.File. (str *image-records*)))
-        (let [res (call (verb-argv (assoc held :image (:image own) :release (:release own)) id req)
-                        {:timeout-ms call-ms :env (creds)})]
-          (if (ok? res)
-            {:started id :dir (verb-dir id)}
-            {:refused (why "starting the verb" res)}))))))
+        (let [env (try (creds) (catch Exception e {::unread (or (ex-message e) (str (class e)))}))
+              res (when-not (::unread env)
+                    (call (verb-argv (assoc held :image (:image own) :release (:release own)) id req)
+                          {:timeout-ms call-ms :env env}))]
+          (cond
+            (::unread env) {:refused (str "its credentials could not be read: " (::unread env))}
+            (ok? res) {:started id :dir (verb-dir id)}
+            :else {:refused (why "starting the verb" res)}))))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map] :map]}
   start-session-verb!

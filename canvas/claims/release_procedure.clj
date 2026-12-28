@@ -274,11 +274,11 @@
   {:evidence "round" :owner release/core-release :reads [release/record-release-facts! release/release-tag] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-names-the-tag
-  "An upgrade that builds its release (upgrade-run) builds it with the newest release tag that names the commit it builds, read from the origin store's tags (tag-naming), when one names it, and with no tag otherwise."
+  "An upgrade that builds its release (upgrade-run) builds it with the newest release tag that names the commit it builds, read from the origin store's tags (tag-naming), when one names it, and with no tag otherwise, as where the tags could not be read."
   {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-fetches-before-the-tag
-  "upgrade-run fetches nido's main and its release tags from the URL the release's image carries into the origin store before it reads what the clutch follows or the release tag naming the commit it builds."
+  "Where it builds its release, upgrade-run fetches nido's main and its release tags from the URL the running release's image carries into the origin store before it reads what the clutch follows or the release tag naming the commit it builds."
   {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim status-prints-the-tag

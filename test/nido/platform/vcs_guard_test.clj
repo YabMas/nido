@@ -342,15 +342,31 @@
     (testing "jj's own file and nido's command line say the same"
       (let [a (set (:argv (guard/guard ["jj" "describe"])))
             f (slurp "resources/runtime/jj-signing.toml")]
-        (is (every? a ["signing.behavior=\"own\"" "signing.backend=\"ssh\"" "signing.key=\"/nido/signer/key.pub\""
+        (is (every? a ["signing.behavior=\"force\"" "signing.backend=\"ssh\"" "signing.key=\"/nido/signer/key.pub\""
                        "signing.backends.ssh.program=\"/usr/local/bin/nido-sign\""
                        "signing.backends.ssh.allowed-signers=\"/nido/signer/allowed_signers\""]))
-        (is (every? #(str/includes? f %) ["behavior = \"own\"" "backend = \"ssh\"" "key = \"/nido/signer/key.pub\""
+        (is (every? #(str/includes? f %) ["behavior = \"force\"" "backend = \"ssh\"" "key = \"/nido/signer/key.pub\""
                                           "program = \"/usr/local/bin/nido-sign\""
                                           "allowed-signers = \"/nido/signer/allowed_signers\""]))))
     (testing "the signer's volume is mounted read-only, and never the key's"
       (is (= ["--mount" "type=volume,src=nido-c-signer,dst=/nido/signer,readonly"] (guard/signer-mount "c")))
       (is (= {:socket "nido-c-signer" :key "nido-c-signer-key"} (guard/signer-volumes "c"))))))
+
+(deftest another-author-s-commit-is-signed-when-it-is-rewritten
+  (let [r    (str *root* "/theirs")
+        now  #(str/trim (:out (run ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" "@"
+                                    "-T" "author.name() ++ \" \" ++ if(signature, \"signed\", \"unsigned\") ++ \" \" ++ description.first_line()"] r)))
+        says #(run ["jj" "describe" "-m" %] r {:guarded? true})]
+    (run ["jj" "git" "init" r] *root*)
+    (run ["jj" "metaedit" "--author" "Them <them@example.invalid>" "-m" "a"] r)
+    (is (= "Them unsigned a" (now)))
+    (let [res (says "b")]
+      (is (not (zero? (:exit res))))
+      (is (= "Them unsigned a" (now)) "nothing is written where the signer does not sign"))
+    (binding [*signer* "cat > /dev/null\necho '-----BEGIN SSH SIGNATURE-----'\necho '-----END SSH SIGNATURE-----'\n"]
+      (fs/delete-if-exists (str *root* "/nido-sign"))
+      (is (zero? (:exit (says "b"))))
+      (is (= "Them signed b" (now)) "theirs still, and signed"))))
 
 (deftest commits-are-made-under-the-one-name-the-credential-says
   (let [env (guard/identity-env "Ada Lovelace <ada@example.org>\n")]
@@ -543,6 +559,17 @@
         (plain ["git" "branch" "-D" "w"] r)
         (is (= "" (out r "config" "--get-regexp" "^branch\\.w\\.")))
         (is (= "origin/main" (out r "rev-parse" "--abbrev-ref" "main@{upstream}")))))
+    (testing "one value of a setting that keeps another, added and taken away"
+      (let [r (git-repo!) urls #(str/split-lines (out r "config" "--get-all" "remote.o.url"))]
+        (plain ["git" "remote" "add" "o" "https://h/a"] r)
+        (plain ["git" "remote" "set-url" "--add" "o" "https://h/b"] r)
+        (plain ["git" "remote" "set-url" "--add" "o" "https://h/c"] r)
+        (is (= ["https://h/a" "https://h/b" "https://h/c"] (urls)))
+        (plain ["git" "remote" "set-url" "--delete" "o" "https://h/b"] r)
+        (is (= ["https://h/a" "https://h/c"] (urls)))
+        (plain ["git" "remote" "set-url" "--add" "o" "https://h/a"] r)
+        (is (= ["https://h/a" "https://h/c" "https://h/a"] (urls)) "the same one twice, in their order")
+        (is (= "+refs/heads/*:refs/remotes/o/*" (out r "config" "--get-all" "remote.o.fetch")))))
     (testing "anything else is said and kept, with where"
       (let [r (git-repo!)
             res (run ["git" "status"] r {:guarded? true :meanwhile #(spit (str (get-in % [:env "GIT_COMMON_DIR"]) "/new-thing") "x")})

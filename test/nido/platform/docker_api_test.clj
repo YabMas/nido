@@ -12,6 +12,8 @@
   (doseq [s ["" "{\"a\":1,\"a\":2}" "{\"a\":{\"b\":1,\"\\u0062\":2}}" "[{\"a\":1,\"a\":1}]" "{} {}" "{}]" "{\"a\":1,}" "{a:1}"
              "/**/{}" "{\"a\":NaN}" "{\"a\":01}" "\ufeff{}" "{\"a\":" (apply str (repeat 2000 "["))]]
     (is (string? (:refused (api/read-json (bytes-of s)))) (pr-str (subs s 0 (min 40 (count s))))))
+  (doseq [k [(apply str (repeat 81 "k")) (apply str (repeat 500 "k")) "it's"]]
+    (is (= (str "it repeats its key " k) (:refused (api/read-json (bytes-of (str "{\"" k "\":1,\"" k "\":2}"))))) "by its name, whole"))
   (is (string? (:refused (api/read-json (byte-array [123 34 -1 34 58 49 125])))) "not UTF-8"))
 
 (deftest a-key-is-known-letter-for-letter-at-every-depth

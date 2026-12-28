@@ -135,6 +135,24 @@
         (is (not-any? #(= "exec" (second %)) @calls) "setup is not run again"))
       (finally (run! fs/delete-tree [state wt home])))))
 
+(deftest a-container-gone-since-it-was-looked-at-is-made-again-and-none-is-started-by-its-name
+  (let [state (str (fs/create-temp-dir))
+        wt    (str (fs/create-temp-dir))
+        calls (atom [])
+        call  (fn [argv _]
+                (swap! calls conj argv)
+                (cond (containers/whose? argv)        {:exit 1 :err "No such container"}
+                      (= "inspect" (second argv)) {:exit 0 :out "false nido:1"}
+                      :else                           {:exit 0 :out ""}))]
+    (try
+      (spit (str (fs/path state "setup-done")) "x")
+      (with-redefs [nido.platform.runtime/image-id (fn [_ i] i)]
+        (csession/up! call {:clutch "b" :project "p" :session "s1" :worktree wt :state-dir state :config-dir state
+                            :release-image "nido:1" :user "1:1" :volumes volumes}
+                      {:services []}))
+      (is (= ["run"] (filterv #{"run" "start" "rm"} (map second @calls))))
+      (finally (run! fs/delete-tree [state wt])))))
+
 (deftest a-stopped-session-is-made-again-for-newer-settings-and-a-running-one-is-named
   (let [root  (str (fs/create-temp-dir))
         state (str (fs/path root "state" "p--s1"))

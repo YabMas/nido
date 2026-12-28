@@ -172,7 +172,7 @@
   {:evidence "round" :owner t-clutch/adopt :reads [t-clutch/adopt] :kind "guarantee" :source "judged"})
 
 (Claim across-clutches-by-owner
-  "No operation reads or writes what another clutch keeps, but for those made for the crossing, each reaching past its own clutch to one thing: platform-clutch's writers to the machine directory's list of clutches, which every clutch shares; platform-phonehome's send! to the message it leaves in its destination's home, and pending, in the mothership, to the messages waiting in the outboxes of the clutches on its remote machines; and a verb a person runs on a clutch the verb names — adopting, splitting, importing, moving or measuring it, or bringing its containers up, down or onto another release — to that clutch."
+  "No operation reads or writes what another clutch keeps, but for those made for the crossing, each reaching past its own clutch to one kind of thing: platform-clutch's writers to the machine directory's list of clutches, which every clutch shares; platform-phonehome's send! to the message it leaves in its destination's home, and pending, in the mothership, to the messages waiting in the outboxes of the clutches on its remote machines; platform-runtime's prune-images! to what each clutch of its machine records of the releases it keeps, so that no image one of them needs is removed; and a verb a person runs on a clutch the verb names — adopting, splitting, importing, moving or measuring it, or bringing its containers up, down or onto another release — to that clutch."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/platform-clutch clutch/register! clutch/claim-source!] :kind "guarantee" :source "judged"})
 
 (Claim across-clutches-by-owner-adopt-and-split

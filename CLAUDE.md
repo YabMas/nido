@@ -527,8 +527,8 @@ verb in the cli is run by the core, which reaches the runtime.
   person whose desk is not running. Every start is admitted by the host as any session start is.
   `:dry-run true` prints the plan and
   changes nothing; `:only [<session> …]` picks; `:all true` ignores the budget; `:dismiss
-  [<session> …]` stops offering one. A worktree with unresolved conflicts gets its conversation back
-  but no services; a conversation already running is left where it is.
+  [<session> …]` stops offering one. A worktree with unresolved conflicts gets no
+  services; its conversation runs in its container, so revive prints how to bring it up and reopen it; a conversation already running is left where it is.
 
 ### After a reboot
 

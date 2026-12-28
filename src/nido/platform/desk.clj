@@ -225,6 +225,12 @@
   [line]
   (some-> (re-matches #";; host (\S+)\s*" line) second))
 
+(defn- told-apart
+  "`host-name`, the name nido's host gave itself, where it tells that host from this machine, which
+   calls itself `here`; nil where both go by it, or where this machine's own name is not known. Pure."
+  [host-name here]
+  (when (and here (not= host-name here)) host-name))
+
 (defn- this-machine
   "The name this machine's shells answer `hostname` with, or nil when it cannot be read."
   []
@@ -264,18 +270,24 @@
         (:title e) (assoc :title (:title e))))
     e))
 
+(defn- in-dir
+  "The shell line that runs `cmd` in directory `dir`, or, with none, a login shell there — where `dir`
+   is not there, saying so, one where it stands."
+  [dir cmd]
+  (str "cd " (sh-quote dir) (if (str/blank? cmd) "; exec bash -l" (str " && " cmd))))
+
 (defn- remote-session-shell
   "The bash, run on the runtime's own machine, that opens a shell in session `project`/`name`'s
    container — what the host's `nido shell` does there: ask the clutch's cli container
    `container` which container, directory and user (`nido session:shell`), then exec into it, at
-   `dir` running `cmd` when one is given."
+   `dir`, running `cmd` when one is given."
   [container project name dir cmd]
   (str "line=$(docker exec -i " (sh-quote container) " nido session:shell :project " (sh-quote project) " "
        (sh-quote name) " | tail -n1) || exit 1; "
        "IFS=$'\\t' read -r c d u <<<\"$line\"; "
        "[ -n \"$c\" ] && [ -n \"$d\" ] || { echo \"nido shell: $line\" >&2; exit 1; }; "
        "exec docker exec -it ${u:+-u \"$u\"} -w \"$d\" -e TERM=\"${TERM:-xterm-256color}\" \"$c\" "
-       (if (str/blank? cmd) "bash -l" (str "bash -lc " (sh-quote (str "cd " (sh-quote dir) " && " cmd))))))
+       "bash -lc " (sh-quote (in-dir dir cmd))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string] :string :Effect] :Effect]}
   localize-container
@@ -283,8 +295,8 @@
    effects read from the clutch's cli container `container` — on this machine
    when `host` is nil, else on the runtime of ssh host `host`: a terminal effect
    for a session becomes a local tab running `nido shell :project <p> <session>`
-   — the host's `nido`, a shell in the session's container at its worktree —
-   with its command run there, in the requested directory, the runtime's; for a
+   — the host's `nido`, a shell in the session's container — in the requested
+   directory, the runtime's, with its command run there when it has one; for a
    remote runtime the tab runs the same over `ssh -t host` (`remote-session-shell`),
    since this machine's `nido` reaches only its own runtime. A terminal effect
    that names no session becomes a tab running a shell in the cli container at
@@ -303,8 +315,7 @@
                           (and project name host) (ssh (remote-session-shell container project name (:dir e) cmd))
                           (and project name)
                           (str "nido shell :project " (sh-quote project) " " (sh-quote name)
-                               (when-not (str/blank? cmd)
-                                 (str " -- bash -lc " (sh-quote (str "cd " (sh-quote (:dir e)) " && " cmd)))))
+                               " -- env TERM=\"${TERM:-xterm-256color}\" bash -lc " (sh-quote (in-dir (:dir e) cmd)))
                           host (ssh cli)
                           :else cli)}
         (:title e) (assoc :title (:title e))))
@@ -549,7 +560,7 @@
               (if-let [want (read-forward-line line)]
                 (swap! fwd #(apply-forwards! ctl host % want #{local}))
                 (if-let [n (read-host-line line)]
-                  (reset! named (when (not= n (this-machine)) n))
+                  (reset! named (told-apart n (this-machine)))
                   (when-let [e (read-line-effect line)]
                     (log! (if (perform-or-show! dry-run (localize host @named e)) "performed " "refused by this machine: ")
                           (name (:kind e)))))))))

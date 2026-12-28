@@ -690,7 +690,7 @@ to every session and Job as jj's and git's own variables (`JJ_USER`, `GIT_AUTHOR
 own guarded jj and git calls take it from there; without one, a commit has no author and no push takes it.
 
 **Who signs.** Every commit made in the runtime is signed over ssh by the clutch's signer: jj with
-`signing.behavior = "own"` and git with `commit.gpgSign`, both through `nido-sign`, which reaches the
+`signing.behavior = "force"`, so another author's commit is signed too when it is rewritten, and git with `commit.gpgSign`, both through `nido-sign`, which reaches the
 signer's socket and nothing else. Agents and persons get this by environment (`JJ_CONFIG`,
 `GIT_CONFIG_*`), nido's own guarded calls on their command line, where no repository's configuration
 changes it. **Nothing falls back to unsigned**: with the signer down, `jj` and `git commit` fail, naming

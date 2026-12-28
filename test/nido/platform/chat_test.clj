@@ -217,3 +217,12 @@
     (doseq [a ["stop" "kill" "delete"]] (is (= [] (gate/act-refusals cfg chat-c a {})) a))
     (doseq [a ["exec" "attach" "start" "rename" "update"]] (is (seq (gate/act-refusals cfg chat-c a {"name" "nido-b-y"})) a))
     (is (seq (gate/act-refusals cfg (assoc-in chat-c ["Config" "Labels" "nido.role"] "core") "stop" {})) "of a chat's alone")))
+
+(deftest credentials-that-cannot-be-read-are-why-no-agent-started
+  (let [{:keys [call] :as r} (runtime {})
+        a (with-redefs [container/image-for (constantly nil)
+                        container/session-credentials
+                        (fn [] (throw (ex-info "the list of Claude accounts, /h/claude-accounts.edn, is there but could not be read" {})))]
+            (chat/ask! call (assoc settings :home (at "home") :code (at "code")) (operator)))]
+    (is (re-find #"did not start: .*claude-accounts.edn, is there but" (str (:refused a))) "the line the chat's page shows")
+    (is (empty? (runs r)) "and nothing was started")))

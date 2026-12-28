@@ -699,18 +699,20 @@
 
 (defn- remove-runtime-checkouts!
   "Remove every runtime's checkout under `home`'s state/ with session-checkout's remove!, which
-   forgets its workspace in the project's repository — every runtime's, its checkout's directory
+   forgets its workspace in the project's repository — every registered project's, its checkout's directory
    gone or not, so a forget an earlier adopt was refused on is made now — and then every other
    checkout a registered project's repository records under `home`
    (remove-recorded-checkouts!), and every other checkout found under `home`
    (remove-found-checkouts!)."
   [home]
   (let [projects (project/list-projects)]
-    ;; every runtime's, a project since unregistered included, whose repository is then not known
+    ;; one of a project since unregistered is removed below: which repository records it only the
+    ;; checkout itself says
     (doseq [d (when (fs/directory? (fs/path home "state")) (fs/list-dir (fs/path home "state")))
-            :let [inst (str (fs/file-name d))]
-            :when (and (fs/directory? d) (str/includes? inst "--"))]
-      (remove-checkout! home inst (some-> (get projects (first (str/split inst #"--" 2))) :directory)))
+            :let [inst (str (fs/file-name d))
+                  from (:directory (get projects (first (str/split inst #"--" 2))))]
+            :when (and from (fs/directory? d))]
+      (remove-checkout! home inst from))
     (remove-recorded-checkouts! home (update-vals projects :directory))
     ;; and every one the home holds that no registered project's repository records
     (remove-found-checkouts! home [home])))

@@ -10,7 +10,8 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 #   `nido:runtime:signer:key` prints again and never replaces; what an agent commits in a session with jj
 #   and with git, what a Job commits, and what nido rewrites itself — over a repository configured to
 #   drop signatures and to run a program of its own — verify good; a landing's copies are signed,
-#   another author's among them; the key is mounted by the signer alone; the clutch's gate refuses the
+#   another author's among them; another author's commit is signed when nido or an agent rewrites it, and
+#   with the signer away neither writes anything; the key is mounted by the signer alone; the clutch's gate refuses the
 #   key to every caller and the socket to a declared service, the CI gate both to a ci-* container, and
 #   a CI Job has neither; a stopped signer fails a commit of each kind by name and leaves nothing
 #   unsigned behind; an emptied agent holds its key again within seconds; the signer is replaced from
@@ -177,6 +178,15 @@ case "$r" in *"none unsigned, another"*"none unsigned, mine"*) ok "two unsigned 
 r=$(nido_in_s1 "(require 'tasks.nido-land '[clojure.string :as str]) (let [d \"/nido/code/demo-worktrees/s1\" cs (#'tasks.nido-land/duplicate! d (#'tasks.nido-land/jj-out d \"log\" \"--no-graph\" \"-r\" \"main@origin\" \"-T\" \"commit_id\") \"@-\") s (str/join \"|\" cs)] (println \"copies\" (count cs)) (println \"before\" (count (#'tasks.nido-land/unsigned-in d s))) (println \"refusal\" (pr-str (#'tasks.nido-land/sign-refusal d s))) (println \"after\" (pr-str (#'tasks.nido-land/unsigned-in d s))))")
 case "$r" in *"copies 3"*"refusal nil"*"after []"*) ok "a landing signs its copies, another author's among them ($(echo "$r" | tr '\n' ' '))";; *) bad "the landing's copies: $r";; esac
 
+# another author's commit alone: with nothing of the clutch's own above it, only its own rewrite can be what is signed
+in_s1 "JJ_USER=other JJ_EMAIL=other@localhost jj --config signing.behavior='\"drop\"' new --no-edit @- -m theirs" >/dev/null 2>&1
+THEIRS=$(in_s1 "jj log --ignore-working-copy --no-graph -r 'subject(exact:\"theirs\")' -T change_id")
+WHOSE='author.name() ++ " " ++ if(signature, signature.status(), "none") ++ " " ++ description.first_line()'
+theirs() { in_s1 "jj log --ignore-working-copy --no-graph -r '$THEIRS' -T '$WHOSE'"; }
+r=$(theirs); [ "$r" = "other none theirs" ] && ok "another author's unsigned commit stands alone" || bad "another author's commit: $r"
+nido_in_s1 "(require '[nido.platform.jj :as jj]) (println (jj/jj! \"/nido/code/demo-worktrees/s1\" \"--ignore-working-copy\" \"describe\" \"-r\" \"$THEIRS\" \"-m\" \"theirs by nido\"))" > $T/theirs.out
+r=$(theirs); [ "$r" = "other good theirs by nido" ] && ok "nido's rewrite of it is signed, and its author stays: $r" || bad "nido's rewrite of another author's commit: $r ($(cat $T/theirs.out))"
+
 step "the key is reachable from no container but the signer"
 n=0; for c in $(docker ps -a --format '{{.Names}}' | grep "^$P-") $(docker ps -aq --filter label=nido.clutch=$C); do
   docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' $c 2>/dev/null | grep -q "$P-signer-key " && echo "$c"; done | sort -u > $T/key-mounts
@@ -226,10 +236,18 @@ r=$(in_s1 'cd /tmp && rm -rf jj2 && mkdir jj2; cd /nido/code/demo-worktrees/s1; 
 case "$r" in *"$P-signer does not answer"*"rc 0"*) bad "jj committed: $r";; *"$P-signer does not answer"*unmoved*) ok "jj: $(echo "$r" | grep -m1 'signer does not')";; *) bad "jj: $r";; esac
 r=$(nido_in_s1 "(require '[nido.platform.jj :as jj] 'tasks.nido-land) (let [x (jj/jj! \"/nido/code/demo-worktrees/s1\" \"--ignore-working-copy\" \"describe\" \"-r\" \"@-\" \"-m\" \"z\")] (println \"exit\" (:exit x) (:err x))) (println (pr-str (#'tasks.nido-land/unsignable)))")
 case "$r" in *"exit 0"*) bad "nido rewrote it: $r";; *"$P-signer does not answer"*"nothing lands unsigned"*) ok "nido's own rewrite fails by name, and a landing refuses before it copies anything";; *) bad "nido: $r";; esac
+b=$(in_s1 "jj log --ignore-working-copy --no-graph -r '$THEIRS' -T commit_id")
+r=$(in_s1 "jj --ignore-working-copy describe -r '$THEIRS' -m z 2>&1; echo \"rc \$?\"")
+case "$r" in *"rc 0"*) bad "jj rewrote another author's commit: $r";; *"$P-signer does not answer"*) ok "another author's commit: jj's rewrite fails by name too";; *) bad "jj, another author's commit: $r";; esac
+r=$(nido_in_s1 "(require '[nido.platform.jj :as jj]) (let [x (jj/jj! \"/nido/code/demo-worktrees/s1\" \"--ignore-working-copy\" \"describe\" \"-r\" \"$THEIRS\" \"-m\" \"z\")] (println \"exit\" (:exit x) (:err x)))")
+case "$r" in *"exit 0"*) bad "nido rewrote another author's commit: $r";; *"$P-signer does not answer"*) ok "and nido's";; *) bad "nido, another author's commit: $r";; esac
+[ -n "$b" ] && [ "$b" = "$(in_s1 "jj log --ignore-working-copy --no-graph -r '$THEIRS' -T commit_id")" ] && ok "neither wrote anything: it is the commit it was" || bad "another author's commit was $b and is $(theirs)"
 st=$(nido core:status 2>&1 | grep '^signer:'); case "$st" in *"NO — "*"$P-signer does not answer"*) ok "core:status: $st";; *) bad "core:status: $st";; esac
 up > $T/up2.out 2>&1; grep -q "$P-signer: restarted" $T/up2.out && ok "nido:runtime:up starts it again" || bad "up: $(cat $T/up2.out)"
 grep -q '^ssh-ed25519' $T/up2.out && bad "it made another key" || ok "with the key it had"
 r=$(in_s1 'cd /tmp/g && git commit -q --allow-empty -m y 2>&1; git log -1 --format="%G? %s"'); [ "$r" = "G y" ] && ok "and commits are made again" || bad "after the restart: $r"
+in_s1 "jj --ignore-working-copy describe -r '$THEIRS' -m 'theirs by an agent'" > $T/theirs.out 2>&1
+r=$(theirs); [ "$r" = "other good theirs by an agent" ] && ok "what an agent rewrites of another author's is signed: $r" || bad "an agent's rewrite of another author's commit: $r ($(cat $T/theirs.out))"
 
 step "the signer is replaced from the host, with the gates"
 printf 'FROM %s\nLABEL %s=1\n' "$(docker image inspect -f '{{.Id}}' $REL)" "$P-next" | DOCKER_BUILDKIT=0 image_build -t $P-next:t - || { image_failed $P-next:t; exit 1; }

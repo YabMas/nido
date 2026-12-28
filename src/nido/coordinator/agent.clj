@@ -937,7 +937,12 @@
                                     (when-let [a @account]
                                       (when-let [r (when-not command? (accounts/refusal-of report))]
                                         (vreset! charged true)
-                                        (accounts/spent! a (:until r) (:why r))))
+                                        ;; a list of accounts that cannot be read takes no mark,
+                                        ;; and costs the call nothing of what it answers
+                                        (try (accounts/spent! a (:until r) (:why r))
+                                             (catch Exception e
+                                               (println (str "warning: account " a " was not marked spent: "
+                                                             (ex-message e)))))))
                                     ;; the core keeps what says how it went, never the transcript
                                     (end! (if (= :succeeded (:answer answer)) :completed
                                               (if (= :cancelled (:state answer)) :cancelled :failed))

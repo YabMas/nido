@@ -31,6 +31,21 @@
   []
   (some? (not-empty (env "NIDO_SECRETS"))))
 
+(defn- named!
+  "`service`, where it is a name a credential can have, as `nido-keep` holds one to be
+   (resources/runtime/keep/keep.c, `named`). Throws, :credential :refused, for any other, so nothing is
+   looked up by it: one with a slash or `..` would lead to another clutch's credentials."
+  [service]
+  (if (re-matches #"[A-Za-z0-9_@+][A-Za-z0-9._@+-]{0,127}" (str service))
+    service
+    (throw (ex-info (str "credential " (pr-str service) " was refused: that is no name of a credential")
+                    {:credential :refused :service service}))))
+
+(defn- reaches?
+  "Whether this process reaches its clutch's credentials: on a host, or as one that mounts the secrets volume."
+  []
+  (or (kept?) (not= "1" (env "NIDO_RUNTIME"))))
+
 (defn- secret-file
   "The file a host keeps credential `service` in; nil in nido's runtime, where a process that mounts
    no secrets volume reaches none — never the home's, which every container mounts."
@@ -74,9 +89,10 @@
   read-secret
   "The current clutch's credential stored under `service`, trimmed, or nil when none is stored, it is
    blank, or this process reaches none. Never another clutch's. Throws where there may be one and it
-   could not be read, or the name is none a credential can have (`ask!`): that is not the same as
+   could not be read, or the name is none a credential can have (`named!`): that is not the same as
    having none, and says why."
   [service]
+  (named! service)
   (trimmed (if (kept?)
              (ask! service ["get" service] nil)
              (when-let [f (secret-file service)] (when (fs/exists? f) (slurp f))))))
@@ -112,8 +128,9 @@
   "When the current clutch's credential `service` was last given another value or removed, in epoch
    milliseconds, read wherever the clutch's home is, whether or not this process reaches its
    secrets; nil where no change is recorded, or what lies there is no file: a Job writes there too, and a
-   pipe would hold up whoever reads it."
+   pipe would hold up whoever reads it. Throws for a name no credential can have (`named!`)."
   [service]
+  (named! service)
   (try (.toEpochMilli (java.time.Instant/parse (str/trim (sealed/read-text (changed-file service))))) (catch Exception _ nil)))
 
 (def ^:private store-monitor (Object.))
@@ -142,9 +159,10 @@
    there, and record when, where it is another value (`changed-at`). Answers {:exit :err}; a non-zero
    exit means it was not stored, and why."
   [service value]
-  (if-not (or (kept?) (secret-file service))
+  (if-not (reaches?)
     unreached
     (try
+      (named! service)
       (locking store-monitor
         ;; one that cannot be read is replaced all the same, as another value
         (let [new? (not= (trimmed value) (try (read-secret service) (catch Exception _ ::unread)))]
@@ -161,9 +179,10 @@
   "Forget the current clutch's credential `service`, and record when (`changed-at`). Answers
    {:exit :err}, 0 where there was none; a non-zero exit means it was not removed, and why."
   [service]
-  (if-not (or (kept?) (secret-file service))
+  (if-not (reaches?)
     unreached
     (try
+      (named! service)
       (locking store-monitor
         ;; recorded before and again after, as a store is
         (note-changed! service)

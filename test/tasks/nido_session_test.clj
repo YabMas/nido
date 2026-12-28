@@ -295,6 +295,14 @@
         (is (= [[:up "quiz"]] calls) "no tab into nothing, and still owed")
         (is (str/includes? out "quiz: its conversation opens once the session is up"))))))
 
+(deftest revive-in-nidos-runtime-opens-no-conversation-in-a-container-it-leaves-down
+  (let [calls (atom [])
+        out   (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)]
+                (revive-world calls #(with-out-str (task/revive ":only" "[conflicted]"))))]
+    (is (= [] @calls) "no tab into a container that does not run, and the session stays owed a revive")
+    (is (str/includes? out "bring it up with `nido session:up :project brian conflicted`"))
+    (is (str/includes? out "nido work :resume c-conf") "with what reopens its conversation then")))
+
 (deftest revive-brings-a-held-session-back-on-its-workstream
   (let [calls (atom [])
         keys  (atom [])]
@@ -463,13 +471,15 @@
   ;; r4-sessions I5: in the runtime revive only printed, though the desk opens session tabs
   (let [calls (atom [])
         out   (with-redefs [nido.platform.enclosure.container/runtime? (constantly true)]
-                (revive-world calls #(with-out-str (task/revive))))
+                (revive-world calls
+                              (fn [] (with-redefs-fn {#'task/running-conversations (constantly {})}
+                                       #(with-out-str (task/revive))))))
         tabs  (filter #(= :tab (first %)) @calls)]
-    (is (= ["conflicted"] (map second tabs)) "a tab is asked of the desk for the conversation not running")
+    (is (= ["quiz"] (map second tabs)) "a tab is asked of the desk for the session brought up, none for the one left down")
     (let [o (nth (first tabs) 2)]
-      (is (= "nido work :resume c-conf :project brian :instance-id brian--conflicted" (:command o))
+      (is (= "nido work :resume c-quiz :project brian :instance-id brian--quiz" (:command o))
           "running nido's work verb in the session's container, which asks the core for the account in use")
-      (is (str/ends-with? (:dir o) "/brian-worktrees/conflicted") "in the cwd it ran in"))
+      (is (str/ends-with? (:dir o) "/brian-worktrees/quiz/src") "in the cwd it ran in"))
     (is (str/includes? out "asked the desk for a tab"))
-    (is (str/includes? out "nido shell :project brian conflicted") "and the command is printed for a person without a desk")))
+    (is (str/includes? out "nido shell :project brian quiz") "and the command is printed for a person without a desk")))
 

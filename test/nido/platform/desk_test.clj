@@ -225,6 +225,31 @@
                               "bash" "-c" cmd))))
         (finally (fs/delete-tree bin))))))
 
+(deftest a-session-s-tab-with-no-command-is-a-shell-at-the-directory-asked-for
+  ;; the shell opened at the session's worktree, whatever directory was asked
+  (fs/with-temp-dir [d {}]
+    (let [bin (str (fs/create-dirs (fs/path d "bin")))
+          dir (str (fs/create-dirs (fs/path d "it's home")))
+          put (fn [n text] (spit (str bin "/" n) text) (fs/set-posix-file-permissions (str bin "/" n) "rwxr-xr-x"))
+          at  (fn [host dir]
+                (str/trim (:out (p/shell {:out :string :err :string :in "pwd -P\n" :extra-env {"PATH" (str bin ":" (System/getenv "PATH"))}}
+                                         "bash" "-c"
+                                         (:command (desk/localize-container host "nido-b-cli" {:kind :terminal :dir dir :session {:project "p" :name "s"}}))))))]
+      ;; ssh runs what it is sent here; `nido shell … -- <cmd>` and docker exec into the session run the
+      ;; command at the worktree, which `/` stands in for
+      (put "ssh" "#!/bin/bash\nshift; shift\nexec bash -c \"$*\"\n")
+      (put "nido" "#!/bin/bash\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift\ncd /; [ $# -gt 0 ] && exec \"$@\"; exec bash -l\n")
+      (put "docker" (str "#!/bin/bash\nif [ \"$3\" = nido-b-cli ]; then printf 'box\\t/\\t\\n'; exit; fi\n"
+                         "while [ \"$1\" != box ]; do shift; done; shift; cd /; exec \"$@\"\n"))
+      (doseq [host [nil "devbox"]]
+        (is (= (str (fs/canonicalize dir)) (last (str/split-lines (at host dir)))) (str "runtime of " (or host "this machine")))
+        (is (= "/" (last (str/split-lines (at host (str dir "/gone"))))) "one that is not there leaves a shell where it stands")))))
+
+(deftest a-host-s-name-tells-it-apart-only-from-a-machine-whose-own-is-known
+  (is (= "devbox" (#'desk/told-apart "devbox" "mac")))
+  (is (nil? (#'desk/told-apart "mac" "mac")))
+  (is (nil? (#'desk/told-apart "devbox" nil)) "this machine may be called that too"))
+
 (deftest a-desk-launch-agent-runs-the-runtime-form-and-replaces-nothing-silently
   (let [dir   (str (fs/create-temp-dir {:prefix "desk-la-"}))
         local {:clutch "mothership" :bb "/opt/homebrew/bin/bb" :checkout "/Users/p/nido-cutover"
