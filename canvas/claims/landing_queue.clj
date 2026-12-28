@@ -441,7 +441,7 @@
   {:evidence "round" :owner runtime/platform-runtime :reads [runtime/start-landing-upgrade! runtime/verb-argv] :kind "guarantee" :source "judged"})
 
 (Claim due-upgrade-is-started-without-a-commit
-  "The reconciler starts a due upgrade within a minute of its coming due, whether or not anything commits, save one whose try runs now or waits for its next."
+  "The reconciler starts a due upgrade within a minute of its coming due, whether or not anything commits, save while an upgrade runs already, whoever began it, where the serving release holds what is owed by then, and while one waits for its next try."
   {:evidence "round" :owner reconcile/start :reads [reconcile/start] :kind "guarantee" :source "judged"})
 
 (Claim a-run-that-says-how-it-went-is-no-try
@@ -457,11 +457,11 @@
   {:evidence "test" :owner release/make-readings! :reads [release/make-readings!] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-tries-are-counted
-  "pay-upgrade! submits, before it starts another, every run for the owed upgrade, the making of its data among them, that did not start or ended without a word of how it went, as one more try in a row, with its reason. A run that ended well, and one that ended saying that the upgrade stays owed, because its data stands no longer or because it is now the whole clutch's, is no try [a-run-that-says-how-it-went-is-no-try]."
+  "pay-upgrade! submits, before it starts another, every run for the owed upgrade, the making of its data among them, that did not start or ended without a word of how it went, as one more try in a row, with its reason, save where the serving release holds what is owed by then, which is submitted as paid. A run that began before the last try was counted is no further one. A run that ended well, and one that ended saying that the upgrade stays owed, because its data stands no longer or because it is now the whole clutch's, is no try [a-run-that-says-how-it-went-is-no-try]."
   {:evidence "round" :owner reconcile/pay-upgrade! :reads [reconcile/pay-upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim another-upgrade-is-awaited
-  "While an upgrade somebody else began runs, pay-upgrade! starts none and submits no try: it submits only that another was met. Once none runs, a landing the serving release already holds is submitted as paid, and any other is tried."
+  "While an upgrade somebody else began runs, pay-upgrade! starts none and submits no try: it submits only that another was met, and that only where an upgrade is due. Once none runs, the landings no upgrade has paid are submitted as paid where the serving release holds them all, and otherwise tried once due."
   {:evidence "round" :owner reconcile/pay-upgrade! :reads [reconcile/pay-upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-tries-are-the-owed-upgrades

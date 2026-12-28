@@ -389,7 +389,7 @@
                                          (remove named hears))))
               out (when-not derived? (event-rows s s' e-row put))
               out (if (and accounted (= :session-down (:event e)))
-                    (mapv (fn [[r row]] [r (assoc row :measured (cond-> (select-keys accounted [:conversations :usage])
+                    (mapv (fn [[r row]] [r (assoc row :measured (cond-> (select-keys accounted [:conversations :usage :unread])
                                                                      (:running-ms accounted) (assoc :up-ms (:running-ms accounted))))])
                           out)
                     out)

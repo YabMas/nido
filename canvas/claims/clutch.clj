@@ -60,7 +60,7 @@
   {:evidence "round" :owner process/platform-process :reads [process/find-available-port process/held-port! process/release-ports!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-held-until-released
-  "A port picked for a named owner is held for that owner in the clutch's port ledger from the pick, so no pick or reservation for another owner answers it, until release-ports! of the owner — or, for an owner whose one server was stopped and is started again, until that start picks another port and nothing holds the old one open. A pick made for no owner is held for nobody."
+  "A port picked for a named owner is held for that owner in the clutch's port ledger from the pick, so no pick or reservation for another owner answers it, until release-ports! of the owner — or, for an owner whose one server was stopped and is started again, until that start picks another port and nothing holds the old one open, or, for an owner that names a directory, until that directory is gone. release-ports! keeps a port something still listens on, until a later release or the owner's next pick. A pick made for no owner is held for nobody."
   {:evidence "round" :owner process/platform-process :reads [process/held-port! process/release-ports!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-child-bands

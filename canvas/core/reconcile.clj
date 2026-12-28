@@ -78,7 +78,7 @@
     {:signature [:=> [:catn [:opts :map]] :nil]
      :delegates [core-landing/upgrade-due core-landing/preparation-due]}
     (Claim an-upgrade-s-data-is-made-while-the-core-runs
-      "Within a minute of a full upgrade being owed whose release has nothing to go on from yet, whatever the landing queue holds, the reconciler starts a run that makes it, unless an upgrade is due or under way, whoever began it, such a run is under way, or the upgrade owed waits for its next try. A run under way is let finish whatever lands meanwhile, and it takes no merge lane, so changes are prepared and landed beside it."
+      "Within a minute of a full upgrade being owed whose release has nothing to go on from yet, whatever the landing queue holds, the reconciler starts a run that makes it, unless an upgrade is due or under way, whoever began it, such a run is under way, the release that serves holds what is owed by then, or the upgrade owed waits for its next try. A run under way is let finish whatever lands meanwhile, and it takes no merge lane, so changes are prepared and landed beside it."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation lapse-claims!
     "Post the lapse of every review claim whose lease has passed, from control's leases."
@@ -95,7 +95,7 @@
       "Of a session whose own heartbeat the reading leaves out, a look submits nothing, and it goes down for silence no earlier than a whole span after the last look that found it so; every other session is decided as if it were read."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-look-that-finds-no-change-commits-nothing
-      "A look submits a command only for a session held up that has been silent for longer than the span, or one not held up that is heard again, and none for a heartbeat that goes on or is merely late, nor one the writer has not answered yet a second time."
+      "A look submits a command only for a session held up that has been silent for longer than the span, or one not held up that is heard within it and that nothing keeps down [canvas.core.domain/one-taken-down-stays-down] — one that runs no service counts as heard at every look — and none for a heartbeat that goes on or is merely late, nor one the writer has not answered yet a second time."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation start
     "Start a reconciler converging on events, resyncing at most once a minute."

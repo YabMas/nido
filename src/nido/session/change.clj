@@ -1065,7 +1065,7 @@
    cannot be started writes why and an exit line of -1 there. Throws only before anything is
    started: when the session's worktree or this process's clutch cannot be told, or the file cannot
    be made. An `on-line` that throws loses its line, never the landing's end; nor does an output
-   that can no longer be followed, or a landing whose process could not be recorded.
+   that can no longer be followed or read, or a landing whose process could not be recorded.
 
    The landing outlives the process that publishes it — the dashboard, whose container an upgrade a
    landing leaves owed replaces. Given `:job!` in `opts` — (fn [argv {:dir :on-open}]) ->
@@ -1087,18 +1087,25 @@
              answer (try (:answer (job! (landing-job-argv env argv log)
                                         {:dir dir :on-open #(spit (job-file log) (pr-str %))}))
                          (catch Exception e (doto (promise) (deliver {:failed (or (ex-message e) (str e))}))))
-             code   (followed! log on-line answer)]
-         (when-not code
-           (let [a (try (deref answer) (catch Exception e {:failed (or (ex-message e) (str e))}))]
-             (record-job-end!
-              log
-              (case (:answer a)
-                ;; a Job that ended with no Outcome of an Attempt ended before one began
-                (:ended :succeeded) {:state (:state a :succeeded) :ran? (or (= :succeeded (:answer a)) (contains? a :outcome))}
-                :not-started        {:failed (or (:because a) (some-> (:refused a) name) "nothing says why") :ran? false}
-                {:failed (or (:failed a) (some-> (:answer a) name) "nothing says why")
-                 :ran?   (some? (landing-job log))}))))
-         {:exit (or code (some exit-of (str/split-lines (slurp log))) -1) :log log})
+             code   (followed! log on-line answer)
+             a      (when-not code (try (deref answer) (catch Exception e {:failed (or (ex-message e) (str e))})))]
+         {:exit (or code
+                    (try
+                      (record-job-end!
+                       log
+                       (case (:answer a)
+                         ;; a Job that ended with no Outcome of an Attempt ended before one began
+                         (:ended :succeeded) {:state (:state a :succeeded) :ran? (or (= :succeeded (:answer a)) (contains? a :outcome))}
+                         :not-started        {:failed (or (:because a) (some-> (:refused a) name) "nothing says why") :ran? false}
+                         {:failed (or (:failed a) (some-> (:answer a) name) "nothing says why")
+                          :ran?   (some? (landing-job log))}))
+                      (some exit-of (str/split-lines (slurp log)))
+                      ;; the landing ran whatever becomes of its output: its Job's own exit says how it ended
+                      (catch Exception e
+                        (binding [*out* *err*] (println (str "publish: " log " does not read: " (ex-message e))))
+                        (:exit a)))
+                    -1)
+          :log log})
        (let [env       (clutch/child-env)
              enclosure (launch/operator-enclosure)
              log       (new-output! project session rev)

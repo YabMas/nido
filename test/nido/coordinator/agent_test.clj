@@ -994,27 +994,19 @@
         (is (= :succeeded (:answer r)))
         (is (str/includes? (str err) "was not kept"))))))
 
-;; ── a Session's service Jobs ─────────────────────────────────────────────────
+;; ── a Session's downs ────────────────────────────────────────────────────────
 
-(deftest a-handed-job-is-owned-by-its-session-and-answered-admitted
+(deftest a-sessions-down-is-committed-with-what-its-chat-was-metered-at
   (with-home [tmp "r-svc"]
-    (let [k (client/session-key "nido" "inst-a")
-          h (agent/open-handed! {:session k :project "nido" :instance-id "inst-a" :type :service/pg
-                                 :spec {:service "pg"}})
-          t (get-in (client/state k) [:state :jobs (:job h)])]
-      (is (= :admitted (:answer h)))
-      (is (= {:kind :session :id k} (:owner t)) "owned by the Session, recorded before it")
-      (is (= {:until :session-down} (get-in t [:machine :timeouts])) "with no clock")
-      (is (= :admitted (:answer (agent/open-handed! {:session k :project "nido" :instance-id "inst-a"
-                                                     :type :service/repl})))
-          "a second service of the same Session is opened under the Owner already recorded")
-      (testing "its Attempt's record is committed through the recorder, bound to its Session"
-        (is (= :committed (:recorded ((:attempt (agent/recorder k (:job h)))
-                                      {:attempt 1 :enclosure "e" :bound {:session k}})))))
-      (testing "a down is committed on the Session, which stays held"
-        (is (= {:answer :committed :session k} (agent/commit-session-down! {:session k})))
-        (is (int? (get-in (client/state k) [:state :down-at])))
-        (is (= :running (get-in (client/state k) [:state :jobs (:job h) :status])))))))
+    (let [k (client/session-key "nido" "inst-a")]
+      (agent/record-session-member! {:session k :project "nido" :instance-id "inst-a" :name "a" :member {} :up? true})
+      (is (= {:answer :committed :session k}
+             (agent/commit-session-down! {:session k :measured {:conversations {"c" {"m" {:input 2}}} :unread "why"}})))
+      (is (int? (get-in (client/state k) [:state :down-at])) "the Session stays held")
+      (is (= [[{"c" {"m" {:input 2}}} "why"]]
+             (map (juxt :conversations :unread)
+                  (filter #(= k (:session %)) (:rows (client/accounting 0 Long/MAX_VALUE)))))
+          "its one row says so once it is read back from the log"))))
 
 (deftest a-down-of-a-session-never-recorded-is-refused
   (with-home [tmp "r-svc2"]

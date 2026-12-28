@@ -87,11 +87,11 @@
   {:evidence "round" :owner store/metrology-store :reads [store/append! store/events] :kind "guarantee" :source "judged"})
 
 (Claim units-appear-and-vanish-one-append-per-pass
-  "collect! brings every pass to the store as one append! of {:kind :at :covered :points} — the pass kind (:fast, :jvm or :dirs), its time, what it covered and the points it read — where a :fast pass covers every container of the clutch the runtime listed — its services', its sessions' and its Jobs' — and each class slice whose cgroup its walk of the cgroup tree found, the empty set included, and a listing the runtime does not answer or a walk that does not complete fails the pass, which then appends nothing."
+  "collect! brings every pass to the store as one append! of {:kind :at :covered :points} — the pass kind (:fast, :jvm, :dirs or :agents), its time, what it covered and the points it read — where a :fast pass covers every container of the clutch the runtime listed — its services', its sessions' and its Jobs' — and each class slice whose cgroup its walk of the cgroup tree found, the empty set included, and a listing the runtime does not answer or a walk that does not complete fails the pass, which then appends nothing."
   {:evidence "round" :owner collector/collect! :reads [collector/collect!] :kind "guarantee" :source "judged"})
 
 (Claim the-daemon-collects-outside-the-halt
-  "The collector start! starts runs a :fast pass (host and units) every 15 seconds, :jvm every 60 seconds and :dirs every hour, and downsamples after each :fast pass; a pass may fail — sample! answers it failed, or the previous pass of its kind is still running when it is due — and then nothing of it is appended and no other pass waits on it, and the halt is never a cause of a skip."
+  "The collector start! starts runs a :fast pass (host and units) every 15 seconds, :jvm every 60 seconds and :dirs every hour, and downsamples after each :fast pass it kept; a pass may fail — sample! answers it failed or throws, it reads on past the time the store holds its minute open, or the previous pass of its kind is still running when it is due — and then nothing of it is appended and no other pass waits on it, and the halt is never a cause of a skip."
   {:evidence "round" :owner collector/daemon-collector :reads [collector/start! collector/collect!] :kind "guarantee" :source "judged"})
 
 (Claim the-daemon-collects-outside-the-halt-own-thread

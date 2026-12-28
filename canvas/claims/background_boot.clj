@@ -35,7 +35,7 @@
   {:evidence "round" :owner ui-dev :reads [dev-state-for ui-dev] :kind "guarantee" :source "judged"})
 
 (Claim briefing-never-claims-unstarted-services
-  "The briefing says services are running only when a port for them is known; a session whose profile provisions services and has no known port is briefed that they are starting and how to check, and a profile with none is briefed as lite."
+  "The briefing says services are running only once an up of the session has waited for them and recorded them, whether or not they name a port; a session whose profile provisions services and has no such record, which a down takes away, is briefed that they are starting and how to check, and a profile with none is briefed as lite."
   {:evidence "round" :owner session-launcher :reads [session-launcher session-briefing write-artifacts!] :kind "guarantee" :source "judged"})
 
 (Claim a-failed-boot-is-kept-and-cleared

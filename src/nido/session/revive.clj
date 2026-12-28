@@ -39,14 +39,14 @@
   plan
   "The rows to revive, to reopen only, to leave resumable, and gone — ranked, then admitted.
 
-   :only restricts the casualties considered; :all? admits every one whatever the budget. A gone
+   :only, a set of casualties, restricts those considered; :all? admits every one whatever the budget. A gone
    worktree is :gone; a conflicted one, or one jj could not answer for, is :conversation-only and
    costs nothing."
   [{:keys [facts machine only all?]}]
   (let [{:keys [physical committed]} machine
         known?  (and physical committed (pos? physical))
         ceiling (when known? (* fleet/budget-fraction physical))]
-    (loop [[f & more] (ranked (cond->> facts only (filter #(contains? only (get-in % [:casualty :instance-id])))))
+    (loop [[f & more] (ranked (cond->> facts only (filter (comp only :casualty))))
            spent    (or committed 0)
            rows     []]
       (if-not f

@@ -253,9 +253,7 @@
    answer, a value and never thrown: its typed output once it succeeded; its other terminal state
    — failed, aborted or cancelled — with the Outcome its Attempt ended with where one ran; or that
    nothing ran, because its budget was refused, or the core refused it, with its reason, or could
-   not be reached, or its Attempt did not start, with the launcher's reason. A Job whose Attempt is started where it is
-   handed, such as a Session's service Job, is answered once admitted, or with the core's refusal
-   or unreachability, and a Session's down is committed for the program bringing it down, answered
+   not be reached, or its Attempt did not start, with the launcher's reason. A Session's down is committed for the program bringing it down, answered
    once committed or with the core's refusal or unreachability. And the recorder port, with the
    operator Enclosure, that a process outside the core binds job-launch to for an owned process
    that is no Job's Attempt: the level offers it because confirming that process's Owner durable

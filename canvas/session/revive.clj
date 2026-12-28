@@ -30,7 +30,7 @@
 (Kind ReviveInput
   "Everything the plan decides from."
   [:map [:facts [:vector CasualtyFacts]] [:machine MachineFacts]
-        [:only {:optional true} [:set :session/instance-id]] [:all? :boolean]])
+        [:only {:optional true} [:set Casualty]] [:all? :boolean]])
 
 (Kind PlanRow
   "One casualty's place in the plan, tagged by what revive does with it; each tag carries its own

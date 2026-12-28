@@ -58,9 +58,16 @@
 
 (deftest only-restricts-and-the-plan-is-pure
   (let [fs [(facts "a" :last-at 2) (facts "b" :last-at 1)]]
-    (is (= [["b" :revive]] (plan fs :only #{"b"})))
+    (is (= [["b" :revive]] (plan fs :only #{(:casualty (second fs))})))
     (is (= (revive/plan {:facts fs :machine roomy :all? false})
            (revive/plan {:facts fs :machine roomy :all? false})))))
+
+(deftest only-tells-two-sessions-of-one-instance-apart
+  (let [one #(assoc-in (facts "ws") [:casualty :session] %)
+        a   (one "a")
+        b   (one "b")]
+    (is (= ["b"] (map #(get-in % [:facts :casualty :session])
+                      (revive/plan {:facts [a b] :machine roomy :all? false :only #{(:casualty b)}}))))))
 
 (deftest estimate-falls-back-when-the-fleet-cannot-say
   (is (= (* 4 gb) (revive/estimated-bytes {:project "brian"} roomy)))

@@ -313,6 +313,21 @@
                        (with-out-str (task/revive)))))
     (is (= ["ws-9"] @keys) "a revived session rejoins its workstream's runtime")))
 
+(deftest revive-brings-each-session-of-one-runtime-back-as-itself
+  ;; [a-casualty-is-one-sessions]: two sessions of one workstream share an instance.
+  (let [run (fn [& args]
+              (let [calls (atom [])]
+                (revive-world
+                 calls
+                 #(let [of (fn [c n] (assoc c :instance-id "brian--ws-9" :session n))
+                        {[c] :casualties} (nido.coordinator.work/owed-revivals)]
+                    (with-redefs [nido.coordinator.work/owed-revivals (constantly {:casualties [(of c "a") (of c "b")] :unreadable []})
+                                  casualties/settle! (fn [cs] (swap! calls conj [:settle (mapv :session cs)]) true)]
+                      (with-out-str (apply task/revive args)))))
+                (filter (comp #{:up :settle} first) @calls)))]
+    (is (= #{[:up "a" "brian"] [:settle ["a"]] [:up "b" "brian"] [:settle ["b"]]} (set (run))))
+    (is (= [[:up "b" "brian"] [:settle ["b"]]] (run ":only" "[b]")) "and :only names one of them")))
+
 (deftest recovery-verbs-bring-a-held-session-back-on-its-workstream
   (doseq [[verb v] [[task/reset 'reset!]]]
     (let [seen (atom nil)]

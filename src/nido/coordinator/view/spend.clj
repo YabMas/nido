@@ -175,7 +175,8 @@
    waste names an unattributed row's Job and time with no tokens, which the unattributed total
    holds. A project's day holds its workstreams' and its runs' rows that ended that day (UTC). When
    the rows could not be read no workstream is listed, every figure is unavailable, saying why, and
-   :jobs is absent. Reads no source."
+   :jobs is absent. A Session's row whose transcripts did not all read is counted at what it carries
+   and listed in :unreadable with why. Reads no source."
   [{:keys [window rows compare unreadable]}]
   (let [{:keys [from to]} window
         blocked (when (seq unreadable)
@@ -236,7 +237,9 @@
              :operator {:tokens (toks (filter #(= :operator (role %)) owned))}
              :unattributed {:tokens (toks (remove attributed? owned))}
              :days days
-             :unreadable (vec unreadable)}
+             :unreadable (into (vec unreadable)
+                               (for [{:keys [row]} facts :when (:unread row)]
+                                 {:source (str "accounting row " (row-id row)) :why (:unread row)}))}
       (not blocked)          (assoc :jobs (job-figures facts from to))
       (:workstreams compare) (assoc :compare {:sides (mapv ws-side (:workstreams compare))})
       (:ranges compare)      (assoc :compare {:sides (mapv range-side (:ranges compare))}))))

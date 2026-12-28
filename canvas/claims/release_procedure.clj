@@ -304,7 +304,7 @@
   {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim standing-reads-in-order
-  "standing reads the release, the base it records, nido's main in the origin store and the clutch's target there, in that order, and at the first it cannot read answers unreadable naming that part and why, never a count."
+  "standing reads the release, the base it records, nido's main in the origin store and the clutch's target there, in that order, and at the first it cannot read answers unreadable naming that part and why, never a count; a target it cannot read is named as main's part, and a base the origin store does not hold, which only the count finds, as the base's."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim standing-counts-to-target
@@ -316,5 +316,5 @@
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim standing-refetches-in-background
-  "When no fetch into the origin store was started within ten minutes, standing starts one in the background and answers without waiting for it."
+  "When standing read the release and its base, and no fetch into the origin store was started within ten minutes, it starts one in the background and answers without waiting for it."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})

@@ -201,7 +201,7 @@
                         :let [[ws-name root] (str/split line #"\t" 2)]
                         :when (and (not= "default" ws-name)
                                    (not (str/blank? root))
-                                   (presence/absent? root))]
+                                   (not (fs/exists? root)))]
                     [ws-name (deleted? root)])
           untold  (map first (remove second missing))]
       (when (seq untold)

@@ -1454,6 +1454,15 @@
           (is (thrown? clojure.lang.ExceptionInfo (launch/exec! ["claude"] "/wt" enc)))
           (is (nil? @exec)))))))
 
+(deftest a-handoff-given-no-directory-enters-the-one-this-process-was-started-in
+  (let [exec (atom nil) here (System/getProperty "user.dir")]
+    (with-redefs [babashka.process/exec (fn [argv] (reset! exec argv) :replaced)]
+      (launch/exec! ["claude"] nil)
+      (is (some #{here} @exec) "by its path, never the directory as it is inherited")
+      (binding [launch/*recorder* committed]
+        (launch/exec! ["claude"] nil (enclosure/make {:kind :session :id "session:nido/i"} :session {}))
+        (is (some #{here} @exec))))))
+
 (deftest a-bound-enclosure-authorizes-no-call-until-its-owner-is-durable
   ;; [owned-before-it-exists]: binding an Enclosure is not owning one — the recorder port answers
   ;; for its Owner before the first bounded call runs in it.

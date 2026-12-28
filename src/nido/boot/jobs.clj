@@ -12,37 +12,44 @@
             [nido.metrology.sample :as sample]
             [nido.session.state :as sstate]))
 
-(defn- chat-conversations
+(defn- chat-measured
   "What Session `session`'s chat spent since its latest down, in `dirs` and in the worktree and home
    of every session of `project` it carried since then (`domain/session-carried`) — one stopped
-   while another was up committed no down of its own — by conversation, model and
-   kind — what its AccountingRow carries [session-row]: the Claude conversations its chat recorded
-   on it since then (`domain/session-chat-conversations`) and no other, and the interactive Codex
-   conversations run in `dirs` since then (`sample/dir-codex-conversations`) — a terminal Codex
+   while another was up committed no down of its own — as {:conversations tokens} by conversation,
+   model and kind — what its AccountingRow carries [session-row]: the Claude conversations its chat
+   recorded on it since then (`domain/session-chat-conversations`) and no other, and the interactive
+   Codex conversations run in `dirs` since then (`sample/dir-codex-conversations`) — a terminal Codex
    names its conversation only once it runs, so none is recorded — never a `codex exec` one; so a
    headless Job run in the same directories is counted on its own row alone
-   [tokens-only-from-the-store]. None where nothing could be read."
+   [tokens-only-from-the-store]. What did not read is left out and said in :unread, the first of it:
+   a Codex rollout that does not read among them, since only it says whose it is."
   [session project dirs]
-  (or (try (let [st   (:state (client/state session))
-                   dirs (into [] (comp (map str) (distinct))
-                              (concat dirs (mapcat (fn [[nm worktree]]
-                                                     [worktree (sstate/session-home-dir (name project) nm)])
-                                                   (some-> st domain/session-carried))))
-                   ids  (some-> st domain/session-chat-conversations)]
-               (merge
-                (when (seq ids)
-                  (select-keys (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs
-                                                         (:down-at st))
-                               ids))
-                ;; A terminal Codex chat's interactive rollouts in the Session's directories are its
-                ;; chat's, from when its chat Enclosure first opened. With no such time there was no
-                ;; chat, and a window from nothing would read every rollout the machine ever wrote.
-                (when-let [since (or (:down-at st)
-                                     (some->> (:chat-enclosures st) (keep :at) seq (apply min)))]
-                  (sample/dir-codex-conversations (str (fs/path (fs/home) ".codex" "sessions")) dirs
-                                                  since))))
-             (catch Exception _ nil))
-      {}))
+  (let [unread  (volatile! nil)
+        unread! (fn [why] (vswap! unread #(or % why)))
+        reading (fn [f] (try (f) (catch Exception e (unread! (or (ex-message e) (str (class e)))) nil)))
+        r       (reading #(client/state session))
+        st      (:state r)
+        _       (when (client/unavailable? r) (unread! "the core did not say which conversations it had"))
+        dirs    (into [] (comp (map str) (distinct))
+                      (concat dirs (mapcat (fn [[nm worktree]]
+                                             [worktree (sstate/session-home-dir (name project) nm)])
+                                           (some-> st domain/session-carried))))
+        ids     (some-> st domain/session-chat-conversations set)
+        ;; A terminal Codex chat's interactive rollouts in the Session's directories are its
+        ;; chat's, from when its chat Enclosure first opened. With no such time there was no
+        ;; chat, and a window from nothing would read every rollout the machine ever wrote.
+        since   (or (:down-at st) (some->> (:chat-enclosures st) (keep :at) seq (apply min)))
+        tokens  (merge
+                 (when (seq ids)
+                   (reading #(select-keys (sample/dir-conversations
+                                           (str (fs/path (fs/home) ".claude" "projects")) dirs (:down-at st) nil
+                                           (fn [conv why] (when (or (nil? conv) (ids conv)) (unread! why))))
+                                          ids)))
+                 (when since
+                   (reading #(sample/dir-codex-conversations (str (fs/path (fs/home) ".codex" "sessions")) dirs since nil
+                                                             (fn [_ why] (unread! why))))))]
+    (cond-> {:conversations (or tokens {})}
+      @unread (assoc :unread @unread))))
 
 (declare command-runner)
 
@@ -76,7 +83,7 @@
    :down        (fn [{:keys [session project dirs stopped]}]
                   (agent/commit-session-down!
                    {:session session :stopped stopped
-                    :measured {:conversations (chat-conversations session project dirs)}}))
+                    :measured (chat-measured session project dirs)}))
    :chat-enclosure    agent/open-chat-enclosure!
    :chat-conversation agent/record-chat-conversation!
    :runner      (fn [type] (command-runner type))

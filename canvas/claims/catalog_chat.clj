@@ -64,7 +64,7 @@
   {:evidence "round" :owner ui-catalog-chat :reads [canvas.ui.catalog-chat/page canvas.ui.catalog-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim preview-is-the-sessions-code-refresh
-  "Each agent turn of the catalog's design session ends, while its chat is open and its session has not ended, with refresh!: a restart of the preview process on the session's worktree as the turn left it, or as it is once brought onto main where a landing had left it behind; nothing is synced or copied. A preview that does not start leaves none running, and the conversation says why."
+  "Each agent turn of the catalog's design session ends, while its chat is open and its session has not ended, with refresh!: a restart of the preview process on the session's worktree as the turn left it, or as it is once brought onto main where a landing had left it behind; nothing is synced or copied. A preview that does not start leaves none running, save one whose process could not be confirmed ended, the one before it or its own, which is tried again each minute until it is [a-preview-ends]; and the conversation says why."
   {:evidence "round" :owner session-preview :reads [canvas.session.preview/refresh! canvas.session.preview/url] :kind "guarantee" :source "judged"})
 
 (Claim streams-are-scoped-to-a-panel

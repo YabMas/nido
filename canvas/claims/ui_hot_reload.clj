@@ -51,7 +51,7 @@
   {:evidence "round" :owner runtime/upgrade! :reads [runtime/upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim status-names-each-services-release
-  "bb nido:core:status names the release each of the core, intake and dashboard containers runs, and says so when the dashboard runs another release than the core, so two releases running at once never read as one."
+  "bb nido:core:status names the release each of the core, intake and dashboard containers was made of, running or stopped, or says why they could not be read, and says so when the dashboard's is another than the core's, so two releases running at once never read as one."
   {:evidence "round" :owner nido-core/status :reads [nido-core/status] :kind "guarantee" :source "judged"})
 
 (Claim published-landing-outlives-its-dashboard

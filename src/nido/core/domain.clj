@@ -4828,6 +4828,7 @@
          [{:event :session-accounted :session (:id owner) :at (or now 0)
            :row (job/session-row (:id owner) [owner]
                                  {:conversations (or (:conversations m) {}) :usage (or (:usage m) {})
+                                  :unread (:unread m)
                                   :up-ms (or (:up-ms m) (session-up-ms before now) 0)})}])))))
 
 (defmethod evolve :job-accounted [state _]

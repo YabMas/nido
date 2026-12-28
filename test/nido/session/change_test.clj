@@ -350,6 +350,18 @@
             (change/record-job-end! log {:state :aborted :why "budget" :ran? true})
             (is (= before (slurp log)))))))))
 
+(deftest a-landing-whose-output-no-longer-reads-still-ends-with-its-exit-and-path
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))
+        lost (fn [a] (fn [_ _]
+                       (let [log (change/latest-output :p "s")] (fs/delete log) (fs/create-dir log))
+                       {:answer (future a)}))]
+    (with-redefs [change/worktree (fn [_ _] home)
+                  core/nido-root  (constantly home)]
+      (doseq [[a exit] [[{:answer :succeeded :exit 0} 0] [{:answer :ended :outcome :failed :exit 3} 3]
+                        [{:answer :ended :state :aborted} -1]]]
+        (let [r (change/publish! :p "s" "0123456789abcdef" (fn [_]) {:job! (lost a)})]
+          (is (= {:exit exit :log (change/latest-output :p "s")} r)))))))
+
 (deftest an-output-whose-landing-named-no-job-has-none
   (is (nil? (change/landing-job "/nowhere/at/all.log"))))
 

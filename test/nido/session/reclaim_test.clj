@@ -181,6 +181,20 @@
       (is (not (str/includes? (sh! repo "git" "worktree" "list" "--porcelain") "/lost")))
       (finally (fs/delete-tree root)))))
 
+(deftest a-workspace-below-what-cannot-be-read-is-kept-and-said
+  (let [{:keys [root repo]} (colocated-repo!)
+        shut (str (fs/path root "shut"))
+        mode #(fs/set-posix-file-permissions shut %)]
+    (try
+      (fs/create-dirs shut)
+      (sh! repo "jj" "workspace" "add" "--name" "away" (str (fs/path shut "away")))
+      (mode "---------")
+      (let [said (java.io.StringWriter.)]
+        (is (= [] (binding [*out* said *err* said] (reclaim/forget-dangling-workspaces! repo))))
+        (is (re-find #"keeps the workspaces away " (str said))))
+      (is (contains? (workspace-names repo) "away"))
+      (finally (mode "rwx------") (fs/delete-tree root)))))
+
 (deftest a-workspace-deleted-with-the-directory-it-lay-in-is-forgotten-where-that-was-nidos
   (let [{:keys [root repo]} (colocated-repo!)
         home (str (fs/path root "home")) tree (str (fs/path home "runs" "r1" "tree"))

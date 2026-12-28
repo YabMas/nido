@@ -488,6 +488,36 @@
             (is (re-find #"did not start in time" (str why)) "and still says why"))
           (is (not (fs/exists? (#'pv/pid-file k)))))))))
 
+(deftest a-stop-that-could-not-end-its-preview-is-tried-again-at-the-next-pass
+  ;; [a-preview-ends]: a chat's reset stops its preview while its session goes on.
+  (with-listener
+    (fn [port]
+      (doseq [replaced? [false true]]
+        (let [s (str "s-" (random-uuid)) k ["p" s] held (atom {:ended [] :argv []}) answers? (atom false)]
+          (in-a-container port held
+            (fn []
+              (with-redefs [enclosure/end! (fn [_ id] (if @answers?
+                                                        (do (swap! held update :ended conj id) {:ended true})
+                                                        {:ended false :why "the core did not answer"}))]
+                (pv/refresh! "p" s)
+                (when replaced? (swap! @#'pv/previews dissoc k))
+                (is (thrown-with-msg? Exception #"the core did not answer" (pv/stop! "p" s)))
+                (reset! answers? true)
+                (testing "a page opened meanwhile has one of its own, never the one being ended"
+                  (reset! held {:ended [] :argv []})
+                  (is (true? (pv/ensure! "p" s)))
+                  (is (= ["nido-ctr-9"] (:ended @held)))
+                  (#'pv/reap-idle! (System/currentTimeMillis))
+                  (is (= 1 (count (:ended @held))) "which stays"))
+                (reset! answers? false)
+                (when replaced? (swap! @#'pv/previews dissoc k))
+                (is (thrown? Exception (pv/stop! "p" s)))
+                (reset! answers? true)
+                (reset! held {:ended [] :argv []})
+                (#'pv/reap-idle! (System/currentTimeMillis))
+                (is (= ["nido-ctr-9"] (:ended @held)))
+                (is (not (fs/exists? (#'pv/pid-file k))))))))))))
+
 (deftest a-preview-the-core-refused-says-why
   (let [s (str "s-" (random-uuid)) held (atom {:ended ["nido-ctr-9"] :argv []}) log (str (fs/create-temp-file))]
     (spit log "container name is taken\n")

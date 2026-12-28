@@ -466,8 +466,9 @@
             ;; per casualty: what counts as taken up again is read against when that session
             ;; was lost, never the kernel's boot (r6-sessions I1)
             running (fn [c] (running-conversations convs (lost-ms c)))
-            session (into {} (map (fn [[c s]] [(:instance-id c) s])) named)
-            only    (when-let [w (names :only)] (set (map (comp :instance-id first) (pick w))))
+            ;; by the casualty: two sessions of one workstream share an instance
+            session (into {} named)
+            only    (when-let [w (names :only)] (set (map first (pick w))))
             facts   (mapv (fn [[c s]]
                             (let [present? (fs/directory? (:worktree c))]
                               {:casualty     c
@@ -477,7 +478,7 @@
                           named)
             rows    (revive/plan {:facts facts :machine (machine-facts) :only only
                                   :all? (boolean (:all opts))})
-            sname   #(get session (get-in % [:facts :casualty :instance-id]))]
+            sname   #(get session (get-in % [:facts :casualty]))]
         (println (str "Revive plan — " (count rows) " workstream" (when (not= 1 (count rows)) "s")
                       " that died with the host:"))
         (doseq [r rows] (println (plan-line r (sname r) (running (get-in r [:facts :casualty])))))

@@ -75,10 +75,11 @@
     "The tokens each Claude Code conversation run in any of the named directories spent from a
      time on, and before another where one is given, read from their transcripts: by conversation
      id — a subagent's under its parent's — then model and kind, each message once by its id. What
-     a Session's chat is metered at when its down is committed, and an operator day at its end. It
+     a Session's chat is metered at when its down is committed, and an operator day at its end. One
+     that does not read is told to `unread!`. It
      knows directories, never the work they are for."
     {:signature [:=> [:catn [:claude-root :string] [:dirs [:sequential :string]] [:since-ms [:maybe :int]]
-                         [:until-ms [:? [:maybe :int]]]]
+                         [:until-ms [:? [:maybe :int]]] [:unread! [:? fn?]]]
                  [:map-of :string [:map-of :string [:map-of :keyword :int]]]]})
   (Operation dir-codex-conversations
     "The tokens each interactive Codex conversation run in any of the named directories spent from a
@@ -87,7 +88,7 @@
      runs, so a Session's chat records no id for it; a rollout `codex exec` started is a headless
      Job's, counted on that Job's row alone, and never one of these."
     {:signature [:=> [:catn [:codex-root :string] [:dirs [:sequential :string]] [:since-ms [:maybe :int]]
-                         [:until-ms [:? [:maybe :int]]]]
+                         [:until-ms [:? [:maybe :int]]] [:unread! [:? fn?]]]
                  [:map-of :string [:map-of :string [:map-of :keyword :int]]]]})
   (Operation conversation-tokens
     "What one conversation spent from a time on, by model and kind, read from its transcript — a

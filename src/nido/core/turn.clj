@@ -668,7 +668,11 @@
                     (when outcome (submit-outcome! runner ws job n outcome))))))))
       (catch Throwable e
         (report! (str "launching " k) e)
-        (let [outcome {:outcome :failed :detail {:reason :launch-failed :message (or (ex-message e) (str e))}}]
+        (let [why     (or (ex-message e) (str e))
+              ;; the host refusing the core a thread is said by what was thrown
+              ;; [a-refused-run-is-resource-exhausted]
+              outcome (classify-exhaustion {:outcome :failed :detail {:reason :launch-failed :message why}}
+                                           why nil (System/currentTimeMillis))]
           ;; thrown once it had started, or may have — no thread to await it on, say — it is ended
           ;; before it is over; thrown before any start was made, it is over now
           (if (or (:started @begun) (:may-run @begun) (launch/start-open? (launch-key ws job) n))

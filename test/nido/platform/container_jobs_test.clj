@@ -204,6 +204,11 @@
                                                     {:verb :run :arg {:id "nido-ctr-0123456789abcde0" :argv ["x"]
                                                                       :caps {:reads-only bad}}})))
           (is (not-any? #(= "run" (second (first %))) @calls))))))
+  (testing "nor as a CI Job, whose gate makes containers that write its worktree"
+    (is (thrown-with-msg? Exception #"no CI Job" (#'container/job-run {:id "nido-ctr-0123456789abcdef" :caps {:ci true :reads-only reader}} ["x"] {})))
+    (is (re-find #"no CI Job" (str (:refused (container/answer-delegated (fn [& _] {:exit 0 :out ""})
+                                                                         {:verb :run :arg {:id "nido-ctr-0123456789abcdef" :argv ["x"] :dir "/nido/code/w"
+                                                                                           :caps {:ci true :reads-only reader}}}))))))
   (is (nil? (#'container/reads-only-refusal reader)))
   (is (= reader (:reads-only (container/job-caps {:reads-only reader}))) "an asker's is passed on"))
 
@@ -420,6 +425,18 @@
         (is (= {:removed true} (remove! other)))
         (is (:refused (run! other)) "a start that reaches the core after the removal makes nothing")
         (is (= 1 @runs))))))
+
+(deftest a-given-up-start-whose-container-was-not-ended-is-not-said-to-be
+  (let [id "nido-ctr-00000000000000d3"
+        call (fn [argv _] (case (second argv)
+                            "run"  (do (#'container/give-up! id ::container/core) {:exit 0 :out "" :err ""})
+                            "stop" {:timed-out true}
+                            {:exit 0 :out "true" :err ""}))]
+    (with-redefs-fn {#'container/delegated? (constantly false)
+                     #'container/job-run (fn [e argv _] {:argv (into ["docker" "run" (:id e)] argv) :env {}})}
+      (fn []
+        (is (re-find #"whether it was ended is not known: .*deadline"
+                     (str (:err (container/answer-delegated call {:verb :run :arg {:id id :argv ["x"] :dir "/nido/code/p"}})))))))))
 
 (deftest an-attempt-in-a-container-is-read-ended-and-let-go-through-its-driver
   ;; A container's wrapper writes its own namespace's pid (1, often): only the driver can say

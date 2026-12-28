@@ -476,10 +476,11 @@
 (defn- reads-only-refusal
   "Why `r`, what a Job that only reads is started with ({:writes [<absolute path> …] :agent-home
    \"claude\"|\"codex\"}), is refused, or nil: a path that is on no volume of the clutch's (`on-volume`),
-   or an agent's directory there is none of. A Job asked for so is never started able to write more
-   instead. Pure."
-  [r]
+   an agent's directory there is none of, or a CI Job's (`ci?`), whose gate makes containers that write
+   its worktree. A Job asked for so is never started able to write more instead. Pure."
+  [r & [ci?]]
   (cond
+    ci? "a Job that only reads is no CI Job: what its CI creates would write its worktree"
     (not (map? r)) "a Job that only reads says what it writes and whose agent it runs"
     (not (#{"claude" "codex"} (:agent-home r))) (str "no agent keeps its home in " (pr-str (:agent-home r)))
     (not (sequential? (:writes r))) "a Job that only reads names the paths it writes"
@@ -757,7 +758,7 @@
         tok   (get-in asker [:env "NIDO_JOB_TOKEN"])
         cap   (when (:ci caps) (ci-cap (:ci-command caps)))
         reads (:reads-only caps)]
-    (when-let [why (when (some? reads) (reads-only-refusal reads))]
+    (when-let [why (when (some? reads) (reads-only-refusal reads (:ci caps)))]
       (throw (ex-info why {:enclosure id})))
     (when (str/blank? image)
       (throw (ex-info "NIDO_CONTAINER_IMAGE names no image for a Job's container" {:enclosure id})))
@@ -1699,8 +1700,10 @@
       {:refused (str "the start of container " id " was given up before it was made")}
       (let [answer (run)]
         (if (given-up? id asker)
-          (do (when (:ended (end! call id)) (remove-container! call id))
-              {:exit -1 :err (str "the start of container " id " was given up; it was ended")})
+          (let [{:keys [ended why]} (end! call id)]
+            (when ended (remove-container! call id))
+            {:exit -1 :err (str "the start of container " id " was given up; "
+                                (if ended "it was ended" (str "whether it was ended is not known: " why)))})
           answer)))
     (finally (swap! delegated-starts update :making dissoc id))))
 
@@ -1799,8 +1802,8 @@
            ;; an image asked by its nido name is run by the id the name holds now
            (and (asked-image caps) (nil? (image-id-of call (asked-image caps))))
            {:refused (str "there is no image " (asked-image caps))}
-           (and (some? (:reads-only caps)) (reads-only-refusal (:reads-only caps)))
-           {:refused (reads-only-refusal (:reads-only caps))}
+           (and (some? (:reads-only caps)) (reads-only-refusal (:reads-only caps) (true? (:ci caps))))
+           {:refused (reads-only-refusal (:reads-only caps) (true? (:ci caps)))}
            :else
            (let [{run :argv added :env} (job-run {:id id :caps (job-caps caps)} argv
                                                  {:dir dir :env env :scope scope :attempt (some-> attempt str)

@@ -236,7 +236,7 @@
     [:queue-ms :int] [:starved-ms :int] [:held-ms :int] [:running-ms :int] [:attempts :int]
     [:usage [:map-of :keyword [:map [:value [:maybe :int]] [:partial :boolean]]]]]
    [:map {:closed true}
-    [:session :string] [:type [:= :session]] [:owners [:vector Owner]]
+    [:session :string] [:type [:= :session]] [:owners [:vector Owner]] [:unread {:optional true} :string]
     [:conversations {:optional true} [:map-of :string Tokens]]
     [:tokens {:optional true} Tokens]
     [:outcome TerminalState]

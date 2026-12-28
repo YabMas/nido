@@ -1023,6 +1023,23 @@
              (sut/dir-codex-conversations tmp ["/wt"] nil)))
       (is (= {} (sut/dir-codex-conversations tmp ["/wt"] (inst-ms #inst "2026-12-01T11:00:00.000Z")))
           "nothing spent before the window counts")
+      (testing "a transcript that does not read is told to the one who asks, never only skipped"
+        (let [told   (atom [])
+              told!  (fn [conv why] (swap! told conj [conv (string? why)]))
+              broken (fn [& _] (throw (java.io.IOException. "no")))
+              dir    (fs/path tmp "claude" (#'sut/project-dir-name "/wt"))]
+          (fs/create-dirs dir)
+          (spit (str (fs/path dir "c1.jsonl")) "{}\n")
+          (with-redefs-fn {#'sut/file-data broken}
+            #(do (is (= {} (sut/dir-conversations (str (fs/path tmp "claude")) ["/wt"] nil nil told!)))
+                 (is (= {} (sut/dir-codex-conversations tmp ["/wt"] nil nil told!)))))
+          (is (= [["c1" true] [nil true] [nil true] [nil true]] @told))
+          (testing "but where no such agent ever ran there is nothing to read, and nothing to tell"
+            (reset! told [])
+            (is (= {} (sut/dir-conversations (str (fs/path tmp "none")) ["/wt"] nil nil told!)
+                   (sut/dir-conversations (str (fs/path tmp "claude")) ["/other"] nil nil told!)
+                   (sut/dir-codex-conversations (str (fs/path tmp "none")) ["/wt"] nil nil told!)))
+            (is (= [] @told)))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest the-census-walks-every-class-slice-the-runtime-places-containers-in

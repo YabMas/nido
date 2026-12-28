@@ -361,21 +361,22 @@
   session-row
   "The one AccountingRow of a Session's Enclosure, folded when a down of the Session is committed:
    what its chat was metered at — `measured`'s :conversations (tokens by model and kind, per
-   conversation the chat ran) and :usage — and how long it was up (:up-ms). Each of its services
-   is a Job with a row of its own."
+   conversation the chat ran), why some of them did not read (:unread) and :usage — and how long it
+   was up (:up-ms). Each of its services is a Job with a row of its own."
   [session owners measured]
-  {:session       session
-   :type          :session
-   :owners        (vec owners)
-   :outcome       :succeeded
-   :requests      []
-   :queue-ms      0
-   :starved-ms    0
-   :held-ms       0
-   :running-ms    (or (:up-ms measured) 0)
-   :attempts      0
-   :conversations (or (:conversations measured) {})
-   :usage         (or (:usage measured) {})})
+  (cond-> {:session       session
+           :type          :session
+           :owners        (vec owners)
+           :outcome       :succeeded
+           :requests      []
+           :queue-ms      0
+           :starved-ms    0
+           :held-ms       0
+           :running-ms    (or (:up-ms measured) 0)
+           :attempts      0
+           :conversations (or (:conversations measured) {})
+           :usage         (or (:usage measured) {})}
+    (:unread measured) (assoc :unread (:unread measured))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :map] :AccountingRow]}
   operator-row

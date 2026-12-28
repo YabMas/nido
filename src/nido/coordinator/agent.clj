@@ -1024,7 +1024,7 @@
       (keep-launch! loop-launch agent answer started (System/currentTimeMillis)))
     answer))
 
-;; ── a Session's service Jobs ─────────────────────────────────────────────────
+;; ── a Session: its downs, its chat's Enclosure and conversations ─────────────
 
 (defn- open-session!
   "Record Session `session` — its stream's key and its Owner's id — once: answers the core's
@@ -1034,27 +1034,6 @@
                            {:command :open-session
                             :session {:id session :project (str (name project)) :instance-id (str instance-id)}})]
     (if (= :stream-not-empty (get-in o [:refused :reason])) {:events []} o)))
-
-(defn ^{:malli/schema [:=> [:cat :map] :Handed]}
-  open-handed!
-  "Open a session service's Job — owned by its Session, of the service JobType `:type`, carrying
-   `:spec` — whose Attempt is started where it is handed, and answer it once the core admits it.
-   `opts`: :session (its key, `client/session-key`), :project, :instance-id, :type, :spec. The
-   Session's Owner is recorded first, so the Job is owned before it exists. A service Job requests
-   nothing and carries no budget, so the core admits it as it opens it. Answers, a value and never
-   thrown, :admitted with the Job's id — its Attempt is started under the launch id
-   \"<session>/<job>\", with `recorder` bound — or the core's refusal, or that it was not reached."
-  [{:keys [session type spec] :as opts}]
-  (or (not-reached (open-session! opts))
-      (let [job    (str (name type) "-" (subs (str (random-uuid)) 0 8))
-            opened (client/command! session (str "open/" session "/" job)
-                                    {:command :open-job :job job :type type
-                                     :owner {:kind :session :id session} :spec (or spec {})})]
-        (or (not-reached opened)
-            (let [adm (admitted session job)]
-              (cond (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
-                    (:ended adm)       {:answer :core-refused :reason :ended-before-admission}
-                    :else              {:answer :admitted :job job}))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :DownCommitted]}
   commit-session-down!
@@ -1082,7 +1061,7 @@
   open-chat-enclosure!
   "The Enclosure Session `(:session opts)`'s chat runs in until its next down [session-enclosure]:
    the one recorded on the Session since its latest down, else a :session Enclosure owned by the
-   Session, made and recorded on it now — the Session recorded first, as `open-handed!` records it
+   Session, made and recorded on it now — the Session recorded first
    (`opts` :project and :instance-id). The reaper ends it once a down of the Session is committed.
    Answers, a value and never thrown, :opened with the Enclosure, the core's refusal, or that it
    was not reached."

@@ -797,6 +797,29 @@
                (take 2 (map (juxt :kind :text) (:items (chat/transcript c))))))
         (is (not-any? #(= :prompt (first %)) @calls))))))
 
+(deftest a-reset-as-an-earlier-dashboards-turn-ends-leaves-nothing-of-it
+  ;; [old-process-cannot-touch-new]: the reset is taken before the ended turn's conversation is
+  ;; loaded again, so there is nothing of it to load, to put back or to end.
+  (let [{:keys [calls handler redefs]} (fake-acp "x")
+        ended (atom 0)
+        c     (assoc c :on-turn-end (fn [_] (swap! ended inc)))
+        k     (#'chat/chat-key c)]
+    (keep-id! "acp-old")
+    (with-redefs-fn (taking-over redefs :turn)
+      (fn []
+        (chat/send! c "more" [] [])
+        (is (within #(some (fn [i] (= :error (:kind i))) (:items (chat/transcript c)))))
+        (locking (#'chat/start-lock k)
+          (@handler {:method "_nido/turn-ended"})
+          (is (chat/reset! c)))
+        (Thread/sleep 300)
+        (locking (#'chat/start-lock k)
+          (is (= [] (vec (:items (chat/transcript c))))))
+        (is (= 0 @ended))
+        (is (not-any? #(= :load (first %)) @calls))
+        (chat/send! c "hi" [] [])
+        (is (within #(= [[:user "hi"] [:agent "x"]] (map (juxt :kind :text) (:items (chat/transcript c))))))))))
+
 (deftest an-agent-with-no-turn-left-by-an-earlier-dashboard-is-replaced
   (let [{:keys [calls redefs]} (fake-acp "again")]
     (keep-id! "acp-old")

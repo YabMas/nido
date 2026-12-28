@@ -57,7 +57,7 @@
                     [:attempt [:enum :first :retry :relaunch :stand-in]]]]
                   [:stage {:optional true} :keyword]]
                  spent-entries)]
-   [:session (closed answered-entries [[:session :string] [:type [:= :session]]] spent-entries)]
+   [:session (closed answered-entries [[:session :string] [:type [:= :session]] [:unread {:optional true} :string]] spent-entries)]
    [:operator (closed answered-entries
                       [[:operator :string] [:day :string] [:type [:= :operator]]
                        [:owners [:vector Owner]] [:conversations [:map-of :string Tokens]]

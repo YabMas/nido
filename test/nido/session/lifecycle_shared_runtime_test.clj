@@ -64,6 +64,24 @@
         (is (= "brian--ws-1" (:instance-id (get (state/read-registry) (wt "feat"))))
             "though the caller names no runtime, as a reset of a person's own session does not")))))
 
+(deftest a-stop-is-of-the-runtime-its-session-is-on-whatever-its-caller-names
+  ;; The workstream that holds a session may have changed since it came up.
+  (let [elsewhere {:project "brian" :runtime-key "ws-new"}
+        gone      #(with-redefs [nido.session.lifecycle/keep-uncommitted-work! (constantly nil)
+                                 nido.session.lifecycle/remove-worktree!       (fn [ctx & _] (fs/delete-tree (:wt-path ctx)))]
+                     (lifecycle/destroy! %1 %2))]
+    (doseq [verb [lifecycle/down! lifecycle/restart! lifecycle/reset! gone]]
+      (with-two
+        (fn [{:keys [rec wt]}]
+          (verb "feat" elsewhere)
+          (is (= [] (instances rec)) "the other session on it is seen")
+          (when-let [e (get (state/read-registry) (wt "feat"))]
+            (is (= ["brian--ws-1" "ws-1"] ((juxt :instance-id :runtime-key) e)) "and it comes back there"))
+          (when (get (state/read-registry) (wt "feat")) (lifecycle/down! "feat" elsewhere))
+          (is (= [] (instances rec)))
+          (verb "other" elsewhere)
+          (is (= ["brian--ws-1"] (instances rec)) "and the down committed is its own"))))))
+
 (deftest what-removes-is-refused-only-where-a-down-is-owed
   (with-two
     (fn [{:keys [rec wt]}]

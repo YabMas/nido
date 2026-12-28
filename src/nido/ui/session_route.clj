@@ -319,13 +319,15 @@
 
 (defn- pass-answer!
   "Copy an app's one answer from `src` to `out`, with those before it that only say it is on its way (100,
-   103). `taken!` is handed whether it takes up a WebSocket (101), before its client can know."
+   103). `taken!` is handed whether it takes up a WebSocket (101), before its client can know. A head that is
+   no HTTP answer's, or is too long, ends the app's side there, nothing of it passed on: behind it nobody
+   can say what the app sends, or whether it is done."
   [src ^OutputStream out moved! taken!]
   (loop []
     (let [head (take-through! src ["\n\r\n" "\n\n"] (* 16 head-limit))
           code (when (string? head) (second (re-find #"^HTTP/1\.[01] (\d{3})" head)))]
-      (cond (= ::long head)                              nil
-            (nil? code)                                  (do (when (string? head) (text! out head)) (pass-rest! src out moved!))
+      (cond (= ::ended head)                             (pass-rest! src out moved!)
+            (nil? code)                                  nil
             (= "101" code)                               (do (taken! true) (text! out head) (pass-rest! src out moved!))
             (str/starts-with? code "1")                  (do (text! out head) (moved!) (recur))
             :else                                        (do (taken! false) (text! out (closing head)) (pass-rest! src out moved!))))))

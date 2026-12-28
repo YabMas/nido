@@ -210,10 +210,10 @@
     "The names of a Session's members that are up, as the core last committed it."
     {:signature [:=> [:catn [:state :map]] [:set :string]]}
     (Claim silence-never-ends-a-session-s-chats
-      "A member that comes up, goes silent or is lost to a host boot is recorded so and nothing else: no down of its Session is committed for it, so no chat of the Session's ends and no other member goes down."
+      "A member that comes up, goes silent or is lost to a host boot is recorded so, and no down of its Session is committed for it, so no chat of the Session's ends and no other member goes down."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-stop-is-down-in-its-own-commit
-      "The commit that records a session taken down on purpose records it down. It is the registration the stop itself read that is taken down, whether or not the core has recorded it yet."
+      "The commit that records a session taken down on purpose records it down. It is the registration the stop itself read that is taken down, whether or not the core has recorded it yet, and, where the stop read none, the one the core holds."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-session-s-down-takes-all-it-held-up
       "The commit of a Session's down takes every session it then holds up down with it."
@@ -222,10 +222,10 @@
       "While it is a member, a session a stop took down comes up again only by a registration later than the one taken down, or by a heartbeat more than [:presence :stop-ms] after it was last taken down, counted only while the core was listening, which says it was not stopped. One that runs no service has no heartbeat: whatever took it down, it comes up by a later registration alone."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-late-request-touches-no-newer-registration
-      "A request that a session was brought up, was stopped or has left names the registration it is about, and is refused, changing nothing, where the Session holds a later registration of that name, or held one that left, whenever and in whatever order it arrives. One that names none, as an older release sends it, is decided without this."
+      "A request that a session was brought up or was stopped names the registration it is about, and is refused, changing nothing, where the Session holds a later registration of that name, or held one that left, whenever and in whatever order it arrives. One that a session has left is refused so where the member the Session holds is of a later registration than it names: a later one that was stopped before it was recorded as a member keeps nobody a member. A stop that names no registration is refused so where one is later than its look at who else is up; any other request that names none, as an older release sends it, is decided without this."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-late-down-ends-no-session-that-came-since
-      "The down of a Session names when its stop looked who else is up: where another session was registered on the Session, or recorded brought up, after that look, or the Enclosure the Session's chat runs in was opened after it, only the session stopped goes down, and no down of the Session is committed, so no chat and no service Job of it ends."
+      "The down of a Session names when its stop looked who else is up. Where the core holds by then that another session the Session still carries was registered after that look, or was brought up after it and is up, or that the Enclosure the Session's chat runs in was opened after it, only the session stopped goes down, and no down of the Session is committed, so no chat and no service Job of it ends."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim one-that-left-holds-nothing-up
       "A session that leaves its Session, whichever release recorded it leaving, is up on it no more and leaves no trace of having been up or taken down: one that joins under its name again, registered no earlier than it, starts as one never seen."

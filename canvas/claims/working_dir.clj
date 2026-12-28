@@ -10,7 +10,7 @@
             [canvas.platform.launch :as launch]))
 
 (Claim started-in-an-existing-directory
-  "Every process platform-launch starts runs in a directory chosen as it starts: the one its caller gives, entered by its path; else the directory the calling process was started in, entered by its path, so one removed and made again at that path is the one it runs in; else, where no directory is at that path any longer, the calling user's home directory — never a working directory that no longer exists."
+  "Every process platform-launch starts runs in a directory chosen as it starts: the one its caller gives, entered by its path; else the directory the calling process was started in, entered by its path, so one removed and made again at that path is the one it runs in; else, where no directory is at that path any longer, the calling user's home directory — never a working directory that no longer exists. One started in a container of its own whose caller gives none runs in its image's working directory."
   {:evidence "test" :owner launch/platform-launch
    :reads [launch/call! launch/start-attempt! launch/start-owned! launch/start-tethered!]
    :kind "guarantee" :source "judged"})

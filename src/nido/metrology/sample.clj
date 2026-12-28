@@ -946,7 +946,12 @@
   (let [rel (str (fs/relativize root f))]
     (first (str/split (str/replace rel #"\.jsonl$" "") #"/"))))
 
-(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:maybe :int] [:? [:maybe :int]]]
+(defn- or-unread
+  "What `f` reads; nil where it throws, `unread!`, where there is one, handed `conv` and why."
+  [unread! conv f]
+  (try (f) (catch Exception e (when unread! (unread! conv (or (ex-message e) (str (class e))))) nil)))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:maybe :int] [:? [:maybe :int]] [:? fn?]]
                        [:map-of :string [:map-of :string [:map-of :keyword :int]]]]}
   dir-conversations
   "The tokens each Claude Code conversation run in any of `dirs` spent from `since-ms` on (every
@@ -954,16 +959,17 @@
    read from the transcripts under `claude-root` (~/.claude/projects), a subagent's under its
    parent conversation: each message once, by its id, at its earliest time, as the :agents pass
    counts it, under the first conversation that holds it. A directory none ran in spends nothing;
-   a file that does not read costs only its own messages."
-  [claude-root dirs since-ms & [until-ms]]
+   a file that does not read costs only its own messages, and `unread!`, where it is given, is
+   handed its conversation and why — no conversation for a directory that cannot be listed."
+  [claude-root dirs since-ms & [until-ms unread!]]
   (let [files (for [d (distinct dirs)
                     :let [root (str (fs/path claude-root (project-dir-name d)))]
                     :when (fs/directory? root)
-                    f (concat (try (glob root "*.jsonl") (catch Exception _ nil))
-                              (try (glob root "*/subagents/agent-*.jsonl") (catch Exception _ nil)))]
+                    f (concat (or-unread unread! nil #(glob root "*.jsonl"))
+                              (or-unread unread! nil #(glob root "*/subagents/agent-*.jsonl")))]
                 [(transcript-conversation root f) f])
         by-conv (reduce (fn [acc [conv f]]
-                          (if-let [d (try (file-data :claude f) (catch Exception _ nil))] (update acc conv (fnil conj []) d) acc))
+                          (if-let [d (or-unread unread! conv #(file-data :claude f))] (update acc conv (fnil conj []) d) acc))
                         (sorted-map) files)
         times (apply merge-with min {} (map :times (mapcat val by-conv)))]
     (first
@@ -1012,7 +1018,7 @@
   (group-by (fn [p] (or (second (re-find rollout-id-re p)) (str/replace (fs/file-name p) #"\.jsonl$" "")))
             (glob root "**/rollout-*.jsonl")))
 
-(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:maybe :int] [:? [:maybe :int]]]
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:maybe :int] [:? [:maybe :int]] [:? fn?]]
                        [:map-of :string [:map-of :string [:map-of :keyword :int]]]]}
   dir-codex-conversations
   "The tokens each interactive Codex conversation run in any of `dirs` spent from `since-ms` on
@@ -1023,14 +1029,15 @@
    Job's, counted on that Job's row alone, and is never one of these. Each response once, by its
    record where one stands at its place in the running total and by its token_count otherwise, as
    `codex-points` counts it; a rollout not written since `since-ms` spends nothing in the window
-   and is not read; a file that does not read costs only itself."
-  [codex-root dirs since-ms & [until-ms]]
+   and is not read; a file that does not read costs only itself, and `unread!`, where it is given,
+   is handed nil, since only the file says whose it is, and why."
+  [codex-root dirs since-ms & [until-ms unread!]]
   (let [dirs  (set (map str dirs))
         files (when (and (seq dirs) (fs/directory? codex-root))
-                (for [f (try (glob codex-root "**/rollout-*.jsonl") (catch Exception _ nil))
+                (for [f (or-unread unread! nil #(glob codex-root "**/rollout-*.jsonl"))
                       :when (or (nil? since-ms)
                                 (>= (.lastModified (java.io.File. (str f))) (long since-ms)))
-                      :let [d (try (file-data :codex (str f)) (catch Exception _ nil))]
+                      :let [d (or-unread unread! nil #(file-data :codex (str f)))]
                       :when (and d (contains? dirs (:cwd d)) (some? (:source d)) (not= "exec" (:source d)))]
                   d))
         in?   (fn [{:keys [at]}] (not (or (and since-ms (< (or at Long/MAX_VALUE) since-ms))

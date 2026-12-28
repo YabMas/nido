@@ -160,7 +160,9 @@
   (let [row (job/session-row "nido/s" [{:kind :session :id "nido/s"}] {:tokens {"opus" {:output 3}} :up-ms 9})]
     (is (= :session (:type row)))
     (is (= "nido/s" (:session row)))
-    (is (= 9 (:running-ms row)))))
+    (is (= 9 (:running-ms row)))
+    (is (not (contains? row :unread)))
+    (is (= "why" (:unread (job/session-row "nido/s" [] {:conversations {} :unread "why"}))))))
 
 (deftest the-cpu-request-is-raised-by-five-partial-peaks-never-lowered
   (let [row (fn [v] {:usage {:cpu-pct {:value v :partial true}}})]

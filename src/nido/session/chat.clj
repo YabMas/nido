@@ -515,10 +515,12 @@
   "The turn an earlier dashboard began for `chat`, held by `owner`, has ended, and its agent with
    it: the chat is no longer busy, its conversation is loaded again, which holds the turn, and its
    `:on-turn-end` runs. What was sent and refused while it ran goes in again after it. Once, off the
-   thread that heard it."
+   thread that heard it, and none of it where the conversation was reset first (`reset!`)."
   [chat owner]
   (let [k (chat-key chat)
         ours? (fn [m] (identical? owner (get-in m [k :owner])))
+        ;; stands in the chat's state until the end's work is taken up; a reset takes it out
+        ending (Object.)
         ;; the items without the note that a turn runs; `:sent`, by now the message refused, stays the
         ;; item it was, so the load compares what stands before it (`answered-from`)
         settled (fn [{:keys [sent transcript] :as s}]
@@ -529,6 +531,7 @@
         [before] (swap-vals! chats (fn [m]
                                      (if (ours? m)
                                        (update m k #(-> (settled (dissoc % :conn :acp-id :owner :turn))
+                                                        (assoc :ending ending)
                                                         ;; what was asked of the person meanwhile is the turn's own
                                                         (cond-> (not (:history-file chat)) (assoc :transcript (transcript/empty-transcript)))))
                                        m)))]
@@ -536,13 +539,20 @@
       (future
         (binding [*owner* ::any]
           (some-> (get-in before [k :conn]) acp/close!)
-          (try (ensure-agent! chat true) (catch Throwable _ nil))
-          (when-not (:history-file chat)
-            (doseq [{:keys [kind text refs images]} (get-in before [k :transcript :items])
-                    :when (#{:user :error} kind)]
-              (fold! k (cond-> {:local kind :text text} (= :user kind) (assoc :refs refs :images images)))))
-          (notify! k)
-          (turn-ended! chat))))))
+          ;; under the lock a reset takes, so it comes wholly before this or wholly after
+          (when-let [[now-held] (locking (start-lock k)
+                                  (when (identical? ending (:ending (state k)))
+                                    (try (ensure-agent! chat true) (catch Throwable _ nil))
+                                    (when-not (:history-file chat)
+                                      (doseq [{:keys [kind text refs images]} (get-in before [k :transcript :items])
+                                              :when (#{:user :error} kind)]
+                                        (fold! k (cond-> {:local kind :text text} (= :user kind) (assoc :refs refs :images images)))))
+                                    (swap! chats update k dissoc :ending)
+                                    (notify! k)
+                                    (fs/delete-if-exists (turn-file chat))
+                                    [(:owner (state k))]))]
+            ;; what the end's work writes reaches no conversation that has since replaced this one
+            (binding [*owner* now-held] (do-end! chat))))))))
 
 (defn- ended-unattended!
   "Do the end's work of a turn that ended while no dashboard was there, at most once — what is owed is
@@ -703,7 +713,7 @@
                                          (if (working? (get m k))
                                            m
                                            (update m k #(-> %
-                                                            (dissoc :conn :acp-id :owner)
+                                                            (dissoc :conn :acp-id :owner :ending)
                                                             (assoc :transcript (transcript/empty-transcript)
                                                                    :loading? false))))))
             {:keys [conn]} (get before k)]

@@ -467,6 +467,18 @@
   (let [r (or (get @previews k) (let [m (recorded k)] (when (:enclosure m) m)))]
     (when (and r (listening? r)) r)))
 
+(defn- given-up?
+  "Whether the preview recorded for `k` is to be ended (`give-up!`), so none to use again."
+  [k]
+  (some? (:given-up (recorded k))))
+
+(defn- give-up!
+  "Mark in its record that preview `k`, which could not be ended, is to be: the watch tries again at each
+   pass until it is (`reap-idle!`), and whoever wants a preview meanwhile has another started."
+  [k]
+  (when-let [r (or (get @previews k) (recorded k))]
+    (spit (pid-file k) (pr-str (assoc (dissoc r :starter) :given-up (System/currentTimeMillis))))))
+
 (defn- started!
   "What `start` answers, a preview of `k` it started, `starts` saying meanwhile and after how that start
    stands; one that throws leaves none running, so its
@@ -482,8 +494,7 @@
                    (try (release! k)
                         e
                         (catch Exception why
-                          (when-let [r (get @previews k)]
-                            (spit (pid-file k) (pr-str (assoc (dissoc r :starter) :given-up (System/currentTimeMillis)))))
+                          (give-up! k)
                           (ex-info (str (ex-message e) ". " (ex-message why) " Nido goes on trying to end it.")
                                    (or (ex-data e) {}) e))))]
            (if (::ended (ex-data e))
@@ -510,16 +521,16 @@
 
 (defn- start-if-none!
   "The preview of `session` this dashboard runs, started where none answers — one that is still
-   starting is waited for, and one a dashboard since replaced left is stopped, and started from the
-   code as it is now."
+   starting is waited for, and one a dashboard since replaced left, or one that is to be ended, is
+   stopped, and started from the code as it is now."
   [project session]
   (let [k [(name project) session]]
     (locking previews
       (let [r (get @previews k)]
         (used! k)
         (cond
-          (and r (listening? r)) r
-          (and r (not (gone? r))) (started! k #(await-up! k r))
+          (and r (listening? r) (not (given-up? k))) r
+          (and r (not (gone? r)) (not (given-up? k))) (started! k #(await-up! k r))
           :else (started! k (fn []
                               (stop-running! k)
                               (stop-recorded! k)
@@ -590,7 +601,7 @@
    preview's own process. Throws when the preview will not start. For a request that carries the
    person's key: it runs the session's code."
   [project session]
-  (if (or (previewing?) (running [(name project) session]))
+  (if (or (previewing?) (let [k [(name project) session]] (and (running k) (not (given-up? k)))))
     false
     (do (start-if-none! project session) true)))
 
@@ -605,7 +616,8 @@
   refresh!
   "Restart `session`'s preview on the port platform-process picks for it — the one it held, while
    that is still free — returning once the new process answers, so it reads the worktree as it is.
-   Throws when the new process does not start, leaving none running. Starts nothing for a session
+   Throws when the new process does not start, leaving none running but one that could not be ended,
+   which the watch goes on ending. Starts nothing for a session
    that has ended, and says nothing of one that is down or still coming up again: what its last turn
    left is on nobody's screen. One that is up all the same throws why: a down or destroy cut short,
    and also one still under way, which ends the chat's turn before the session reads as down."
@@ -682,18 +694,19 @@
   stop!
   "Stop `session`'s preview — the process this dashboard started, or one another process of the
    clutch recorded — and give its port back to the ledger, so none serves it until the next
-   `url`, `ensure!` or `refresh!` starts one on a port picked then."
+   `url`, `ensure!` or `refresh!` starts one on a port picked then. Throws where it could not be
+   ended, which the watch then tries again (`give-up!`)."
   [project session]
   (let [k [(name project) session]]
     (locking previews
-      (release! k)
+      (try (release! k) (catch Exception e (give-up! k) (throw e)))
       nil)))
 
 (defn- over?
-  "Whether the preview of `k` is to end whoever uses it: its start was given up, or its session has
-   ended since."
+  "Whether the preview of `k` is to end whoever uses it: its start was given up or a stop of it failed,
+   or its session has ended since."
   [[project session :as k]]
-  (boolean (or (:given-up (recorded k)) (held-by k)
+  (boolean (or (given-up? k) (held-by k)
                (try (not (fs/directory? (code-dir project session))) (catch Exception _ false)))))
 
 (defn- settle-waited!
@@ -718,7 +731,7 @@
 
 (defn- reap-idle!
   "Stop every preview nobody has used for `idle-ms` at `now` and no connection is joined to, and,
-   used or not, every one whose start was given up or whose session has ended (`over?`). One this
+   used or not, every one that could not be ended before or whose session has ended (`over?`). One this
    process has not seen used — a dashboard since replaced started it — counts from now. One that
    could not be ended keeps its record for the next pass and holds up no other; why its start failed
    is kept once it is ended."

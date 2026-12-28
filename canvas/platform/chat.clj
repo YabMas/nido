@@ -21,10 +21,10 @@
     "No program run in a chat's container, a setuid one or one with file capabilities that root in a CI container left on the code volume included, gives a process there a user or a capability that process did not have: the container is made with no-new-privileges."
     {:evidence "test" :reads [platform-chat run-argv] :kind "guarantee" :source "judged"})
   (Claim a-chats-container-is-the-cores-to-word
-    "What a chat's container runs, mounts and is called is the core's alone: a request says which chat, its role, its session and its directory, and is refused where the role is none, the session is not the role's, or the directory, its symlinks resolved, is not the role's own under the clutch's code or home."
+    "What a chat's container runs, mounts and is called is the core's alone: a request says which chat, its role, its session and its directory, and is refused where the role is none, the session is not the role's, or the directory, its symlinks resolved, is not the role's own under the clutch's code or home. A chat whose agent runs already is answered with that one, held to the same as it started, whatever else the request says."
     {:evidence "test" :reads [platform-chat ask! refusal run-argv] :kind "guarantee" :source "judged"})
   (Claim only-the-operators-chat-reaches-every-session
-    "Of all that asks the core on the socket every container mounts, only the container the core recorded as the operator's chat runs session verbs on a session other than its own; upgrade, stop and prune stay the control socket's, for it too."
+    "Of all that asks the core on the socket every container mounts, only the container the core recorded as the operator's chat runs any session verb on any session of the clutch; every other is held to its own session, those of its workstream's units and their probes, and of any other's to a bring-up; upgrade, stop and prune stay the control socket's, for it too."
     {:evidence "test" :reads [platform-chat operator?] :kind "guarantee" :source "judged"})
   (Operation container-name "The name of the container of one chat's agent in a clutch. Pure."
     {:signature [:=> [:catn [:clutch :string] [:chat :string]] :string]})
@@ -57,13 +57,13 @@
 
    HIDES the framing, who holds the relay and which turn runs."
   (Claim an-unkeyed-connection-gets-nothing
-    "A connection that has not given the container's key is answered nothing, is closed within seconds or a few hundred bytes, and neither keeps the keyed one out nor displaces it; the key is compared in constant time, and is in no argv, log or variable the agent is given."
+    "A connection that has not given the container's key is answered nothing, is closed within seconds or a few hundred bytes, and neither keeps the keyed one out by being held open, however many are, nor displaces it; the key is compared in constant time, and is in no argv, log or variable the agent is given."
     {:evidence "test" :reads [platform-chat-relay serve! agent!] :kind "guarantee" :source "judged"})
   (Claim a-turn-outlives-its-dashboard
-    "A turn that runs when its dashboard goes runs to its end, and a later keyed connection is told so, may answer what the agent still asks and may cancel it."
+    "A turn that runs when its dashboard goes runs to its end, unless its agent falls silent for half an hour with nobody connected [an-abandoned-agent-ends], and a later keyed connection is told so, may answer what the agent still asks and may cancel it."
     {:evidence "test" :reads [platform-chat-relay taken gone said heard] :kind "guarantee" :source "judged"})
   (Claim an-abandoned-agent-ends
-    "An agent nobody is connected to ends by itself: within a minute where no turn runs, and within half an hour of its last word where one does."
+    "An agent nobody is connected to ends by itself: a minute after the connection went where no turn runs, and where one does, half an hour after its last word or after the connection went, whichever came later."
     {:evidence "test" :reads [platform-chat-relay due] :kind "guarantee" :source "judged"})
   (Operation waiting "A relay nobody has reached yet. Pure."
     {:signature [:=> [:catn [:now :int]] :map]})

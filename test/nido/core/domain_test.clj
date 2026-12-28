@@ -2038,7 +2038,10 @@
     (is (= {:session session-k :type :session :owners [session-owner]
             :conversations {"conv-1" {"m" {:output 3}}} :running-ms 3000}
            (select-keys row [:session :type :owners :conversations :running-ms]))
-        "up from its first service Job's opening to the down")))
+        "up from its first service Job's opening to the down")
+    (let [[_ es] (d/step s {:command :commit-session-down :now 4000 :measured {:conversations {} :unread "why"}})]
+      (is (= "why" (:unread (:row (first (filter #(= :session-accounted (:event %)) es)))))
+          "and says where its chats' transcripts did not read"))))
 
 (deftest a-core-job-whose-clock-ran-out-is-aborted-not-cancelled
   (let [s (steps ws-born (conj (vec two-units)

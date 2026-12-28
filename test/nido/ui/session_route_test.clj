@@ -557,6 +557,19 @@
                     (ended! "its app leaves")))
                 (finally (stop))))))))))
 
+(deftest an-answer-that-is-no-http-ends-its-side
+  (with-redefs [route/ended-wait-ms 300]
+    (doseq [said ["hello there\r\n\r\n" "HTTP/2 200\r\n\r\n" "HTTP/1.1 OK\n\n"]]
+      (let [[port stop] (answering-app said false false (atom ""))]
+        (try
+          (with-front port
+            (fn [sock]
+              (with-open [^java.net.Socket c (sock)]
+                (.setSoTimeout c 3000)
+                (say! c "GET /1 HTTP/1.1\r\nHost: a.p.localhost\r\n\r\n" false)
+                (is (= "" (all-of c)) "while both stay, silent"))))
+          (finally (stop)))))))
+
 (deftest a-connection-both-sides-hold-open-is-not-cut
   (let [say!  (fn [^java.net.Socket c s] (doto (.getOutputStream c) (.write (.getBytes ^String s)) (.flush)))
         [port stop] (app-side (fn [^java.net.Socket c]

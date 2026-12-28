@@ -118,6 +118,12 @@
       (is (= [{:project "nido" :day (#'spend/day-of (at 5)) :tokens {[:input "m"] 9} :running-ms 0}]
              (:days m))))))
 
+(deftest a-session-whose-transcripts-did-not-read-is-listed-and-blocks-no-figure
+  (let [row (session-fact "nido/ws-1" "s" :conversations (conv "c" 3) :unread "broken")
+        m   (spend/model (input :rows [row]))]
+    (is (= [{:source "accounting row s" :why "broken"}] (:unreadable m)))
+    (is (= 3 (in (:tokens (first (:workstreams m))))))))
+
 (deftest a-row-s-stage-is-the-one-it-names
   (let [w (first (:workstreams (spend/model (input :rows [(job-fact "nido/ws-1" "a" :agent :stage :implement :conversations (conv "a" 3))
                                                           (job-fact "nido/ws-1" "d" :dispose :conversations (conv "d" 4))]))))]

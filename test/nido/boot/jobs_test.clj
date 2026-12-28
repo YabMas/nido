@@ -25,7 +25,7 @@
                                               "job-conv"    {"m" {:input 70}}})
                   sample/dir-codex-conversations (constantly {})]
       (is (= {"chat-1" {"m" {:input 5}}}
-             (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"])))
+             (:conversations (#'jobs/chat-measured "session:nido/i" "nido" ["/w"]))))
       (is (= 1000 @since) "its tokens are read from its latest down on"))))
 
 (deftest a-down-meters-the-chats-of-every-session-its-session-carried
@@ -42,14 +42,14 @@
                   sample/dir-conversations (fn [_ dirs & _] (reset! asked dirs) {"a-chat" {"m" {:input 7}}})
                   sample/dir-codex-conversations (constantly {})]
       (is (= {"a-chat" {"m" {:input 7}}}
-             (#'jobs/chat-conversations "session:nido/ws-1" "nido" ["/wt/b" "/home/nido/b"])))
+             (:conversations (#'jobs/chat-measured "session:nido/ws-1" "nido" ["/wt/b" "/home/nido/b"]))))
       (is (= {"/wt/a" 1 "/wt/b" 1 "/home/nido/a" 1 "/home/nido/b" 1} (frequencies @asked))))))
 
 (deftest a-session-whose-chat-recorded-nothing-carries-no-tokens
   (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}}})
                 sample/dir-conversations (fn [& _] {"job-conv" {"m" {:input 70}}})
                 sample/dir-codex-conversations (constantly {})]
-    (is (= {} (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"])))))
+    (is (= {} (:conversations (#'jobs/chat-measured "session:nido/i" "nido" ["/w"]))))))
 
 (deftest a-sessions-row-carries-its-terminal-codex-chats
   ;; A terminal Codex chat records no id: its interactive rollouts in the Session's directories,
@@ -59,8 +59,29 @@
                   sample/dir-conversations (fn [& _] {})
                   sample/dir-codex-conversations (fn [_ dirs since & _] (reset! asked [dirs since])
                                                    {"codex-1" {"gpt" {:input 3}}})]
-      (is (= {"codex-1" {"gpt" {:input 3}}} (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"])))
+      (is (= {"codex-1" {"gpt" {:input 3}}} (:conversations (#'jobs/chat-measured "session:nido/i" "nido" ["/w"]))))
       (is (= [["/w"] 1000] @asked) "in its directories, from its latest down on"))))
+
+(deftest a-session-whose-transcripts-do-not-read-says-so
+  ;; [session-row]: no tokens because none were spent, and none because nobody could read them, are
+  ;; not one answer.
+  (let [st     {:state {:session-stream {:id "session:nido/i"} :down-at 1000 :chat-conversations {"chat-1" 5000}}}
+        ask    #(#'jobs/chat-measured "session:nido/i" "nido" ["/w"])
+        unread (fn [conv] (fn [_ _ _ _ unread!] (unread! conv "broken") {}))]
+    (with-redefs [client/state (constantly st)
+                  sample/dir-conversations (fn [& _] {})
+                  sample/dir-codex-conversations (fn [& _] {})]
+      (is (= {:conversations {}} (ask)) "all read, nothing spent")
+      (with-redefs [sample/dir-conversations (unread "chat-1")]
+        (is (re-find #"broken" (str (:unread (ask)))) "its own transcript"))
+      (with-redefs [sample/dir-conversations (unread "a-jobs")]
+        (is (= {:conversations {}} (ask)) "a headless Job's is not its chat's"))
+      (with-redefs [sample/dir-conversations (fn [& _] {"chat-1" {"m" {:input 5}}})
+                    sample/dir-codex-conversations (fn [& _] (throw (ex-info "no listing" {})))]
+        (is (= {"chat-1" {"m" {:input 5}}} (:conversations (ask))) "what did read is kept")
+        (is (re-find #"no listing" (str (:unread (ask)))))))
+    (with-redefs [client/state (constantly (client/unavailable "/s"))]
+      (is (string? (:unread (ask))) "which conversations it had is the core's to say"))))
 
 (deftest a-sessions-first-down-reads-codex-from-its-chat-s-first-opening
   ;; Before its first down, a Session's chat window opens when its chat Enclosure first did; with
@@ -71,9 +92,9 @@
                   sample/dir-codex-conversations (fn [_ _ since & _] (swap! asked conj since) {})]
       (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}
                                                       :chat-enclosures [{:at 700} {:at 400}]}})]
-        (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"]))
+        (:conversations (#'jobs/chat-measured "session:nido/i" "nido" ["/w"])))
       (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}}})]
-        (#'jobs/chat-conversations "session:nido/i" "nido" ["/w"]))
+        (:conversations (#'jobs/chat-measured "session:nido/i" "nido" ["/w"])))
       (is (= [400] @asked)))))
 
 (deftest an-unmeasured-fukan-check-requests-the-8-gib-it-is-capped-at

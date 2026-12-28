@@ -26,15 +26,6 @@
    [:map {:closed true} [:answer [:= :not-started]] [:job :string]
     [:refused [:enum :unrecorded :enclosure-failed :host-refused :never-fits]] [:because :string]]])
 
-(Kind Handed
-  "What open-handed! answers, a value and never thrown, tagged by :answer: :admitted with the
-   admitted Job's id, its Attempt to be started where it is handed; :core-refused with the core's
-   reason; or :unreachable with the cause."
-  [:or
-   [:map {:closed true} [:answer [:= :admitted]] [:job :string]]
-   [:map {:closed true} [:answer [:= :core-refused]] [:reason :keyword]]
-   [:map {:closed true} [:answer [:= :unreachable]] [:cause :string]]])
-
 (Kind DownCommitted
   "What commit-session-down! answers, a value and never thrown, tagged by :answer: :committed with
    the Session whose down is committed; :core-refused with the core's reason; or :unreachable with
@@ -48,13 +39,12 @@
   "Open a Job of a named JobType from outside the core, have the core admit it, run its Attempt
    through platform-launch in the caller's process, and await it — owned by the calling Job, or,
    for a caller running in no Job, by the Owner it names (the workstream it acts for, or its
-   clutch's :operator Owner). Or open a Job whose Attempt is started where it is handed — a
-   Session's service Job — and answer once the core admits it. Or commit a Session's down for the
-   program bringing it down, before that program stops any of its service processes. Or record
-   the Enclosure a Session's chat runs in, and the conversation a chat runs. What callers
-   depend on is the public vars of nido.coordinator.agent that its requirers in src/ use: these
-   six, the recorder ports and operator Enclosure a process outside the core binds
-   platform-launch to, a finished call's log, the registry's answers and the budget vocabulary.
+   clutch's :operator Owner). Or commit a Session's down for the program bringing it down,
+   before that program stops any of its service processes. Or record the Enclosure a Session's
+   chat runs in, and the conversation a chat runs. What callers depend on is the public vars of
+   nido.coordinator.agent that its requirers in src/ use: these, the recorder ports and operator
+   Enclosure a process outside the core binds platform-launch to, a finished call's log, the
+   registry's answers and the budget vocabulary.
 
    HIDES how a caller outside the core opens a Job and has the core admit it, which executor runs
    its Attempt in the caller's process and how its output is parsed to its JobType's schema, and
@@ -69,7 +59,7 @@
    answers on unchanged, over opaque agent keywords. And its callers state budgets in its
    vocabulary: parsing answers a named refusal for an absent or unparseable duration rather than
    nil, since a brake that silently is not there is worse than no brake."
-  {:child [JobAnswer Handed DownCommitted]}
+  {:child [JobAnswer DownCommitted]}
   (Operation parse-budget-ms
     "A duration like `30m`, `45m` or `2h` in milliseconds, or, as a value and never thrown, a
      refusal naming why there is none — no budget declared, or one it cannot read. Never nil: nil
@@ -98,14 +88,9 @@
     (Claim an-unanswered-start-is-waited-out-by-its-call
       "A call whose Attempt's start platform-launch answered :may-run, or that threw while that start was not answered for, records its Job ended, and answers, only once end-unanswered! confirms that nothing of the Attempt runs or will. It asks again until it is confirmed, bounded by no budget, reports the Attempt :record-stuck once when the first try does not confirm it, and says its Enclosure and the reason then and whenever the reason changes. It waits on the thread that made the call."
       {:evidence "test" :kind "guarantee" :source "judged"}))
-  (Operation open-handed!
-    "Open a Job whose Attempt is started where it is handed — a Session's service Job, owned by
-     that Session, whose Owner it records first — and answer it once the core admits it, or with
-     the core's refusal or unreachability, as a value."
-    {:signature [:=> [:catn [:opts :map]] Handed]})
   (Operation recorder
     "The recorder port a process outside the core binds platform-launch to while it starts an
-     Attempt of a Job it opened — one it awaits, or one handed to it: the Attempt's record
+     Attempt of a Job it opened and awaits: the Attempt's record
      committed through the core client before any process of it starts."
     {:signature [:=> [:catn [:stream :string] [:job :string]] :map]})
   (Operation job-end

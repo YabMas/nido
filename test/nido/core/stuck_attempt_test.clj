@@ -326,6 +326,10 @@
     (testing "a start plainly refused, or never made, did nothing: it fails at once and leaves no unknown"
       (doseq [start [(constantly (dissoc lost :may-run)) (fn [_] (throw (ex-info "before its start" {})))]]
         (is (= [:failed nil] ((juxt :outcome :actions-unknown?) (ended (running "j1") false start))))))
+    (testing "a start the host had no thread or process for is the host's refusal, though it was thrown"
+      (is (= [:failed :resource-exhausted nil]
+             ((juxt :outcome (comp :reason :detail) :actions-unknown?)
+              (ended (running "j1") false (fn [_] (throw (ex-info "unable to create native thread" {}))))))))
     (testing "what the domain makes of it: the unit waits for its unknown, a rebase of the core's is one failed try"
       (let [end   (fn [job] (first (d/step (assoc d/empty-state :jobs {"j1" job}
                                                   :units {"u" {:id "u" :project "p" :status :open :unknowns #{}}})

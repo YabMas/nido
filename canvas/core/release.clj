@@ -113,7 +113,7 @@
      or nil once that core says it goes on from it."
     {:signature [:=> [:catn [:paths :map] [:timeout-ms :int]] [:maybe :string]]}
     (Claim what-a-core-goes-on-from-is-told-by-its-mark
-      "Whether the core of a release goes on from the readings' store named for it is told by the mark that core made at its start and wrote beside both, never by its pid, which two cores in containers share. That it makes the store anew, that it fails to open it, and that it says neither within the time a release has to serve are three reasons told apart."
+      "Whether the core of a release goes on from the readings' store named for it is told by the mark that core made at its start and wrote both in its release file and beside what its engine says of itself, never by its pid, which two cores in containers share. That it makes the store anew, that it fails to open it, and that it says neither within the time a release has to serve are three reasons told apart."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation forget-readings!
     "Have a readings' store stand as ready no longer: deleted, and no commit said to have its made."

@@ -19,7 +19,7 @@
   {:evidence "test" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container enclosure/run-argv] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-job-dies-alone
-  "A Job whose processes allocate past its container's --memory is killed by the kernel's memory-cgroup OOM inside that container, while the core and every container outside it, sessions' included, keep running; the container's end reads killed for memory through exit-status, so its launcher sees an ordinary death."
+  "Where a Job's processes allocate past its container's --memory, what the kernel's memory-cgroup OOM kills is a process inside that container, while the core and every container outside it, sessions' included, keep running; where the Job ends of it, the container's end reads killed for memory through exit-status, so its launcher sees an ordinary death."
   {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-job-dies-alone-attempt-outcome
@@ -35,11 +35,11 @@
   {:evidence "test" :owner check/design-check :reads [check/check check/fukan-argv] :kind "guarantee" :source "judged"})
 
 (Claim placement-is-platforms
-  "How a command is placed in an Enclosure with its caps and rank, and which cgroup parent each class sits in, are decided by the Enclosure port and its driver alone: its callers — core-turn, design-check and every other Job's opener — name the Enclosure they want and start through platform-launch."
+  "How a command is placed in an Enclosure with its caps and rank, and which cgroup parent a Job's Enclosure sits in, are decided by the Enclosure port and its driver alone; a container nido starts that is no Enclosure of its own, a session's or a chat's among them, is given its by the one place that starts it: its callers — core-turn, design-check and every other Job's opener — name the Enclosure they want and start through platform-launch."
   {:evidence "round" :owner enclosure/platform-enclosure :reads [enclosure/platform-enclosure enclosure/make enclosure/wrap enclosure/Capabilities] :kind "guarantee" :source "judged"})
 
 (Claim ranks-order-the-host-oom
-  "A :job Enclosure's container runs at oom_score_adj 900 and a session's container at 200, the rank following the class, so a process in a Job's container, and every descendant that does not set its own, ranks above every process of a session and of nido's own long-lived containers."
+  "A :job Enclosure's container runs at oom_score_adj 900 and a session's container at 200, the rank following the class, so a process in a Job's container, and every descendant that does not set its own, ranks above every process of a session, and of nido's own long-lived containers, that has not raised its own."
   {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container enclosure/run-argv] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-jvm-sizes-to-its-cap
@@ -47,9 +47,9 @@
   {:evidence "test" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container enclosure/run-argv] :kind "guarantee" :source "judged"})
 
 (Claim jobs-bounded-by-their-own-caps
-  "Nothing in the kernel caps the memory of all Jobs together: each capped Job is held to its own cap by its container, what they reserve together is bounded before they start, by admission [admit-on-observed-headroom], and when the machine runs out all the same the kernel ends a Job's process before a session's or one of nido's own, by its rank [ranks-order-the-host-oom]. nido-jobs.slice, the parent of every Job's container, is where Metrology reads them together, and nido sets no limit on it."
+  "Nothing in the kernel caps the memory of all Jobs together: each capped Job is held to its own cap by its container, what they reserve together is bounded before they start, by admission [admit-on-observed-headroom], and when the machine runs out all the same the kernel ends a Job's process before a session's or one of nido's own, by its rank [ranks-order-the-host-oom], unless one process of those alone holds more than some seven tenths of the machine's memory, which outweighs it. nido-jobs.slice, the parent of every Job's container, is where Metrology reads them together, and nido sets no limit on it."
   {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container enclosure/run-argv] :kind "guarantee" :source "judged"})
 
 (Claim jobs-weigh-as-one-group-of-the-cpu
-  "However many Jobs run, where the CPU is contended they get together no more of it than the sessions' containers get together: every Job's container, CI's among them, is placed under nido-jobs.slice and every session's under nido-sessions.slice, sibling cgroups of the same weight, and no container is given a CPU weight of its own. Nothing else holds a Job back: a session alone against one Job shares a contended core evenly with it."
+  "However many Jobs run, where the CPU is contended they get together no more of it than the sessions' containers get together: every Job's container, CI's among them, is placed under nido-jobs.slice and every session's under nido-sessions.slice, sibling cgroups of the same weight, and nido gives no container a CPU weight of its own. Nothing else of nido's holds back a Job that runs: a session alone against one Job shares a contended core evenly with it."
   {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container enclosure/run-argv] :kind "guarantee" :source "judged"})

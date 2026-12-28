@@ -27,6 +27,21 @@
       (is (= :booting (state/entry-phase (get (state/read-registry) wt))))
       (is (= [false] (map :design? @homes)) "the home is written, without the design"))))
 
+(deftest wait-false-hands-no-session-over-without-its-home
+  ;; [addressable-before-services]
+  (doseq [verb [nil "nido-b-verb-1"]]
+    (with-session {}
+      (fn [wt {:keys [up spawned kept]}]
+        (with-redefs [lifecycle/verb-id (constantly verb)
+                      nido.session.launcher/write-artifacts! (fn [& _] (throw (ex-info "no home can be made" {})))]
+          (is (thrown-with-msg? Exception #"no home can be made"
+                                (lifecycle/up! "feat" {:project "brian" :wait false})))
+          (is (= [[] []] [@up @spawned]) "nothing is started behind it")
+          (is (not (contains? (state/read-registry) wt)) "nothing says it is coming up")
+          (is (= 1 (count @kept)))
+          (testing "one brought up is up whatever becomes of its home"
+            (is (some? (lifecycle/up! "feat" {:project "brian" :wait true})))))))))
+
 (deftest wait-false-spawns-no-second-bring-up
   (testing "while a bring-up is running"
     (with-session {}
@@ -245,7 +260,7 @@
   (testing "one whose home could not be written is up and recorded, and stays up"
     (with-session {:up (fn [_] {:container "c" :started? true})}
       (fn [wt {:keys [down]}]
-        (with-redefs [nido.session.lifecycle/write-home! (fn [& _] (throw (ex-info "disk full" {})))]
-          (is (thrown-with-msg? Exception #"disk full" (lifecycle/up! "feat" {:project "brian"}))))
+        (with-redefs [nido.session.launcher/write-artifacts! (fn [& _] (throw (ex-info "disk full" {})))]
+          (is (= "c" (:container (lifecycle/up! "feat" {:project "brian"})))))
         (is (empty? @down))
         (is (= "c" (:container (get (nido.session.state/read-registry) wt))))))))

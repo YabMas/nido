@@ -1173,14 +1173,23 @@
   [key verb f]
   (with-verb-lock (session-lock key) key verb f {:wait-ms 0}))
 
+(defn- as-registered
+  "`ctx` on the runtime its session is registered on, whatever runtime its caller named: what a stop
+   locks, looks at and commits the down of, and what a restart or a reset comes back on. As it is
+   where the session is registered on none."
+  [{:keys [on wt-path runtime-key] :as ctx}]
+  (cond-> ctx
+    on (assoc :instance-id on :runtime-key (or (engine/runtime-key-of wt-path) runtime-key))))
+
 (defn- with-session
   "Run `(f ctx)` holding session `name`'s lifecycle lock, `ctx` read under it — so a verb that
-   waited reads what the one before it left."
+   waited reads what the one before it left. Every verb but an :up is of the runtime the session is
+   on (`as-registered`)."
   [name opts verb f]
   (let [{:keys [project-name]} (with-context name opts)]
     (let [key (state/session-key project-name name)]
       (with-verb-lock (session-lock key) key verb
-        #(f (with-context name opts))))))
+        #(f (cond-> (with-context name opts) (not= :up verb) as-registered))))))
 
 (defn- with-runtime-stop
   "Run `f` holding the lock every stop of a session on runtime `instance-id` holds, for `verb`, from
@@ -1339,13 +1348,13 @@
                         {:project-dir (str wt-path) :name name :project-name project-name}))
 
 (defn- write-home!
-  "Write session `name`'s home: its briefing, MCP config and hooks; its app's URL where it has one."
+  "Write session `name`'s home: its briefing, MCP config and hooks; its app's URL where it has one.
+   Throws where it cannot be made."
   [{:keys [project-name wt-path instance-id name]} route opts]
-  (try (launcher/write-artifacts! {:session {:name name :project-dir (str wt-path)
-                                             :project-name project-name :instance-id instance-id}
-                                   :app {:url (when route (app-url project-name name))}}
-                                  (:run-dir opts))
-       (catch Exception e (core/log-step (str "warning: session home: " (ex-message e))))))
+  (launcher/write-artifacts! {:session {:name name :project-dir (str wt-path)
+                                        :project-name project-name :instance-id instance-id}
+                              :app {:url (when route (app-url project-name name))}}
+                             (:run-dir opts)))
 
 (defn- make-worktree!
   "Make session `ctx`'s worktree where it is missing — a symlink, a jj workspace or a git worktree,
@@ -1409,7 +1418,8 @@
          (catch Throwable e
            (when (:started? r) (csession/stop-failed! launch/call! (runtime-ctx name opts)))
            (throw e)))
-    (write-home! ctx (:route r) opts)
+    (try (write-home! ctx (:route r) opts)
+         (catch Exception e (core/log-step (str "warning: session home: " (ex-message e)))))
     (core/log-step (str "Session " project-name "/" name " is up"
                         (when r (str " in " (:container r)))
                         (when (:route r) (str " — its app at " (app-url project-name name)))))
@@ -1477,7 +1487,8 @@
 (defn- open-here!
   "The `:wait false` half of `up!` in a verb container, under the session's lock: the session made
    addressable — its worktree, its home and a placeholder in the registry naming this verb
-   container — before the bring-up this container then runs to its end."
+   container — before the bring-up this container then runs to its end. Throws, registering nothing,
+   where its home cannot be made."
   [ctx opts verb]
   (binding [launcher/*render-design?* false]
     (write-home! ctx nil opts))
@@ -1487,7 +1498,7 @@
   "The `:wait false` half of `up!` outside nido's runtime, under the session's lock: the session made addressable — its
    worktree, its home and a placeholder in the registry — and its bring-up handed to a background
    `up!`, which takes the same lock, so it starts only once the placeholder is written. Answers
-   {:session :boot-pid :log}."
+   {:session :boot-pid :log}; throws, starting nothing, where its home cannot be made."
   [{:keys [project-name wt-path name] :as ctx} opts]
   (if-let [pid (live-boot-pid wt-path)]
     (let [log (boot-log project-name name)]
