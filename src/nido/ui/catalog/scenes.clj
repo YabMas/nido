@@ -284,12 +284,12 @@
                                   "somebody is in /code/a: a program nido did not start there, such as an editor or an agent, works in the session's files from nido-m-nido-b"
                                   "whether somebody is in /code/a could not be told: the core did not answer"
                                   "the working copy /code/nido-worktrees/a is not there"]
-                             (fn [w] (state/rebase-held-back-line {:since 1790000000000 :words w})))}]}
+                             (fn [w] (state/rebase-held-back-line {:since-at "2026-09-21T15:33:20" :today "2026-12-28" :words w})))}]}
    {:name "rebase-held-back-note"
     :note "The same in the workstream's detail, which has room for all the newest try said."
     :scenes [{:title "a shell left open"
               :render #(state/rebase-held-back-note
-                        {:since 1790000000000
+                        {:since-at "2026-09-21T15:33:20" :today "2026-12-28"
                          :words "somebody is in /code/nido-worktrees/a: a shell is open in the session's container nido-m-nido-a"})}]}
    {:name "state-mark"
     :note "Whether anything is happening right now, as one mark and no words. What runs and who

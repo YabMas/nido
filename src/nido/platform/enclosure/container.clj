@@ -313,7 +313,7 @@
    (and (re-matches #"[A-Z_][A-Z0-9_]*" (str k))
         (not (host-only? k))
         (not (core-owned k))
-        (or (#{"LANG" "TZ" "TERM" "COLORTERM" "JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "CI"} k)
+        (or (#{"LANG" "TZ" "TERM" "COLORTERM" "JAVA_OPTS" "JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "CI"} k)
             (some #(str/starts-with? k %) ["NIDO_" "CLAUDE_" "ANTHROPIC_" "CODEX_" "OPENAI_" "FUKAN_" "BB_"
                                            "CLOJURE_" "LC_" "GIT_AUTHOR_" "GIT_COMMITTER_"])))))
 
@@ -427,9 +427,11 @@
   "The JAVA_OPTS the container of a Job capped as `caps` is given: `job-heap-option` before what the
    Job's own environment held (`existing`). JAVA_OPTS is what the clojure CLI puts on every JVM it
    starts, silently — JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS each print a line to stderr in every JVM,
-   which a Job's reader reads as its output. Pure."
+   which a Job's reader reads as its output. The one this set for the opener's own container, first in
+   what a Job opened by a Job inherits, is left out: coming later it would win over this cap's. Pure."
   [caps existing]
-  (str/trim (str (job-heap-option caps) " " existing)))
+  (str/trim (str (job-heap-option caps) " "
+                 (str/replace-first (str existing) #"^-XX:MaxRAMPercentage=(?:30|75)(?:\s+|$)" ""))))
 
 (def ^{:malli/schema [:map-of :string :string]} work-clojure-env
   "Where the Clojure CLI of a session's container and a Job's keeps its configuration, jars and git
@@ -799,12 +801,21 @@
 
 (defn- private-path
   "The path in a temporary directory that `s` names, or nil: `s` whole, what follows an = in it, or
-   one item of a comma- or colon-separated list of either. Prose that mentions one names none."
+   one item of a comma- or colon-separated list of either. One with blanks in it names what it begins
+   with, or an item of a list of absolute paths alone: prose or a script that mentions one names none."
   [s]
-  (let [s (str s)]
-    (when-not (re-find #"\s" s)
-      (some (fn [p] (when (and (str/starts-with? p "/") (some #(and (below? % p) (not (below? p %))) private-roots)) p))
-            (str/split s #"[=,:]")))))
+  (let [s     (str s)
+        items (str/split s #"[,:]")]
+    (some (fn [p] (when (and (str/starts-with? p "/") (some #(and (below? % p) (not (below? p %))) private-roots)) p))
+          (cond (not (re-find #"\s" s))                  (str/split s #"[=,:]")
+                (every? #(str/starts-with? % "/") items) items
+                :else                                    [s]))))
+
+(defn- private-argument
+  "The path in a temporary directory that argument `s` names (`private-path`), as a value given to an
+   option too, --name=<path with blanks>."
+  [s]
+  (or (private-path s) (some-> (re-find #"(?s)^-[^\s=]*=(/.*)$" (str s)) second private-path)))
 
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :any] :map] [:maybe :string]]}
   unshared
@@ -821,7 +832,7 @@
       (str "a Job's container does not hold its directory " dir ", which is this container's own: " way)
 
       :else
-      (or (some #(when-let [p (private-path %)]
+      (or (some #(when-let [p (private-argument %)]
                    (str "a Job's container does not hold " p ", which its argv names: it is this container's own; " way))
                 argv)
           (some (fn [[k v]]
@@ -1661,7 +1672,8 @@
 ;; ── a start asked for, and given up ──────────────────────────────────────────
 
 (defonce ^:private delegated-starts
-  ;; {:making {id asker} — the containers being made for other processes now —
+  ;; {:making {id asker} — the containers being made for other processes now, asker ::core for one on
+  ;;  the core's control socket —
   ;;  :given-up {id [asker at]} — those whose end was asked for while the runtime held none of them}
   (atom {:making {} :given-up {}}))
 
@@ -1677,7 +1689,7 @@
 (defn- given-up? [id asker]
   (when-let [[by] (get-in @delegated-starts [:given-up id])] (or (= ::core by) (= asker by))))
 (defn- being-made? [id] (contains? (:making @delegated-starts) id))
-(defn- making? [id asker] (= [id asker] (find (:making @delegated-starts) id)))
+(defn- making? [id asker] (if (= ::core asker) (being-made? id) (= [id asker] (find (:making @delegated-starts) id))))
 
 (defn- give-up!
   "Keep that `asker` asked for the end of container `id`, which the runtime does not hold yet; given
@@ -1708,8 +1720,8 @@
     (finally (swap! delegated-starts update :making dissoc id))))
 
 (defn- await-made
-  "Wait, for `*end-waits-ms*`, until container `id` is no longer being made for `asker`; whether it
-   is not."
+  "Wait, for `*end-waits-ms*`, until container `id` is no longer being made for `asker` — for ::core,
+   for anyone; whether it is not."
   [id asker]
   (let [until (+ (System/currentTimeMillis) *end-waits-ms*)]
     (loop []
@@ -1727,8 +1739,8 @@
     {:ended false :why (str "container " id " is still being made; it is ended once it is")}))
 
 (defn- remove-asked!
-  "Remove container `id` for `asker`, and see that no start of it that `asker` asked for makes it
-   afterwards: one under way is waited for, and one that has not reached the core yet is refused."
+  "Remove container `id` for `asker`, and see that no start of it that `asker` asked for — for ::core,
+   that anyone did — makes it afterwards: one under way is waited for, and one that has not reached the core yet is refused."
   [call id asker]
   (give-up! id asker)
   (if (await-made id asker)
@@ -1751,7 +1763,7 @@
    environment but those — labelled nido.opener=<asker>; answering {:exit :err}. :members,
    :exit-status, :end! and :remove! answer as this driver does — for an asker that is not
    privileged, only of a Job container that asker opened. An :end! of one still being made for that
-   asker, or not yet asked for, holds: it is ended and removed once made, or not made; a :remove! answers
+   asker — for a privileged one, for anyone — or not yet asked for, holds: it is ended and removed once made, or not made; a :remove! answers
    that it is removed only once no such start is under way. A :run that names a Claude account runs
    under the one a call goes to now, without one where the clutch has none to give, and is refused
    where that could not be read. :always-on, of no container,
@@ -1759,7 +1771,9 @@
    container of the runtime's — an :operator one included — or any other verb."
   ([call req] (answer-delegated call req {:privileged? true}))
   ([call {:keys [verb arg env]} {:keys [privileged? asker asker-labels]}]
-   (let [id (if (map? arg) (:id arg) arg)]
+   (let [id (if (map? arg) (:id arg) arg)
+         ;; whose starts an end or a removal holds back: the control socket's asker acts for the core
+         by (if privileged? ::core asker)]
      (cond
        (not (or privileged? (seq asker)))
        {:refused "the core answers a Job's runtime command only for a container its token names"}
@@ -1813,7 +1827,7 @@
                           {:exit (or (:exit res) -1)
                            :err (str/trim (str (:err res) (when (:timed-out res) " the start did not end within its deadline")
                                                (:message res)))})]
-             (made! call id asker
+             (made! call id by
                     (if (true? (:ci caps))
                       #(in-ci-turn dir delegated-start-ms start
                                    (fn [] {:exit -1 :err (str "what an earlier CI Job of " dir " left is still being removed")}))
@@ -1832,8 +1846,8 @@
            {:refused (str "container " id " is not one " asker " opened")}
            (= :members verb) (members call id)
            (= :exit-status verb) (exit-status call id)
-           (= :end! verb) (end-asked! call id asker)
-           :else (remove-asked! call id asker)))))))
+           (= :end! verb) (end-asked! call id by)
+           :else (remove-asked! call id by)))))))
 
 (def driver
   "The operations of this driver, as the Enclosure port dispatches to them."

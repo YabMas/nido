@@ -129,6 +129,11 @@
   "When each noted Job was last read as one that may run, so the line, read often, asks seldom."
   (atom {}))
 
+(defn- noted-jobs
+  "The Jobs noted under hold `id`: a write killed midway noted nothing, no start came of it."
+  [id]
+  (remove #(str/ends-with? (.getName ^File %) ".tmp") (job-notes (*root*) id)))
+
 (defn- job-runs? [note]
   (let [enc (try (sealed/read-text note) (catch Exception _ nil)) now (System/currentTimeMillis)]
     (or (nil? enc) (< (- now (get @ran-at enc 0)) 10000)
@@ -161,9 +166,7 @@
   "Whether the process that wrote `id` still holds its lock, or a Job started under it may still run
    (`note-job!`)."
   [id]
-  (or (contains? @held id) (locked? id) (boolean (some job-runs?
-                                                                     ;; a write killed midway noted nothing: no start came of it
-                                                                     (remove #(str/ends-with? (.getName ^File %) ".tmp") (job-notes (*root*) id))))))
+  (or (contains? @held id) (locked? id) (boolean (some job-runs? (noted-jobs id)))))
 
 (defn- forget! [id]
   (delete-if-exists! (record-file id))
@@ -286,14 +289,17 @@
               (throw t))))))))
 
 (defn- leave!
-  "End the record `id` this process holds: drop its record and let go of its lock."
+  "End the record `id` this process holds: let go of its lock, and drop its record — unless a Job
+   noted under it may still run, one this process stopped waiting for: the record then stands, as a
+   killed holder's does, until a reader can say that Job is over."
   [id]
-  (locking monitor
-    (let [ch (get @held id)]
-      (try (forget! id)
-           (finally
-             (swap! held dissoc id)
-             (when ch (.close ^FileChannel ch)))))))
+  (let [runs? (boolean (some job-runs? (noted-jobs id)))]
+    (locking monitor
+      (let [ch (get @held id)]
+        (try (when-not runs? (forget! id))
+             (finally
+               (swap! held dissoc id)
+               (when ch (.close ^FileChannel ch))))))))
 
 (defn- take-when-first!
   "Under the gate, admit the waiter `rec` when it is first and there is room: its record rewritten
@@ -325,32 +331,32 @@
    under that hold and nothing is written. Otherwise the start joins the line and waits, in arrival
    order, saying whom it waits behind when it first waits, whenever that changes and at least once
    a minute — through `(:on-wait opts)` when given, called with {:ahead :place :waited-ms}, else on
-   stderr — and sets no bound on the wait. The hold is released however `f` ends; a process that
-   dies holding it releases it by dying, once no Job started under it may run: `(:may-run? opts)`
+   stderr — and sets no bound on the wait. The hold is released however `f` ends, and by its
+   process's death, once no Job started under it may run: `(:may-run? opts)`
    answers that of an Enclosure's id."
   [who opts f]
-  (if-let [h (inherited-hold)]
-    (f h)
-    (binding [*may-run?* (or (:may-run? opts) *may-run?*)]
-    (let [say!  (or (:on-wait opts) say-wait)
-          rec   (join! who)
-          t0    (System/currentTimeMillis)]
-      (try
-        (let [hold (loop [last-ahead ::none said-at nil]
-                     (let [r (take-when-first! rec)]
-                       (if-let [w (:waiting r)]
-                         (let [now       (System/currentTimeMillis)
-                               ahead-id  (:id (:ahead w))
-                               say?      (or (nil? said-at)
-                                             (not= ahead-id last-ahead)
-                                             (>= (- now said-at) *say-every-ms*))]
-                           (when say? (say! (assoc w :waited-ms (- now t0))))
-                           (Thread/sleep (long *poll-ms*))
-                           (recur ahead-id (if say? now said-at)))
-                         r)))]
-          (try (f hold)
-               (finally (log-hold! hold :ended))))
-        (finally (leave! (:id rec))))))))
+  (binding [*may-run?* (or (:may-run? opts) *may-run?*)]
+    (if-let [h (inherited-hold)]
+      (f h)
+      (let [say!  (or (:on-wait opts) say-wait)
+            rec   (join! who)
+            t0    (System/currentTimeMillis)]
+        (try
+          (let [hold (loop [last-ahead ::none said-at nil]
+                       (let [r (take-when-first! rec)]
+                         (if-let [w (:waiting r)]
+                           (let [now       (System/currentTimeMillis)
+                                 ahead-id  (:id (:ahead w))
+                                 say?      (or (nil? said-at)
+                                               (not= ahead-id last-ahead)
+                                               (>= (- now said-at) *say-every-ms*))]
+                             (when say? (say! (assoc w :waited-ms (- now t0))))
+                             (Thread/sleep (long *poll-ms*))
+                             (recur ahead-id (if say? now said-at)))
+                           r)))]
+            (try (f hold)
+                 (finally (log-hold! hold :ended))))
+          (finally (leave! (:id rec))))))))
 
 (defn ^{:malli/schema [:=> [:cat :SlotHold] :boolean]}
   own?

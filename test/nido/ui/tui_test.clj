@@ -40,6 +40,16 @@
         (let [out (with-out-str (#'tui/destroy-session! "s" {:project "p"}))]
           (is (str/includes? out wt) "the surviving worktree is reported")))
       (is (= "kept" (slurp (str (fs/path wt "f")))) "and left in place")
+      (testing "naming the workstream that holds it, which what it leaves is kept under"
+        (let [seen (atom [])]
+          (with-redefs [lifecycle/destroy!         (fn [n o] (swap! seen conj [n (:workstream o)]))
+                        lifecycle/list-all-data    (constantly {:sessions []})
+                        work/workstream-of-session (fn [p n] (case [p n]
+                                                               ["p" "held"] "ws-1"
+                                                               ["p" "own"]  nil
+                                                               (throw (ex-info "no core" {}))))]
+            (doseq [n ["held" "own" "unread"]] (with-out-str (#'tui/destroy-session! n {:project "p"})))
+            (is (= [["held" "ws-1"] ["own" nil] ["unread" nil]] @seen)))))
       (testing "nor after destroy! throws"
         (with-redefs [lifecycle/destroy! (fn [_ _] (throw (ex-info "refused" {:reason :not-owned})))]
           (is (thrown? clojure.lang.ExceptionInfo (#'tui/destroy-session! "s" {:project "p"}))))

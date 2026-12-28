@@ -609,11 +609,11 @@
 
 (defn- behind-since
   "How a held-back rebase's line opens: since when its workstream is behind main, the day left out
-   where it is today's and the year where it is this one."
-  [since]
-  (let [zone  (java.time.ZoneId/systemDefault)
-        at    (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli since) zone)
-        today (java.time.LocalDate/now zone)]
+   where it is today's and the year where it is this one. The time and the day it is are both the
+   value's, as its reader's clock read them (`:since-at`, `:today`)."
+  [{:keys [since-at today]}]
+  (let [at    (java.time.LocalDateTime/parse since-at)
+        today (java.time.LocalDate/parse today)]
     (str "Behind main since "
          (.format at (java.time.format.DateTimeFormatter/ofPattern
                       (cond (= today (.toLocalDate at))           "HH:mm"
@@ -643,11 +643,11 @@
   rebase-held-back-line
   "The line a row says that nido has long not brought its workstream onto a moved main: since when,
    and why in a few words; all the newest try said is its title."
-  [{:keys [since words]}]
-  [:div.gate-prev {:title words} (str (behind-since since) ": " (held-back-shortly words))])
+  [{:keys [words] :as held}]
+  [:div.gate-prev {:title words} (str (behind-since held) ": " (held-back-shortly words))])
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   rebase-held-back-note
   "The same in the workstream's detail, with all the newest try said."
-  [{:keys [since words]}]
-  [:p.meta (str (behind-since since) ": " words)])
+  [{:keys [words] :as held}]
+  [:p.meta (str (behind-since held) ": " words)])

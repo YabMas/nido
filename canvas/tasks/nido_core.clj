@@ -46,4 +46,4 @@
      (or that it records none), and whether the core answers on its sockets. Refused outside the
      runtime."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [enclosure/runtime? release/paths release/serving? release/release-tag runtime/names]}))
+     :delegates [enclosure/runtime? release/paths release/serving? runtime/names]}))

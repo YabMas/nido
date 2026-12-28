@@ -875,6 +875,12 @@
                        c   (cond landed (let [{:keys [commit unread]} (runtime/origin-reading launch/call! landed)
                                               unread (or unread (when commit (runtime/landing-unread launch/call! landed dashboard-only)))]
                                           (when unread (refuse! unread true))
+                                          ;; somebody may have put what serves past it since it was asked for
+                                          (when (and commit (runtime/landing-served? launch/call! landed (boolean dashboard-only)))
+                                            (drop-export!)
+                                            (say "what serves holds the landing already: nothing is built or moved")
+                                            (record-verdict! id {:already landed} true)
+                                            (exit! 0))
                                           (when commit
                                             (or (runtime/landing-onto launch/call! landed dashboard-only)
                                                 (refuse! "whether what serves runs a release past the landing could not be read" true))))

@@ -171,6 +171,19 @@
         (is (str/includes? out "Published <code>0123456789ab"))
         (is (str/includes? out "core not upgraded · FAILED · r2 did not serve"))
         (is (str/includes? out "/kept/up.log")))))
+  (testing "a landing that may have pushed is not said to have published nothing"
+    (let [ended "the landing's Job ended aborted (budget) and recorded no exit: the landing may have pushed"
+          out   (bar a-change {:outcome {:log kept-log :exit -1 :core-end ended :unknown? true :blocks [check-refusal]}})]
+      (is (str/includes? out "Whether this landing published is not known: "))
+      (is (str/includes? out (str/replace ended "'" "&apos;")))
+      (is (not (str/includes? out "Not published")))
+      (is (not (str/includes? out "exited -1")))
+      (is (str/includes? out (str/replace (first check-refusal) "'" "&apos;")) "with the refusals it printed")
+      (is (str/includes? out kept-log))))
+  (testing "one whose Job never ran says so, not an exit it never had"
+    (let [out (bar a-change {:outcome {:log kept-log :exit -1 :core-end "the landing's Job did not run (no answer)" :blocks []}})]
+      (is (str/includes? out "Not published: the landing&apos;s Job did not run (no answer)."))
+      (is (not (str/includes? out "exited -1")))))
   (testing "a landing with no end recorded yet names its output"
     (is (str/includes? (bar nil {:outcome {:log kept-log :blocks []}}) kept-log))))
 

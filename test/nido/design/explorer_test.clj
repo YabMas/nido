@@ -191,6 +191,21 @@
            (reset! wanted true)
            (is (= {:status :ended :why :room} (ended h)))))))))
 
+(deftest an-explorer-stopped-while-it-starts-ended-and-did-not-fail
+  (let [d (canvas-dir)]
+    (try
+      (with-redefs [project/get-project (constantly {:design {:cmd ["sh" "-c" "sleep 30" "--"]}})]
+        (let [h (explorer/start! "p" d)]
+          (is (some? (deref (:enclosure (:job h)) 10000 nil)))
+          (explorer/stop! h)
+          (is (= {:status :ended :why :stopped} (settled h)))))
+      (with-redefs [project/get-project (constantly {:design {:cmd ["sh" "-c" "echo broken >&2; exit 2" "--"]}})]
+        (let [h (explorer/start! "p" d)]
+          (deref (:answer (:job h)) 10000 nil)
+          (explorer/stop! h)
+          (is (= {:status :failed :error "broken"} (settled h)) "one that failed by itself did")))
+      (finally (fs/delete-tree d)))))
+
 (deftest an-explorer-that-died-after-serving-ended-and-did-not-fail
   (serving!
    (fn [h]

@@ -10,7 +10,7 @@
             [canvas.platform.desktop :refer [platform-desktop]]))
 
 (Claim announced-from-the-inbox
-  "Every condition boot-attention announces is one a source reports — a gate from coordinator-work's all-gates, a halt from the halt info, a tripped breaker from daemon-breakers' auto-tripped-triggers, a permission denial, a blocked session or a turn end on a workstream not activated from conduct's report, and a boot's casualties from coordinator-work's owed-revivals — and boot-attention formats what a source reports and decides no condition of its own."
+  "Every condition boot-attention announces is one a source reports — a gate from coordinator-work's all-gates, a halt from the halt info, a tripped breaker from daemon-breakers' auto-tripped-triggers, a permission denial, a blocked session or a turn end on a workstream not activated from conduct's report, a boot's casualties from coordinator-work's owed-revivals, an upgrade that failed from coordinator-work's failed-upgrade, and an upgrade that was cut off and could not be put back from platform-runtime's recovery-given-up — and boot-attention formats what a source reports and decides no condition of its own."
   {:evidence "round" :owner boot-attention :reads [boot-attention canvas.boot.attention/items] :kind "guarantee" :source "judged"})
 
 (Claim announced-on-arrival

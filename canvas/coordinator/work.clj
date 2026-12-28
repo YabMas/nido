@@ -324,7 +324,7 @@
      no trigger opened: the one the runtime was registered under, else the activation's, else the
      only one, never a guess among several — carrying that session."
     {:signature [:=> [:catn] casualties/Unsettled]
-     :delegates [casualties/unsettled workstream/read-ws workstream/closure workstream/units
+     :delegates [casualties/unsettled workstream-of-session workstream/read-ws workstream/closure workstream/units
                  workstream/sessions lifecycle/session-coords]})
   (Operation bring-down! "Down every session of a workstream's units that runs."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
@@ -359,6 +359,10 @@
      the recipe was running."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:session [:maybe :string]]] :map]
      :delegates [workstream/deactivate! standing/activated?]})
+  (Operation workstream-of-session
+    "The open workstream a unit of which has a session, whatever runtime that session is on, or nil."
+    {:signature [:=> [:catn [:project [:or :project/id :string]] [:session-name :session/name]] [:maybe :workstream/id]]
+     :delegates [workstream/of-session]})
   (Operation start!
     "Bring a person's own session up: no workstream's, recorded as no work — a workstream's session
      is the core's to provision. Idempotent on a live session."

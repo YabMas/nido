@@ -567,8 +567,10 @@
 (defn- outcome-lines
   "How the last landing run went (`nido.ui.chat-change/read-outcome`, with its `:log`), as the bar
    says it: published, with what failed after the push and an upgrade of the services that did not
-   complete; not published, with every refusal block; or no end recorded yet."
-  [{:keys [blocks exit pushed failed upgrade log]} landing]
+   complete; not known whether it published; not published, with every refusal block; or no end
+   recorded yet. Where the landing recorded no exit of its own, how its Job ended (`:core-end`)
+   stands in the exit's place."
+  [{:keys [blocks exit pushed failed upgrade log core-end unknown?]} landing]
   (let [short    (fn [c] [:code (subs c 0 (min 12 (count c)))])
         upgraded (when upgrade
                    (list [:p.chat-change-refused {:role "alert"} "The services were not put onto it: " (:words upgrade)]
@@ -583,13 +585,19 @@
       (list [:p.chat-change-done {:role "status"} "Published " (short pushed) " to main."]
             (landing-summary "landed" landing)
             [:p.chat-change-refused {:role "alert"} "What followed the push did not complete"
-             (when failed (str ": " failed)) " (exit " exit ")."]
+             (when failed (str ": " failed)) " (" (or core-end (str "exit " exit)) ")."]
             (refusal-blocks blocks log)
             upgraded)
 
+      unknown?
+      (list [:p.chat-change-refused {:role "alert"} "Whether this landing published is not known: " core-end "."]
+            (refusal-blocks blocks log))
+
       exit
       (list [:p.chat-change-refused {:role "alert"} "Not published"
-             (if (seq blocks) ":" (str ": bb nido:land exited " exit "."))]
+             (cond core-end     (str ": " core-end ".")
+                   (seq blocks) ":"
+                   :else        (str ": bb nido:land exited " exit "."))]
             (refusal-blocks blocks log))
 
       :else

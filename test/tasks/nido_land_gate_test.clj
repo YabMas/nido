@@ -451,6 +451,26 @@
     (is (some? (#'land/resolve-rev wt "main@origin & ::@")) "origin's main is an ancestor of the worktree")
     (is (= "" (jj wt "diff" "--summary" "-r" "main@origin..@")) "nothing it landed is carried again")))
 
+(deftest a-conflict-in-any-commit-the-worktree-s-rebase-moved-is-named
+  ;; [landing-rewrites-only-its-own]
+  (testing "one standing above the working copy, and one on a commit the landing emptied"
+    (let [wt (repo!)
+          on (fn [r path message]
+               (jj wt "new" r)
+               (spit (str (fs/path wt path)) "ours\n")
+               (jj wt "describe" "-m" message))
+          at (rev wt "@-")]
+      (jj wt "describe" "-m" "here")
+      (let [here (jj wt "log" "--no-graph" "-r" "@" "-T" "change_id")]
+        (on "@" "m.txt" "above")
+        (on at "n.txt" "beside")
+        (jj wt "edit" here))
+      (main-moves! wt "a.txt" "a\n")
+      (main-moves! wt "m.txt" "m\n")
+      (main-moves! wt "n.txt" "n\n")
+      (let [out (with-out-str (#'land/rejoin-worktree! wt))]
+        (is (= #{"m.txt" "n.txt"} (set (re-seq #"[mn]\.txt" out))) out)))))
+
 (deftest a-change-main-already-holds-is-nothing-to-land
   (let [wt (repo!)
         _  (main-moves! wt "a.txt" "a\n")

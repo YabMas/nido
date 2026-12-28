@@ -79,7 +79,8 @@
    container of the clutch's (`nido.platform.runtime/start-session-verb!`), bounded by `timeout-ms`:
    detached from this core, so a core upgrade meanwhile leaves the bring-up to finish — the attempt
    the next core makes waits on the session's lock for it and finds it done. {:exit :out}, exit nil
-   when it was not seen to end in time."
+   when it was not seen to end in time: it is then ended, so none hangs on holding the session's lock
+   against every attempt after it. One the runtime did not end is named in the output, and runs on."
   [argv timeout-ms]
   (let [args (vec (drop 4 argv))
         ;; `verb-argv`'s session, which stands after its project and its want, before any option
@@ -90,7 +91,13 @@
     (let [r (runtime/await-verb! a #(runtime/session-verb-state launch/call! %)
                                  {:unreached-ms (min timeout-ms (* 10 60 1000))
                                   :deadline-ms (+ (System/currentTimeMillis) timeout-ms)})]
-      {:exit (:exit r) :out (str (:out r))})))
+      (if (some? (:exit r))
+        {:exit (:exit r) :out (str (:out r))}
+        (let [end (try (runtime/end-verb! launch/call! (:started a))
+                       (catch Exception e {:ended false :why (or (ex-message e) (str e))}))]
+          {:exit nil :out (str (:out r)
+                               (when-not (:ended end)
+                                 (str "\nverb " (:started a) " may still run: " (:why end))))})))))
 
 (defn- run-verb!
   "Run `argv`, bounded by `timeout-ms`: {:exit :out}, exit nil when it timed out. In nido's runtime

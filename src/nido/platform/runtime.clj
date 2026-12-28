@@ -1577,7 +1577,8 @@
    put back is set aside for it as an upgrade sets it aside, so one cut off here is found and put back too.
    `successor` is {:settings the clutch's, :old and :new each {:image :release}, :id the upgrade's}. Answers
    {:serves true}, or {:why} where it does not serve either or did not start: then the core left is the
-   new one where the old may not read what it writes (`unfoldable`), else the old one. One that could not be
+   new one where the old may not read what it writes (`unfoldable`), else the old one. One nobody could ask
+   is left running in its place and stays recorded, for the next recovery to ask. One that could not be
    started, a full disk say, was not tried: where only it may read the log, the core stays recorded set
    aside, and the next recovery tries it again. Throws where no container says how to start one."
   [call ns {:keys [serving? clutch]} {:keys [settings old new id]}]
@@ -1598,12 +1599,19 @@
                    (when again? (str "; only that one may read what it wrote, so the next recovery tries it again")))})
       (let [answer (asked-of #(boolean (serving? (:release new) core-serve-ms)) "the new core serves")
             tail   (when-not (true? answer) (logs-tail call n))]
-        (if (true? answer)
+        (cond
+          (true? answer)
           (do (core-stays! call ns new old) {:serves true})
+          ;; not known to serve is not known not to: neither is settled
+          (:unread answer)
+          {:why (str "the core " (:release new) ", tried again in its place: " (:unread answer)
+                     (when (seq tail) (str " (its log: " tail ")"))
+                     "; it is left running and stays recorded, so the next recovery asks again")}
+          :else
           (let [stays? (stays)]
             (if stays? (core-stays! call ns new old) (back!))
             {:why (str "the core " (:release new) ", tried again in its place, "
-                       (or (:unread answer) (str "did not serve either within " (quot core-serve-ms 1000) "s"))
+                       "did not serve either within " (quot core-serve-ms 1000) "s"
                        (when (seq tail) (str " (its log: " tail ")"))
                        "; the core left is " (if stays? (:release new) (:release old)) "'s")}))))))
 
@@ -1941,16 +1949,18 @@
   [call {:keys [image serving? others-serve log before-cli from readings] :as opts}]
   (let [clutch  (or (:clutch opts) (System/getenv "NIDO_CLUTCH"))
         ns      (names (str clutch))
-        core-i  (try (inspect call (:core ns)) (catch Exception e {::failed (ex-message e)}))
+        ;; one cut off is recovered before anything of this upgrade's own is looked for
+        cut-off (read-aside)
+        core-i  (when-not cut-off (try (inspect call (:core ns)) (catch Exception e {::failed (ex-message e)})))
         old     (settings-of core-i)
         ;; the image must be there before anything is stopped, and is run by its content from here
         ;; on: a retag of its tag meanwhile changes nothing this upgrade starts
-        pinned  (try (pin-image call image) (catch Exception _ nil))]
+        pinned  (when-not cut-off (try (pin-image call image) (catch Exception _ nil)))]
     (cond
       (::failed core-i) {:again? true :refused (str "the running core could not be read: " (::failed core-i))}
       ;; this upgrader holds the clutch's upgrade (its container's name): it puts back what one cut
       ;; off left, rather than leave it to the next five-minute look of the core or intake
-      (read-aside) (let [was   (aside-words (read-aside))
+      cut-off      (let [was   (aside-words cut-off)
                          rec   (try (recover! call (assoc (select-keys opts [:serving? :others-serve]) :clutch clutch :log log))
                                     (catch Exception e {:failed (ex-message e)}))]
                      {:again? true
@@ -3196,6 +3206,19 @@
                     (call [(cli) "rm" "-f" n] {:timeout-ms call-ms})
                     {:exit (if (and (int? code) (pos? code)) code -1)
                      :why (if oom "the kernel ended it out of memory" (str "it ended " code " without writing its exit"))})))))))
+
+(defn ^{:malli/schema [:=> [:cat fn? :string] :map]}
+  end-verb!
+  "End verb container `id`, whatever it is at, and remove it: {:ended true} once the runtime says so,
+   else {:ended false :why}. For whoever started one and gave up on it: left alone it runs on,
+   holding what it took."
+  [call id]
+  (let [clutch (or (:clutch (own-settings)) (System/getenv "NIDO_CLUTCH"))
+        r (when (re-matches #"[0-9a-f]{12}" (str id))
+            (call [(cli) "rm" "-f" (str "nido-" clutch "-verb-" id)] {:timeout-ms call-ms}))]
+    (cond (nil? r) {:ended false :why "no verb carries that id"}
+          (ok? r)  {:ended true}
+          :else    {:ended false :why (why "ending the verb" r)})))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] :boolean]}
   verb-running?

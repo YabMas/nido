@@ -101,7 +101,7 @@
       "tick! sends the core the triggers of every registered project, built-ins included, each by its name, its cadence where a :schedule fires it, and whether it is enabled, whenever they differ from what this host last recorded, halted or not. While they are as recorded it sends nothing."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-source-that-does-not-start-holds-up-no-other
-      "Where starting one configured source throws — it is another clutch's, or its token cannot be read — tick! starts every other one, goes on with the rest of the pass, takes nothing the failed instance delivers, and tries it again at the next pass. It says why once, and again only when the reason changes, or the source had started or was no longer configured in between."
+      "Where starting one configured source throws — it is another clutch's, or its token cannot be read — tick! starts every other one, goes on with the rest of the pass, takes nothing the failed instance delivers once its start has thrown, and tries it again at the next pass. It says why once, and again only when the reason changes, or the source had started or, at a pass in between, halted or not, was no longer configured. An event an instance delivered before its start threw stands, and is admitted no second time when the next start delivers it again."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation linked-pages
     "The linked-pages reading the intake host hands the Notion adapters at registration: the BR

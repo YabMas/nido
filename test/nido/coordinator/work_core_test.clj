@@ -549,6 +549,10 @@
           (is (not (contains? (row) :rebase-held-back)))
           (with-redefs [d/rebase-held-back (fn [_ now] (when (pos? now) {:unit "u" :since 1 :words "a shell"}))]
             (is (= "a shell" (get-in (row) [:rebase-held-back :words])) "the row carries a rebase somebody holds back")
+            (is (= {:since-at (str (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli 1) (java.time.ZoneId/systemDefault)))
+                    :today    (str (java.time.LocalDate/now))}
+                   (select-keys (:rebase-held-back (row)) [:since-at :today]))
+                "since when and today by the host's clock, so what draws it reads none")
             (is (= "a shell" (get-in (work/workstream :brian ws-id) [:rebase-held-back :words])) "and so does its detail"))
           (is (empty? (work/gates :brian)) "no card, so no Wake")
           (testing "one the queue cannot move on is a stall still"

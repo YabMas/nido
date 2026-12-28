@@ -104,6 +104,25 @@
       (spit (:release-file ps) (pr-str {:rev "r" :pid 7}))
       (is (nil? (said)) "a core that said nothing of it: no line"))))
 
+(deftest status-prints-the-tag-of-the-release-the-core-runs
+  ;; [status-prints-the-tag]: not of this container's, which may be a cli kept through an upgrade
+  (fs/with-temp-dir [root {}]
+    (let [ps   (release/paths (str root))
+          said (fn [m]
+                 (spit (:release-file ps) (pr-str m))
+                 (with-redefs [container/runtime? (constantly true)
+                               release/paths (fn [& _] ps)
+                               release/release-tag (constantly "release/2026-12-01-1")
+                               release/serving? (constantly true)
+                               nido-core/read-model-answers? (constantly true)
+                               launch/call! (constantly {:exit 0 :out "signs"})
+                               client/runtime! (constantly {:containers []})]
+                   (re-find #"(?m)^tag:.*$" (:out (run-verb nido-core/status)))))]
+      (fs/create-dirs (:core ps))
+      (is (= "tag:      release/2026-12-20-1" (said {:rev "r" :pid 7 :tag "release/2026-12-20-1"})))
+      (is (re-find #"none" (said {:rev "r" :pid 7 :tag nil})))
+      (is (re-find #"unknown" (said {:rev "r" :pid 7})) "a core that said nothing of it"))))
+
 (deftest an-upgrade-goes-without-the-board-s-data-only-where-the-person-says-so
   (let [run (fn [& args]
               (let [asked (atom nil)]

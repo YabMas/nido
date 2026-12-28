@@ -267,12 +267,12 @@
               hour, the row says since when and why, until it is brought on. The whole reason is the line's
               title and stands in the workstream's detail."
       :props (board (assoc a-board-row :rebase-held-back
-                           {:unit "u" :since 1790000000000
+                           {:unit "u" :since-at "2026-09-21T15:33:20" :today "2026-12-28"
                             :words "somebody is in /code/nido-worktrees/a: a shell is open in the session's container nido-m-nido-a"}))}
      {:title "its rebase waits, and who is there cannot be told"
       :note  "The same line for every other reason, in the newest try's words."
       :props (board (assoc a-board-row :rebase-held-back
-                           {:unit "u" :since 1790000000000
+                           {:unit "u" :since-at "2026-09-21T15:33:20" :today "2026-12-28"
                             :words "whether somebody is in /code/nido-worktrees/a could not be told: who runs in nido-m-nido-a could not be read"}))}
      {:title "a chat here has news"
       :note  "A chat pinned to this workstream finished a turn, or waits on a permission, since the

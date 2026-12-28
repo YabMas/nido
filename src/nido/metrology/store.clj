@@ -302,6 +302,10 @@
     (doseq [[s p] (segments root k) :when (<= (+ s span) cut)]
       (fs/delete-if-exists p))))
 
+(def ^:private last-fast
+  "The coverage of the newest :fast pass each root holds, once read: {root #{unit}}."
+  (atom {}))
+
 (def ^:private open-passes
   "The start of every pass still being read, per root: {root {token at}}. A minute a pass began in
    is not closed while it runs, up to `hold-deadline`, since its points are stamped with its start."
@@ -319,17 +323,19 @@
   "Read one pass that starts at `at` with `read-pass` and append what it answers, the minute of
    `at` and every later one held open meanwhile: no downsample closes a bucket the pass's points can
    still land in. A pass `read-pass` answers failed appends nothing. One still being read
-   `hold-deadline` after `at` loses its hold to the next downsample, which may then close its
-   minutes; it appends nothing and is answered failed, so it never lands behind a closed bucket.
+   `hold-deadline` after it began, `at`, has lost its hold: a downsample may have closed its
+   minutes, so it appends nothing and is answered failed, whether or not one has run since.
    Answers the pass appended, or {:failed kind :at :why}."
   [root at read-pass]
-  (let [token (Object.)]
+  (let [token (Object.)
+        began (System/nanoTime)]
     (swap! open-passes assoc-in [root token] at)
     (try
       (let [r (read-pass)]
         (locking write-lock
           (cond (:failed r) r
-                (contains? (get @open-passes root) token) (do (append! root r) r)
+                (and (contains? (get @open-passes root) token)
+                     (<= (quot (- (System/nanoTime) began) 1000000) hold-deadline)) (do (append! root r) r)
                 :else {:failed (:kind r) :at (:at r)
                        :why (str "still being read " (quot hold-deadline minute)
                                  " minutes after it began; its minutes have closed")})))
@@ -351,13 +357,11 @@
     (when-let [w1m (written-through root :1m)]
       (downsample-tier! root :1h (+ w1m minute)))
     (doseq [[k {:keys [segment keep]}] (concat tiers side-logs)]
-      (expire! root k segment keep now))))
+      (expire! root k segment keep now))
+    ;; what the store no longer holds is compared with no later pass
+    (when (empty? (segments root :fast)) (swap! last-fast dissoc root))))
 
 ;; ── passes and lifecycle ─────────────────────────────────────────────────────
-
-(def ^:private last-fast
-  "The coverage of the newest :fast pass each root holds, once read: {root #{unit}}."
-  (atom {}))
 
 (defn- newest-fast-covered
   "What the newest :fast pass the store holds covered — across collector restarts, read back from

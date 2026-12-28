@@ -1167,6 +1167,18 @@
           (with-redefs [launch/sh! (ending-rebase "jj" late ["jj" "edit"])]
             (is (= ["a.txt"] (:left (change/rebase-onto! :nido "s" m))))))))))
 
+(deftest a-cut-off-git-rebase-names-the-conflicts-it-read-before-the-undo
+  ;; [a-conflict-not-put-back-is-named]: a second reading that fails loses none of the first
+  (doseq [end [{:exit 124 :err "did not end" :timed-out true} {:exit 137 :err "killed"}]]
+    (with-git-wt [wt]
+      (with-home [_]
+        (let [m     (git-move-main! wt "a.txt" "a, by main\n")
+              read! @#'change/git-conflicts
+              reads (atom 0)]
+          (with-redefs [launch/sh! (ending-rebase "git" end ["git" "reset"])
+                        change/git-conflicts (fn [dir] (if (= 1 (swap! reads inc)) (read! dir) (throw (ex-info "unread" {}))))]
+            (is (= ["a.txt"] (:left (change/rebase-onto! :nido "s" m))) (pr-str end))))))))
+
 (deftest an-abandon-after-a-rebase-undone-by-itself-still-names-the-commit-holding-the-edits
   ;; [failed-undo-loses-no-work]
   (with-git-wt [wt]

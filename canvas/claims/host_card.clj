@@ -18,7 +18,7 @@
   {:evidence "round" :owner view-host :reads [view-host] :kind "guarantee" :source "judged"})
 
 (Claim host-kinds-partition
-  "Every process in a reading except the coordinator is counted in exactly one kind: its own by argv — claude (argv0 basename claude, or under a claude versions directory), mcp (node, npm, npx), repl (java, or bb running nrepl), postgres — else its nearest classified ancestor's, else other. The coordinator pid is shown on its own line and counted in no kind."
+  "Every process in a reading except the coordinator is counted in exactly one kind: its own by argv — claude (argv0 basename claude, or under a claude versions directory), mcp (node, npm, npx), repl (java, or bb running nrepl) — else its nearest classified ancestor's, else other. The coordinator pid is shown on its own line and counted in no kind."
   {:evidence "round" :owner view-host :reads [process-kind view-host] :kind "guarantee" :source "judged"})
 
 (Claim host-tone-thresholds

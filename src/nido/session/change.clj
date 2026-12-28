@@ -597,7 +597,8 @@
               left (try (git-conflicts dir) (catch Exception e (undone! e)))]
           (cond
             timed-out
-            (undone! (ex-info (str "git rebase onto " commit " ran past its deadline") {:commit commit :exit exit}))
+            (undone! (ex-info (str "git rebase onto " commit " ran past its deadline")
+                              {:commit commit :exit exit :conflicts left}))
             ;; the rebase went through, but git put the edits back without their index, and one
             ;; staged edit was there alone: they are put back again with it, or, where that cannot
             ;; be done, the rebase is undone [uncommitted-work-survives-the-rebase]
@@ -616,7 +617,7 @@
             ;; [cut-off-rebase-is-undone]
             (and (seq left) (not= 1 exit))
             (undone! (ex-info (str "git rebase onto " commit " was cut off, exiting " exit)
-                              {:commit commit :exit exit :err err}))
+                              {:commit commit :exit exit :err err :conflicts left}))
             ;; not cut off: git ended by itself, stopped on a conflict. It holds the tracked edits
             ;; aside until the rebase ends — in neither the working copy nor a path it names — so
             ;; the rebase is undone, which gives them back [uncommitted-work-survives-the-rebase]

@@ -126,6 +126,53 @@
   (is (= ["bb" "--config" "/opt/nido/src/bb.edn" "nido:census" ":host" "x" ":port" "1"]
          (bench/census-job-argv [":host" "x" ":port" "1"] "b"))))
 
+(deftest a-census-that-builds-its-image-or-waits-its-turn-ends-within-ten-minutes
+  (let [clock (atom 0) ran (atom nil)
+        run   (fn [builds-until runner & args]
+                (reset! clock 0) (reset! ran nil)
+                (let [ex (atom nil)]
+                  [(with-out-str
+                     (with-redefs [bench/now-ms (fn [] @clock)
+                                   bench/browser-installed? (constantly false)
+                                   nido.platform.enclosure.container/runtime? (constantly true)
+                                   nido.core.client/runtime! (fn [& _]
+                                                               (swap! clock + 60000)
+                                                               (if (< @clock builds-until) {:building "img"} {:image "img"}))
+                                   nido.boot.jobs/command-runner (fn [_] runner)]
+                       (with-redefs-fn {#'tasks.nido-bench/census-poll-ms 1}
+                         #(try (apply bench/census args)
+                               (catch clojure.lang.ExceptionInfo e (reset! ex e))))))
+                   @ex]))]
+    (testing "an image not built in that time ends it, saying to run it again"
+      (let [[_ e] (run (* 60 60000) (fn [& _] (reset! ran true) {:exit 0}))]
+        (is (<= @clock (* 10 60000)))
+        (is (nil? @ran))
+        (is (= 1 (:babashka/exit (ex-data e))))
+        (is (re-find #"run it again" (str (ex-message e))))))
+    (testing "what its image took is off what its Job may take, which ends by the same clock"
+      (run (* 4 60000) (fn [_ opts] (reset! ran opts) {:exit 0}))
+      (is (<= (+ @clock (:timeout-ms @ran)) (* 10 60000)))
+      (is (= @#'bench/census-wall-ms (parse-long (get-in @ran [:env "NIDO_CENSUS_UNTIL"])))))
+    (testing "a Job that never gets its turn is not waited for past it"
+      (with-redefs [bench/census-wall-ms 200 bench/census-end-ms 100 bench/least-left-ms 1]
+        (is (= 1 (:babashka/exit (ex-data (deref (future (second (run 0 (fn [& _] (reset! clock 0) @(promise)))))
+                                                 5000 nil)))))))))
+
+(deftest a-census-ends-by-the-time-it-is-given
+  (let [clock (atom 1000) asked (atom [])]
+    (with-redefs [bench/now-ms (fn [] @clock)
+                  bench/census-until (constantly 61000)
+                  bench/browser (fn [_ ms & args] (swap! asked conj [(first args) ms]) "")
+                  bench/browser-installed? (constantly true)
+                  bench/census* (fn [{:keys [budget-ms]} _] (swap! asked conj [:loads budget-ms]) [])
+                  server/page-routes (constantly {:pages [] :left-out []})]
+      (with-out-str (bench/census))
+      (is (= [["open" 30000] [:loads 30000] ["close" 60000]] @asked))
+      (testing "one that starts after it opens nothing for longer than a moment"
+        (reset! asked []) (reset! clock 70000)
+        (with-out-str (bench/census))
+        (is (= [["open" 1] ["close" 1]] (remove (comp #{:loads} first) @asked)))))))
+
 (deftest an-instance-that-could-not-be-sought-is-a-failure-not-an-absence
   (with-redefs [server/page-routes (constantly {:pages [{:path "/p/:id" :instance (fn [_] (throw (ex-info "the core does not answer" {})))}
                                                         {:path "/q/:id" :instance (constantly nil)}]

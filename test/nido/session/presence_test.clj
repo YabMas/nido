@@ -8,7 +8,11 @@
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.work :as work]
    [nido.core.client :as client]
+   [nido.core.reconcile :as reconcile]
+   [nido.core.replica :as replica]
    [nido.platform.lock :as lock]
+   [nido.platform.process :as proc]
+   [nido.session.casualties :as casualties]
    [nido.session.container :as csession]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.service-job :as service-job]
@@ -72,6 +76,51 @@
         (lifecycle/up! "feat" {:project "brian" :runtime-key id :wait true})
         (lifecycle/restart! "feat" {:project "brian"})
         (is (= #{"feat"} (up)))))))
+
+(deftest a-workstream-that-takes-a-running-session-leaves-it-and-its-chat-where-they-run
+  ;; [a-session-moves-runtimes-only-over-a-down]: a person activates the workstream from the chat
+  ;; they run in the session, and the core then brings that session up for its unit.
+  (with-session {:up (fn [_] {:container "c"})}
+    (fn [wt _]
+      (let [own      "brian--feat"
+            ws       (:id (workstream/create! :brian {:external-refs []}))
+            key-of   #(client/session-key "brian" %)
+            st       #(client/value! (client/state (key-of %)) :state)
+            entry    #(get (state/read-registry) wt)
+            for-ws   {:project "brian" :runtime-key ws :wait true}
+            ;; what the reaper ends: the chat Enclosures opened before a down of their Session
+            reaped   #(set (#'reconcile/downed-chat-enclosures
+                            (into {} (for [i [own (state/keyed-id "brian" ws)]] [(key-of i) (st i)]))))]
+        (binding [service-job/*port* (jobs/port)]
+          (with-redefs [service-job/commit-down! commit-down!
+                        csession/runs?           (constantly true)]
+            (lifecycle/up! "feat" {:project "brian" :wait true})
+            (let [chat (service-job/chat-enclosure "brian" own)]
+              (units/open-unit! :brian ws "feat" {:session "feat"})
+              (lifecycle/up! "feat" for-ws)
+              (is (= [own "feat"] ((juxt :instance-id :runtime-key) (entry))))
+              (is (= own (:instance-id (lifecycle/runtime-of "feat" {:project "brian"})))
+                  "the runtime the provision verb names to the core")
+              (is (nil? (:down-at (st own))))
+              (is (= #{} (reaped)) "the chat the person types in goes on")
+              (is (= (:id chat) (:id (service-job/chat-enclosure "brian" own))) "and is the Session's still")
+              (testing "a reboot stops it: the person is offered it, by a core that just started"
+                (with-redefs [proc/host-boot (constantly {:id "B2" :began-at "2099-01-01T00:00:00Z"})
+                              csession/runs? (constantly false)]
+                  (is (= :held (:outcome (casualties/record! (map #(assoc % :host-boot "B1") (vals (state/read-registry)))))))
+                  (is (nil? (:refused (client/command! (client/ws-key :brian ws) "lost/feat"
+                                                       {:command :record-session-lost :unit "feat"}))))
+                  (reset! @#'replica/copies {})
+                  (is (= [["feat" wt]] (map (juxt :session :worktree) (:casualties (work/owed-revivals)))))
+                  (testing "and brought up again before any down, it is on its runtime still"
+                    (lifecycle/up! "feat" for-ws)
+                    (is (= own (:instance-id (entry)))))))
+              (testing "its next down is its own runtime's, and its next up the workstream's"
+                (lifecycle/down! "feat" {:project "brian"})
+                (is (some? (:down-at (st own))))
+                (is (= #{(:id chat)} (reaped)) "a stop ends the chat, as any does")
+                (lifecycle/up! "feat" for-ws)
+                (is (= [(state/keyed-id "brian" ws) ws] ((juxt :instance-id :runtime-key) (entry))))))))))))
 
 (deftest one-destroyed-is-down-and-the-other-stays-up
   (with-two

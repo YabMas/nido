@@ -309,15 +309,24 @@
 
 (declare held-start? in-queue)
 
+(defn- held-back-by-the-clock
+  "A held-back rebase `held` (`domain/rebase-held-back`) with since when, `:since-at`, and the day it
+   is at `now`, `:today`, both as this host's clock says them: whoever draws it reads no clock."
+  [held now]
+  (when held
+    (let [local #(java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli %) (java.time.ZoneId/systemDefault))]
+      (assoc held :since-at (str (local (:since held))) :today (str (.toLocalDate (local now)))))))
+
 (defn- core-inputs
   "The inputs the board's reading takes of workstream `ws-id` beside its records: what the core
    answers of it, off the entry `cw` its caller read, what it would answer once settled, and the
    four facts that cost a read of their own, each of these a delay (`reading.board`)."
   [project ws-id cw]
-  (let [core (some-> cw :state answers/of
+  (let [now  (System/currentTimeMillis)
+        core (some-> cw :state answers/of
                      ;; whether a rebase has been held back for long is a matter of the time now, so
                      ;; it is asked at each read and is in no answer a relation keeps
-                     (assoc :rebase-held-back (domain/rebase-held-back (:state cw) (System/currentTimeMillis))))]
+                     (assoc :rebase-held-back (held-back-by-the-clock (domain/rebase-held-back (:state cw) now) now)))]
     {:project      project
      :core         core
      :core-settled (when cw (delay (answers/settled (:state cw))))
@@ -4160,6 +4169,13 @@
 
 
 
+(defn ^{:malli/schema [:=> [:cat [:or :project/id :string] :session/name] [:maybe :workstream/id]]}
+  workstream-of-session
+  "The open workstream of `project` a unit of which has session `session-name`, whatever runtime the
+   session is on (`cws/of-session`), or nil. Throws where the core does not answer."
+  [project session-name]
+  (cws/of-session (keyword (name project)) session-name))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :session/name :map] :any]}
   start!
   "Bring session `session-name` up for a person, recorded as no work — a workstream's session is
@@ -4170,7 +4186,7 @@
   [project session-name opts]
   (lifecycle/up! session-name
                  (let [held-by (when-not (:runtime-key opts)
-                                 (cws/of-session (keyword (name project)) session-name))]
+                                 (workstream-of-session project session-name))]
                    (cond-> (assoc opts :project (name project))
                      held-by (assoc :runtime-key held-by)))))
 
@@ -4308,9 +4324,10 @@
 
 (defn ^{:malli/schema [:=> [:cat] :Unsettled]}
   owed-revivals
-  "The unsettled casualties a person is owed a revive of — one per workstream. A casualty whose
-   runtime key names a workstream is owed while that workstream is open and holds a session a
-   person works in (`person-session`: an open unit no trigger opened, on a workstream that is no
+  "The unsettled casualties a person is owed a revive of — one per workstream. A casualty of a
+   session a workstream holds (`workstream-of-session`: it may have run on a runtime of its own when
+   the workstream took it), or else one whose runtime key names a workstream, as a conductor's does,
+   is owed while that workstream is open and holds a session a person works in (`person-session`: an open unit no trigger opened, on a workstream that is no
    drain's slice) and carries that session, with its worktree, even when the runtime was last
    registered under another (its conductor's): a workstream only Runs worked is the daemon's to
    account for, a slice its drain's, and a conductor the conduct pass's to start. Each session has
@@ -4325,16 +4342,19 @@
                     (or (contains? (live-session-names project #{session}) session)
                         (when-let [at (get settled [project session])]
                           (or (nil? registered-at) (pos? (compare at registered-at))))))
-        owed (keep (fn [{:keys [project runtime-key] :as c}]
-                     (let [p (keyword project)
-                           w (when runtime-key (try (cws/read-ws p runtime-key) (catch Exception _ nil)))]
+        owed (keep (fn [{:keys [project runtime-key session] :as c}]
+                     (let [p  (keyword project)
+                           id (try (or (when session (workstream-of-session p session)) runtime-key)
+                                   (catch Exception _ nil))
+                           w  (when id (try (cws/read-ws p id) (catch Exception _ nil)))
+                           c  (assoc c ::ws id)]
                        (cond
                          (nil? w)          nil
                          ;; the core closes it before its ledger says so; one that cannot be read is owed nothing
-                         (try (cws/shut? p runtime-key) (catch Exception _ true)) nil
+                         (try (cws/shut? p id) (catch Exception _ true)) nil
                          (rdrain/slice? w) nil
                          :else
-                         (when-let [s (try (person-session p runtime-key (:session c))
+                         (when-let [s (try (person-session p id session)
                                            (catch Exception _ nil))]
                            (let [wt (try (:wt-path (lifecycle/session-coords (:name s) {:project project}))
                                          (catch Exception _ nil))]
@@ -4342,19 +4362,19 @@
                              ;; under may be another session's.
                              (cond
                                (nil? wt)                    nil
-                               (= (:name s) (:session c))   (assoc c :worktree (str wt))
+                               (= (:name s) session)        (assoc c :worktree (str wt))
                                (answered? c (:name s))      nil
                                :else (assoc c :session (:name s) :worktree (str wt)
                                             :key [project (:name s)] ::for-another? true)))))))
                    casualties)
-        of-ws (fn [c] [(:project c) (or (:runtime-key c) (:instance-id c))])
+        of-ws (fn [c] [(:project c) (::ws c)])
         ;; its own before another's, then the one last registered
         first-of (fn [cs] (first (sort-by :registered-at #(compare %2 %1)
                                           (or (seq (remove ::for-another? cs)) cs))))
         by-ws (group-by of-ws owed)]
     (-> unsettled
         (dissoc :settled)
-        (assoc :casualties (mapv #(dissoc (first-of (by-ws %)) ::for-another?) (distinct (map of-ws owed)))))))
+        (assoc :casualties (mapv #(dissoc (first-of (by-ws %)) ::for-another? ::ws) (distinct (map of-ws owed)))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   bring-down!

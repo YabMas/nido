@@ -574,6 +574,25 @@
         (is (= {:members []} (enclosure/members launch/call! (:id enc))))
         (finally (some-> ^java.lang.ProcessHandle child .destroyForcibly))))))
 
+(deftest what-was-refused-after-an-attempt-s-end-is-none-of-its-own
+  ;; [a-refused-run-is-resource-exhausted]: one that ended before it was taken back
+  (binding [launch/*recorder* committed]
+    (let [refusals (atom 5)
+          run (fn [id before-await]
+                (with-redefs [launch/cgroup-pid-refusals (fn [] @refusals)]
+                  (let [s (launch/start-attempt! {:id id :attempt 1 :argv ["sh" "-c" "exit 3"]
+                                                  :timeouts {:budget 60000 :start-to-close 60000}}
+                                                 (job-enclosure id))]
+                    (before-await id)
+                    (is (= {:ended :exited :exit 3} (launch/await-outcome! s)))
+                    (:forks-refused (launch/kept-record id 1)))))]
+      (is (= 2 (run "watched" (fn [_] (swap! refusals + 2)))) "the one that started it counts to its end")
+      (is (nil? (run "taken-back"
+                     (fn [id]
+                       (.waitFor ^Process (get @@#'launch/live-attempts [id 1]))
+                       (swap! @#'launch/live-attempts dissoc [id 1])
+                       (swap! refusals + 2))))))))
+
 (deftest an-attempt-s-end-is-asked-again-until-its-driver-confirms-it
   (let [real enclosure/end!, tries (atom 0), enc (job-enclosure "again")]
     (with-redefs [enclosure/end! (fn [call id]
@@ -1538,6 +1557,27 @@
       (is (= start (str/trim (str (:out call)))))
       (is (= 0 (:exit spawn)) (pr-str r))
       (is (= start (str/trim (str (:out spawn))))))))
+
+(deftest a-relative-directory-is-one-below-where-its-caller-was-started
+  ;; [started-in-an-existing-directory]: the system read a relative :dir from the process's own
+  ;; directory, which may have been moved away and made again at its path since
+  (let [start (str (fs/canonicalize (fs/create-temp-dir {:prefix "launch-start"})))
+        moved (str start "-moved")
+        bb    (.orElse (.command (.info (java.lang.ProcessHandle/current))) "bb")
+        cp    ((requiring-resolve 'babashka.classpath/get-classpath))
+        script (pr-str
+                `(do (require '[nido.platform.launch])
+                     (.mkdir (java.io.File. ~(str start "/s")))
+                     (.renameTo (java.io.File. ~start) (java.io.File. ~moved))
+                     (.mkdirs (java.io.File. ~(str start "/s")))
+                     (let [spawned# (@#'nido.platform.launch/spawn! ["/bin/pwd"] {} "s" {:in :pipe :out :pipe :err :pipe})]
+                       (prn [(:out (@#'nido.platform.launch/run-call ["/bin/pwd"] {:timeout-ms 10000 :dir "s"} {}))
+                             (:out (@#'nido.platform.launch/config-read ["/bin/pwd"] "s" {} 10000))
+                             (slurp (.getInputStream ^Process spawned#))]))))]
+    (try
+      (let [r @(p/process {:dir start :out :string :err :string} bb "-cp" cp "-e" script)]
+        (is (= (repeat 3 (str start "/s")) (try (map str/trim (read-string (:out r))) (catch Exception _ (:err r))))))
+      (finally (fs/delete-tree start) (fs/delete-tree moved)))))
 
 (deftest a-relative-program-is-found-in-the-directory-the-call-runs-in
   ;; [started-in-an-existing-directory]: with its caller's start directory removed, a bounded call

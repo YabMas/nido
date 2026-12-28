@@ -1096,6 +1096,8 @@
       ((req 'nido.platform.runtime/watch-cut-off-upgrades!) call 300000)))
   nil)
 
+(declare release-tag)
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
      :home       the nido home (default `nido-home`)
@@ -1334,6 +1336,8 @@
                 (pr-str {:rev rev :pid pid :mark mark
                          ;; read off this process, which only its own container can do
                          :sqlite (sqlite/line (str (release-root)) pid)
+                         ;; the core's own: a cli container kept through an upgrade holds another's
+                         :tag (release-tag (str (release-root)))
                          :started-at (str (java.time.Instant/now))})))
         ;; Only a daemon that served records its stop: a start the gate or the store refused held no
         ;; claim, and its exit would date the stop after the one the claims were live at.
@@ -1415,6 +1419,15 @@
 
 (defonce ^:private lock-monitor (Object.))
 
+(defn- try-lock
+  "The OS file lock on the open channel `ch`, or nil where another holds it, in this process or
+   another. Throws where the lock could not be asked for: that says nothing of another holder."
+  [^java.nio.channels.FileChannel ch]
+  (try (.tryLock ch)
+       (catch Exception e
+         ;; by name: babashka knows no such class to catch
+         (when-not (= "java.nio.channels.OverlappingFileLockException" (.getName (class e))) (throw e)))))
+
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]} with-upgrade-lock
   "Run thunk `f` holding the current clutch's upgrade lock, answering what it answers, or
    {:refused <why> :held-by <who>} without running it while another process holds it. The lock is
@@ -1425,8 +1438,8 @@
    refusal to say. The upgrade itself is held apart by the upgrader's container, its name its lock
    (`nido.platform.runtime/start-upgrader!`).
 
-   Taking the lock never throws: a lock file that cannot be opened answers {:refused <why>}
-   without running `f`, a refusal before anything was stopped."
+   Taking the lock never throws: a lock file that cannot be opened, or a lock that cannot be asked
+   for, answers {:refused <why>}, naming no holder, without running `f`, a refusal before anything was stopped."
   [ps f]
   (if @held
     (f)
@@ -1440,7 +1453,7 @@
                                         [java.nio.file.StandardOpenOption/CREATE
                                          java.nio.file.StandardOpenOption/READ
                                          java.nio.file.StandardOpenOption/WRITE]))
-                        l (try (.tryLock ch) (catch Exception _ nil))]
+                        l (try (try-lock ch) (catch Exception e (.close ch) (throw e)))]
                     (if l
                       {:ch ch}
                       (do (.close ch)

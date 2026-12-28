@@ -417,7 +417,7 @@
   {:evidence "test" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-moved-alone-reads-the-rows-it-expects
-  "The dashboard is moved alone for landings only while every landing the upgrade stands for is Surface-only, since any other one unpaid beside them makes the upgrade a full one; and the upgrader moves it alone only onto a tree in which every namespace outside the Surface band is the one the core serving it runs [surface-landing-moves-the-dashboard-alone-read-by-the-upgrader]. What defines a relation and shapes its rows lies outside Surface, so the rows the dashboard expects are of the form that core serves."
+  "The dashboard is moved alone for landings only while every landing the upgrade stands for is Surface-only, since any other one it stands for makes the upgrade a full one, while a landing main took after them, which the tree they are moved onto does not hold, stays owed an upgrade of its own; and the upgrader moves it alone only onto a tree in which every namespace outside the Surface band is the one the core serving it runs [surface-landing-moves-the-dashboard-alone-read-by-the-upgrader]. What defines a relation and shapes its rows lies outside Surface, so the rows the dashboard expects are of the form that core serves."
   {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-move-due-at-once
@@ -507,7 +507,7 @@
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim push-admitted-by-the-core
-  "gate! pushes only after the core has committed an admission of that push naming its commit."
+  "In nido's runtime gate! pushes only after the core has committed an admission of that push naming its commit. A landing a person runs outside it asks for none, and is not held back for that: the only core there is one of a home not yet cut over, which would take its services onto a main that runs in the runtime alone."
   {:evidence "round" :owner land/gate! :reads [land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim admission-begins-the-push

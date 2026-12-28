@@ -146,6 +146,35 @@ case "$r" in *":refused"*) ok "an upgrade asked on the core's socket refused";; 
 r=$(docker exec $P-cli bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :upgrade {:id \"../x\" :dir \"/\"}))" 2>&1 | grep -v launcher | tail -1)
 case "$r" in *":refused"*"plain name"*) ok "on the control socket, an upgrade with a path for an id refused";; *) bad "upgrade id on ctl: $r";; esac
 
+step "a removal asked on the control socket holds back a start a Job asks for, before it and under way"
+# the long Job is the asker with a token of its own; the cli asks on the control socket
+lj=$(docker ps --filter label=nido.clutch=$C --filter label=nido.enclosure --format '{{.Names}}' | head -1)
+rt_in() { docker exec $1 bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! $2))" 2>&1 | grep -v "nido launcher" | tail -1; }
+none_of() { [ -z "$(docker ps -aq --filter name=^/$1\$)" ]; }
+if [ -z "$lj" ]; then bad "NOT REACHED: no Job runs that could ask"; else
+  L=nido-ctr-$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')
+  r=$(rt_in $P-cli ":remove! \"$L\"")
+  case "$r" in *":removed true"*) ok "the cli's removal of a container not made yet: $r";; *) bad "removal before the start: $r";; esac
+  r=$(rt_in $lj ":run {:id \"$L\" :argv [\"sleep\" \"60\"]}")
+  case "$r" in *":refused"*"given up before it was made"*) none_of $L && ok "the Job's start of it is refused, and none is made" || bad "refused, yet $L is there";; *) bad "the Job's start after it: $r";; esac
+  held=0
+  for n in 1 2 3; do
+    L=nido-ctr-$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')
+    rt_in $lj ":run {:id \"$L\" :argv [\"sleep\" \"60\"]}" > /tmp/$P-late.out & lp=$!
+    r=$(rt_in $P-cli ":remove! \"$L\""); wait $lp || true
+    echo "  | both at once: removal $r; start $(cat /tmp/$P-late.out)"
+    # whichever came first: once the removal is answered as made, nothing of it is there or comes
+    case "$r" in *":removed true"*) sleep 5; none_of $L && held=$((held+1)) || { held=-9; bad "$L is there after its removal was answered: $(docker inspect -f '{{.State.Status}}' $L 2>&1)"; };; esac
+    none_of $L || docker rm -f $L >/dev/null 2>&1 || true
+  done
+  [ $held -ge 1 ] && ok "asked at once with the start, $held of 3 removals answered as made and nothing came after" || bad "no removal asked at once with its start held"
+  # a Job's own removal holds back no one else's start
+  L=nido-ctr-$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')
+  r1=$(rt_in $lj ":remove! \"$L\""); r2=$(rt_in $P-cli ":run {:id \"$L\" :argv [\"sleep\" \"60\"]}")
+  case "$r1 / $r2" in *":removed true"*" / "*":exit 0"*) none_of $L && bad "said started, but $L is not there" || ok "a removal the Job asked holds back no start of the cli's";; *) bad "the Job's removal, then the cli's start: $r1 / $r2";; esac
+  r=$(rt_in $P-cli ":remove! \"$L\""); none_of $L && ok "which the cli's own removal takes away, though it runs" || { docker rm -f $L >/dev/null 2>&1 || true; bad "its removal: $r"; }
+fi
+
 step "a capped Job's JVM takes three quarters of its cap, silently"
 out=$(probe $P-cli heap 2>&1 || true)
 echo "$out" | sed 's/^/  | /'

@@ -57,7 +57,7 @@
 
 (deftest the-detail-says-all-of-why-its-rebase-waits
   (let [words "somebody is in /w/a: a shell is open in container nido-m-nido-a"
-        pane  (views/workstream-pane (assoc quiet :rebase-held-back {:since 1790000000000 :words words}) {} {})]
+        pane  (views/workstream-pane (assoc quiet :rebase-held-back {:since-at "2026-09-21T15:33:20" :today "2026-12-28" :words words}) {} {})]
     (is (re-find (re-pattern (str "Behind main since [^:]*:\\d\\d: " words "<")) pane))
     (is (not (str/includes? (views/workstream-pane quiet {} {}) "Behind main")))))
 

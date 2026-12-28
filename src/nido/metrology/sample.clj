@@ -73,8 +73,8 @@
    :unit/psi-memory-full-us    {:layer :unit :kind :counter :uom "µs" :source "the unit's memory.pressure `full` total="}
    :unit/psi-io-some-us        {:layer :unit :kind :counter :uom "µs" :source "the unit's io.pressure `some` total="}
    :unit/psi-io-full-us        {:layer :unit :kind :counter :uom "µs" :source "the unit's io.pressure `full` total="}
-   :unit/io-read-bytes         {:layer :unit :kind :counter :uom "bytes" :source "the unit's io.stat rbytes= summed over devices; without io.stat, /proc/<pid>/io read_bytes summed over its live members (:partial)"}
-   :unit/io-write-bytes        {:layer :unit :kind :counter :uom "bytes" :source "the unit's io.stat wbytes= summed over devices; without io.stat, /proc/<pid>/io write_bytes summed over its live members (:partial)"}
+   :unit/io-read-bytes         {:layer :unit :kind :counter :uom "bytes" :source "the unit's io.stat rbytes= summed over devices; without io.stat, /proc/<pid>/io read_bytes summed over those of its live members this container's /proc shows (:partial)"}
+   :unit/io-write-bytes        {:layer :unit :kind :counter :uom "bytes" :source "the unit's io.stat wbytes= summed over devices; without io.stat, /proc/<pid>/io write_bytes summed over those of its live members this container's /proc shows (:partial)"}
    :readings/lag               {:layer :unit :kind :gauge :uom "log positions" :source "core/derivation.edn :lag, under the core's container: how far its readings' engine is behind the log's end"}
    :readings/step-p99-ms       {:layer :unit :kind :gauge :uom "ms" :source "core/derivation.edn :step-ms :p99-ms, of the last 10 to 20 minutes"}
    :readings/commit-p50-ms     {:layer :unit :kind :gauge :uom "ms" :source "core/derivation.edn :commit-ms :p50-ms, of the last 10 to 20 minutes"}
@@ -271,7 +271,9 @@
 
 (defn- unit-io-points
   "A unit's I/O bytes: from its io.stat where it has one; else the sum of /proc/<pid>/io over its
-   live members, every point :partial true — what members that already exited did is not in it.
+   live members, every point :partial true — what members that already exited did is not in it. A
+   container's /proc shows its own processes alone, so a unit that is another container has no
+   point this way.
    One source per unit, never both."
   [unit dir proc-root t]
   (if-let [io (read-text (str dir "/io.stat"))]

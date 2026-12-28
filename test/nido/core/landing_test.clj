@@ -1270,6 +1270,14 @@
     (is (= [[:upgrade "c1"]] (look nil)) "nothing is told of one that said how it went")
     (is (= [1] (look {:at 5 :commit "c1" :words "killed"})) "one that said nothing is a try, before anything starts")))
 
+(deftest a-dashboard-move-ahead-of-a-newer-full-landing-leaves-that-one-owed
+  ;; [dashboard-moved-alone-reads-the-rows-it-expects]
+  (let [states {"p/a" {:unpaid-landings [{:commit "s" :at 100 :place 1 :dashboard-only true}
+                                         {:commit "f" :at 200 :place 2 :dashboard-only false}]}}]
+    (is (= {:commit "s" :dashboard-only true} (select-keys (l/upgrade-ready states #{"s"}) [:commit :dashboard-only])))
+    (is (= #{"s"} (l/stands-for states "s")) "it pays its own landing alone")
+    (is (false? (:dashboard-only (l/upgrade-ready states #{"s" "f"}))) "and is none once the newer one's data is made")))
+
 (deftest what-is-being-made-is-let-finish-whatever-lands
   (let [owing (fn [& cs] {"p/a" {:unpaid-landings (vec (map-indexed (fn [i c] {:commit c :at 100 :place i :dashboard-only false}) cs))}})
         run   (fn [states {:keys [ready making?]}]

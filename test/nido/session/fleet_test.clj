@@ -132,6 +132,19 @@
     (is (= [["a" nil false false]] (mapv (juxt :instance-id :bytes :candidate? :signals-ok?) (second rows)))
         "with no usage reading its memory is unknown, and nothing is offered")))
 
+(deftest a-session-whose-own-containers-memory-did-not-read-is-not-offered
+  (let [entry (fn [i] {:instance-id i :project-name "brian" :project-dir (str "/w/" i)
+                       :session-name i :container (str "nido-c-brian-" i)})
+        rows  (with-redefs [nido.session.state/read-registry   (constantly {"/w/a" (entry "a") "/w/b" (entry "b")})
+                            nido.session.state/container-alive? (constantly true)
+                            sut/session-homes          (constantly {})
+                            sut/transcripts-available? (constantly true)
+                            sut/agent-last-seen        (constantly nil)]
+                (sut/snapshot {"nido-c-brian-a" gb}))]
+    (is (= [["a" true] ["b" false]] (mapv (juxt :instance-id :candidate?) rows))
+        "nothing says what stopping it frees, or that it is there")
+    (is (not (sut/signals-ok? rows)) "so the page that shows them says not every probe answered")))
+
 (deftest over-budget-projects-the-incoming-session
   (let [machine (* 48 gb)]
     (is (not (sut/over-budget? {:in-use (* 20 gb) :machine machine :typical (* 3 gb)}))

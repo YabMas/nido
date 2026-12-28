@@ -137,7 +137,7 @@
   {:evidence "round" :owner chat/session-change :reads [chat/carried chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim carried-workspace-occupied-is-not-moved
-  "bring-onto! moves no working copy when the rebase would rewrite a commit on which the working copy of another workspace stands that occupancy does not answer :vacant for: by the first such workspace it finds, it answers :occupied where occupancy says somebody is there, and :failed, saying so, where it could not tell."
+  "bring-onto! looks, before it makes a rebase and before it puts back one an earlier try was cut off in, at every other workspace whose working copy stands on a commit the rebase or the putting back would rewrite, and where occupancy does not answer :vacant for one, it does neither from then on. All it may have moved by then, where nothing was put back, is files of the session's own, itself vacant: a working copy another workspace's command left behind is first brought up to the commit it already stands on, without which jj answers nothing there. By the first such workspace it finds, it answers :occupied where occupancy says somebody is there, and :failed, saying so, where it could not tell."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim hold-leaves-a-running-core-rebase
@@ -179,7 +179,7 @@
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim clean-rebase-answers-rebased
-  "bring-onto! answers :rebased whenever the session is vacant and the rebase it makes completes with no conflict."
+  "bring-onto! answers :rebased whenever the session is vacant and the rebase it makes completes with no conflict, save where what follows it fails — reading the workspaces it carried or the conflicts it left, or putting back a staged edit it held aside: that rebase is undone [cut-off-rebase-is-undone], and answered :failed."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim cut-off-rebase-is-undone
@@ -195,7 +195,7 @@
   {:evidence "round" :owner chat/rebase-onto! :reads [chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim conflict-answers-conflicted
-  "bring-onto! answers :conflicted, naming every conflicted path, whenever the rebase it makes leaves a conflict and the arc is put back."
+  "bring-onto! answers :conflicted, naming every conflicted path, whenever the rebase it makes ends by itself with a conflict in the arc's own commits that can be read, and the arc is put back. One killed or past its deadline answers :failed, whatever it left [cut-off-rebase-answers-failed]."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim what-cannot-be-made-answers-failed

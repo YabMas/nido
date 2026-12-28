@@ -3552,6 +3552,24 @@
             row  #(#'work/with-status :brian (wsv/workstream-row :brian (workstream/read-ws :brian (:id w))))]
         (is (nil? (:status (row))) "settled: nothing reads its status")))))
 
+(deftest a-revive-is-owed-by-the-workstream-that-holds-the-session-whatever-its-runtime
+  (with-tmp
+    (fn [_]
+      (let [ws   (:id (workstream/create! :brian {:external-refs []}))
+            old  (:id (workstream/create! :brian {:external-refs []}))
+            dead (fn [k n] {:boot-id "b" :instance-id (str "brian--" k) :project "brian" :worktree (str "/wt/" n)
+                            :registered-at nil :runtime-key k :session n})
+            owed (fn [& cs]
+                   (with-redefs [nido.session.casualties/unsettled (constantly {:casualties (vec cs) :unreadable []})
+                                 nido.session.lifecycle/session-coords (fn [n _] {:wt-path (str "/wt/" n)})]
+                     (mapv :session (:casualties (work/owed-revivals)))))]
+        (units/open-unit! :brian ws "feat" {:session "feat"})
+        (workstream/close! :brian old :done)
+        (is (= ["feat"] (owed (dead "feat" "feat"))) "registered under its own name")
+        (is (= ["feat"] (owed (dead old "feat"))) "or on the runtime of a workstream closed since")
+        (is (= ["feat"] (owed (dead "feat" "feat") (dead ws (str ws "--conductor")))) "once per workstream")
+        (is (= [] (owed (dead "loose" "loose"))) "no workstream holds this one, by its key or its name")))))
+
 (deftest a-revive-is-owed-to-a-workstream-a-person-works-in
   (with-tmp
     (fn [_]

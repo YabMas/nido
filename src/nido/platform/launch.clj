@@ -380,13 +380,19 @@
   (let [d (io/file (System/getProperty "user.dir"))]
     (if (.isDirectory d) d (io/file (System/getProperty "user.home")))))
 
+(defn- dir-of
+  "The directory a process given `dir` runs in, by its absolute path — a relative one below the
+   directory this process was started in, wherever that one was moved to since — or `start-dir`."
+  ^File [dir]
+  (if dir (.getAbsoluteFile (io/file (str dir))) (start-dir)))
+
 (defn- spawn!
   "Start `argv` with `env` added (a nil value removing the variable), in `dir`, its streams per `streams` ({:in :out :err}); the
    Process, or {:host-refused why}."
   [argv env dir {:keys [in out err]}]
   (try
     (let [pb (ProcessBuilder. ^java.util.List (vec argv))]
-      (.directory pb (if dir (io/file dir) (start-dir)))
+      (.directory pb (dir-of dir))
       (let [e (.environment pb)]
         (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v)))))
       (.redirectInput pb (cond (= :kept in)        (ProcessBuilder$Redirect/from (io/file "/dev/null"))
@@ -689,7 +695,7 @@
    a running process cannot be moved into one, once the recorder port answers that its Owner is
    durable, and inherits no Job identity of this process's (`no-job-identity`); a recorder that
    does not answer so throws, and nothing is started. Never returns otherwise."
-  ([argv dir] (process/exec (mapv str (argv-in (or dir (start-dir)) nil argv))))
+  ([argv dir] (process/exec (mapv str (argv-in (dir-of dir) nil argv))))
   ([argv dir enclosure]
    (let [rec (recorder-answer :owner (:owner enclosure))]
      (when-not (= :committed (:recorded rec))
@@ -698,7 +704,7 @@
                        {:reason :unowned :recorded rec})))
      (let [wrapped (enclosure/wrap enclosure (mapv str argv)
                                    {:dir dir :env (merge no-job-identity {enclosure-var (:id enclosure)})})]
-       (process/exec (mapv str (argv-in (or dir (start-dir)) (merge no-job-identity {enclosure-var (:id enclosure)} (:env wrapped))
+       (process/exec (mapv str (argv-in (dir-of dir) (merge no-job-identity {enclosure-var (:id enclosure)} (:env wrapped))
                                         (:argv wrapped))))))))
 
 ;; ── a bounded call ───────────────────────────────────────────────────────────
@@ -1112,7 +1118,7 @@
           left  #(max 0 (- until (System/currentTimeMillis)))
           pb    (ProcessBuilder. ^java.util.List (mapv str argv))
           e     (.environment pb)]
-      (.directory pb (if dir (io/file (str dir)) (start-dir)))
+      (.directory pb (dir-of dir))
       (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v))))
       (.redirectInput pb (ProcessBuilder$Redirect/from (io/file "/dev/null")))
       (let [p (try (.start pb) (catch java.io.IOException e {:not-started true :message (or (ex-message e) (str e))}))]
@@ -1150,7 +1156,7 @@
                                  (:env wrapped))
                   pb      (ProcessBuilder. ^java.util.List (into (if (= :inherit in) inherit-group-prefix group-prefix)
                                                                  (or (:argv wrapped) argv)))]
-              (.directory pb (if dir (io/file (str dir)) (start-dir)))
+              (.directory pb (dir-of dir))
               (let [e (.environment pb)]
                 (when clear-env? (.clear e))
                 (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v))))
@@ -1796,8 +1802,11 @@
         spec  (try (edn/read-string (sealed/read-text (file-in dir "spec.edn"))) (catch Exception _ {}))
         {:keys [start-to-close heartbeat]} (:timeouts spec)
         enc   (:enclosure spec)
+        ;; Whether this process started it or has seen it run: the end of one it took back may be
+        ;; long past, and what was refused since is none of its own.
+        watched? (atom (contains? @live-attempts k))
         done! (fn [outcome]
-                (keep-pid-refusals! dir "pid-refusals-after")
+                (when @watched? (keep-pid-refusals! dir "pid-refusals-after"))
                 ;; an Attempt ended on request is not sampled again: the interrupt is kept
                 (when (and enc (not (.isInterrupted (Thread/currentThread)))) (retain-usage! dir enc))
                 (swap! live-attempts dissoc k)
@@ -1820,6 +1829,9 @@
           (cond
             (ended? k dir)
             (done! (exited))
+
+            (not @watched?)
+            (do (reset! watched? true) (recur last-watch excused-since))
 
             (and start-to-close (> (- now started-at) start-to-close))
             (do (uninterrupted! #(end-attempt! k dir)) (done! {:ended :clock :clock :start-to-close}))

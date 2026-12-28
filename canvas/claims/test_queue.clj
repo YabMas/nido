@@ -16,7 +16,7 @@
 
 
 (Claim one-test-slot
-  "At most `capacity` starts hold the test slot at once — capacity one declared constant, 1 — across every nido home and clutch on the machine: each start is a record under one directory (/tmp/nido-test-slot unless NIDO_TEST_SLOT_ROOT names another), and every admission is decided under that directory's one gate lock."
+  "At most `capacity` starts hold the test slot at once — capacity one declared constant, 1 — across every nido home and clutch of one machine directory, which every clutch of a machine shares: each start is a record under one directory (test-slot/slot in that machine directory unless NIDO_TEST_SLOT_ROOT names another), and every admission is decided under that directory's one gate lock."
   {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/platform-test-slot] :kind "guarantee" :source "judged"})
 
 (Claim queue-demonstrated
@@ -24,7 +24,7 @@
   {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/platform-test-slot] :kind "guarantee" :source "judged"})
 
 (Claim slot-apart-from-admission
-  "platform-test-slot shares no record, directory, lock, environment variable or code path with platform-admission: a suite waiting for the slot appears in neither admission's leases nor its waiters, and no admission start waits on the slot."
+  "platform-test-slot shares no record, directory, lock, environment variable or code path with platform-admission: the slot writes no start of a waiting suite into admission's leases or its waiters, and no admission start waits on the slot. An allocation the waiting process already runs in stays a lease of admission's, and its process has it stand aside while it waits, so that it owes nothing there of what it has not used [no-hold-and-wait]."
   {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/platform-test-slot test-slot/with-slot test-slot/SlotHold] :kind "guarantee" :source "judged"})
 
 (Claim slot-ends-with-its-process

@@ -546,6 +546,27 @@
         (is (str/includes? why "docker restart nido-b-core") "what to run, which needs no core that serves")
         (is (not (str/includes? why "then run nido core:upgrade again")) "which no core would answer")))))
 
+(deftest a-new-core-nobody-could-ask-in-its-turn-stays-recorded
+  ;; [a-core-put-back-stays-recorded-until-it-serves]: an answer that could not be had settled the record
+  (doseq [[what folds] {"the old one may not read the log" writes-more "nothing says so" {}}
+          [how opts go nth-of-two] [["the upgrade" {} #(runtime/upgrade! %1 (assoc %2 :image "nido:two" :id "u1")) 2]
+                                    ["a recovery" cut-at-the-core runtime/recover! (if (seq folds) 2 1)]]]
+    (testing (str how "; " what)
+      (let [seen (atom nil)
+            {:keys [r aside images running]}
+            (put-back-over folds (fn [t n] (cond (= "one" t) false
+                                                 (= n nth-of-two) (throw (ex-info "no answer" {}))
+                                                 :else (< nth-of-two n)))
+                           opts
+                           (fn [call checks]
+                             (reset! seen [(go call checks) (fs/exists? *aside*)])
+                             (runtime/recover! call checks)))
+            [first-r recorded?] @seen]
+        (is (re-find #"could not be read: no answer.*stays recorded" (str (or (:unserved first-r) (:why first-r)))) (pr-str first-r))
+        (is (true? recorded?) "what the next recovery needs")
+        (is (= "two" (:core r)) (pr-str r))
+        (is (= [core-on-two true false] [images running aside]))))))
+
 (deftest a-new-core-that-does-not-start-leaves-the-old-one-in-its-place
   (let [{:keys [r images aside running]}
         (put-back-over writes-more (constantly false) cut-at-the-core
@@ -777,6 +798,23 @@
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"could not be read" (runtime/recorded-image (fn [_ _] res) "nido-ref:x")) what))
         (is (= id (runtime/recorded-image (fn [_ _] {:exit 0 :out id}) "nido-ref:x")) "and the record stands"))
       (finally (fs/delete-tree recs)))))
+
+(deftest an-upgrade-recovers-one-cut-off-before-it-looks-for-anything-of-its-own
+  ;; [upgrade-refuses-before-it-stops]: an unreadable core refused it, with the cut-off one left as it was
+  (doseq [[what res] not-gone]
+    (with-aside
+      (let [{:keys [ctrs call log]} (fake-runtime "nido:one")
+            asked (atom 0)
+            once  (fn [argv o] (if (and (= ["inspect" "nido-b-core"] [(second argv) (last argv)]) (= 1 (swap! asked inc))) res (call argv o)))
+            left  #(do (swap! ctrs cut-off-at-its-core) (spit *aside* (pr-str (:record cut-at-the-core))))]
+        (left)
+        (let [r (upgrade once #{"one" "two"})]
+          (is (re-find #"earlier upgrade was cut off" (str (:refused r))) (str what ": " (pr-str r)))
+          (is (not-any? #(= ["image" "nido:two"] [(second %) (last %)]) @log) "it does not look for its own image"))
+        (testing "and with the core read, but its image gone"
+          (left)
+          (is (re-find #"put back now" (str (:refused (upgrade call #{"one" "two"}))))))
+        (is (not (fs/exists? *aside*)))))))
 
 (deftest a-bring-up-that-cannot-read-what-it-goes-by-makes-and-starts-nothing
   (doseq [[what res] not-gone
@@ -1107,6 +1145,16 @@
   (is (runtime/verb-refusal {:verb "rm" :session "s" :opts {}}))
   (is (runtime/verb-refusal {:verb "up" :session "a\nb" :opts {}}))
   (is (runtime/verb-refusal {:verb "up" :session "s" :opts {:f (fn [])}})))
+
+(deftest a-verb-is-ended-only-as-the-runtime-says
+  (let [ran (atom nil)
+        end (fn [r id] (reset! ran nil) (runtime/end-verb! (fn [argv & _] (reset! ran argv) r) id))]
+    (is (= {:ended true} (end {:exit 0 :out ""} "0123456789ab")))
+    (is (= ["rm" "-f"] (subvec (vec @ran) 1 3)))
+    (is (re-find #"-verb-0123456789ab$" (last @ran)))
+    (is (false? (:ended (end {:exit 1 :err "no answer"} "0123456789ab"))))
+    (is (false? (:ended (end {:exit 0} "core"))))
+    (is (nil? @ran) "no id of a verb: nothing is asked")))
 
 (deftest a-verb-is-awaited-through-an-upgrade-and-its-output-handed-on
   (let [dir (str (fs/create-temp-dir))

@@ -2,10 +2,12 @@
   "up! :wait false makes a session addressable and hands its bring-up to a background process;
    that process is the ordinary blocking up!."
   (:require
+   [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.io :as io]
    [nido.platform.lock :as lock]
    [nido.platform.process :as proc]
+   [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state :as state]
    [nido.test.lifecycle :refer [with-session]]))
@@ -41,6 +43,21 @@
           (is (= 1 (count @kept)))
           (testing "one brought up is up whatever becomes of its home"
             (is (some? (lifecycle/up! "feat" {:project "brian" :wait true})))))))))
+
+(deftest a-start-handed-over-briefs-no-services-an-earlier-up-recorded
+  ;; [briefing-never-claims-unstarted-services]: a container that stopped without a down, by a
+  ;; reboot, leaves its services record behind
+  (doseq [verb [nil "nido-b-verb-1"]]
+    (with-session {}
+      (fn [_ _]
+        (let [dir     (str (fs/create-dirs (state/instance-state-dir (state/session-key "brian" "feat"))))
+              briefed (atom [])]
+          (spit (str (fs/path dir "services.edn")) (pr-str {:container "c" :exports {}}))
+          (with-redefs [lifecycle/verb-id (constantly verb)
+                        launcher/write-artifacts! (fn [& _]
+                                                    (swap! briefed conj (launcher/session-services "brian" "feat")))]
+            (lifecycle/up! "feat" {:project "brian" :wait false}))
+          (is (= [nil] (take 1 @briefed)) "its services are briefed as starting"))))))
 
 (deftest wait-false-spawns-no-second-bring-up
   (testing "while a bring-up is running"

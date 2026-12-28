@@ -74,8 +74,11 @@
     {:signature [:=> [:catn [:decl :map] [:project :string] [:session :string] [:n :string]] :map]})
   (Operation read-services
     "A session state directory's services record, written by its latest up and removed by its
-     down and destroy; nil where the session is not up."
+     down, its destroy and a start handed to the background; nil where there is none."
     {:signature [:=> [:catn [:state-dir :string]] [:maybe :map]]})
+  (Operation forget-services!
+    "Remove a session state directory's services record."
+    {:signature [:=> [:catn [:state-dir :string]] :any]})
   (Operation image-tag
     "The tag of a project's session image, versioned by its Dockerfile and the release. Pure."
     {:signature [:=> [:catn [:project :string] [:dockerfile :string] [:release :string]] :string]})

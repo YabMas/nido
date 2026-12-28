@@ -2612,6 +2612,18 @@
         (is (settles? (reserve-async "b" 2) 5000) "it holds back none behind it")
         (is (= [] (:waiters (admission/status))))))))
 
+(deftest a-readable-limit-holds-though-the-use-cannot-be-read
+  (with-pool (atom {:limit-bytes (* 16 GiB) :used-bytes nil :unread? true})
+    (fn []
+      (is (settles? (reserve-async "a" 10) 5000))
+      (let [b (reserve-async "b" 8)]
+        (is (not (settles? b 300)) "what was asked for counts whole")
+        (ends! "a")
+        (is (settles? b 5000))
+        (ends! "b"))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"can never fit"
+                            (admission/reserve-container! {:memory-bytes (* 17 GiB)}))))))
+
 (deftest an-unreadable-containers-share-is-said
   (with-pool (atom {:limit-bytes nil :used-bytes nil :unread? true})
     (fn []

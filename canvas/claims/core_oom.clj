@@ -43,7 +43,7 @@
   {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container enclosure/run-argv] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-jvm-sizes-to-its-cap
-  "A Job with a memory cap runs with JAVA_OPTS carrying a -XX:MaxRAMPercentage before whatever its own environment gave there, which a JVM the clojure CLI starts in it sizes its heap by: 30 where the cap equals the :job class's default, which every process a Job starts shares, so two JVMs with no -Xmx of their own fit in it together, and 75 under any other memory cap, which its caller sizes for the one command it starts; an explicit -Xmx wins; a bare java, which reads no JAVA_OPTS, keeps that quarter."
+  "A Job with a memory cap runs with JAVA_OPTS carrying a -XX:MaxRAMPercentage before whatever its own environment gave there, less the 30 or 75 that stood first in it as the share of its opener's cap, which a JVM the clojure CLI starts in it sizes its heap by: 30 where the cap equals the :job class's default, which every process a Job starts shares, so two JVMs with no -Xmx of their own fit in it together, and 75 under any other memory cap, which its caller sizes for the one command it starts; an explicit -Xmx wins; a bare java, which reads no JAVA_OPTS, keeps that quarter."
   {:evidence "test" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container enclosure/run-argv] :kind "guarantee" :source "judged"})
 
 (Claim jobs-bounded-by-their-own-caps

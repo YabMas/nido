@@ -1175,21 +1175,23 @@
 
 (defn- as-registered
   "`ctx` on the runtime its session is registered on, whatever runtime its caller named: what a stop
-   locks, looks at and commits the down of, and what a restart or a reset comes back on. As it is
-   where the session is registered on none."
+   locks, looks at and commits the down of, and what a restart, a reset or an up comes back on. As it
+   is where the session is registered on none."
   [{:keys [on wt-path runtime-key] :as ctx}]
   (cond-> ctx
     on (assoc :instance-id on :runtime-key (or (engine/runtime-key-of wt-path) runtime-key))))
 
 (defn- with-session
   "Run `(f ctx)` holding session `name`'s lifecycle lock, `ctx` read under it — so a verb that
-   waited reads what the one before it left. Every verb but an :up is of the runtime the session is
-   on (`as-registered`)."
+   waited reads what the one before it left. Every verb is of the runtime the session is registered
+   on (`as-registered`): an up moves it to its caller's only once a down took it off that one, since
+   the chat a person has in it runs until that down
+   [a-session-moves-runtimes-only-over-a-down]."
   [name opts verb f]
   (let [{:keys [project-name]} (with-context name opts)]
     (let [key (state/session-key project-name name)]
       (with-verb-lock (session-lock key) key verb
-        #(f (cond-> (with-context name opts) (not= :up verb) as-registered))))))
+        #(f (as-registered (with-context name opts)))))))
 
 (defn- with-runtime-stop
   "Run `f` holding the lock every stop of a session on runtime `instance-id` holds, for `verb`, from
@@ -1484,14 +1486,23 @@
                         {:session name :error (:because sp)})))
       (:pid sp))))
 
+(defn- brief-starting!
+  "Write session `ctx`'s home for a start handed to the background, without its design, whose fukan
+   reading may take a while. What an earlier up recorded of its services goes first: a container
+   that stopped without a down, by a reboot, left it, and they are only starting now. Throws where
+   the home cannot be made."
+  [{:keys [project-name name] :as ctx} opts]
+  (csession/forget-services! (str (state/instance-state-dir (session-state-id project-name name))))
+  (binding [launcher/*render-design?* false]
+    (write-home! ctx nil opts)))
+
 (defn- open-here!
   "The `:wait false` half of `up!` in a verb container, under the session's lock: the session made
    addressable — its worktree, its home and a placeholder in the registry naming this verb
    container — before the bring-up this container then runs to its end. Throws, registering nothing,
    where its home cannot be made."
   [ctx opts verb]
-  (binding [launcher/*render-design?* false]
-    (write-home! ctx nil opts))
+  (brief-starting! ctx opts)
   (register! ctx {:boot-verb verb}))
 
 (defn- open!
@@ -1505,10 +1516,8 @@
       (core/log-step (str "Session " name " is already starting in the background (log: " log ")."))
       {:session name :boot-pid pid :log log})
     (do
-      ;; Without the design: its fukan reading may take a while, and this half returns at once.
       ;; The bring-up writes the briefing again, design and all, once the container is up.
-      (binding [launcher/*render-design?* false]
-        (write-home! ctx nil opts))
+      (brief-starting! ctx opts)
       (let [pid (spawn-boot! name ctx (assoc opts :runtime-key (:runtime-key ctx)))
             log (boot-log project-name name)]
         (register! ctx {:boot-pid pid})
@@ -1563,7 +1572,8 @@
   up!
   "Bring the named session up: make its worktree where missing, then its container from its
    project's session image and its copy of each of its project's services (`csession/up!`), and
-   register and brief it. Idempotent — a running session is left running and briefed again.
+   register and brief it. Idempotent — a running session is left running and briefed again. One
+   registered on a runtime stays on it whatever `:runtime-key` says, until a down takes it off.
 
    By default returns once the session's services answer healthy, or throws. `:wait false`
    returns as soon as the worktree, the session home and a registry placeholder exist, and brings

@@ -472,6 +472,44 @@
     (is (str/starts-with? t "Whether this landing published is not known: the landing's Job ended aborted (budget)"))
     (is (not (str/includes? t "Nothing was pushed")))))
 
+(deftest an-agent-is-told-that-nobody-knows-whether-its-landing-published
+  ;; told "refused" and "Pushed: nothing", an agent lands the change a second time
+  (quietly [_]
+    (let [d       (desk "ui-u" (atom []))
+          ended   "the landing's Job ended aborted (budget) and recorded no exit: the landing may have pushed — check main before publishing again"
+          refs-of (fn [lines exit]
+                    (with-redefs [change/latest-output (only-of "ui-u" (kept! lines exit))]
+                      (first (chat-change/outcome-refs d))))]
+      (testing "a landing that may have pushed"
+        (let [{:keys [label detail]} (refs-of ["land · pushing" ended] -1)]
+          (is (str/includes? label "whether it published is not known"))
+          (is (str/includes? detail (str "Ended: " ended)))
+          (is (str/includes? detail "Pushed: not known"))
+          (doseq [wrong ["refused" "exit -1" "Pushed: nothing"]]
+            (is (not (str/includes? (str label detail) wrong)) wrong))))
+      (testing "one whose Job never ran pushed nothing, and nothing refused it"
+        (let [{:keys [label detail]} (refs-of ["the landing's Job did not run (the core did not answer)"] -1)]
+          (is (str/includes? label "did not land: the landing's Job did not run (the core did not answer)"))
+          (is (str/includes? detail "Pushed: nothing"))
+          (is (not (str/includes? (str label detail) "exit -1")) "no exit of a landing that had none")))
+      (testing "one that recorded its push landed, however its Job ended"
+        (let [{:keys [label detail]} (refs-of ["land pushed · abc123" ended] -1)]
+          (is (str/includes? label "landed abc123"))
+          (is (str/includes? detail "Pushed: abc123 is on origin's main"))
+          (is (not (str/includes? (str label detail) "not known")))))
+      (testing "one still going has recorded no push yet"
+        (is (str/includes? (:detail (refs-of ["land · fetching origin"] nil)) "Pushed: none recorded yet"))))))
+
+(deftest a-landing-with-no-exit-of-its-own-keeps-the-refusals-it-printed
+  (doseq [ended ["the landing's Job ended aborted (budget) and recorded no exit: the landing may have pushed — check main before publishing again"
+                 "the landing's Job ended cancelled (opener-gone) before its landing began"]]
+    (let [t (#'chat-change/outcome-text
+             (assoc (#'chat-change/read-outcome ["land:check REFUSED · no-design" "  a way out" ended "publish exited · -1"])
+                    :log "/k.log"))]
+      (is (str/includes? t ended))
+      (is (str/includes? t "land:check REFUSED · no-design\n  a way out") ended)
+      (is (str/includes? t "/k.log")))))
+
 (deftest a-watch-pass-runs-no-tell-on-its-own-thread
   ;; r8 core N5: the rejoin that runs jj goes to a task of its own, one per desk at a time
   (let [ran (atom [])]

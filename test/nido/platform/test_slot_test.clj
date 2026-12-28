@@ -205,6 +205,46 @@
         (is (= [] (filter #(str/includes? (fs/file-name %) ".job-") (fs/list-dir (fs/path @dir "slot"))))))
       (finally (p/destroy-tree holder)))))
 
+(defn- dead-hold!
+  "The hold `id` of a process that is gone, which noted a Job in Enclosure `enc`."
+  [id enc]
+  (fs/create-dirs (fs/path @dir "slot"))
+  (spit (str (fs/path @dir "slot" (str id ".edn")))
+        (pr-str {:id id :pid 1 :arrival 1 :worktree "/w/gone" :command "gone" :state :holding :since 1}))
+  (spit (str (fs/path @dir "slot" (str id ".job-1"))) enc)
+  (reset! @#'slot/ran-at {}))
+
+(deftest a-start-whose-hold-is-over-takes-its-own-turn
+  ;; the hold its environment names is of a process that is gone, and the Job started under it is over
+  (dead-hold! "gone" "nido-ctr-x")
+  (reset! env {"NIDO_TEST_SLOT_LEASE" "gone"})
+  (is (= [false "/w/new"]
+         (slot/with-slot {:worktree "/w/new" :command "new"} {:on-wait (fn [_]) :may-run? (constantly false)}
+                         (fn [h] [(= "gone" (:id h)) (:worktree h)])))
+      "it runs under no hold that is over")
+  (testing "while that Job may still run, it runs under the hold"
+    (dead-hold! "gone" "nido-ctr-x")
+    (is (= "gone" (slot/with-slot {:worktree "/w/new" :command "new"} {:may-run? (constantly true)} :id)))))
+
+(deftest a-hold-outlasts-its-work-while-a-job-started-under-it-runs
+  (let [runs?    (atom true)
+        opts     {:on-wait (fn [_]) :may-run? (fn [_] @runs?)}
+        admitted (promise)]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (slot/with-slot {:worktree "/w/a" :command "a"} opts
+                                 (fn [h]
+                                   (slot/note-job! (slot/hold-env h) "nido-ctr-y")
+                                   (throw (ex-info "gave up on its Job" {}))))))
+    (let [w (future (slot/with-slot {:worktree "/w/b" :command "b"} opts (fn [_] (deliver admitted true))))]
+      (is (= :waits (deref admitted 700 :waits)) "the suite it started still runs")
+      (reset! runs? false)
+      (reset! @#'slot/ran-at {})
+      (is (true? (deref admitted 5000 :waits)) "it is over, and the next is admitted")
+      (deref w 5000 nil))
+    (testing "one whose Jobs are over leaves nothing behind"
+      (slot/with-slot {:worktree "/w/c" :command "c"} opts (fn [h] (slot/note-job! (slot/hold-env h) "nido-ctr-z")))
+      (is (= ["gate.lock"] (mapv fs/file-name (fs/list-dir (fs/path @dir "slot"))))))))
+
 (deftest a-hold-whose-lock-cannot-be-tested-stands
   (let [rec {:id "h" :pid 1 :arrival 1 :worktree "/w/h" :command "h" :state :holding :since 1}
         at  (fn [n] (fs/path @dir "slot" n))]

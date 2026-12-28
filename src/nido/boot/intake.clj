@@ -1042,11 +1042,16 @@ exit \"${PIPESTATUS[0]}\"")
           (reset! !recorded-triggers sets)
           (warn "triggers not recorded in the core — " (pr-str (or (:refused o) (:error o) o))))))))
 
+(defn- forget-unconfigured!
+  "Drop why a source did not start once no trigger configures it, so put back it is said again."
+  [triggers-by-project]
+  (swap! !unstarted select-keys (map instance-key (source-configs triggers-by-project))))
+
 (defn- reconcile-sources! [triggers-by-project]
   (let [want (into {} (map (juxt instance-key identity)) (source-configs triggers-by-project))]
     (stop-sources! (set/difference (set (keys @!sources)) (set (keys want))) #(heartbeat! false))
     ;; the wait above can be a minute long: a halt recorded meanwhile starts nothing
-    (swap! !unstarted select-keys (keys want))
+    (forget-unconfigured! triggers-by-project)
     (doseq [[k sc] want :when (and (not (halt/halted?)) (not (contains? @!sources k)))]
       ;; Push-shaped: an instance is handed deliver! and decides for itself when it delivers.
       ;; The host only ever starts and stops one.
@@ -1202,7 +1207,8 @@ exit \"${PIPESTATUS[0]}\"")
     ;; Halted, no instance observes anything; each catches up from its cursor once resumed.
     (when (halt/read-halt-info)
       (stop-sources! (keys @!sources) #(heartbeat! true))
-      (record-running-sources!))
+      (record-running-sources!)
+      (forget-unconfigured! tbp))
     (when-not (halt/read-halt-info)
       (reconcile-sources! tbp)
       (record-running-sources!)

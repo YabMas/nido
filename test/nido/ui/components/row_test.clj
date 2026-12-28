@@ -88,8 +88,8 @@
   (testing "one whose position the core could not say names none"
     (is (str/includes? (board-html {:queued-landing {:step :ready}}) "Landing queue · ready, waiting its turn")))
   (testing "a rebase somebody holds back says since when and who"
-    (let [at    (fn [words] (board-html {:rebase-held-back {:unit "u" :since 1790000000000 :words words}}))
-          said  (fn [words] (second (re-find #">Behind main since (?:\d+ Sep(?: 2026)? )?\d\d:\d\d: ([^<]*)<" (at words))))
+    (let [at    (fn [words] (board-html {:rebase-held-back {:unit "u" :since-at "2026-09-21T15:33:20" :today "2026-12-28" :words words}}))
+          said  (fn [words] (second (re-find #">Behind main since 21 Sep 15:33: ([^<]*)<" (at words))))
           q     {:worktree "/w/a" :home "/h/a" :nrepl-ports [7000]}
           ;; the words the reading of a container gives, wrapped as the rebase's own refusal does
           who   (fn [c reading] (str "somebody is in /w/a: " (:why (occupancy/somebody q (merge {:name "nido-m-nido-a" :role "session" :dir "/w/a"} c) reading))))
@@ -107,7 +107,16 @@
         (is (= short (said words)) words))
       (is (re-find #"title=\"somebody is in /w/a: a shell is open in the session(?:&apos;|&#39;|')s container nido-m-nido-a\"" (at (who {} shell)))
           "all of it is the line's title"))
-    (is (re-find #"since \d\d:\d\d: a shell" (board-html {:rebase-held-back {:since (System/currentTimeMillis) :words "a shell"}})))
+    (testing "with its day where that is not today's, and its year where it is not this one, by the day it is handed"
+      (doseq [[today opens] [["2026-09-21" "since 15:33: a shell"] ["2026-09-22" "since 21 Sep 15:33: a shell"]
+                             ["2027-01-01" "since 21 Sep 2026 15:33: a shell"]]]
+        (is (str/includes? (board-html {:rebase-held-back {:since-at "2026-09-21T15:33:20" :today today :words "a shell"}}) opens))))
+    (testing "the same whatever the machine's zone, which only its value was read by"
+      (let [zone (java.util.TimeZone/getDefault)
+            html #(board-html {:rebase-held-back {:since-at "2026-09-21T15:33:20" :today "2026-09-21" :words "a shell"}})
+            in   (fn [z] (try (java.util.TimeZone/setDefault (java.util.TimeZone/getTimeZone z)) (html)
+                              (finally (java.util.TimeZone/setDefault zone))))]
+        (is (= (in "UTC") (in "Asia/Tokyo")))))
     (is (not (str/includes? (board-html {}) "Behind main"))))
   (testing "a row with none says nothing of the queue"
     (is (not (str/includes? (board-html {}) "Landing queue")))))

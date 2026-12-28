@@ -14,7 +14,7 @@
             [canvas.session.chat :as chat]))
 
 (Claim standing-is-derived
-  "standing derives the current clutch's ReleaseStanding when asked and stores none of it. It reads the release, the base it records and the origin store on the control volume as its source (never a checkout on the code volume), and in that store the revision the clutch follows (standing-reads-in-order, standing-counts-to-target); the reading is fresh only when the store was last fetched successfully within ten minutes, so 0 behind means current only while fresh. When it read the release and its base, and no fetch was started within the last ten minutes, whether or not one succeeded, it starts one — from the URL the release carries — in the background and answers without waiting for it."
+  "standing derives the current clutch's ReleaseStanding when asked and stores none of it. It reads the release, the base it records and the origin store on the control volume as its source (never a checkout on the code volume), and in that store the revision the clutch follows (standing-reads-in-order, standing-counts-to-target); the reading is fresh only when the store was last fetched successfully within ten minutes, so 0 behind means current only while fresh. When it read the release and its base, and within the last ten minutes no fetch was started, whether or not one succeeded, and none started earlier succeeded, it starts one — from the URL the release carries — in the background and answers without waiting for it."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim release-card-and-page

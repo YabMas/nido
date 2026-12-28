@@ -27,7 +27,7 @@
   {:evidence "round" :owner change/publish! :reads [change/publish!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-said-whole
-  "A publish whose landing ran and did not land, or landed and then exited non-zero, ends with a chat note and a bar state that carry each refusal block of its outcome [refusal-read-whole] line for line and its kept output's path [publish-keeps-its-output], with the exit code in place of the blocks when the output holds none. One that landed and exited zero says `Published to main as <commit>.` with no refusal, and the bar says beside it an upgrade that did not complete [published-says-an-upgrade-that-did-not-complete]. A Publish that starts no landing — another chat's publish runs, the change cannot be sealed, or its output file cannot be made — has no output: its note and the bar say why it did not start, naming no path, and the bar holds that only until the next publish or a dashboard restart."
+  "A publish whose landing ran and did not land, or landed and then exited non-zero, ends with a chat note and a bar state that carry each refusal block of its outcome [refusal-read-whole] line for line and its kept output's path [publish-keeps-its-output], with how the landing ended in place of the blocks when the output holds none: the exit code it recorded or, where it recorded none of its own, how its Job ended. One that landed and exited zero says `Published to main as <commit>.` with no refusal, and the bar says beside it an upgrade that did not complete [published-says-an-upgrade-that-did-not-complete]. A Publish that starts no landing — another chat's publish runs, the change cannot be sealed, or its output file cannot be made — has no output: its note and the bar say why it did not start, naming no path, and the bar holds that only until the next publish or a dashboard restart."
   {:evidence "round" :owner change/ui-chat-change :reads [change/publish! change/bar] :kind "guarantee" :source "judged"})
 
 (Claim outcome-read-from-the-output
@@ -39,8 +39,16 @@
   {:evidence "round" :owner surface/ui-components-chat :reads [surface/ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish
-  "outcome-refs tells the agent, at each send, how the session's newest landing run stands in its kept output [publish-keeps-its-output], by the reader of [refusal-read-whole]: the file's path; whether that run has recorded an end, with the exit code it recorded; the commit of any push it made; and every refusal block it holds, whether or not it pushed; and, beside the file, an upgrade onto what it pushed that did not complete, as the bar says it [published-says-an-upgrade-that-did-not-complete]. What it says of the file is always that of the file as it stands at that send — an earlier reading is used again only while the file is unchanged — so a dashboard restart changes nothing of it; and it answers none when the session has no kept output."
+  "outcome-refs tells the agent, at each send, how the session's newest landing run stands in its kept output [publish-keeps-its-output], by the reader of [refusal-read-whole]: the file's path; whether that run has recorded an end, with the exit code it recorded or, where the landing recorded none of its own, how its Job ended; the commit of any push it made; and every refusal block it holds, whether or not it pushed; and, beside the file, an upgrade onto what it pushed that did not complete, as the bar says it [published-says-an-upgrade-that-did-not-complete]. What it says of the file is always that of the file as it stands at that send — an earlier reading is used again only while the file is unchanged — so a dashboard restart changes nothing of it; and it answers none when the session has no kept output."
   {:evidence "round" :owner change/ui-chat-change :reads [change/outcome-refs change/ui-chat-change] :kind "guarantee" :source "judged"})
+
+(Claim a-landing-nobody-can-tell-of-is-said-so
+  "Where a session's newest kept output [publish-keeps-its-output] records no push and says, in place of an exit of the landing's own, that the landing may have pushed, ui-chat-change says that whether it published is not known, with the output's words of how the landing ended, in the publish's note and in what outcome-refs tells the agent, and marks bar's outcome so. It gives there any refusal block the output holds, and says in neither that the landing as a whole was refused or that nothing was pushed."
+  {:evidence "round" :owner change/ui-chat-change :reads [change/outcome-refs change/bar change/ui-chat-change] :kind "guarantee" :source "judged"})
+
+(Claim a-landing-nobody-can-tell-of-is-shown-so
+  "The change bar shows an outcome marked as one nobody can tell the publishing of [a-landing-nobody-can-tell-of-is-said-so] as not known, with how the landing ended, each refusal block it printed and the kept output's path, and not as not published."
+  {:evidence "round" :owner surface/ui-components-chat :reads [surface/ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish-side-chat
   "Every send a UI specialist's chat accepts carries, among its references, what ui-chat-change's outcome-refs reads at that send."

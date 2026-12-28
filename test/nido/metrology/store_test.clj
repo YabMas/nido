@@ -89,6 +89,18 @@
       (is (= [{:at (+ t 15000) :unit "c" :event :appeared} {:at (+ t 15000) :unit "a" :event :vanished}]
              (sut/events root (+ t 15000) (+ t 15001)))))))
 
+(deftest a-pass-after-every-fast-pass-expired-records-all-it-covers
+  (with-root [root]
+    (forget!)
+    (let [t    (* day (quot (- (System/currentTimeMillis) (* 40 day)) day))
+          now  (+ t (* 20 day))
+          pass (fn [at covered] (sut/append! root {:kind :fast :at at :covered covered :points []}))]
+      (pass t #{"a" "b"})
+      (sut/downsample! root now)
+      (pass now #{"a"})
+      (is (= [{:at now :unit "a" :event :appeared}] (sut/events root now (+ now hour)))
+          "by a collector that never restarted, as by one that did"))))
+
 (deftest closed-buckets-are-aggregated-per-tier
   (with-root [root]
     (forget!)
@@ -134,6 +146,18 @@
       (sut/downsample! root (+ base (* 10 minute)))
       (is (= [{:t base :min 40 :max 40 :sum 40 :count 1 :last 40 :first 40 :first-t (+ base 5000)}] (read-1m))
           "the slow pass's points are in its minute's one aggregate, once it landed"))))
+
+(deftest a-pass-past-its-deadline-appends-nothing-though-no-downsample-ran-since
+  ;; [the-daemon-collects-outside-the-halt]: a :fast pass that hangs is followed by none
+  (with-root [root]
+    (forget!)
+    (let [base (- (System/currentTimeMillis) minute)
+          r    (with-redefs [sut/hold-deadline 5]
+                 (sut/holding-open root base
+                                   (fn [] (Thread/sleep 30)
+                                     {:kind :fast :at base :covered #{"u"} :points [(pt "u" :unit/pids base 1)]})))]
+      (is (= :fast (:failed r)))
+      (is (empty? (sut/events root 0 (System/currentTimeMillis))) "and records no unit's appearance"))))
 
 (deftest a-pass-past-its-deadline-loses-its-hold-and-appends-nothing
   (with-root [root]

@@ -1351,10 +1351,11 @@
    a question nobody answered is neither a conflict nor the lack of one."
   [dir revset]
   (let [out (jj-out dir "log" "--no-graph" "-r" (str "(" revset ") & conflicts()")
-                   "-T" "change_id.short() ++ \"\\n\"")]
+                   "-T" "commit_id ++ \"\\n\"")]
     (when (nil? out) (throw (ex-info "jj could not read whether the change is conflicted" {})))
-    (when-let [c (first (lines out))]
-      (or (not-empty (jj-out dir "resolve" "--list" "-r" c)) "the arc"))))
+    ;; every conflicted commit's: a layer above may conflict in paths the one below does not
+    (when-let [cs (seq (lines out))]
+      (or (not-empty (str/join "\n" (distinct (mapcat #(lines (jj-out dir "resolve" "--list" "-r" %)) cs)))) "the arc"))))
 
 (def ^:private ^:dynamic *hold-env*
   "The test slot's hold-env for the hold the landing runs under (`holding-slot`), handed to its
@@ -1645,11 +1646,15 @@
 
 (defn- rejoin!
   "Rebase `cwd`'s arc onto origin's main, dropping each commit main's content empties. Returns the
-   paths left conflicted, what kept the rebase from running, or nil."
+   paths left conflicted in any commit it rewrote, one standing above the working copy or on a
+   commit of the arc included, what kept the rebase from running, or nil."
   [cwd]
-  (let [{:keys [exit err]} (jj/jj! cwd "rebase" "-b" "@" "-d" "main@origin" "--skip-emptied")]
+  (let [;; by change, before it: a commit that stood on one the rebase drops stands on main after it
+        moved (jj-out cwd "log" "--no-graph" "-r" "roots(main@origin..@)::" "-T" "change_id ++ \"\\n\"")
+        _     (when (nil? moved) (throw (ex-info "jj could not read what stands on the worktree's change" {})))
+        {:keys [exit err]} (jj/jj! cwd "rebase" "-b" "@" "-d" "main@origin" "--skip-emptied")]
     (if (zero? exit)
-      (conflicted-paths cwd "main@origin..@")
+      (conflicted-paths cwd (str/join " | " (cons "main@origin..@" (map #(str "change_id(" % ")") (lines moved)))))
       (str "jj refused the rebase, so the worktree is where it was: " (str/trim (str err))))))
 
 (defn- rejoin-worktree!

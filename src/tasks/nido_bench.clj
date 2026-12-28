@@ -211,32 +211,42 @@
   (doseq [{:keys [route why]} (:left-out (server/page-routes))]
     (println (str "    " route " — " why))))
 
-(def ^:private census-image-wait-ms
-  "How long the census waits for the core to build its image: a first build downloads a browser."
-  (* 40 60 1000))
+(def ^:private census-end-ms
+  "What a census run as a Job is given past `census-wall-ms` to print what it has and be answered."
+  30000)
+
+(def ^:private least-left-ms
+  "The least a census waiting for its image leaves for loading pages: with less it ends."
+  60000)
+
+(defn- census-until
+  "When (epoch ms) this census must have ended, as the census that runs it as its Job says
+   (`NIDO_CENSUS_UNTIL`), or nil: what waiting for the image and the Job's turn took is off its time."
+  []
+  (some-> (System/getenv "NIDO_CENSUS_UNTIL") parse-long))
 
 (def ^:private census-poll-ms "How often the census asks again while its image builds." 5000)
 
 (defn- census-image
-  "The census's image, asked of the core (`nido.platform.runtime/census-image!`) until it is built:
-   its tag, or throws saying why not."
-  []
-  (let [t0 (now-ms)]
-    (loop [said? false]
-      (let [a (client/runtime! :census-image {})]
-        (cond
-          (:image a) (:image a)
-          (:building a) (do (when-not said?
-                              (println "census · building its image" (:building a) "FROM the release (a browser: minutes, once)")
-                              (flush))
-                            (when (> (- (now-ms) t0) census-image-wait-ms)
-                              (throw (ex-info (str "census refused: its image " (:building a) " was not built within "
-                                                   (quot census-image-wait-ms 60000) " minutes")
-                                              {:babashka/exit 1})))
-                            (Thread/sleep (long census-poll-ms))
-                            (recur true))
-          :else (throw (ex-info (str "census refused: " (or (:refused a) (:why a) (:message a) (pr-str a)))
-                                {:babashka/exit 1})))))))
+  "The census's image, asked of the core (`nido.platform.runtime/census-image!`) until it is built or
+   less than `least-left-ms` is left before `until`: its tag, or throws saying why not. The core goes
+   on building an image nobody waits for."
+  [until]
+  (loop [said? false]
+    (let [a (client/runtime! :census-image {})]
+      (cond
+        (:image a) (:image a)
+        (:building a) (do (when-not said?
+                            (println "census · building its image" (:building a) "FROM the release (a browser: minutes, once)")
+                            (flush))
+                          (when (< (- until (now-ms)) least-left-ms)
+                            (throw (ex-info (str "census refused: its image " (:building a) " is still being built,"
+                                                 " which the core goes on with — run it again in some minutes")
+                                            {:babashka/exit 1})))
+                          (Thread/sleep (long census-poll-ms))
+                          (recur true))
+        :else (throw (ex-info (str "census refused: " (or (:refused a) (:why a) (:message a) (pr-str a)))
+                              {:babashka/exit 1}))))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :string] [:maybe :string]] [:vector :string]]}
   census-job-argv
@@ -271,17 +281,22 @@
 
 (defn- census-as-job!
   "Run the census as a Job in the census's image (`census-image`), its output echoed as it runs;
-   its exit."
+   its exit. One wall clock holds it all, the image's build and the Job's turn included."
   [args]
   (let [args  (shared-out (mapv str args) (System/getProperty "user.dir"))
-        image (census-image)
-        argv  (census-job-argv args (System/getenv "NIDO_CLUTCH"))
-        r     ((jobs/command-runner :census) argv
-               {:dir runtime/release-src :env {"NIDO_CENSUS_JOB" "1"} :echo? true
-                :caps {:image image} :timeout-ms (+ census-wall-ms (* 5 60 1000))})]
+        until (+ (now-ms) census-wall-ms)
+        left  #(max 1 (+ (- until (now-ms)) census-end-ms))
+        r     (within (left)
+                      (bound-fn []
+                        (let [image (census-image until)]
+                          ((jobs/command-runner :census) (census-job-argv args (System/getenv "NIDO_CLUTCH"))
+                           {:dir runtime/release-src
+                            :env {"NIDO_CENSUS_JOB" "1" "NIDO_CENSUS_UNTIL" (str until)} :echo? true
+                            :caps {:image image} :timeout-ms (left)}))))
+        r     (if (= ::timed-out r) {:timed-out true} r)]
     (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
     (cond (:exit r)      (:exit r)
-          (:timed-out r) (do (println "census · its Job ran out of its budget") 1)
+          (:timed-out r) (do (println "census · its Job had not ended, or not had its turn, within the census's time — run it again") 1)
           :else          (do (println "census · its Job did not run:" (:message r)) 1))))
 
 (declare run-census!)
@@ -294,7 +309,8 @@
    3) in a browser driven through agent-browser, printed as one overview: each page's median of
    the loads' navigation timing (loadEventEnd), and its samples. Every load has a deadline
    (:deadline-s, default 90) and the whole census, browser start and close included, a nine-minute
-   wall clock; a page whose load missed one is
+   wall clock — in the runtime the build of its image and its Job's turn included, and one whose
+   image is not built by then ends saying to run it again; a page whose load missed one is
    reported with the samples it has. :out also writes the rows as EDN; in the runtime it must
    lie on a volume the census's Job shares (`shared-out`). The census loads every page
    the list holds and leaves out only what the list names as left out. It exits 1, once it has
@@ -326,8 +342,9 @@
         deadline (* 1000 (or (:deadline-s opts) 90))
         session {:name (str "nido-census-" port) :timeout-ms deadline}
         t0      (now-ms)
-        left    #(- (+ t0 census-wall-ms) (now-ms))
-        _       (browser session (min 60000 (- (left) close-reserve-ms)) "open" "about:blank")
+        until   (min (+ t0 census-wall-ms) (or (census-until) Long/MAX_VALUE))
+        left    #(- until (now-ms))
+        _       (browser session (max 1 (min 60000 (- (left) close-reserve-ms))) "open" "about:blank")
         rows    (try
                   (census* {:base base :loads loads :project project
                             :deadline-ms deadline

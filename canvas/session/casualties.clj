@@ -12,7 +12,8 @@
   "One session that died with the host, as its stored entry parses: the boot it died at, its
    project, its worktree, when it was registered — nil when the entry carries no readable time —
    and the runtime key and session name it was registered under, each nil when the entry has none.
-   A workstream's runtime is keyed by its workstream id, so the key names the workstream it died on.
+   A workstream's runtime is keyed by its workstream id; a session a workstream took while it ran
+   stays on its own runtime until its next down, so the key alone does not say whose it is.
    :key names the session — its project and name, or the instance where the entry names no session —
    since the sessions of one workstream share an instance. An owed one (`unsettled`) also carries :lost-at, when it was lost: the stop of its own container
    where a dockerd restart held it (each container's own, though one record holds every stop of a

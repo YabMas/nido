@@ -74,7 +74,7 @@
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded-by-reconcile
-  "Every command core-reconcile has run outside the daemon — git, gh, ps, docker — is a platform-launch bounded call: it carries a deadline, which its launcher checks between waits for its exit. One whose exit no wait has seen when a check finds the deadline passed is ended and its answer read as unavailable, never as success or empty, whatever the process does while it is being ended. One whose exit a wait sees first, even past the deadline, is answered with that exit, unless its output is drained neither by the deadline nor by the time its exit is seen, which is read as unavailable too. The one exception is what the containers run that pay-upgrade! has started — the upgrade the landings owe, which outlives the core it restarts [upgrade-outlives-the-core], the making of its data, and the reading of main for a push nobody answered for: the start of each is a bounded call, and its container has a limit of its own. Reading nido's own files on this machine, a run directory's or the kernel's, is not such a call."
+  "Every command core-reconcile has run outside the daemon — git, gh, ps, docker — is a platform-launch bounded call: it carries a deadline, which its launcher checks between waits for its exit. One whose exit no wait has seen when a check finds the deadline passed is ended and its answer read as unavailable, never as success or empty, whatever the process does while it is being ended. One whose exit a wait sees first, even past the deadline, is answered with that exit, unless its output is drained neither by the deadline nor by the time its exit is seen, which is read as unavailable too. A session verb core-reconcile has run — the stop or the removal of a session — runs in a container of its own and is awaited under a deadline: past it, the container is ended and the verb read as failed; where the runtime does not confirm that end, the container may run on, which the failure says, and later tries wait on what it holds. The one exception is what the containers run that pay-upgrade! has started — the upgrade the landings owe, which outlives the core it restarts [upgrade-outlives-the-core], the making of its data, and the reading of main for a push nobody answered for: the start of each is a bounded call, and its container has a limit of its own. Reading nido's own files on this machine, a run directory's or the kernel's, is not such a call."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim attach-is-a-hold
@@ -114,7 +114,7 @@
   {:evidence "test" :owner core-client :reads [core-client canvas.core.client/request! canvas.core.client/send-in-background!] :kind "guarantee" :source "judged"})
 
 (Claim input-ahead-of-background-reads-never-wait
-  "core-api answers reads from committed state without waiting on core-writer."
+  "core-api answers reads from committed state without waiting on core-writer, save a read that names a position it must not be answered before, as one following a command does: it waits, under a deadline, until the core holds that position, and is answered that the core is behind where it does not by then."
   {:evidence "round" :owner core-api :reads [core-api canvas.core.api/request] :kind "guarantee" :source "judged"})
 
 (Claim input-ahead-of-background-feed-buffers

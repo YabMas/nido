@@ -54,6 +54,19 @@
       (is (every? #(= ["in" "out"] %) (partition 2 lines))
           (str "bodies overlapped: " lines)))))
 
+(deftest a-lock-that-cannot-be-asked-for-names-no-holder
+  ;; [landing-rebases-under-the-lock]: only another holder leaves the try uncounted
+  (let [ps (home-with-lock! "nido-gone-cli\n")
+        ch (java.nio.channels.FileChannel/open
+            (fs/path (:core ps) "upgrade.lock")
+            (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/WRITE]))]
+    (.close ch)
+    (is (thrown? java.io.IOException (#'release/try-lock ch)))
+    (with-redefs [release/try-lock (fn [_] (throw (java.io.IOException. "no locks available")))]
+      (let [r (release/with-upgrade-lock ps (constantly :ran))]
+        (is (str/includes? (str (:refused r)) "no locks available") (pr-str r))
+        (is (nil? (:held-by r)))))))
+
 (deftest a-lock-that-cannot-be-opened-is-a-refusal-not-a-throw
   (let [ps   (home-with-lock! "")
         lock (fs/path (:core ps) "upgrade.lock")

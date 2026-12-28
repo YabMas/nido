@@ -43,7 +43,7 @@
   {:evidence "round" :owner sample/metrology-sample :reads [sample/host-points sample/unit-points sample/jvm-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
 
 (Claim unit-io-from-io-stat
-  "unit-points reads a unit's I/O bytes from its cgroup's io.stat, or, where the unit's cgroup has no io.stat (the runtime's root cgroup does not hand the io controller to the cgroups below it), sums /proc/<pid>/io over the unit's live member processes and marks every such point :partial true, because the I/O of members that already exited is not in it; a unit's I/O comes from one source per pass, never both, and host-points reports io-controller as 1 when io is listed in the runtime's root cgroup.subtree_control and 0 when it is not, read from the root like any other figure."
+  "unit-points reads a unit's I/O bytes from its cgroup's io.stat, or, where the unit's cgroup has no io.stat (the runtime's root cgroup does not hand the io controller to the cgroups below it), sums /proc/<pid>/io over those of the unit's live member processes that the /proc it is handed shows and marks every such point :partial true, because the I/O of members that already exited is not in it; a unit none of whose members that /proc shows — in nido's runtime every container but the one that measures — then has no I/O point at all, rather than one that says 0; a unit's I/O comes from one source per pass, never both, and host-points reports io-controller as 1 when io is listed in the runtime's root cgroup.subtree_control and 0 when it is not, read from the root like any other figure."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/unit-points sample/host-points] :kind "guarantee" :source "judged"})
 
 (Claim sampler-tools-are-time-limited
@@ -87,7 +87,7 @@
   {:evidence "round" :owner store/metrology-store :reads [store/append! store/events] :kind "guarantee" :source "judged"})
 
 (Claim units-appear-and-vanish-one-append-per-pass
-  "collect! brings every pass to the store as one append! of {:kind :at :covered :points} — the pass kind (:fast, :jvm, :dirs or :agents), its time, what it covered and the points it read — where a :fast pass covers every container of the clutch the runtime listed — its services', its sessions' and its Jobs' — and each class slice whose cgroup its walk of the cgroup tree found, the empty set included, and a listing the runtime does not answer or a walk that does not complete fails the pass, which then appends nothing."
+  "collect! brings every pass to the store as one append! of {:kind :at :covered :points} — the pass kind (:fast, :jvm, :dirs or :agents), its time, what it covered and the points it read — where a :fast pass covers every container of the clutch the runtime listed — its services', its sessions' and its Jobs' — and each class slice, of those whose cgroup its walk of the cgroup tree found, the empty set included — a container listed whose cgroup is not there, as one that exited in between, is not covered — and a listing the runtime does not answer or a walk that does not complete fails the pass, which then appends nothing."
   {:evidence "round" :owner collector/collect! :reads [collector/collect!] :kind "guarantee" :source "judged"})
 
 (Claim the-daemon-collects-outside-the-halt

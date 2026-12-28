@@ -26,6 +26,22 @@
         (#'provision/run-in-verb-container! (provision/verb-argv {:nido-dir "/n"} (merge {:unit "u" :project "brian"} a)) 1000))
       (is (= "u" (:session @asked)) (pr-str a)))))
 
+(deftest a-verb-given-up-on-is-ended
+  ;; [external-calls-are-bounded-by-reconcile]: left running it holds the session's lock
+  (let [argv  (provision/verb-argv {:nido-dir "/n"} {:unit "u" :project "brian" :want :destroyed})
+        asked (atom [])
+        run   (fn [answer end]
+                (reset! asked [])
+                (with-redefs [runtime/start-session-verb! (constantly {:started "0123456789ab"})
+                              runtime/await-verb!         (constantly answer)
+                              runtime/end-verb!           (fn [_ id] (swap! asked conj id) end)]
+                  (#'provision/run-in-verb-container! argv 1000)))]
+    (is (= {:exit nil :out "so far"} (run {:exit nil :out "so far"} {:ended true})))
+    (is (= ["0123456789ab"] @asked))
+    (is (re-find #"0123456789ab may still run: no answer" (:out (run {:exit nil :out ""} {:ended false :why "no answer"}))))
+    (run {:exit 1 :out ""} nil)
+    (is (= [] @asked) "one that ended by itself is not")))
+
 ;; A held session brought up under its own name lands on a fresh runtime, off the database its
 ;; workstream's runtime was isolated onto, and the migration guard refuses it on the shared cluster.
 (deftest a-workstreams-session-is-brought-up-on-the-workstreams-runtime

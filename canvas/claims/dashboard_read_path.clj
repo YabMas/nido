@@ -23,7 +23,7 @@
   {:evidence "round" :owner nido-bench :reads [nido-bench] :kind "guarantee" :source "judged"})
 
 (Claim census-bounded
-  "A census run ends within 10 minutes on this host: every load has a deadline, and a page whose load misses it is reported as timed out with the samples it has, never dropped."
+  "A census run ends within 10 minutes on this host, the build of the image it runs in and the wait for its Job's turn included: every load has a deadline, and a page whose load misses it is reported as timed out with the samples it has, never dropped; a census whose image is not built, or whose Job has not had its turn, in that time ends without loading a page, exits non-zero and says to run it again."
   {:evidence "round" :owner nido-bench :reads [nido-bench] :kind "guarantee" :source "judged"})
 
 (Claim archive-read-once

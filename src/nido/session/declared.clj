@@ -330,12 +330,17 @@
 
 (defn- sq [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
+(def ^:private services-wait-ms
+  "How long a bring-up of a project's services waits for another one of the same project, and an
+   image build for another one of the clutch: long enough for a first one to pull or build its images."
+  (* 60 60 1000))
+
 (defn- build-image!
   "Build `image` from `build` {:repo :commit :steps}: the repository's tree at the pinned commit,
    exported clean and each step run in it — one :service-build Job, opened through the core, its
    Attempt a capped container of the clutch's release image — then its Dockerfile built with
-   BuildKit."
-  [call where {:keys [repo commit steps]} image log]
+   BuildKit, by the daemon and so in no Job: one such build at a time in `where`'s clutch."
+  [call {:keys [clutch] :as where} {:keys [repo commit steps]} image log]
   (let [work (build-dir)
         run  (or (:run-job where) (service-job/command-runner :service-build)
                  (throw (ex-info "no job port is bound: a project's build steps run only as Jobs"
@@ -350,7 +355,9 @@
             r (run ["sh" "-c" script] {:dir work :timeout-ms 3600000})]
         (when-not (ok? r)
           (throw (ex-info (why (str "building " image "'s steps") r) {:image image}))))
-      (must! call [(cli where) "buildx" "build" "--load" "-q" "--label" "nido.build=service" "-t" image work] 3600000)
+      (lock/with-lock* (str "service-image-" clutch) (str "image " image)
+        {:wait-ms services-wait-ms :on-wait (fn [h] (log (str "waiting for " (:label h) " to be built")))}
+        #(must! call [(cli where) "buildx" "build" "--load" "-q" "--label" "nido.build=service" "-t" image work] 3600000))
       (finally (fs/delete-tree work)))))
 
 (defn- ensure-image! [call where s image log]
@@ -514,11 +521,6 @@
   {:name (svc-name s) :container n :host (host-of project (svc-name s)) :health (:health s) :port (:port s)})
 
 ;; ── one bring-up of a project's services at a time ─────────────────────────────
-
-(def ^:private services-wait-ms
-  "How long a bring-up of a project's services waits for another one of the same project: long
-   enough for a first one to pull or build its images."
-  (* 60 60 1000))
 
 (defn- with-services-lock
   "Run `f` holding the lock on `where`'s project's services in its clutch, so two bring-ups — two

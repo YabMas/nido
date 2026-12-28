@@ -282,7 +282,7 @@
   {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim status-prints-the-tag
-  "bb nido:core:status prints the release tag the running release records, or that it records none."
+  "bb nido:core:status prints the release tag the running release records, or that it records none, as the core said of itself at its start, or that the core has said neither."
   {:evidence "round" :owner nido-core/status :reads [nido-core/status] :kind "guarantee" :source "judged"})
 
 ;; ── what a clutch follows ────────────────────────────────────────────────────
@@ -316,5 +316,5 @@
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim standing-refetches-in-background
-  "When standing read the release and its base, and no fetch into the origin store was started within ten minutes, it starts one in the background and answers without waiting for it."
+  "When standing read the release and its base, and no fetch into the origin store was started, and none succeeded, within ten minutes, it starts one in the background and answers without waiting for it."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})

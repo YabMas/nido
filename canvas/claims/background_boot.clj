@@ -14,6 +14,10 @@
   "up! with :wait false, of a session that does not run and whose profile provisions services, answers whoever asked once its worktree, the profile snapshot of a worktree it made, its session home and a registry entry naming a live boot exist, without waiting on the session's container or any service of it. In nido's runtime that boot is the verb container the asker had started, which goes on to bring the session up; the asker is answered sooner where that container has ended or has not taken the session within two minutes, as while another verb holds it."
   {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
+(Claim a-start-handed-over-forgets-an-earlier-ups-services
+  "Where up! with :wait false hands the bring-up of a session that does not run to the background, it removes what an earlier up recorded of the session's services before it writes the session's home, so a container that stopped without a down leaves no service briefed as running."
+  {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
+
 (Claim blocking-up-is-the-default
   "up! without :wait false, of a session whose profile provisions services, returns only after the session's container is up and each of its services answered healthy by the check its declaration names, or throws. One that provisions none has no container, and returns once its worktree and its home are made and it is registered."
   {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})

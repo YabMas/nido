@@ -249,12 +249,17 @@
    stopped, which opens no block and is a line like any other within one; `:exit`, the code the landing's own
    session recorded once it exited, absent while none is; `:pushed`, the commit origin's main
    took, absent when none; `:failed`, what failed after the push, absent when nothing did;
-   `:core-end`, how the landing's Job ended where the landing recorded no end of its own."
+   `:core-end`, how the landing's Job ended where the landing recorded no end of its own, its exit
+   then being no landing's; and `:unknown? true` where those words say that it may have pushed and
+   no push is recorded, so nobody knows whether it published."
   [lines]
-  (let [close (fn [acc] (if-let [b (:open acc)]
-                          (-> acc (update :blocks conj (trim-blank-end b)) (dissoc :open))
-                          acc))]
-    (close
+  (let [close   (fn [acc] (if-let [b (:open acc)]
+                            (-> acc (update :blocks conj (trim-blank-end b)) (dissoc :open))
+                            acc))
+        unknown (fn [{:keys [core-end pushed] :as acc}]
+                  (cond-> acc
+                    (and core-end (not pushed) (str/includes? core-end "may have pushed")) (assoc :unknown? true)))]
+    (->
      (reduce (fn [acc line]
                (let [exit (some-> (re-find exit-line line) second parse-long)]
                  (cond
@@ -271,7 +276,9 @@
                    (:open acc)                  (update acc :open conj line)
                    :else                        acc)))
              {:blocks []}
-             lines))))
+             lines)
+        close
+        unknown)))
 
 (defonce ^:private read-outputs
   ;; path -> [[size modified] outcome]: the last reading of each kept output, so a bar drawn again
@@ -310,15 +317,17 @@
 (defn- outcome-text
   "A landing run's outcome in words, its kept output named last: the note a publish ends with, and
    what the conversation's agent is told."
-  [{:keys [blocks exit pushed failed interrupted log core-end]}]
-  (let [kept (str "The landing's full output is kept at " log ".")]
+  [{:keys [blocks exit pushed failed interrupted log core-end unknown?]}]
+  (let [kept    (str "The landing's full output is kept at " log ".")
+        printed (cond (seq blocks) (str "\n\n" (blocks-text blocks))
+                      interrupted  (str "\n\n" interrupted))]
     (cond
-      (and core-end (not pushed) (str/includes? core-end "may have pushed"))
-      (str "Whether this landing published is not known: " core-end ".\n\n" kept
+      unknown?
+      (str "Whether this landing published is not known: " core-end "." printed "\n\n" kept
            " Every edit, the ones made since Publish included, is still in the worktree.")
 
       (and core-end (not pushed))
-      (str "Not published: " core-end ".\n\n" kept " Nothing was pushed, and every edit, the ones made "
+      (str "Not published: " core-end "." printed "\n\n" kept " Nothing was pushed, and every edit, the ones made "
            "since Publish included, is still in the worktree.")
 
       (and pushed (= 0 exit))
@@ -327,7 +336,7 @@
 
       pushed
       (str "Published to main as " pushed ". What followed the push did not complete"
-           (when failed (str ": " failed)) " (bb nido:land exited " exit ")."
+           (when failed (str ": " failed)) " (" (or core-end (str "bb nido:land exited " exit)) ")."
            (when (seq blocks) (str "\n\n" (blocks-text blocks)))
            "\n\n" kept)
 
@@ -602,13 +611,17 @@
   outcome-refs
   "How the session's last landing run went, read now from its newest kept output and worded as the
    reference a send carries to the conversation's agent — the output's path, whether the run has
-   recorded an end and its exit code, the commit of any push, and every refusal block; empty when
-   the session keeps no output."
+   recorded an end and its exit code, or how its Job ended where the landing recorded none, the
+   commit of any push, that nobody knows whether it pushed where nobody does (`:unknown?`,
+   `read-outcome`), and every refusal block; empty when the session keeps no output."
   [desk]
-  (if-let [{:keys [exit pushed blocks log upgrade]} (some-> (latest-outcome desk) with-upgrade)]
+  (if-let [{:keys [exit pushed blocks log upgrade core-end unknown?]} (some-> (latest-outcome desk) with-upgrade)]
     [{:label  (str "publish · the last landing run of this chat's change "
                    (cond (and pushed (= 0 exit)) (str "landed " pushed)
+                         (and pushed core-end)   (str "landed " pushed ", then recorded no exit")
                          pushed                  (str "landed " pushed ", then exited " exit)
+                         unknown?                "ended, and whether it published is not known"
+                         core-end                (str "did not land: " core-end)
                          exit                    (str "was refused, exit " exit)
                          :else                   "has recorded no end"))
       ;; Every refusal block, whether or not it pushed: the note and the bar leave a landed
@@ -616,8 +629,13 @@
       :detail (str "How the last landing run of this chat's change went, read from its kept output "
                    "when this message was sent.\n"
                    "Output: " log "\n"
-                   (if exit (str "Ended: exit " exit) "Ended: not yet — no exit is recorded") "\n"
-                   (if pushed (str "Pushed: " pushed " is on origin's main") "Pushed: nothing") "\n"
+                   (cond core-end (str "Ended: " core-end)
+                         exit     (str "Ended: exit " exit)
+                         :else    "Ended: not yet — no exit is recorded") "\n"
+                   (cond pushed   (str "Pushed: " pushed " is on origin's main")
+                         unknown? "Pushed: not known — read origin's main before landing this change again"
+                         exit     "Pushed: nothing"
+                         :else    "Pushed: none recorded yet") "\n"
                    (if (seq blocks)
                      (str "Refused or left incomplete, as printed:\n\n" (blocks-text blocks))
                      "Refusals: none printed")

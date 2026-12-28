@@ -403,6 +403,25 @@
         (reset! calls [])
         (is (= (str "sha256:" (apply str (repeat 64 "6"))) (:id (declared/advance! call where svc "pg")))))))))
 
+(deftest service-images-are-built-one-at-a-time-in-a-clutch
+  ;; the image build is no Job, so nothing else holds two projects' builds apart
+  (let [home  (str (fs/create-temp-dir))
+        held  (atom [])
+        build (fn [project]
+                (#'declared/build-image!
+                 (fn [argv _]
+                   (when (= "buildx" (second argv))
+                     (swap! held conj (:label (nido.platform.lock/holder "service-image-b"))))
+                   {:exit 0 :out ""})
+                 {:clutch "b" :project project :run-job (fn [_ _] {:exit 0})}
+                 {:repo "/r" :commit "abc"} (str project ":abc") (fn [_])))]
+    (try
+      (with-redefs [nido.platform.core/nido-home (constantly home)]
+        (build "p") (build "q")
+        (is (= ["image p:abc" "image q:abc"] @held) "each under the clutch's one lock")
+        (is (nil? (nido.platform.lock/holder "service-image-b")) "given up after"))
+      (finally (fs/delete-tree home)))))
+
 (deftest an-advance-builds-its-image-before-it-takes-the-services-lock
   ;; A build waits for its Job's admission; an admitted start waits on the lock. Held together the
   ;; two could wait for each other.

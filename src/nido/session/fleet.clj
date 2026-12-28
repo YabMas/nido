@@ -141,8 +141,8 @@
   candidate?
   "Whether nobody appears to be driving this session.
 
-   `signals` reports which probes actually answered — `{:transcripts? :usage?}` — and EVERY one
-   must have. A blind transcript probe makes every session look never-driven, and a blind usage
+   `signals` reports which probes actually answered — `{:transcripts? :usage?}`, the
+   second for this session's own container — and EVERY one must have. A blind transcript probe makes every session look never-driven, and a blind usage
    reading makes every session look free to stop: a guard that reads a POSITIVE signal is
    disarmed by the very failure that suppresses that signal, and disarmed silently. Absence has to
    block, not clear. A process of a session's container (a shell, an editor, an nREPL client) is
@@ -181,14 +181,12 @@
    workstream share a runtime key, never a container). A session is up while the registry names
    its container and that container's heartbeat is fresh (`state/container-alive?`) — a container
    a crash or a reboot left stopped is not; one whose container has no reading is listed with its
-   memory unknown. Given `up?`, asked of an entry, that says which are up instead."
+   memory unknown, is no candidate, and leaves the snapshot's `signals-ok?` false. Given `up?`, asked of an entry, that says which are up instead."
   ([] (snapshot nil))
   ([usage] (snapshot usage state/container-alive?))
   ([usage up?]
    (let [homes   (session-homes)
-         signals {:transcripts? (transcripts-available?)
-                  :usage?       (some? usage)}
-         seen?   (:transcripts? signals)
+         seen?   (transcripts-available?)
          now     (System/currentTimeMillis)
          live    (->> (state/read-registry) vals (filter :container) (filter up?))
          on      (frequencies (map :container live))]
@@ -197,6 +195,8 @@
                  (let [home (get homes project-dir)
                        seen (when seen? (agent-last-seen project-dir home))
                        held (get usage container)
+                       ;; its own container's reading: one that is missing vetoes this session alone
+                       signals {:transcripts? seen? :usage? (some? held)}
                        row  {:instance-id   instance-id
                              :project       project-name
                              :session       session-name

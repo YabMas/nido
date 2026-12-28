@@ -153,8 +153,8 @@
            " · said " (quot (- (System/currentTimeMillis) at) 1000) " s ago"))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} status
-  "Which release the core runs — and the release tag this container's release records, or that it
-   records none — and whether it answers on its socket; whether the clutch's signer signs, or why
+  "Which release the core runs — and the release tag that release records, or that it records none, as
+   the core said at its start — and whether it answers on its socket; whether the clutch's signer signs, or why
    nothing can be committed; and the release each of the core, intake
    and the dashboard runs, saying so when the dashboard runs another than the core (`role-releases!`); and what the
    readings' engine inside the core last said of itself. Outside the runtime it refuses: nothing
@@ -167,8 +167,10 @@
     (println "running: " (or (:rev rel) "unknown") (when-let [pid (:pid rel)] (str "(pid " pid ")")))
     ;; what the core itself says it loaded: another container's process map is not read from here
     (when-let [line (:sqlite rel)] (println "sqlite:  " line))
-    ;; the tag this container's release records (`release/record-release-facts!`, as its image was built)
-    (println "tag:     " (or (release/release-tag runtime/release-src) "none — the release records no release tag"))
+    ;; the core's word again: this container's own release may be older, the cli kept through an upgrade
+    (println "tag:     " (cond (:tag rel)           (:tag rel)
+                               (contains? rel :tag) "none — the running release records no release tag"
+                               :else                "unknown — the core has not said"))
     (println "serving: " (if (release/serving? ps 2000) "yes" "NO"))
     (println "reads:   " (if (read-model-answers?) "yes" "NO"))
     (println "readings:" (readings-line (:home ps) rel))

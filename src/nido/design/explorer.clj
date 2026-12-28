@@ -172,14 +172,14 @@
                                                (str "fukan's Job ended: " (pr-str (select-keys a [:answer :state :outcome :refused :because])))
                                                e)))}))
              (try (fs/delete-tree tmp) (catch Exception _ nil))))))
-       {:job (when (:answer job) job) :status status :owner owner :used used}))))
+       {:job (when (:answer job) job) :status status :owner owner :used used :why why}))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :map]}
   address
   "Where an explorer `start!` returned is, as far as it has said: `{:status :starting}`,
    `{:status :serving :host h :port p}` — the host its Enclosure is reached at — `{:status :failed :error e}` when it exited without serving, or
-   `{:status :ended :why w}` once it has ended: :idle, :room — a start waited for its room — or
-   :gone, however else its Job ended. Until its Job's end is known it answers `:serving`, and a
+   `{:status :ended :why w}` once it has ended: :idle, :room — a start waited for its room —,
+   :stopped (`stop!`) or :gone, however else its Job ended. Until its Job's end is known it answers `:serving`, and a
    request to it is refused."
   [handle]
   (if handle @(:status handle) {:status :failed :error "no explorer was started"}))
@@ -193,10 +193,13 @@
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :nil]}
   stop!
-  "Stop an explorer `start!` returned. Stopping one that already exited is a no-op."
+  "Stop an explorer `start!` returned, one still starting too, which then ended and did not fail.
+   Stopping one that already exited is a no-op."
   [handle]
   (when handle
     (when-let [job (:job handle)]
-      (when-not (realized? (:answer job)) (end-job! job)))
+      (when-not (realized? (:answer job))
+        (some-> (:why handle) (compare-and-set! nil :stopped))
+        (end-job! job)))
     (some-> (:owner handle) proc/release-ports!))
   nil)

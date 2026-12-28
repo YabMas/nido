@@ -415,6 +415,10 @@
   (Operation session-verb-state
     "Where a verb container is: its exit once written, else whether it still runs."
     {:signature [:=> [:catn [:call fn?] [:id :string]] :map]})
+  (Operation end-verb!
+    "End a verb container its starter gave up on, and remove it: ended, or why the runtime did not
+     say so."
+    {:signature [:=> [:catn [:call fn?] [:id :string]] :map]})
   (Operation verb-running?
     "Whether this process runs in a verb container."
     {:signature [:=> [:catn [:id [:maybe :string]]] :boolean]})

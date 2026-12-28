@@ -632,6 +632,13 @@
     (when (fs/exists? f)
       (try (clojure.edn/read-string (slurp f)) (catch Exception _ nil)))))
 
+(defn ^{:malli/schema [:=> [:cat :string] :any]}
+  forget-services!
+  "Remove session state directory `state-dir`'s services record (`services-record`): nothing of
+   what it names is known to run."
+  [state-dir]
+  (fs/delete-if-exists (services-file state-dir)))
+
 (defn- run-container!
   "Run session container argv `argv`, made one that may ask the core over core.sock — a session
    verb, a recovery restore run in it — by a token of its own handed by env
@@ -795,7 +802,7 @@
         id (own-id-or-said call ctx)
         r (when id (call [(or cli "docker") "stop" "-t" "30" id] {:timeout-ms 120000}))]
     (when state-dir
-      (fs/delete-if-exists (services-file state-dir))
+      (forget-services! state-dir)
       ;; read down at once, not a lease later
       (fs/delete-if-exists (heartbeat/file state-dir)))
     (cond-> (cond (ok? r) {:container n :did :stopped}
@@ -819,7 +826,7 @@
     (when-not (or (nil? id) (ok? r) (none? r))
       (throw (ex-info (why (str "removing " n) r) {})))
     (when state-dir
-      (fs/delete-if-exists (services-file state-dir))
+      (forget-services! state-dir)
       (fs/delete-if-exists (heartbeat/file state-dir)))
     (let [released (declared/release! call {:clutch clutch :project project :cli cli :log log} decl session state-dir)]
       (doseq [s released] (log (str s ": " session "'s copy released")))

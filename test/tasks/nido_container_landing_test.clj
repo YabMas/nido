@@ -99,8 +99,8 @@
   "The verdict of a landing's making whose steps answer as `stubs` ({var answer}) say."
   [stubs]
   (let [dir (str (fs/create-temp-dir {:prefix "nido-maker"}))
-        r   {:fetch nil :reading {:commit base} :unread nil :onto base :export nil :core "sha256:00" :build {:exit 1}}
-        {:keys [fetch reading unread onto export core build lines]} (merge r stubs)]
+        r   {:fetch nil :reading {:commit base} :unread nil :onto base :export nil :core "sha256:00" :build {:exit 1} :code 1}
+        {:keys [fetch reading unread onto export core build lines served? code]} (merge r stubs)]
     (try
       (spit (str (fs/path dir "u1.seen")) "")
       (with-redefs [c/upgrade-dir (constantly dir)
@@ -113,12 +113,13 @@
                     runtime/origin-commit (constantly base)
                     runtime/landing-unread (constantly unread)
                     runtime/landing-onto (constantly onto)
+                    runtime/landing-served? (constantly (boolean served?))
                     runtime/tag-naming (constantly nil)
                     runtime/export-origin! (fn [& _] (if (fn? export) (export) export))
                     runtime/pin-image (constantly nil)
                     launch/call! (fn [_ {:keys [on-line]}] (run! on-line lines) build)]
         (with-out-str
-          (is (= {:code 1} (try (c/upgrade-run ":id" "u1" ":landed" "0123456789ab" ":make" "true" ":prepare" "true")
+          (is (= {:code code} (try (c/upgrade-run ":id" "u1" ":landed" "0123456789ab" ":make" "true" ":prepare" "true")
                                 (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
       (edn/read-string (slurp (str (fs/path dir "u1.edn"))))
       (finally (fs/delete-tree dir)))))
@@ -144,6 +145,12 @@
     (let [r (maker-says stubs)]
       (is (string? (:failed r)))
       (is (not (:held? r)) (str what " " (pr-str r))))))
+
+(deftest a-landing-what-serves-holds-once-main-is-fetched-is-paid
+  ;; [landing-upgrade-takes-no-service-back]: it was built and swapped once more
+  (let [no #(throw (ex-info "asked for" {}))]
+    (is (= {:already "0123456789ab"} (maker-says {:served? true :code 0 :export no :onto nil}))
+        "nothing is exported, built or started")))
 
 (deftest a-maker-is-lost-only-where-the-runtime-says-it-does-not-run
   (let [dir  (str (fs/create-temp-dir {:prefix "nido-lost"}))

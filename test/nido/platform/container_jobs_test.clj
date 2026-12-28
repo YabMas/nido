@@ -567,7 +567,9 @@
                                    :else {:exit 0 :out "false"})
                    {:exit 0 :out ""})))
         ask  (fn [verb arg] (container/answer-delegated call {:verb verb :arg arg}))
-        start (fn [id] (ask :run {:id id :argv ["true"]}))]
+        start (fn [id] (ask :run {:id id :argv ["true"]}))
+        session "nido-session-b-p-s"
+        its-start (fn [id] (container/answer-delegated call {:verb :run :arg {:id id :argv ["true"]}} {:asker session}))]
     (with-redefs [container/delegated? (constantly false)
                   container/job-run (fn [enc argv _] {:argv (into ["docker" "run" (:id enc)] argv) :env {}})]
       (let [id "nido-ctr-00000000000000b1" run (future (start id))]
@@ -583,7 +585,29 @@
           (is (= {:removed true} (ask :remove! id)))
           (reset! argvs [])
           (is (re-find #"given up" (str (:refused (start id)))))
-          (is (not-any? #{"run"} @argvs)))))))
+          (is (not-any? #{"run"} @argvs))))
+      (testing "one on the core's control socket holds back a start a session asked for"
+        (doseq [[verb end] {:remove! {:removed true} :end! {:ended true}}]
+          (let [id (str "nido-ctr-00000000000000c" (if (= :end! verb) 1 2))]
+            (reset! argvs [])
+            (is (= end (select-keys (ask verb id) (keys end))) (str verb))
+            (is (re-find #"given up" (str (:refused (its-start id)))) (str verb))
+            (is (not-any? #{"run"} @argvs) (str verb)))))
+      (testing "and waits for one under way"
+        (let [id "nido-ctr-00000000000000c3" making (promise) made (promise)
+              slow (fn [argv o] (when (= "run" (second argv)) (deliver making true) (deref made 5000 nil)) (call argv o))
+              run  (future (container/answer-delegated slow {:verb :run :arg {:id id :argv ["true"]}} {:asker session}))]
+          (deref making 5000 nil)
+          (let [removal (future (ask :remove! id))]
+            (is (= :waits (deref removal 300 :waits)))
+            (deliver made true)
+            (is (= -1 (:exit (deref run 5000 nil))))
+            (is (= {:removed true} (deref removal 5000 nil)))
+            (is (= #{} @held)))))
+      (testing "a session's holds back none another asked for"
+        (let [id "nido-ctr-00000000000000c4"]
+          (is (= {:removed true} (container/answer-delegated call {:verb :remove! :arg id} {:asker session})))
+          (is (= 0 (:exit (start id)))))))))
 
 (deftest what-holds-a-unit-is-said-with-the-command-that-frees-it
   (is (str/includes? (launch/held-for "nido-ctr-0123456789abcdef" "no answer") "no answer"))
@@ -613,7 +637,7 @@
           "its own"))))
 
 (deftest what-an-asker-may-pass-to-a-job
-  (doseq [k ["NIDO_CORE_JOB" "CLAUDE_CONFIG_DIR" "LANG" "JAVA_TOOL_OPTIONS" "GIT_AUTHOR_NAME"]]
+  (doseq [k ["NIDO_CORE_JOB" "CLAUDE_CONFIG_DIR" "LANG" "JAVA_OPTS" "JAVA_TOOL_OPTIONS" "GIT_AUTHOR_NAME"]]
     (is (container/asker-env? k) k))
   (doseq [k ["PATH" "DOCKER_HOST" "DOCKER_CONFIG" "BUILDKIT_HOST" "LD_PRELOAD" "HOME" "NIDO_JOB_TOKEN"
              "NIDO_CTL_SOCKET" "NIDO_SECRETS" "NIDO_GITHUB_TOKEN" "NOTION_TOKEN" "bad name" "A=B"]]
@@ -700,6 +724,10 @@
     (is (= ["JAVA_OPTS=-XX:MaxRAMPercentage=75 -Dx=1"]
            (filter #(str/starts-with? % "JAVA_OPTS") (pairs (argv {:memory 1024} {"JAVA_OPTS" "-Dx=1"}) "-e")))
         "before the Job's own, which may name its own -Xmx")
+    (is (= ["JAVA_OPTS=-XX:MaxRAMPercentage=75 -Xmx2g"]
+           (filter #(str/starts-with? % "JAVA_OPTS")
+                   (pairs (argv {:memory 1024} {"JAVA_OPTS" "-XX:MaxRAMPercentage=30 -Xmx2g"}) "-e")))
+        "not after the share of its opener's own cap, which a Job opened by a Job inherits and which would win")
     (is (= ["JAVA_OPTS=-XX:MaxRAMPercentage=30"]
            (filter #(str/starts-with? % "JAVA_OPTS")
                    (pairs (argv (:caps (nido.platform.enclosure/make {:kind :job :id "x"} :job {:driver :container})) {}) "-e")))
@@ -883,13 +911,20 @@
         (is (str/includes? (str (why {:dir d})) (str " " d ",")) d)))
     (testing "a path its argv names"
       (doseq [a [["fukan" "--ledger" "/tmp/none.edn"] ["fukan" "--stats=/tmp/s.edn"]
-                 ["fukan" "--ledger" "/nido/machine/a.edn,/tmp/none.edn"]]]
-        (is (str/includes? (str (why {:dir "/nido/code/p" :argv a})) "/tmp/") (str a)))
+                 ["fukan" "--ledger" "/nido/machine/a.edn,/tmp/none.edn"]
+                 ["cat" "/tmp/a b"] ["fukan" "--stats=/tmp/a b.edn"] ["cat" "/var/tmp/a\tb"]
+                 ["fukan" "--ledger" "/nido/machine/a b.edn,/tmp/none.edn"]]]
+        (is (re-find #"/tmp/" (str (why {:dir "/nido/code/p" :argv a}))) (str a)))
       (doseq [a [["claude" "-p" "read /tmp/x and say what it holds"] ["java" "-Djava.io.tmpdir=/tmp"]
-                 ["sh" "-c" "cat /tmp/x"] ["curl" "http://h/tmp/x"]]]
+                 ["sh" "-c" "cat /tmp/x"] ["curl" "http://h/tmp/x"]
+                 ["claude" "-p" "/triage-slack a log:/tmp/x, and more"] ["sh" "-c" "D=/tmp/x; mkdir $D"]]]
         (is (nil? (why {:dir "/nido/code/p" :argv a})) (str a))))
     (testing "a path a variable it is given names, but not one it merely inherits, nor one no Job is passed"
       (is (str/includes? (str (why {:env {"X_FILE" "/tmp/x"}})) "X_FILE"))
+      (is (str/includes? (str (why {:env {"X_FILE" "/tmp/a b"}})) "X_FILE"))
+      (is (= {"JAVA_OPTS" "-Djava.io.tmpdir=/tmp/x -Xmx2g"}
+             (#'container/without-private {"JAVA_OPTS" "-Djava.io.tmpdir=/tmp/x -Xmx2g" "X" "/tmp/a b"}))
+          "options are no path")
       (is (nil? (container/unshared {"X_FILE" "/tmp/x"} {:env {"X_FILE" "/tmp/x"}})))
       (is (nil? (why {:env {"TMPDIR" "/tmp/x" "GONE" nil}})))))
   (with-redefs [nido.platform.enclosure/host-registered (constantly nil)

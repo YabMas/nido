@@ -767,6 +767,36 @@
           (is (= [1 2 3] (sort @started)) "it is tried again at each pass, and the others started once")
           (finally (#'intake/stop-sources! (keys @@#'intake/!sources) (fn []))))))))
 
+(deftest a-failed-source-taken-out-while-halted-is-said-again
+  (with-home
+    (fn [_]
+      (let [err  (java.io.StringWriter.)
+            said #(count (re-seq #"not starting test-push:" (str err)))
+            tbp  {:brian [{:name :a :skill :fix :payload "{{event/id}}" :source {:type :test-push :x 7} :limits {:budget "1h"}}]}
+            halt (atom nil)
+            now  (atom tbp)
+            pass! #(binding [*err* err] (intake/tick!))]
+        (sources/register-source! {:type :test-push :schema [:map] :events [:map]
+                                   :start! (fn [_ _] (throw (ex-info "no token" {})))})
+        (with-redefs [halt/read-halt-info      (fn [] @halt)
+                      halt/halted?             (fn [] (some? @halt))
+                      intake/load-all-triggers (fn [] @now)
+                      intake/record-triggers!  (fn [_])
+                      intake/due?              (constantly false)
+                      intake/notify-attention! (fn [_])
+                      intake/bind-recipes!     (fn [])
+                      intake/end-dead-loops!   (fn [_])
+                      intake/dispatch-claims!  (fn [_])
+                      intake/retry-pass!       (fn [_])
+                      intake/held-pass!        (fn [_])
+                      intake/hygiene!          (fn [_])]
+          (pass!)
+          (reset! halt {:reason "test"}) (pass!) (reset! halt nil) (pass!)
+          (is (= 1 (said)) "still configured all along: said once")
+          (reset! halt {:reason "test"}) (reset! now {:brian []}) (pass!)
+          (reset! now tbp) (pass!) (reset! halt nil) (pass!)
+          (is (= 2 (said)) "taken out and put back under a halt: said again"))))))
+
 (deftest a-slack-source-of-another-clutchs-or-whose-token-is-unread-holds-up-no-other
   (with-home
     (fn [_]
