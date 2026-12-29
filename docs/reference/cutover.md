@@ -30,11 +30,10 @@ mothership is cut over too, so either order works, but this one keeps the person
 running longest). Each step is one command, run in one terminal in order, and ends by showing
 what it did; a step that fails changes nothing the next one needs, and is run again once its cause
 is gone. Nothing of it touches another clutch. The blocks marked `# cutover` are what
-`dev/runtime/verify-cutover.sh` runs, as written, on a copy of a live home (below) — all but four:
-step 1's clone of nido (the rehearsal's checkout is the working tree, whose commit has not landed),
-step 2 (the rehearsal builds the same two images in two runs, `:only base` and `:only release
-:base <its id>`, so the release is tagged for its clutch), step 14 (the copy's intake stays halted) and, of step 7's two blocks, the one for
-the other clutch.
+`dev/runtime/verify-cutover.sh` runs, as written, on a copy of a live home (below) — all but
+step 1's clone of nido (the rehearsal's checkout is the working tree, whose commit has not landed,
+as the one commit of a repository of its own), step 6 (one machine), step 14 (the copy's intake stays
+halted) and the blocks for the other clutch. Its last lines name every block that run left out, and why.
 
 **The sitting: the landing, then both clutches, with no other nido landing between.** The cutover
 starts the moment the change that carries the runtime lands on `main` (*Landing from a host

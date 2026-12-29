@@ -25,15 +25,17 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 #          them onto the scratch code volume, as the recipe does — built by the recipe's own rules
 #          and checked against the CODE the recipe's names block writes for this clutch
 #   B      the mothership's brian checkout: step 1's shallow clone, from CODE_SRC/brian (BRIAN)
-#   R      the release image of this working tree, by content id, as step 2's :id-file writes it (IMAGE
-#          to use another, by a tag or an id)
-# Steps run: 1 (brian, on the mothership), 1b preflight (as written, and again with the person's
+#   R      the release image of this working tree, by content id, as step 2 builds and writes it (IMAGE
+#          to use another, by a tag or an id: step 2 is then not run)
+# Steps run: 1 (brian, on the mothership), 2 (the image, and its name: MATCH, and NO MATCH for a checkout
+# with a changed file — that release is not built, it is the one built with another NIDO_RELEASE in one
+# layer more, the name the build would have given it), 1b preflight (as written, and again with the person's
 # real ~/.claude and ~/.codex for the real numbers), 3 retire, 4 export, 5 credentials, 7 import,
 # 9 (brian) template, 10 pin, brian's nido:design:check (devbox), H4 (the desk, on a Mac, into a
 # scratch LaunchAgents directory), 12 revive. Not run: 1's nido clone (the landed commit does not
-# exist yet: N is this working tree), 2 (run as `image:build :only base`, then `:only release
-# :base <its content id> :commit $C`, so the release is tagged nido:$C), 14 (the copy's intake stays halted: it must fire
-# nothing), H1–H3 and H5 (the person's machine).
+# exist yet: N is this working tree, as the one commit of a repository of its own), 6 (another machine),
+# 14 (the copy's intake stays halted: it must fire nothing), H1–H3 and H5 (the person's machine). The
+# last lines name every `# cutover` block a run left out, with why; one with no reason fails the run.
 #
 # Before the export it writes into the copy what the rehearsal checks after the import: stand-in
 # credentials (the copy carries none, and the host's are never read for a copy), and two command
@@ -100,7 +102,7 @@ block() {
 }
 # run block <id> in this shell (its names set here), its output kept in $T/<id>.out
 run_block() {
-  b=$(block "$1")
+  b=$(block "$1"); echo "$1" >> "$T/blocks.run"
   [ -n "$b" ] || { bad "docs/reference/cutover.md has no block # cutover $1"; return 1; }
   echo "  \$ $(printf %s "$b" | head -c 400)" | sed 's/^/  /'
   set +e; eval "$b" > "$T/step.out" 2>&1; e=$?; set -e
@@ -136,12 +138,13 @@ cleanup() {
   fi
   clear_clutch
   if [ -z "${IMAGE:-}" ]; then
-    # the session, census and pinned images built on this release (NIDO_RELEASE=$C), then the release
+    # the session, census and pinned images built on this release (NIDO_RELEASE=$HEAD), then the release
     for i in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -e '^nido-session-' -e '^nido-census:' -e '^nido-pin:'); do
-      docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$i" 2>/dev/null | grep -qx "NIDO_RELEASE=$C" \
+      docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$i" 2>/dev/null | grep -qx "NIDO_RELEASE=${HEAD:-none}" \
         && docker image rm -f "$i" >/dev/null 2>&1 || true
     done
-    docker image rm -f "nido:$C" >/dev/null 2>&1 || true
+    docker image rm "nido-build-$C-changed" >/dev/null 2>&1 || true
+    [ -n "${HEAD:-}" ] && docker image rm -f "nido:$HEAD" >/dev/null 2>&1 || true
     # the anchor image:build put on the runtime image it built (an untag: its nido-runtime tag stays)
     [ -n "${bid:-}" ] && docker image rm "nido-pin:${bid#sha256:}" >/dev/null 2>&1 || true
   fi
@@ -176,7 +179,6 @@ PIN=${FUKAN_PIN:-$(jj -R "$HOME/Code/fukan-pin" log -r @- --no-graph -T commit_i
 BRIAN=file://$CODE_SRC/brian
 DUMP=${BRIAN_DUMP:-}
 export NIDO_RUNTIME_VOLUMES="machine=$P-machine,code=$P-code,claude=$P-claude,cache=$P-cache,ctl=$P-ctl,secrets=$P-secrets"
-REL=${IMAGE:-nido:$C}   # the tag, for cleaning up; every command runs R, its content id
 R=$([ -z "${IMAGE:-}" ] || docker image inspect -f '{{.Id}}' "$IMAGE")
 H=$M/homes/$c
 LIVE=$(sed -n 's/.*:home "\([^"]*\)".*/\1/p' "$COPY/copied-from.edn")
@@ -238,16 +240,35 @@ step "two command Jobs written into the copy's log, as the old core left them (s
 step "the scratch checkout N, the release image R"
 mkdir -p $N
 rsync -a --exclude .jj --exclude .git --exclude .cpcache --exclude node_modules "$WS/" "$N/"
+# the landed commit's checkout is a clone; this one is a repository of its own, its tree one commit
+ngit() { git -C "$N" -c user.name=rehearsal -c user.email=rehearsal@nido.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+ngit init -q -b main && ngit add -A && ngit commit -q -m "the rehearsed tree"
+HEAD=$(ngit rev-parse --short=12 HEAD)
+[ -z "$(ngit status --short)" ] && ok "N holds the working tree as one commit, $HEAD, with nothing changed" || bad "N differs from its own commit: $(ngit status --short | head -3)"
 if [ -z "${IMAGE:-}" ]; then
-  t0=$(date +%s)
-  # the runtime image by the tool itself (its external bases by digest), then the release on it by
-  # that image's content id (decision 1) — never by a tag
-  (cd "$N" && bb nido:runtime:image:build :only base :commit $C) > $T/base.out 2>&1 || true
-  bid=$(grep -o 'sha256:[0-9a-f]\{64\}' $T/base.out | tail -1)
-  [ -n "$bid" ] || { sed 's/^/  | /' $T/base.out | tail -8; bad "the runtime image did not build"; exit 1; }
-  (cd "$N" && bb nido:runtime:image:build :only release :base "$bid" :commit $C :id-file "$X-image") 2>&1 | grep -v launcher | sed 's/^/  | /' | tail -3
-  R=$(cat "$X-image" 2>/dev/null || true)
-  case "$R" in sha256:*) true;; *) false;; esac && [ "$R" = "$(docker image inspect -f '{{.Id}}' "$REL")" ] && ok "$REL built, its id in $X-image, from N in $(( $(date +%s) - t0 ))s" || { bad "no $REL, or no id of it: '$R'"; exit 1; }
+  step "2 · image"
+  t0=$(date +%s); R=
+  TAIL=4 run_block "2 · image" || true
+  # the runtime image under it, whose anchor goes at the end
+  bid=$(sed -n 's/^built nido-runtime:.* as \(sha256:[0-9a-f]*\)$/\1/p' $T/step.out | tail -1)
+  case "$R" in sha256:*) true;; *) false;; esac && [ "$R" = "$(docker image inspect -f '{{.Id}}' "nido:$HEAD")" ] && ok "nido:$HEAD built, its id in $X-image, from N in $(( $(date +%s) - t0 ))s" || { bad "no nido:$HEAD, or no id of it: '$R'"; exit 1; }
+  step "2 · name"
+  run_block "2 · name" || true
+  grep -qx "MATCH $HEAD" $T/step.out && ok "the release is named after the checkout's commit" || bad "the name of a release built from the checkout as it is: $(tail -1 $T/step.out)"
+  step "2 · name, of a release built from a checkout with a changed file (not built: the one above, given in one layer the name the build would give it)"
+  cp -p "$N/bb.edn" "$T/bb.edn.kept"; echo ";; changed" >> "$N/bb.edn"
+  changed=$(cd "$N" && bb -e "(require 'nido.platform.launch 'tasks.nido-container) (nido.platform.launch/desk-unenclosed!)
+    (println (str \"named:\" (#'tasks.nido-container/commit-of \"$N\")))" 2>/dev/null | sed -n 's/^named://p')
+  case "$changed" in "$HEAD"-d*) ok "the build would name it $changed";; *) bad "the build would name it '$changed', not $HEAD-d…";; esac
+  BUILT=$R
+  if [ -z "$changed" ]; then echo "  NOT REACHED  the name check of a changed checkout's release: no name for it"
+  elif printf 'FROM nido-pin:%s\nENV NIDO_RELEASE=%s\n' "${BUILT#sha256:}" "$changed" | DOCKER_BUILDKIT=0 docker build -q -t "nido-build-$C-changed" - > $T/changed.out 2>&1; then
+    R=$(docker image inspect -f '{{.Id}}' "nido-build-$C-changed")
+    run_block "2 · name" || true
+    grep -qxF "NO MATCH: the release is named '$changed', the checkout's commit is '$HEAD'" $T/step.out && ok "NO MATCH, with both names" || bad "the name of a release of a changed checkout: $(tail -1 $T/step.out)"
+  else bad "the renamed release was not made: $(tail -1 $T/changed.out)"; fi
+  R=$BUILT; docker image rm "nido-build-$C-changed" >/dev/null 2>&1 || true
+  cp -p "$T/bb.edn.kept" "$N/bb.edn"; [ -z "$(ngit status --short)" ] && ok "the file put back, the checkout is its commit again" || bad "N still differs from its commit"
 fi
 SEED=$(docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$M:$M" -e NIDO_MACHINE="$M" -e NIDO_HOME="$H" -w /opt/nido/src "$R" \
   clojure -J--enable-native-access=ALL-UNNAMED -M dev/runtime/seed-carried-jobs.clj "$H" "$FIRST_P" "$FIRST_D" "$OLD_HOST" 2>&1 | tail -1)
@@ -856,6 +877,7 @@ wn=$(for r in $(git --git-dir=$T/wn.git for-each-ref --format='%(refname)' 2>/de
 git init -q --bare $T/wd.git && git --git-dir=$T/wd.git fetch -q "$X-back/wbdeep.bundle" '+refs/heads/*:refs/heads/x/*' 2>/dev/null || true
 wd=$(for r in $(git --git-dir=$T/wd.git for-each-ref --format='%(refname)' 2>/dev/null); do git --git-dir=$T/wd.git show $r:conf 2>/dev/null; git --git-dir=$T/wd.git show $r:deep 2>/dev/null || true; done | sort -u | tr '\n' ' ')
 [ "$wd" = "hidden late one " ] && ok "the hidden edit and the deep worktree's came out" || bad "wbdeep.bundle holds '$wd'"
+echo "back · records" >> "$T/blocks.run"
 recb=$(block "back · records" | sed "s/nido-machine:/$P-machine:/")   # the rehearsal's machine volume
 e=0; eval "$recb" > $T/records.out 2>&1 || e=$?
 [ $e = 0 ] && [ -n "$(ls -A "$X-back/projects" 2>/dev/null)" ] && ok "the home's records came out: $(ls "$X-back/projects" | tr '\n' ' ')" || bad "the records out exited $e: $(tail -1 $T/records.out)"
@@ -881,6 +903,22 @@ e=0; TAIL=6 run_block "7 · import · $c" || e=$?   # run_block sets -e again be
 [ -z "$(docker ps -aq --filter label=nido.clutch=$n)" ] && ok "and nothing of the clutch was brought up again" \
   || bad "the refused import left containers: $(docker ps -a --filter label=nido.clutch=$n --format '{{.Names}}' | tr '\n' ' ')"
 
+# every `# cutover` block of the recipe this run did not run, with why
+echo
+sed -n 's/^ *# cutover //p' docs/reference/cutover.md > $T/blocks.all
+while IFS= read -r id; do
+  grep -qxF "$id" "$T/blocks.run" && continue
+  case "$id" in
+    "1 · checkout") why="the rehearsal's checkout is this working tree, whose commit has not landed";;
+    "2 · image"|"2 · name") why=; [ -n "${IMAGE:-}" ] && why="IMAGE names a release built elsewhere";;
+    "6 · another machine") why="the rehearsal has one machine";;
+    "1 · brian · mothership"|"7 · import · mothership"|"7 · import · brian"|"9 · services · brian") case "$id" in *" · $c") why=;; *) why="it is the other clutch's: this is $c";; esac;;
+    "14 · resume") why="the copy's intake stays halted: it must fire nothing";;
+    *) why=;;
+  esac
+  if [ -n "$why" ]; then echo "  NOT RUN  # cutover $id: $why"
+  else bad "# cutover $id was not run, and no reason for that is written here"; fi
+done < $T/blocks.all
 echo
 DONE=1; echo "verify-cutover ($c → $n): $pass passed, $fail failed, $pend pending"
 [ $fail = 0 ]
