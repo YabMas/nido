@@ -436,10 +436,11 @@
   (and (= :container (:driver enc)) (= :job (:class enc))))
 
 (def ^:private ^:dynamic *starting-recorded*
-  ;; Whether this thread makes the bounded call that starts a detached Attempt whose record the
-  ;; core has just committed (`start-recorded!`): the recorder bound then is that Attempt's, which
-  ;; answers for the Attempt and never for this process's own Owner, and the committed record is
-  ;; what authorizes the call.
+  ;; Whether this thread makes a bounded call of the start of an Attempt whose record the core has
+  ;; just committed (`start-recorded!`): what its driver asks and reads as it wraps the argv, the
+  ;; clutch's credentials among it, and the call that starts it detached. The recorder bound then is
+  ;; that Attempt's, which answers for the Attempt and never for this process's own Owner, and the
+  ;; committed record is what authorizes the calls.
   false)
 
 (declare call! descendants-of end-group!)
@@ -513,17 +514,18 @@
         (keep-pid-refusals! rdir "pid-refusals-before")
         (let [detached (apart? enc)
               ;; a Job that only reads writes its own record all the same
-              wrapped (try (enclosure/wrap (cond-> enc
-                                             (get-in enc [:caps :reads-only])
-                                             (update-in [:caps :reads-only :writes] (fnil conj []) (str rdir)))
-                                           (wrapper-argv (str rdir)
-                                                             {:lock 1 :piddir 0 :tether 0
-                                                              :refusals 1
-                                                              :in (if (string? stdin) (if detached :file :given) :kept)
-                                                              :out :kept :err :kept}
-                                                             (:id enc) argv)
-                                           {:dir dir :env (merge env {enclosure-var (:id enc)})
-                                            :attempt (str id "/" attempt)})
+              wrapped (try (binding [*starting-recorded* true]
+                             (enclosure/wrap (cond-> enc
+                                               (get-in enc [:caps :reads-only])
+                                               (update-in [:caps :reads-only :writes] (fnil conj []) (str rdir)))
+                                             (wrapper-argv (str rdir)
+                                                           {:lock 1 :piddir 0 :tether 0
+                                                            :refusals 1
+                                                            :in (if (string? stdin) (if detached :file :given) :kept)
+                                                            :out :kept :err :kept}
+                                                           (:id enc) argv)
+                                             {:dir dir :env (merge env {enclosure-var (:id enc)})
+                                              :attempt (str id "/" attempt)}))
                            (catch Exception e {:failed (or (ex-message e) (str e))}))]
           (cond
             (:failed wrapped)
@@ -882,7 +884,7 @@
 
 (defn- owner-durable
   "nil when the recorder port answers `enc`'s Owner durable, for the one call that sets its
-   clutch's store up (`*bootstrapping*`), or for the call that starts a detached Attempt the core
+   clutch's store up (`*bootstrapping*`), or for the calls that start an Attempt the core
    has just recorded (`*starting-recorded*`), else why not [owned-before-it-exists]: an
    Enclosure bound by a composition root authorizes a bounded call only once its Owner is, never by
    being bound. What `*bootstrapping*` or `*starting-recorded*` lets through is not remembered as

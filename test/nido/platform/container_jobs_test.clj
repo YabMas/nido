@@ -6,6 +6,7 @@
             [clojure.edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [nido.core.turn :as turn]
             [nido.platform.core :as core]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.enclosure.container :as container]
@@ -242,6 +243,34 @@
 (def ^:private ctr-enclosure
   {:id "nido-ctr-0123456789abcdef" :owner {:kind :job :id "j"} :class :job :driver :container
    :caps {} :capabilities {:enforcement :kernel :measures #{} :membership :exact}})
+
+;; Seen live (final round, row 6-0): no Attempt the core started in a container began, "credential …
+;; could not be reached: … not-an-owned-process". Putting its argv together reads the clutch's
+;; credentials, each through nido-keep, a bounded call, while the Attempt's own recorder was bound,
+;; which answers for no Owner. The committed record authorizes those calls as it does the start's own.
+(deftest what-a-container-is-given-is-read-under-its-attempts-committed-record
+  (with-root
+    (fn [root]
+      (let [operator (enclosure/make {:kind :operator :id "operator:x"} :operator {})
+            asked (atom 0) read (atom [])
+            start (fn [n committed]
+                    (binding [launch/*recorder* {:attempt (fn [_] (if committed {:recorded :committed :committed-at 1000}
+                                                                      {:recorded :refused :reason :owner-gone}))
+                                                 :owner (fn [_] (swap! asked inc) {:recorded :refused :reason :not-an-owned-process})}
+                              launch/*enclosure* operator]
+                      (with-redefs [launch/inherited-enclosure (constantly nil)
+                                    launch/desk-without-clutch (delay false)
+                                    enclosure/wrap (fn [enc argv _]
+                                                     (if (= ctr-enclosure enc)
+                                                       (do (swap! read conj (launch/call! ["echo" "the-token"] {:timeout-ms 5000}))
+                                                           {:argv ["true"] :env {} :detached true})
+                                                       {:argv argv :env {}}))]
+                        (launch/start-attempt! {:id "j" :attempt n :argv ["x"] :dir root} ctr-enclosure))))]
+        (is (:started (start 1 true)))
+        (is (= ["the-token\n"] (map :out @read)) (pr-str @read))
+        (is (zero? @asked) "the Attempt's recorder is asked for no Owner")
+        (is (= :unrecorded (:refused (start 2 false))))
+        (is (= 1 (count @read)) "and without its record nothing is read")))))
 
 (defn- start-answered
   "What `start-attempt!` answers for Attempt `n` of Job j in a container, its start's bounded call
@@ -783,6 +812,81 @@
                                                  ["true"] {:dir "/w" :env {}}))
                           (throw (ex-info "NIDO_CONTAINER_IMAGE set here" {}))))
       "any other is ignored: a Job with no image of its own runs in the release's alone"))
+
+;; Row 6-0's fault hid a second one: a docker nobody could ask read as "no session has this worktree",
+;; and the Job ran in the clutch's image, without its project's toolchain.
+(deftest a-job-of-a-sessions-worktree-runs-its-image-or-does-not-start
+  (with-root
+    (fn [root]
+      (let [img (str "sha256:" (apply str (repeat 64 "5")))
+            log (fs/file root "log") bin (fs/file root "docker") n (atom 0)
+            ;; the first look finds no such container where `gone`: a session went after the listing
+            stub! (fn [ps inspect]
+                    (spit bin (str "#!/bin/sh\necho \"$*\" >> " log "\ncase \"$1\" in\n"
+                                   "ps) " ps ";;\ninspect) " inspect ";;\nrun) echo cid;;\nesac\n"))
+                    (fs/set-posix-file-permissions bin "rwxr-xr-x") (spit log ""))
+            row   (str "printf '/nido-a-p-s1\\t/nido/code/w/s1\\t" img "\\n'")
+            submitted (atom [])
+            runner {:submit (fn [c] (swap! submitted conj c) (deliver (promise) {:events [{:at 1000}] :position 1}))}
+            ;; as the core starts one: under its Attempt's own recorder, in its operator's Enclosure
+            start (fn [dir]
+                    (binding [launch/*recorder* (#'turn/recorder runner "ws" "j" (swap! n inc) 0 nil)
+                              launch/*enclosure* (enclosure/make {:kind :operator :id "operator:x"} :operator {})]
+                      (with-redefs [launch/inherited-enclosure   (constantly nil)
+                                    container/delegated?         (constantly false)
+                                    container/clutch-name        (constantly "a")
+                                    container/runtime            (constantly (str bin))
+                                    container/call-ms            1500
+                                    enclosure/wrap (fn [enc argv opts]
+                                                     (if (= :job (:class enc))
+                                                       (#'container/wrap enc argv opts)
+                                                       {:argv argv :env {}}))]
+                        (launch/start-attempt! {:id "j" :attempt @n :argv ["claude"] :dir dir} ctr-enclosure))))
+            ran   (fn [] (first (filter #(str/starts-with? % "run ") (str/split-lines (slurp log)))))]
+        (testing "the image its session's container runs"
+          (stub! "echo nido-a-p-s1" row)
+          (is (:started (start "/nido/code/w/s1/src")) (slurp log))
+          (is (str/includes? (str (ran)) (str " " img " ")))
+          (is (= :record-attempt (get-in (first @submitted) [:command :command])) "its record was committed"))
+        (testing "a session that went after the listing: they are listed again"
+          (stub! "echo nido-a-p-s1" (str "if [ -e " root "/looked ]; then " row "; else touch " root
+                                         "/looked; echo 'Error: No such container: nido-a-p-s0' >&2; exit 1; fi"))
+          (is (:started (start "/nido/code/w/s1")))
+          (is (str/includes? (str (ran)) (str " " img " "))))
+        (testing "a docker that could not be asked: nothing starts, and why is said"
+          (doseq [[what ps inspect why]
+                  [["refused the listing" "echo 'permission denied' >&2; exit 1" row #"docker ps exited 1: permission denied"]
+                   ["refused the look" "echo nido-a-p-s1" "echo 'cannot connect' >&2; exit 1" #"docker inspect exited 1: cannot connect"]
+                   ["never found them" "echo nido-a-p-s1" "echo 'No such container: x' >&2; exit 1" #"docker inspect exited 1: No such container"]
+                   ["did not answer" "exec sleep 20" row #"docker ps did not answer within its deadline"]]]
+            (stub! ps inspect)
+            (let [st (start "/nido/code/w/s1")]
+              (is (= [false :enclosure-failed] ((juxt :started :refused) st)) what)
+              (is (re-find #"the image its session runs could not be read" (str (:because st))) what)
+              (is (re-find why (str (:because st))) what)
+              (is (not (contains? st :may-run)) what)
+              (is (nil? (ran)) what)))
+          (fs/delete bin)
+          (let [st (start "/nido/code/w/s1")]
+            (is (= [false :enclosure-failed] ((juxt :started :refused) st)) "one that is not there")
+            (is (re-find #"docker ps could not be started" (str (:because st))))))
+        (testing "asked, and no session's container has this worktree: the clutch's own image is looked to"
+          (doseq [[ps inspect] [["true" "exit 1"] ["echo nido-a-p-s1" row]]]
+            (stub! ps inspect)
+            (binding [launch/*recorder* {:owner (fn [_] {:recorded :committed :position 0 :committed-at 1})}
+                      launch/*enclosure* (enclosure/make {:kind :operator :id "operator:x"} :operator {})]
+              (with-redefs [container/clutch-name (constantly "a") container/runtime (constantly (str bin))]
+                (is (nil? (container/image-for "/nido/code/w/s2")))
+                (is (str/includes? (slurp log) "ps -a") "it was asked")))))))))
+
+(deftest a-job-asked-of-the-core-is-refused-where-its-image-could-not-be-read
+  (with-redefs [container/delegated? (constantly false)
+                container/image-for  (fn [_] (throw (ex-info "the image its session runs could not be read: docker ps exited 1: x" {})))]
+    (let [calls (atom [])]
+      (is (= {:refused "the image its session runs could not be read: docker ps exited 1: x"}
+             (container/answer-delegated (fn [& c] (swap! calls conj c) {:exit 0 :out "" :err ""})
+                                         {:verb :run :arg {:id "nido-ctr-0123456789abcde1" :argv ["x"] :dir "/nido/code/w"}})))
+      (is (not-any? #(= "run" (second (first %))) @calls)))))
 
 (deftest a-job-runs-in-its-clutch-s-zone-unless-its-asker-names-one
   (let [zone-env @#'container/zone-env]

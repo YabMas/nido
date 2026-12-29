@@ -142,6 +142,13 @@ step "the next turn runs under the second account, over a core restart; the refu
 nido trigger:fire :project acct stand-in-turn :say token > $T/acct-f2.out 2>&1
 if file_within /nido/code/.acct/waiting 240; then
   A=$(acct_run token); case "$A" in "running attempts=1 account=made-up-2 "*) ok "the next turn runs, its Attempt's record naming made-up-2";; *) bad "the next turn: $A";; esac
+  # read off the runtime, not off what the stand-in says: the turn's container and its session's
+  _j=$(docker ps --filter label=nido.clutch=$C --filter label=nido.enclosure --format '{{.Names}}' | while IFS= read -r _x; do
+    docker inspect -f '{{.Config.WorkingDir}} {{.Image}}' "$_x"; done | grep '^/nido/code/acct-worktrees/' | head -1)
+  _s=$(docker ps --filter label=nido.clutch=$C --filter label=nido.role=session --format '{{.Names}}' | while IFS= read -r _x; do
+    docker inspect -f '{{.Config.WorkingDir}} {{.Image}}' "$_x"; done | grep "^${_j%% *} " | head -1)
+  _r=$(docker inspect -f '{{.Image}}' $P-core)
+  [ -n "$_j" ] && [ "$_j" = "$_s" ] && [ "${_j##* }" != "$_r" ] && ok "it runs in its session's own image, by content id, not in the release's" || bad "the turn's worktree and image: '$_j', its session's: '$_s', the release's: $_r"
   _ids=$(docker ps -aq --filter label=nido.clutch=$C)
   _n=$(docker inspect -f '{{json .Path}} {{json .Args}} {{json .Config.Labels}}' $_ids 2>/dev/null > $T/acct-argv; grep -cF -f $T/made-up-tokens $T/acct-argv)
   [ -s $T/acct-argv ] && [ "$_n" = 0 ] && ok "while it runs no container of the clutch has a token in its argv or labels" || bad "tokens in $_n containers' argv or labels, of $(wc -l < $T/acct-argv | tr -d ' ') read"

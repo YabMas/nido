@@ -884,6 +884,17 @@
       #(try (#'preview/launch! ["p" "one"] (str (fs/cwd)) 1) (catch clojure.lang.ExceptionInfo _ nil)))
     (concat (take-while (complement #{"--"}) @argv) ["--" "sleep" "60"])))
 
+(defn- from-bb
+  "`argv` from the babashka it runs on, without the wrapper before it."
+  [argv]
+  (drop-while #(or (str/includes? % "=") (not= "bb" (fs/file-name %))) argv))
+
+(deftest the-babashka-of-an-argv-is-found-by-its-name
+  ;; a test run's own machine directory has a random name, one in 256 of them ending in bb
+  (doseq [bb ["bb" "/opt/homebrew/bin/bb"]
+          before ["NIDO_MACHINE=/tmp/nt-7972ba" "NIDO_MACHINE=/tmp/nt-7972bb" "X=/tmp/bb" "/tmp/nt-7972bb"]]
+    (is (= [bb "-e" "x"] (from-bb ["env" before bb "-e" "x"])) before)))
+
 (defn- with-an-open-lease
   "Call `f` while `argv`, a start as nido makes it, holds its lease at this test's gate: run by the
    real wrapper, in a process that names its container `host`."
@@ -895,7 +906,7 @@
                            "NIDO_RUNTIME" "1" "HOSTNAME" host
                            "NIDO_ADMISSION_ROOT" (str @root)
                            "NIDO_ADMISSION_READING" (pr-str {:available-bytes (* 64 GiB) :pressure 0.0}))}
-              (drop-while #(not (str/ends-with? % "bb")) argv))]
+              (from-bb argv))]
     (try
       (is (wait-until #(or (seq (:leases (admission/status))) (not (.isAlive ^Process (:proc proc)))) 60000))
       (is (= 1 (count (:leases (admission/status)))) (slurp (fs/file out)))

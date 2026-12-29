@@ -641,7 +641,8 @@ session its copies, renders the config, builds the session image where missing, 
 (made where missing, started where stopped), runs `:setup` steps (`{:command … :skip-if-exists …}`)
 **inside it** once it is made, awaits its services and registers it. `:wait false` returns early (*Session lifecycle*).
 A Job working in a session's worktree — a unit's turn — runs in that session's image on the same
-network and reaches its services by name, never by `docker exec`.
+network and reaches its services by name, never by `docker exec`. Where Docker does not say which image
+that is, the Job does not start, and its failure says why; it never runs in the clutch's image instead.
 
 **A changed credential, committer or memory cap** reaches a session with its next container. The
 GitHub token, the Notion token and the committer's name are given to a session's container when it is

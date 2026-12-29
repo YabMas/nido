@@ -625,27 +625,46 @@
              (sort-by (comp - count second))
              first last)))
 
+(declare why-not no-such?)
+
+(defn- session-rows
+  "Every session container of clutch `c`, as `image-in` reads them. One that goes between the listing
+   and the look at it fails that look for all of them, so they are listed again, `tries` times in all.
+   Throws where the runtime was not asked, did not answer or refused: what sessions there are is not
+   known then, which is no answer that there are none."
+  [c tries]
+  (let [ask     (fn [args] ((requiring-resolve 'nido.platform.launch/call!) (into [(runtime)] args) {:timeout-ms call-ms}))
+        unread! (fn [what res]
+                  (throw (ex-info (str "the image its session runs could not be read: " (why-not (str (runtime) " " what) res))
+                                  {:reason :session-image-unread})))
+        listed  (ask ["ps" "-a" "--filter" (str "label=nido.clutch=" c)
+                      "--filter" "label=nido.role=session" "--format" "{{.Names}}"])
+        _       (when-not (= 0 (:exit listed)) (unread! "ps" listed))
+        names   (remove str/blank? (str/split-lines (str (:out listed))))]
+    (when (seq names)
+      (let [looked (ask (into ["inspect" "--type" "container" "-f" "{{.Name}}\t{{.Config.WorkingDir}}\t{{.Image}}"] names))]
+        (cond
+          (= 0 (:exit looked))
+          (for [l (str/split-lines (str (:out looked)))
+                :let [[n wt id] (str/split l #"\t")]
+                :when id]
+            [(str/replace (str n) #"^/" "") wt id])
+
+          (and (no-such? looked) (< 1 tries)) (recur c (dec tries))
+          :else (unread! "inspect" looked))))))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
   image-for
   "The image a Job working in `dir` runs in: the content id of the image the clutch's session
    container working in the worktree `dir` lies in runs (`image-in`), read from the runtime when
    the Job starts — so it is the one the session runs, and nothing a Job writes chooses it (r4-core
-   7); nil for none, or where the runtime does not answer."
+   7); nil where the runtime answers that there is none. Throws, with why, where it could not be
+   asked or did not answer: a Job started all the same would run in the clutch's image, without its
+   project's toolchain, and say nothing of it."
   [dir]
   (when (seq dir)
-    (let [c     (clutch-name)
-          names (some-> (runtime-out ["ps" "-a" "--filter" (str "label=nido.clutch=" c)
-                                      "--filter" "label=nido.role=session" "--format" "{{.Names}}"])
-                        str/split-lines (->> (remove str/blank?)))]
-      (when (seq names)
-        (image-in (for [l (some-> (runtime-out (into ["inspect" "--type" "container" "-f"
-                                                       "{{.Name}}\t{{.Config.WorkingDir}}\t{{.Image}}"]
-                                                      names))
-                                  str/split-lines)
-                        :let [[n wt id] (str/split l #"\t")]
-                        :when id]
-                    [(str/replace (str n) #"^/" "") wt id])
-                  c dir)))))
+    (let [c (clutch-name)]
+      (image-in (session-rows c 5) c dir))))
 
 (defn- content-id
   "The content id image `image` names now: a pinned anchor's (`nido-pin:<hex>`) is its own name's —
@@ -741,7 +760,7 @@
   "The detached run of `argv` in Job container `id` (`run-argv`), as this process's runtime starts
    one: the image `caps` asks for (`asked-image`) by the content id its name holds now, else its
    clutch's image (NIDO_CONTAINER_IMAGE) — or, working in a session's worktree, the image that
-   session's container runs (`image-for`) — always by content id; volumes, network and name, its own user, a token of its own
+   session's container runs (`image-for`, which throws where that could not be read, so nothing starts) — always by content id; volumes, network and name, its own user, a token of its own
    (`asker-args`), the credentials the core hands it (`injected-env`), its clutch's zone (`zone-env`), labelled with who opened it
    where another container asked for it and with the turn `scope` says it is of (`scope-labels`;
    `env` where absent), and on the CI gate's network where `caps` says :ci, then labelled with the
@@ -1832,19 +1851,24 @@
            (and (some? (:reads-only caps)) (reads-only-refusal (:reads-only caps) (true? (:ci caps))))
            {:refused (reads-only-refusal (:reads-only caps) (true? (:ci caps)))}
            :else
-           (let [{run :argv added :env} (job-run {:id id :caps (job-caps caps)} argv
-                                                 {:dir dir :env env :scope scope :attempt (some-> attempt str)
-                                                  :image-id (some->> (asked-image caps) (image-id-of call))
-                                                  :opener (when-not privileged? asker)})
+           (let [{run :argv added :env why ::unmade}
+                 ;; thrown as its argv is put together: nothing was started, and the asker is told so
+                 (try (job-run {:id id :caps (job-caps caps)} argv
+                               {:dir dir :env env :scope scope :attempt (some-> attempt str)
+                                :image-id (some->> (asked-image caps) (image-id-of call))
+                                :opener (when-not privileged? asker)})
+                      (catch Exception e {::unmade (or (ex-message e) (str (class e)))}))
                  start #(let [res (call run {:timeout-ms delegated-start-ms :env (merge env added)})]
                           {:exit (or (:exit res) -1)
                            :err (str/trim (str (:err res) (when (:timed-out res) " the start did not end within its deadline")
                                                (:message res)))})]
-             (made! call id by
-                    (if (true? (:ci caps))
-                      #(in-ci-turn dir delegated-start-ms start
-                                   (fn [] {:exit -1 :err (str "what an earlier CI Job of " dir " left is still being removed")}))
-                      start)))))
+             (if why
+               {:refused why}
+               (made! call id by
+                      (if (true? (:ci caps))
+                        #(in-ci-turn dir delegated-start-ms start
+                                     (fn [] {:exit -1 :err (str "what an earlier CI Job of " dir " left is still being removed")}))
+                        start))))))
 
        (not (#{:members :exit-status :end! :remove!} verb))
        {:refused (str "no runtime command " (pr-str verb))}

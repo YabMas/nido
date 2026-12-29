@@ -226,3 +226,11 @@
             (chat/ask! call (assoc settings :home (at "home") :code (at "code")) (operator)))]
     (is (re-find #"did not start: .*claude-accounts.edn, is there but" (str (:refused a))) "the line the chat's page shows")
     (is (empty? (runs r)) "and nothing was started")))
+
+(deftest a-chat-whose-sessions-image-could-not-be-read-starts-in-no-other
+  (let [{:keys [call] :as r} (runtime {})
+        a (with-redefs [container/image-for (fn [_] (throw (ex-info "the image its session runs could not be read: docker ps exited 1: x" {})))
+                        container/session-credentials (constantly {})]
+            (chat/ask! call (assoc settings :home (at "home") :code (at "code")) (operator)))]
+    (is (re-find #"did not start: the image its session runs could not be read: docker ps exited 1" (str (:refused a))))
+    (is (empty? (runs r)))))

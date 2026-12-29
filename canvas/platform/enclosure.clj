@@ -342,7 +342,8 @@
     {:signature [:=> [:catn [:rows [:sequential [:tuple :string :string :string]]] [:clutch :string] [:dir :string]] [:maybe :string]]})
   (Operation image-for
     "The content id of the image the clutch's session container working in the worktree a
-     directory lies in runs, read from the runtime when a Job starts; nil for none."
+     directory lies in runs, read from the runtime when a Job starts; nil for none. Throws where the
+     runtime could not be asked or did not answer, so the Job does not start in another image."
     {:signature [:=> [:catn [:dir [:maybe :string]]] [:maybe :string]]})
   (Operation run-argv
     "The runtime argv that starts `argv` detached in a Job's container: its name and labels, its

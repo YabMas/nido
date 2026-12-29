@@ -276,13 +276,16 @@
           (sweep! call cli clutch)
           (let [k     (new-key)
                 token (container/asker-args)
-                creds (try (container/session-credentials)
-                           (catch Exception e {::unread (or (ex-message e) (str (class e)))}))
+                read  (fn [f] (try (f) (catch Exception e {::unread (or (ex-message e) (str (class e)))})))
+                creds (read container/session-credentials)
+                image (read #(or (container/image-for dir) (:image s)))
                 wait  (wait-file home n)
-                r     (if-let [why (::unread creds)]
-                        {:message (str "its credentials could not be read: " why)}
+                r     (cond
+                        (::unread creds) {:message (str "its credentials could not be read: " (::unread creds))}
+                        (::unread image) {:message (::unread image)}
+                        :else
                         (call (run-argv (assoc s :names (keys creds) :token-args (:argv token)
-                                                 :image (or (container/image-for dir) (:image s))
+                                                 :image image
                                                  :env (merge (:env s) {"NIDO_ADMISSION_WAIT_FILE" wait}))
                                           req)
                                 {:timeout-ms start-ms :env (merge creds (:env token) {key-var k})}))]
