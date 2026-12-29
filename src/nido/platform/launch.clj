@@ -1206,19 +1206,25 @@
             (loop [n 0]
               (when (zero? (mod n 5)) (try (note!) (catch Exception _ nil)))
               (cond
-                (.waitFor p 50 TimeUnit/MILLISECONDS)
-                ;; Its output drained under the same deadline: a descendant holding a stream open
-                ;; past it is ended with the rest, and the call answered timed out.
-                (let [out (deref o (left) ::pending)
-                      er  (deref e (left) ::pending)]
-                  (if (or (= ::pending out) (= ::pending er))
-                    (do (end-all!) {:timed-out true})
-                    {:exit (.exitValue p) :out out :err er}))
-
+                ;; asked first, and of a program that exited too: past the line nobody reads its output,
+                ;; so what it writes next may end it before this looks, and what it started runs on
                 (realized? stop)
                 (do (end-all!)
                     (.waitFor p 5 TimeUnit/SECONDS)
                     {:exit (if (.isAlive p) -1 (.exitValue p)) :out (deref o 5000 "") :err (deref e 5000 "")})
+
+                (.waitFor p 50 TimeUnit/MILLISECONDS)
+                ;; Its output drained under the same deadline: a descendant holding a stream open
+                ;; past it is ended with the rest, and the call answered timed out. The line that
+                ;; stops the call may be read only now.
+                (let [ms  (left)
+                      out (deref o (min 50 ms) ::pending)
+                      er  (deref e (min 50 ms) ::pending)]
+                  (cond
+                    (realized? stop)                               (recur (inc n))
+                    (not (or (= ::pending out) (= ::pending er))) {:exit (.exitValue p) :out out :err er}
+                    (pos? ms)                                      (recur (inc n))
+                    :else                                          (do (end-all!) {:timed-out true})))
 
                 (> (System/currentTimeMillis) deadline)
                 (do (end-all!)

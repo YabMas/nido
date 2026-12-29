@@ -2697,3 +2697,34 @@
     (is (= {:limit-bytes nil :used-bytes 90} (#'admission/pool-memory "max\n" "90\n" nil)))
     (is (= {:limit-bytes nil :used-bytes 90 :unread? true} (#'admission/pool-memory nil "90\n" nil)))
     (is (= {:limit-bytes 100 :used-bytes nil :unread? true} (#'admission/pool-memory "100\n" nil nil)))))
+
+(deftest the-last-good-figure-stands-while-an-always-on-container-cannot-be-read
+  ;; [a-start-that-can-never-fit-is-refused]: read off made-up cgroups, the listing the runtime's
+  (let [root (str (fs/create-temp-dir))
+        id   (fn [c] (apply str (repeat 64 c)))
+        file (fn [c] (str (fs/path root "docker" (id c) "memory.current")))
+        put! (fn [c held] (fs/create-dirs (fs/parent (file c))) (spit (file c) (str held "\n")))
+        up   (atom ["a" "b"])
+        read #(@#'admission/*read-standing*)]
+    (try
+      (with-redefs-fn {#'container/runtime?      (constantly true)
+                       #'container/delegated?    (constantly false)
+                       #'container/clutch-name   (constantly "c1")
+                       #'nido.platform.host/runtime-cgroup-root root
+                       #'admission/*container-call*
+                       (fn [_ _] {:exit 0 :out (str/join "\n" (map #(str/join "\t" [(id %) (str "nido-c1-p-" %) "c1" "service" (str "p/" %)]) @up))})
+                       #'admission/last-standing (atom nil)}
+        (fn []
+          (put! "a" 500) (put! "b" 300)
+          (is (= 800 (read)))
+          (put! "a" 600)
+          (fs/delete (file "b"))
+          (is (= 800 (read)) "b cannot be read: what was read last, not a's alone")
+          (is (= 800 (read)) "for as long as it is listed and cannot be")
+          (put! "b" 300)
+          (is (= 900 (read)))
+          (fs/delete-tree (fs/parent (file "b")))
+          (is (= 900 (read)) "b ended after it was listed")
+          (reset! up ["a"])
+          (is (= 600 (read)) "the next listing does not name it, and the figure is a's")))
+      (finally (fs/delete-tree root)))))

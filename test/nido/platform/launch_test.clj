@@ -1001,7 +1001,20 @@
   (let [t0 (System/currentTimeMillis)
         r  (launch/call! ["sh" "-c" "sleep 30 & echo one; echo two; wait"] {:timeout-ms 20000 :on-line {"one" :stop}})]
     (is (int? (:exit r)))
-    (is (< (- (System/currentTimeMillis) t0) 15000))))
+    (is (< (- (System/currentTimeMillis) t0) 15000)))
+  (testing "a program that exited meanwhile too, whatever output what it started holds"
+    (doseq [held ["" " >/dev/null 2>&1"]]
+      (let [marker (str *root* "/stopped-pid")
+            t0     (System/currentTimeMillis)
+            r      (launch/call! ["sh" "-c" (str "sleep 30" held " & echo $! > " marker "; echo one")]
+                                 (read-late {:timeout-ms 20000 :on-line {"one" :stop}}))
+            pid    (parse-long (str/trim (slurp marker)))]
+        (try
+          (is (= 0 (:exit r)) held)
+          (is (< (- (System/currentTimeMillis) t0) 15000) held)
+          (Thread/sleep 300)
+          (is (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive)) (str "it is ended" held))
+          (finally (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .destroyForcibly)))))))
 
 (deftest a-call-writes-and-reads-more-than-a-pipe-holds
   (let [in (apply str (repeat 40000 "0123456789"))]

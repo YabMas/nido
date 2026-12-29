@@ -1570,17 +1570,19 @@
                                    (or (by-name n)
                                        (and (#{"core" "intake" "dashboard" "cli" "service"} (get labels "nido.role"))
                                             (gate/fits-name? c n labels))))]
-                    id))]
-    (when (= 0 (:exit res)) (reduce + 0 (keep cgroup-used ids)))))
+                    id))
+        used    (map cgroup-used ids)]
+    (when (and (= 0 (:exit res)) (every? some? used)) (reduce + 0 used))))
 
 (defn ^{:malli/schema [:=> [:cat fn?] [:maybe :int]]}
   always-on
   "The memory the clutch's containers that are always up use now, together, in bytes, through the
    bounded call `call`: its core, intake, dashboard and cli, its projects' services, its two gates and
    its signer — what no Job's end gives back. One counts only under the name nido gives it
-   (`gate/fits-name?`), its labels alone being anyone's to write. Each is read off its cgroup; one whose cgroup cannot be
-   read counts nothing. A process that reaches no runtime asks the core (`delegated?`). 0 where the
-   runtime lists none; nil where it, or the core, does not say."
+   (`gate/fits-name?`), its labels alone being anyone's to write. Each is read off its cgroup; where one listed cannot be
+   read there is no figure, one that ended since it was listed among them: the next listing no longer
+   names that one. A process that reaches no runtime asks the core (`delegated?`). 0 where the
+   runtime lists none; nil where it, or the core, does not say, or one could not be read."
   [call]
   (if (delegated?)
     (:bytes (ask-core call :always-on nil))

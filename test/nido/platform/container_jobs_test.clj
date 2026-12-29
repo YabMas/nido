@@ -1443,7 +1443,15 @@
                                       [(id "d") "adoring_core" "c1" "core" ""]))))))
         (is (nil? (container/always-on (fn [_ _] {:exit 1 :err "no"}))))
         (is (= 0 (container/always-on (fn [_ _] (rows [(id "c") "nido-c1-p-s" "c1" "session" ""])))) "none is no failure to read")
-        (is (= 0 (container/always-on (fn [_ _] (rows [(apply str (repeat 64 "0")) "nido-c1-core" "c1" "core" ""])))) "one whose cgroup is gone counts nothing")
+        (testing "one that cannot be read is no figure, never one without it"
+          (fs/create-dirs (fs/path root "docker" (id "9")))
+          (is (nil? (container/always-on (fn [_ _] (rows [(id "b") "nido-c1-p-pg" "c1" "service" "p/pg"] [(id "9") "nido-c1-core" "c1" "core" ""]))))))
+        (testing "one that ended since it was listed costs that one read: the next listing does not name it"
+          (let [listed (atom [[[(id "b") "nido-c1-p-pg" "c1" "service" "p/pg"] [(id "0") "nido-c1-cli" "c1" "cli" ""]]
+                              [[(id "b") "nido-c1-p-pg" "c1" "service" "p/pg"]]])
+                call   (fn [_ _] (let [l (first @listed)] (swap! listed rest) (apply rows l)))]
+            (is (nil? (container/always-on call)))
+            (is (= 500 (container/always-on call)))))
         (testing "a process that reaches no runtime asks the core, whoever asks"
           (is (= {:bytes 500} (container/answer-delegated (fn [_ _] (rows [(id "b") "nido-c1-p-pg" "c1" "service" "p/pg"]))
                                                           {:verb :always-on} {:asker "nido-c1-p-s"})))
