@@ -1366,14 +1366,16 @@ i=0; until status | grep -q "serving:  yes"; do i=$((i+1)); [ $i -gt 60 ] && bre
 [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXP" ] && status | grep -q "serving:  yes" && ok "the new core has written its start and serves, unseen by the upgrader" || bad "the new core: $(status | head -5)"
 rec=$(docker exec $P-core cat $A 2>&1)
 case "$rec" in *kept-core*) bad "the record already keeps the new core: $rec";; *":core"*) ok "the record holds the core set aside, and no word that the new one stays";; *) bad "the record: $rec";; esac
+new0=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)
 docker kill $P-upgrade >/dev/null && ok "the upgrader is killed there" || bad "the upgrader was not killed"
-# the core looks for one cut off five minutes after it starts; the core put back then has three minutes to serve, and the new one three
+# the core looks for one cut off five minutes after it starts; the recovery finds the new core serving and leaves it
+# where it is: it is not taken down to try the one before it, which could not read the log
 i=0; until grep -q "core upgrade [A-Z]" $T/newer-op.out; do i=$((i+1)); [ $i -gt 450 ] && break; sleep 2; done
 grep -v launcher $T/newer-op.out | tail -4 | cut -c1-900 | sed 's/^/  | /'
-grep "core upgrade MIXED" $T/newer-op.out | grep "it was cut off, and the core $C-new-op did not serve again" | grep -q "the core stays on $C-newer-op" \
-  && ok "the verdict is MIXED: the core before it did not serve, and the new one stays" || bad "verdict: $(grep 'core upgrade' $T/newer-op.out | cut -c1-600)"
+grep "core upgrade MIXED" $T/newer-op.out | grep "it was cut off once its core had served" | grep -q "the core stays on $C-newer-op" \
+  && ok "the verdict is MIXED: the new core, found serving, stays" || bad "verdict: $(grep 'core upgrade' $T/newer-op.out | cut -c1-600)"
 gone_upgrader; kill $UP 2>/dev/null || true; wait $UP 2>/dev/null || true
-[ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXP" ] && ok "the core runs the new release" || bad "$P-core: $(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>&1)"
+[ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXP" ] && [ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)" = "$new0" ] && ok "the core runs the new release, never stopped" || bad "$P-core: $(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>&1)"
 st=$(status); case "$st" in *"serving:  yes"*) ok "and serves";; *) bad "status: $st";; esac
 [ "$(others)" = "$was" ] && ok "intake and the dashboard, never replaced, are the containers they were" || bad "intake or the dashboard was replaced: $(others)"
 [ -z "$(docker ps -aq --filter name=^/$P-core-prev\$)" ] && settled && ok "nothing is kept to be put back, and the record settled" || bad "left: $(docker ps -a --filter name=-prev --format '{{.Names}}') / $(docker exec $P-core cat $A 2>&1)"
