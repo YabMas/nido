@@ -34,6 +34,8 @@ WORKDIR /opt/nido/src
 # CLJ_CONFIG's .cpcache: made here too, by a user who cannot write the source, which is what it asks.
 # Then a JVM is started as those containers start theirs (deps.edn as it stands, no alias) by one who
 # can write neither: a start that still had to write would fail, and the build with it.
+# The same for the readings bench (`bb nido:bench:readings`), which runs in the cli: its alias's jars, and
+# both classpaths it asks for, to run (-M) and as a path (-A).
 RUN mkdir -p /opt/nido/clojure /opt/nido/m2 /opt/nido/gitlibs /opt/nido/deps.clj \
  && printf '{:mvn/local-repo "/opt/nido/m2"\n :aliases {:fukan {:extra-deps {fukan/fukan {:local/root "/nido/code/fukan-pin"}}\n                    :extra-paths ["."]\n                    :jvm-opts ["-Dclj-reload.auto-init=false" "-Xmx2g"]}}}\n' > /opt/nido/clojure/deps.edn \
  && { grep -q '^{:mvn/local-repo "/opt/nido/m2"$' bb.edn \
@@ -41,11 +43,11 @@ RUN mkdir -p /opt/nido/clojure /opt/nido/m2 /opt/nido/gitlibs /opt/nido/deps.clj
  && grep -q '^{:mvn/local-repo "/opt/nido/m2"$' bb.edn \
  && mkdir -p /opt/nido/work-clojure \
  && sed 's|"/opt/nido/m2"|"/nido/cache/m2/repository"|' /opt/nido/clojure/deps.edn > /opt/nido/work-clojure/deps.edn \
- && clojure -P \
+ && clojure -P && clojure -P -M:readings-bench \
  && mkdir -p /opt/nido/clojure/.cpcache && chmod a+rwx /opt/nido/clojure /opt/nido/clojure/.cpcache \
- && setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=/tmp clojure -P \
+ && setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=/tmp sh -c 'clojure -P && clojure -P -M:readings-bench && clojure -Spath -A:readings-bench > /dev/null' \
  && chmod 0555 /opt/nido/clojure/.cpcache \
- && setpriv --reuid=65533 --regid=65533 --clear-groups env HOME=/tmp clojure -J-Xmx256m -M -e nil \
+ && setpriv --reuid=65533 --regid=65533 --clear-groups env HOME=/tmp sh -c 'clojure -J-Xmx256m -M -e nil && clojure -Spath -M:readings-bench > /dev/null && clojure -Spath -A:readings-bench > /dev/null' \
  && bb --config bb.edn -e nil \
  && chmod -R a+rwX /opt/nido/src /opt/nido/clojure /opt/nido/m2 /opt/nido/gitlibs /opt/nido/deps.clj /opt/nido/work-clojure
 # What the release carries beside its code, recorded in its own copy of the source
