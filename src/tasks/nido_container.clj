@@ -154,22 +154,29 @@
 (defn- commit-of
   "The name of what checkout `dir` holds, so that a release image's tag names its content: where it
    is a jj workspace, its working-copy commit once jj has snapshotted the files on disk (an edit
-   since the last jj command is a new commit, and so a new tag); else git's HEAD, with -d<hash of
-   its diff> where the tree differs from it; else NIDO_RELEASE (a release's own copy), else
+   since the last jj command is a new commit, and so a new tag); else git's HEAD, with -d<hash> where
+   the tree differs from it, a file git neither tracks nor ignores among the differences, since the
+   image takes it in: the hash is of the diff and of each such file's name and content; else NIDO_RELEASE (a release's own copy), else
    \"dev\"."
   [dir]
   (let [ask (fn [argv] (let [r (launch/call! argv {:timeout-ms 60000 :dir dir})]
                          (when (= 0 (:exit r)) (not-empty (str/trim (:out r))))))]
     (or (ask ["jj" "log" "--no-graph" "-r" "@" "-T" "commit_id.short(12)"])
         (when-let [head (ask ["git" "rev-parse" "--short=12" "HEAD"])]
-          (if-let [diff (let [r (launch/call! ["git" "diff" "HEAD"] {:timeout-ms 60000 :dir dir})]
-                          (when-not (= 0 (:exit r)) (fail! "what the tree changes could not be read:" (or (:message r) (:err r))))
-                          (not-empty (str/trim (:out r))))]
-            (let [md (java.security.MessageDigest/getInstance "SHA-256")
-                  untracked (or (ask ["git" "ls-files" "--others" "--exclude-standard"]) "")]
-              (.update md (.getBytes (str diff "\n" untracked) "UTF-8"))
-              (str head "-d" (subs (apply str (map #(format "%02x" %) (.digest md))) 0 8)))
-            head))
+          (let [read! (fn [argv] (let [r (launch/call! argv {:timeout-ms 60000 :dir dir})]
+                                   (when-not (= 0 (:exit r)) (fail! "what the tree changes could not be read:" (or (:message r) (:err r))))
+                                   (str (:out r))))
+                diff  (str/trim (read! ["git" "diff" "HEAD"]))
+                added (sort (remove str/blank? (str/split (read! ["git" "ls-files" "-z" "--others" "--exclude-standard"]) #"\u0000")))]
+            (if (and (str/blank? diff) (empty? added))
+              head
+              (let [md (java.security.MessageDigest/getInstance "SHA-256")]
+                (.update md (.getBytes diff "UTF-8"))
+                (doseq [f added :let [p (fs/path dir f)]]
+                  (.update md (.getBytes (str "\u0000" f "\u0000") "UTF-8"))
+                  (cond (fs/sym-link? p)     (.update md (.getBytes (str (fs/read-link p)) "UTF-8"))
+                        (fs/regular-file? p) (.update md ^bytes (fs/read-all-bytes p))))
+                (str head "-d" (subs (apply str (map #(format "%02x" %) (.digest md))) 0 8))))))
         (not-empty (System/getenv "NIDO_RELEASE"))
         "dev")))
 

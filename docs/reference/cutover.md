@@ -260,7 +260,7 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    ```
 
    Go on only at `MATCH`. A name that is the commit with `-d…` behind it: a file of `$N` was changed
-   (`git -C "$N" status --short` names it); put it back. Another commit altogether: a jj repository lies
+   or added (`git -C "$N" status --short` names it); put it back, or take it out. Another commit altogether: a jj repository lies
    above `$N`, and the build named that one's commit (`(cd "$N" && jj root)` says where); set `N` to a
    directory outside it and do step 1 again. Then build again, and check again.
 

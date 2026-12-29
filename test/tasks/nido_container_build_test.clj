@@ -2,6 +2,7 @@
   "Nothing nido builds is built on an image a tag names (round 5, decision 1): the runtime image's
    external bases are pinned by digest, and a build that resolved anything else is not used."
   (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -114,3 +115,38 @@
     (is (re-matches #"abc123-d[0-9a-f]{8}" (asked {:exit 0 :out "+x"})))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"could not be read: refused here" (asked {:exit -1 :message "refused here"}))
         "never by its commit alone, as a tree nothing changes")))
+
+(deftest a-tree-with-a-file-git-does-not-know-is-not-named-by-its-commit-alone
+  ;; the image takes the file in, and the cutover goes on only where the release is named after its commit
+  (fs/with-temp-dir [d {}]
+    (let [git   (fn [& argv] (apply p/sh {:dir (str d)} "git" "-c" "user.name=t" "-c" "user.email=t@t.invalid"
+                                    "-c" "commit.gpgsign=false" "-c" "core.hooksPath=/dev/null" argv))
+          write (fn [f text] (spit (str (fs/path d f)) text))
+          named #(with-redefs [nido.platform.launch/call!
+                               (fn [argv & _] (if (= "jj" (first argv)) {:exit 1} (apply p/sh {:dir (str d)} argv)))]
+                   (#'c/commit-of (str d)))
+          differs #(re-matches #"[0-9a-f]{12}-d[0-9a-f]{8}" (str %))]
+      (git "init" "-q" "-b" "main")
+      (write ".gitignore" "ignored\n")
+      (write "kept" "one")
+      (git "add" "-A")
+      (git "commit" "-q" "-m" "x")
+      (let [clean (str/trim (:out (git "rev-parse" "--short=12" "HEAD")))]
+        (is (= clean (named)))
+        (write "ignored" "x")
+        (is (= clean (named)) "a file git ignores is no difference")
+        (write "kept" "two")
+        (is (differs (named)) "a changed file is one")
+        (write "kept" "one")
+        (is (= clean (named)))
+        (write "\u00e4dded file" "one")
+        (let [one (named)]
+          (is (differs one) "so is a file it does not track, alone")
+          (write "\u00e4dded file" "two")
+          (is (differs (named)))
+          (is (not= one (named)) "and what the file holds names another tree")
+          (fs/move (fs/path d "\u00e4dded file") (fs/path d "other"))
+          (write "other" "one")
+          (is (not= one (named)) "as its name does"))
+        (fs/delete (fs/path d "other"))
+        (is (= clean (named)))))))
