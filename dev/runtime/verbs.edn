@@ -6,13 +6,14 @@
 ;;             the host's own verbs, on the host), or has the core run there and waits for: land:step,
 ;;             land:upgrade and rebase:step, which the core alone starts
 ;;   :recipe   the verbs the cutover recipe (docs/reference/cutover.md) runs, whose blocks verify-cutover.sh runs as written
+;;             (coordinator:resume's, verify-verbs.sh)
 ;;   :dry-run  script -> the verbs it runs with :dry-run true alone, so nothing they would do is done
 ;;   :not-run  [why [verbs]]: no script runs them, and what is known of them instead
 {:run
  {"verify-verbs.sh"
   ["admission:status" "activate" "ask:guidance" "attach" "bench:readings" "bench:surfaces"
    "boundary" "clutch:list" "commit:gate"
-   "container:token:list" "coordinator:halt" "coordinator:resume" "coordinator:source:list"
+   "container:token:list" "coordinator:halt" "coordinator:source:list"
    "coordinator:status" "core:install" "core:start" "core:stop" "deactivate" "design:affirm"
    "design:diff" "design:readings" "drain:brief" "drain:census" "drain:claim" "drain:start" "establish:start"
    "fabric:retrace" "facets:refresh" "help" "init" "land" "land:check" "land:step" "land:upgrade" "machine:show"
@@ -35,7 +36,7 @@
   "verify-signer.sh"  ["runtime:signer:key"]}
 
  :recipe
- ["clutch:export" "runtime:carry-credentials" "runtime:import" "session:revive"]
+ ["clutch:export" "coordinator:resume" "runtime:carry-credentials" "runtime:import" "session:revive"]
 
  :dry-run
  {"verify-clutch.sh" ["desk"]}

@@ -35,7 +35,7 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # scratch LaunchAgents directory), 12 revive. Not run: 1's nido clone (the landed commit does not
 # exist yet: N is this working tree, as the one commit of a repository of its own), 6 (another machine),
 # 14 (the copy's intake stays halted: it must fire nothing), H1–H3 and H5 (the person's machine). The
-# last lines name every `# cutover` block a run left out, with why; one with no reason fails the run.
+# last lines name every `# cutover` block a run left out, with why and the script that runs it; one with no reason fails the run.
 #
 # Before the export it writes into the copy what the rehearsal checks after the import: stand-in
 # credentials (the copy carries none, and the host's are never read for a copy), and two command
@@ -93,16 +93,10 @@ step() { STEP="$*"; echo; echo "== $*"
   fi; }
 cli() { docker exec -i $P-cli nido "$@" 2>&1 | grep -v "nido launcher"; }
 probe() { docker exec $P-cli bb --config /opt/nido/src/bb.edn /opt/nido/src/dev/runtime/probe.clj "$@" 2>&1 | grep -v "nido launcher"; }
-# the recipe's block `# cutover <id>`, as docs/reference/cutover.md writes it, its list indentation taken off
-block() {
-  awk -v id="# cutover $1" '
-    index($0, id) && $0 ~ ("^ *" id "$") { on = 1; n = match($0, /[^ ]/) - 1; next }
-    on && /^ *```/ { exit }
-    on { print substr($0, n + 1) }' docs/reference/cutover.md
-}
+. dev/runtime/cutover-block.sh  # cutover_block
 # run block <id> in this shell (its names set here), its output kept in $T/<id>.out
 run_block() {
-  b=$(block "$1"); echo "$1" >> "$T/blocks.run"
+  b=$(cutover_block "$1"); echo "$1" >> "$T/blocks.run"
   [ -n "$b" ] || { bad "docs/reference/cutover.md has no block # cutover $1"; return 1; }
   echo "  \$ $(printf %s "$b" | head -c 400)" | sed 's/^/  /'
   set +e; eval "$b" > "$T/step.out" 2>&1; e=$?; set -e
@@ -878,7 +872,7 @@ git init -q --bare $T/wd.git && git --git-dir=$T/wd.git fetch -q "$X-back/wbdeep
 wd=$(for r in $(git --git-dir=$T/wd.git for-each-ref --format='%(refname)' 2>/dev/null); do git --git-dir=$T/wd.git show $r:conf 2>/dev/null; git --git-dir=$T/wd.git show $r:deep 2>/dev/null || true; done | sort -u | tr '\n' ' ')
 [ "$wd" = "hidden late one " ] && ok "the hidden edit and the deep worktree's came out" || bad "wbdeep.bundle holds '$wd'"
 echo "back · records" >> "$T/blocks.run"
-recb=$(block "back · records" | sed "s/nido-machine:/$P-machine:/")   # the rehearsal's machine volume
+recb=$(cutover_block "back · records" | sed "s/nido-machine:/$P-machine:/")   # the rehearsal's machine volume
 e=0; eval "$recb" > $T/records.out 2>&1 || e=$?
 [ $e = 0 ] && [ -n "$(ls -A "$X-back/projects" 2>/dev/null)" ] && ok "the home's records came out: $(ls "$X-back/projects" | tr '\n' ' ')" || bad "the records out exited $e: $(tail -1 $T/records.out)"
 
@@ -909,11 +903,11 @@ sed -n 's/^ *# cutover //p' docs/reference/cutover.md > $T/blocks.all
 while IFS= read -r id; do
   grep -qxF "$id" "$T/blocks.run" && continue
   case "$id" in
-    "1 · checkout") why="the rehearsal's checkout is this working tree, whose commit has not landed";;
+    "1 · checkout") why="the rehearsal's checkout is this working tree, whose commit has not landed; verify-cutover-blocks.sh runs it";;
     "2 · image"|"2 · name") why=; [ -n "${IMAGE:-}" ] && why="IMAGE names a release built elsewhere";;
-    "6 · another machine") why="the rehearsal has one machine";;
-    "1 · brian · mothership"|"7 · import · mothership"|"7 · import · brian"|"9 · services · brian") case "$id" in *" · $c") why=;; *) why="it is the other clutch's: this is $c";; esac;;
-    "14 · resume") why="the copy's intake stays halted: it must fire nothing";;
+    "6 · another machine") why="the rehearsal has one machine; verify-cutover-blocks.sh runs it";;
+    "1 · brian · mothership"|"7 · import · mothership"|"7 · import · brian"|"9 · services · brian") case "$id" in *" · $c") why=;; *) why="it is the other clutch's: this is $c; a rehearsal on a copy of that one runs it";; esac;;
+    "14 · resume") why="the copy's intake stays halted: it must fire nothing; verify-verbs.sh, part cli, runs it";;
     *) why=;;
   esac
   if [ -n "$why" ]; then echo "  NOT RUN  # cutover $id: $why"

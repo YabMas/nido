@@ -53,6 +53,7 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # Needs: about 25 GiB of disk; the fukan pin (FUKAN_SRC, default ~/Code/fukan-pin).
 set -eu
 cd "$(dirname "$0")/../.."
+. dev/runtime/cutover-block.sh  # cutover_block
 { # read whole before any of it runs
 if [ $# -gt 0 ]; then ONLY="$*"; fi
 for p in ${ONLY:-}; do case " cli sessions records fabric bench pages review land release queue needswork restart unanswered upgrade unstarted rebase claims " in
@@ -268,7 +269,12 @@ cli 0 project-remove nido:project:remove scratchp
 cli 0 trigger-disable nido:trigger:disable :project nido none
 cli 0 trigger-enable nido:trigger:enable :project nido none
 cli 0 coordinator-halt nido:coordinator:halt
-cli 0 coordinator-resume nido:coordinator:resume
+nido coordinator:status > $T/halted.out 2>&1; grep -q '^Halted: ' $T/halted.out && ok "intake is halted" || { bad "intake is not halted"; show halted; }
+# the cutover's last block, as docs/reference/cutover.md writes it: a rehearsal on a copy of a clutch
+# never runs it, since that intake would fire; nothing in this clutch does
+b=$(cutover_block "14 · resume"); [ -n "$b" ] || bad "docs/reference/cutover.md has no block # cutover 14 · resume"
+printf '%s\n' "$b" | sed 's/^/  $ /'; n=$C sh -c "$b" > $T/resume.out 2>&1; answers 0 resume $?
+grep -q '^Core socket: *answering' $T/resume.out && ! grep -q '^Halted: ' $T/resume.out && ok "and it ends with intake's status, no longer halted" || { bad "after the block"; show resume; }
 cli 0 runs-clean nido:runs:clean
 cli 0 runs-import-loops nido:runs:import-loops
 cli 0 revive nido:session:revive :dry-run true

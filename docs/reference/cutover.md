@@ -33,7 +33,9 @@ is gone. Nothing of it touches another clutch. The blocks marked `# cutover` are
 `dev/runtime/verify-cutover.sh` runs, as written, on a copy of a live home (below) — all but
 step 1's clone of nido (the rehearsal's checkout is the working tree, whose commit has not landed,
 as the one commit of a repository of its own), step 6 (one machine), step 14 (the copy's intake stays
-halted) and the blocks for the other clutch. Its last lines name every block that run left out, and why.
+halted) and the blocks for the other clutch. Its last lines name every block that run left out, why, and
+what runs it instead: `dev/runtime/verify-cutover-blocks.sh` steps 1 and 6, against stand-ins for GitHub,
+ssh and the source's home; `dev/runtime/verify-verbs.sh` step 14, in a clutch of its own.
 
 **The sitting: the landing, then both clutches, with no other nido landing between.** The cutover
 starts the moment the change that carries the runtime lands on `main` (*Landing from a host
@@ -126,7 +128,12 @@ core taking its running turns back — after which an old Attempt's or run's log
 the two directories (and with them the whole old home) may go.
 
 **The names** every step reads, set once in that terminal (the mothership's, on the Mac; brian's
-differ where the comments say):
+differ where the comments say). In zsh, paste this line first, and alone: a zsh whose configuration
+does not already say so reads no comments in what is pasted, and sets none of the names below:
+
+```zsh
+[ -z "${ZSH_VERSION:-}" ] || setopt interactive_comments
+```
 
 ```sh
 c=mothership                 # the clutch, as ~/.nido/clutches.edn names it (the devbox: brian)
