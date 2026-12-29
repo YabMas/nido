@@ -50,6 +50,7 @@ held_until $UP ka "up " 10 && [ "$H" = "$a0" ] && ok "90s after intake was start
 step "heartbeats the core cannot read take nobody down"
 nido session:up :project demo kb :runtime-key $K3 :wait true > $T/kb4.out 2>&1; held_until $UP kb "up " 60 || bad "up kb: $H"
 a0=$(held $UP ka); b0=$(held $UP kb); since=$(date -u +%FT%TZ)
+case "$a0|$b0" in "up "*"|up "*) ;; *) bad "ka and kb are not both up before it: $a0, $b0";; esac
 in_cli 'chmod 000 "$NIDO_HOME/state"'
 if docker exec $P-core sh -c 'ls "$NIDO_HOME/state"' >/dev/null 2>&1; then bad "the core still reads the state directory: nothing is shown here"; fi
 sleep 90; in_cli 'chmod 755 "$NIDO_HOME/state"'; sleep 15
@@ -116,7 +117,9 @@ if [ -z "$pid" ] || ! docker exec $P-core kill -STOP "$pid"; then bad "the core'
 fi
 
 step "a core that stops and starts takes nobody down"
-a0=$(held $UP ka); b0=$(held $UP kb); docker stop -t 30 $P-core >/dev/null; sleep 75; docker start $P-core >/dev/null
+a0=$(held $UP ka); b0=$(held $UP kb)
+case "$a0|$b0" in "up "*"|up "*) ;; *) bad "ka and kb are not both up before it: $a0, $b0";; esac
+docker stop -t 30 $P-core >/dev/null; sleep 75; docker start $P-core >/dev/null
 core_serves && ok "the core serves again after 75s away" || bad "the core does not serve: $(status | tail -3)"
 sleep 90; [ "$(held $UP ka)|$(held $UP kb)" = "$a0|$b0" ] && ok "90s later no fact of ka or kb was committed" || bad "ka $a0 is $(held $UP ka); kb $b0 is $(held $UP kb)"
 }

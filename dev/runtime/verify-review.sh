@@ -152,7 +152,7 @@ in_cli 'mkdir -p $NIDO_HOME/projects/demo; echo "{:services []}" > $NIDO_HOME/pr
 printf 'Verify Review <verify@nido.invalid>' | nido runtime:secret:put nido-committer | grep -q "Stored nido-committer" && ok "the clutch's committer is stored" || { bad "nido-committer was not stored"; exit 1; }
 real=$(cat resources/runtime/release.origin)
 o=$(in_cli 'cat /opt/nido/src/resources/runtime/release.origin; cd /nido/code/demo; jj git remote list')
-case "$o" in *"$real"*|*github*) bad "something here names a real origin: $o"; exit 1;; *) ok "nothing here names a real origin";; esac
+case "$o" in *"$real"*|*github*) bad "something here names a real origin: $o"; exit 1;; *"$P-none:8080"*demo.git*) ok "nothing here names a real origin";; *) bad "the origins here could not be read: $o"; exit 1;; esac
 # nothing asks an account before it is there: every call is refused until the limits are written
 set +e  # from here every check reports, and the run goes on to the teardown
 
@@ -169,8 +169,8 @@ r=$(verb design-check nido design:check); [ "$r" = 0 ] && ok "its canvas checks 
 r=$(verb check-before nido land:check :ask false)
 [ "$r" = 1 ] && grep -q "no review has seen the change as it is" $KEPT/check-before.out && grep -q "$CLAIM" $KEPT/check-before.out \
   && ok "land:check refuses it before the review: the one claim is unjudged, and no review has seen the change" || { bad "land:check before the review exits $r"; show check-before; }
-in_cli "cat $V/refused 2>/dev/null; ls $V" > $KEPT/calls-before.out
-if grep -q '^call\.' $KEPT/calls-before.out; then bad "a call was let through before the review"; else ok "no agent was asked yet"; fi
+if ! in_cli "cat $V/refused 2>/dev/null; ls $V" > $KEPT/calls-before.out; then bad "what was asked before the review could not be read"
+elif grep -q '^call\.' $KEPT/calls-before.out; then bad "a call was let through before the review"; else ok "no agent was asked yet"; fi
 
 step "the account, for the review alone"
 now=$(in_cli 'date +%s' | tr -d '\r')
@@ -182,9 +182,10 @@ sleep 2
 [ -z "$REAL" ] || date > "$SPENT"
 # accounts/add!, not container:token:add, which asks the account a question first
 if printf '%s' "$TOKEN" | docker exec -i -w /opt/nido/src $P-cli bb --config /opt/nido/src/bb.edn \
-  -e '(require (quote [nido.platform.claude-accounts :as a])) (when-not (:added (a/add! "verify" (slurp *in*))) (System/exit 1))' >/dev/null 2>&1
+  -e '(require (quote [nido.platform.claude-accounts :as a]) (quote nido.boot.launcher)) (nido.boot.launcher/bind!) (when-not (:added (a/add! "verify" (slurp *in*))) (System/exit 1))' >/dev/null 2>&1
 then ok "it is stored"; else bad "the account was not stored"; not_reached "the review"; exit 1; fi
-in_cli 'test -s "$NIDO_SECRETS/claude-token-verify" && test ! -e "$NIDO_HOME/secrets/claude-token-verify"' && ok "on the secrets volume, not the home" || bad "it is not where the clutch's secrets are"
+# asked of nido-keep: the secrets' directory opens to it alone, so a test in it is answered no whatever it holds
+in_cli 'nido-keep list | grep -qx claude-token-verify && test ! -e "$NIDO_HOME/secrets/claude-token-verify"' && ok "on the secrets volume, not the home" || bad "it is not where the clutch's secrets are"
 
 step "nido review:loop, with claude as the reviewer"
 t0=$(in_cli 'date +%s' | tr -d '\r')
@@ -192,7 +193,7 @@ r=$(verb review timeout -k 30 $((RUN_SECS + 120)) nido review:loop :reviewer cla
 # nothing is spent past here, whatever is still up
 in_cli "touch $V/closed" || bad "the limit was not closed"
 nido container:token:remove verify > $T/remove.out
-in_cli 'test ! -e "$NIDO_SECRETS/claude-token-verify"' && ok "the review is over, and the account is gone from the clutch" || bad "the account is still in the clutch: $(tail -2 $T/remove.out)"
+in_cli 'k=$(nido-keep list) && ! printf "%s\n" "$k" | grep -qx claude-token-verify' && ok "the review is over, and the account is gone from the clutch" || bad "the account is still in the clutch: $(tail -2 $T/remove.out)"
 took=$(( $(in_cli 'date +%s' | tr -d '\r') - t0 )); show review 14
 in_cli "cd $V; for c in call.*; do [ -d \$c ] && echo \"\$c \$(tr '\n' ' ' < \$c/who)\"; done; [ -e token-in-argv ] && echo token-in-argv; sed 's/^/refused /' refused 2>/dev/null; true" > $KEPT/calls.out
 sed 's/^/  | /' $KEPT/calls.out | cut -c1-240
@@ -237,9 +238,14 @@ i=0; while :; do now_ids=$(ids_left); [ "$now_ids" = "$before" ] && break; i=$((
 if [ "$now_ids" = "$before" ]; then ok "the clutch's containers are those of before the review"; else
   bad "more or fewer containers than before the review: $(docker ps -a --filter label=nido.clutch=$C --format '{{.Names}} {{.Status}};' | tr '\n' ' ')"; fi
 kill "$EVENTS" 2>/dev/null; wait "$EVENTS" 2>/dev/null; EVENTS=
-p=$(docker exec $P-demo-$S sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\0" " " < $f 2>/dev/null; echo; done' | grep -c 'claude --\|review:loop')
+# the shell that lists them is itself among them, so a listing that was made is never without it
+procs=$(docker exec $P-demo-$S sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\0" " " < $f 2>/dev/null; echo; done')
+p=$(printf '%s\n' "$procs" | grep -c 'claude --\|review:loop')
+printf '%s\n' "$procs" | grep -q 'for f in /proc/' || p="an unread number of"
 [ "$p" = 0 ] && ok "no agent and no review runs in the session" || bad "$p process(es) of the review still run in the session"
-w=$(sess 'jj --ignore-working-copy workspace list' | grep -c 'nido-base-'); [ "$w" = 0 ] && ok "no working copy the review made is left" || bad "$w working copies of the review's are left"
+wl=$(sess 'jj --ignore-working-copy workspace list && echo listed:yes'); w=$(printf '%s\n' "$wl" | grep -c 'nido-base-')
+printf '%s\n' "$wl" | grep -q '^listed:yes' || w="an unread number of"
+[ "$w" = 0 ] && ok "no working copy the review made is left" || bad "$w working copies of the review's are left"
 
 if [ -z "$REAL" ]; then
 step "a judge the live core starts through the live gate: nido review:loop with the real codex, against a stand-in model"
@@ -260,7 +266,7 @@ kill "$EVENTS" 2>/dev/null; wait "$EVENTS" 2>/dev/null; EVENTS=
 docker logs $P-judge-model > $KEPT/judge-model.out 2>&1
 [ "$r" = 0 ] && ok "the review ends clear" || bad "review:loop with codex exits $r"
 grep -q '^ASKED verdicts' $KEPT/judge-model.out && grep -q '^ASKED defects' $KEPT/judge-model.out && ok "codex was asked for the judge's verdicts and the lens's defects" || bad "what codex was asked: $(grep '^ASKED' $KEPT/judge-model.out | tr '\n' ' '; tail -2 $KEPT/judge-model.out | cut -c1-300)"
-[ "$(asked_claude)" = "$c0" ] && ok "and claude, which would stand in for it, was not" || bad "claude was called in codex's place"
+[ "${c0:-0}" -ge 1 ] && [ "$(asked_claude)" = "$c0" ] && ok "and claude, which would stand in for it, was not" || bad "claude was called in codex's place"
 q "(doseq [f (fs/glob (rf/project-fabric-dir \"demo\") \"review/*/judge-*-out.json\") :when (<= ${t1}000 (.toMillis (fs/last-modified-time f)))] (println (str \"answer:\" (slurp (str f)))))
    (doseq [r (rf/read-project-records \"demo\") :when (and (= \"$CLAIM\" (:subject r)) (= \"truth\" (name (:aspect r))))] (println (str \"record:\" (name (:verdict r)) \" \" (:id r))))
    (doseq [r (:rows (c/accounting ${t1}000 (System/currentTimeMillis))) :when (= :review-judge (:type r))] (println (str \"job:\" (:outcome r) \" in \" (pr-str (:enclosures r)))))" > $KEPT/records-codex.out
@@ -318,7 +324,7 @@ step "taken down"
 [ -n "$REAL" ] && KEEP=
 if [ "${KEEP:-}" = 1 ]; then pending "KEEP=1: the clutch is left up"; else
 clear_clutch
-[ -z "$(ids_left)" ] && ok "0 containers of the clutch are left" || bad "containers are left: $(ids_left | tr '\n' ' ')"
+docker info >/dev/null 2>&1 && [ -z "$(ids_left)" ] && ok "0 containers of the clutch are left" || bad "containers are left: $(ids_left | tr '\n' ' ')"
 [ -z "$(vols_left)" ] && ok "0 volumes of it are left, its secrets among them" || bad "volumes are left: $(vols_left | tr '\n' ' ')"
 clear_images
 left=$(for l in ${C}1 $P; do docker images --filter label=nido.build=$l --format '{{.Repository}}:{{.Tag}}'; done | tr '\n' ' ')

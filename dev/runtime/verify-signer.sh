@@ -224,7 +224,7 @@ docker rm -f $P-verb-x >/dev/null
 
 step "an agent emptied or locked by a holder of its socket holds its key again"
 for how in 'ssh-add -D' 'printf "a\na\n" | ssh-add -x'; do
-  docker exec $P-demo-s1 sh -c "export SSH_AUTH_SOCK=/nido/signer/agent.sock; $how" >/dev/null 2>&1
+  docker exec $P-demo-s1 sh -c "export SSH_AUTH_SOCK=/nido/signer/agent.sock; $how" >/dev/null 2>&1 || { bad "\`$how\` did not do it"; continue; }
   i=0; until docker exec $P-demo-s1 nido-sign --check >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 20 ] && break; sleep 1; done
   docker exec $P-demo-s1 nido-sign --check >/dev/null 2>&1 && ok "after \`$how\`: it signs again within ${i}s" || bad "after \`$how\`: $(docker exec $P-demo-s1 nido-sign --check)"
 done

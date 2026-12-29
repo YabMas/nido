@@ -86,6 +86,7 @@ in_cli 'cat > /nido/code/.acct/look.clj' <<'CLJ'
 ;; add <account>: keep that account, its token on stdin; held: how often what the core holds of acct names a
 ;; token on stdin, one to a line
 (require '[nido.core.client :as c] '[nido.platform.claude-accounts :as a] '[clojure.string :as str])
+((requiring-resolve 'nido.boot.launcher/bind!))  ; add asks nido-keep, a bounded call
 (defn states [] (let [r (c/states (c/unit-of-work-key "acct" ""))]
                   (or (:states r) (do (println "unanswered" (pr-str r)) (System/exit 1)))))
 (let [[what account] *command-line-args*]
@@ -161,9 +162,9 @@ _f=$(docker exec -i $P-cli sh -c 'cat > /tmp/made-up; cp /tmp/made-up /nido/code
 echo "$_f" | grep '^not read: ' | head -5 | sed 's/^/  | /'  # said, not judged: a file this user cannot read
 _f=$(echo "$_f" | grep -v '^not read: ')
 [ "$_f" = /nido/code/.acct/planted ] && ok "of the files of the home, the code and the agents' own, only the one planted holds a token" || bad "files that hold a made-up token (planted: /nido/code/.acct/planted): $(echo "$_f" | head -8 | tr '\n' ' ')"
-for _c in core intake dashboard; do docker logs $P-$_c 2>&1; done > $T/acct-log
+_u=; for _c in core intake dashboard; do docker logs $P-$_c 2>&1 || _u="$_u $_c"; done > $T/acct-log
 _n=$(grep -cF -f $T/made-up-tokens $T/acct-log)
-[ -s $T/acct-log ] && [ "$_n" = 0 ] && ok "nor does the log of the core, intake or the dashboard" || bad "$_n log lines hold a made-up token, of $(wc -l < $T/acct-log | tr -d ' ') read"
+[ -s $T/acct-log ] && [ -z "$_u" ] && [ "$_n" = 0 ] && ok "nor does the log of the core, intake or the dashboard" || bad "$_n log lines hold a made-up token, of $(wc -l < $T/acct-log | tr -d ' ') read${_u:+; not read:$_u}"
 acct_clear
 rm -f $T/made-up-tokens $T/acct-argv $T/acct-log; T1=; T2=
 }

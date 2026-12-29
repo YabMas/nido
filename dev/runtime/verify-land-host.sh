@@ -368,7 +368,9 @@ if [ -d "$LIVE_HOME" ]; then
   # A file it finds is named. One is set aside, and said so: a Job record of a workstream the live
   # home held before this run began and the scratch home does not — its agent's own output, which
   # may quote a listing of the machine's processes, this run's among them. Any other is a failure.
-  find "$LIVE_HOME" -newer "$S/start" -type f -size -20M -not -path "$LIVE_HOME/metrology/*" -print0 2>/dev/null \
+  # -H: a home that is a link is followed, where find alone would look at the link and at nothing in it
+  [ -n "$(find -H "$LIVE_HOME" -type f 2>/dev/null | head -1)" ] || bad "C: no file of $LIVE_HOME could be read, so nothing was looked at"
+  find -H "$LIVE_HOME" -newer "$S/start" -type f -size -20M -not -path "$LIVE_HOME/metrology/*" -print0 2>/dev/null \
     | xargs -0 grep -l -e "$S" -e "${S#/private}" > "$S/named" 2>/dev/null || true
   n=0
   while IFS= read -r f; do

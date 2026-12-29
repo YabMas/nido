@@ -281,7 +281,7 @@ case "$m" in *$P-ctl*|*$P-secrets*) bad "s1 mounts the control socket or the sec
 docker exec $P-demo-s1 sh -c 'test ! -e /nido/ctl/ctl.sock && test ! -e /nido/secrets && test ! -e "$NIDO_HOME/secrets/nido-github"' \
   && ok "s1 can reach neither ctl.sock nor any secret file" || bad "s1 reaches them: $(docker exec $P-demo-s1 sh -c 'ls -l /nido/ctl /nido/secrets $NIDO_HOME/secrets 2>&1')"
 r=$(docker exec $P-demo-s1 bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :upgrade {:id \"x\" :image \"$R1\"}))" 2>&1 | grep -v launcher | tail -1)
-case "$r" in *":refused"*|*"nauthor"*|*"no runtime"*) ok "an upgrade asked from s1 is refused: $(echo "$r" | cut -c1-160)";; *) bad "s1 asked for an upgrade: $r";; esac
+case "$r" in *":refused "*"control socket alone"*|*":refused "*"only for a container its token names"*) ok "an upgrade asked from s1 is refused: $(echo "$r" | cut -c1-160)";; *) bad "s1 asked for an upgrade: $r";; esac
 docker exec $P-demo-s1 sh -c 'test -r /nido/host-cgroup/cgroup.controllers && ! touch /nido/host-cgroup/x 2>/dev/null' \
   && ok "s1 reads the runtime's cgroup tree at /nido/host-cgroup, read-only" || bad "s1: /nido/host-cgroup not read-only readable"
 in_cli 'for f in $NIDO_HOME/state/*/memory-peak; do test -s "$f" && exit 0; done; exit 1' && ok "s1's container writes its memory peak beside its heartbeat" || bad "no memory-peak beside s1's heartbeat"
@@ -311,10 +311,10 @@ c1=$(docker exec $P-demo-pg psql -U user -d $S1 -tAc "select count(*) from infor
 c2=$(docker exec $P-demo-pg psql -U user -d $S2 -tAc "select count(*) from information_schema.columns where table_name='items' and column_name='migrated_in_s1'")
 ct=$(docker exec $P-demo-pg psql -U user -d demo_template -tAc "select count(*) from information_schema.columns where table_name='items' and column_name='migrated_in_s1'")
 [ "$c1/$c2/$ct" = "1/0/0" ] && ok "the column is in s1 alone (s1/s2/template: $c1/$c2/$ct)" || bad "s1/s2/template: $c1/$c2/$ct"
-docker exec -e PGPASSWORD=password $P-demo-pg psql -h 127.0.0.1 -U $S1 -d $S1 -qc "CREATE ROLE sneaky" >/dev/null 2>&1 \
-  && bad "s1's role created a role" || ok "s1's role is refused CREATE ROLE"
-docker exec -e PGPASSWORD=password $P-demo-pg psql -h 127.0.0.1 -U $S1 -d $S2 -qc "select 1" >/dev/null 2>&1 \
-  && bad "s1's role reached s2's database" || ok "s1's role cannot connect to s2's database"
+r=$(docker exec -e PGPASSWORD=password $P-demo-pg psql -h 127.0.0.1 -U $S1 -d $S1 -qc "CREATE ROLE sneaky" 2>&1) \
+  && bad "s1's role created a role" || case "$r" in *"permission denied to create role"*) ok "s1's role is refused CREATE ROLE";; *) bad "s1's CREATE ROLE was not refused, but failed: $r";; esac
+r=$(docker exec -e PGPASSWORD=password $P-demo-pg psql -h 127.0.0.1 -U $S1 -d $S2 -qc "select 1" 2>&1) \
+  && bad "s1's role reached s2's database" || case "$r" in *"permission denied for database"*) ok "s1's role cannot connect to s2's database";; *) bad "s1's role was not refused s2's database, but failed: $r";; esac
 nido session:up :project demo s1 :wait true > $T/s1b.out 2>&1 && ok "up s1 again is idempotent" || bad "up s1 again: $(tail -5 $T/s1b.out)"
 [ "$(psql_pg "select count(*) from pg_database where datname in ('$S1','$S2')")" = 2 ] && ok "and makes no second copy" || bad "databases after a second up"
 
@@ -509,7 +509,7 @@ CHE=""  # what names another chat than the operator's: -e VCHAT=… [-e VSESSION
 chat() { c=$1; shift; docker exec -i $CHE $c bb --config /opt/nido/src/bb.edn /tmp/chat.clj "$@" > $T/chat.out 2>&1 || true
   grep -E '^(answer|greeted|in-argv|unkeyed|ended) ' $T/chat.out | tail -1 | grep . && return 0
   why=$(grep -E '^(Type|Message):' $T/chat.out | tr -s ' ' | tr '\n' ' '); echo "no answer: ${why:-$(grep -v launcher $T/chat.out | tail -3 | tr '\n' ' ')}" | cut -c1-400; }
-r=$(chat $P-demo-s1 ask); case "$r" in *:key*|*:host*) bad "a session was answered a chat's agent: $r";; "answer {:refused "*) ok "a session that asks for one is refused: $(echo "$r" | cut -c1-160)";; *) bad "a session that asks for one was not answered: $r";; esac
+r=$(chat $P-demo-s1 ask); case "$r" in *:key*|*:host*) bad "a session was answered a chat's agent: $r";; "answer {:refused "*"control socket alone"*|"answer {:refused "*"only for a container its token names"*) ok "a session that asks for one is refused: $(echo "$r" | cut -c1-160)";; *) bad "a session that asks for one was not answered: $r";; esac
 r=$(chat nido-$C-dashboard ask); CHC=$(echo "$r" | sed -n 's/.*:host "\([^"]*\)".*/\1/p')
 case "$CHC" in nido-$C-chat-*) ok "the dashboard is given one: $CHC";; *) bad "no chat container: $r"; CHC=none;; esac
 if [ "$CHC" != none ]; then
@@ -518,21 +518,21 @@ if [ "$CHC" != none ]; then
   case "$(docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' $CHC)" in *$P-ctl*|*$P-secrets*) bad "its mounts";; *) ok "nor does the runtime list one";; esac
   r=$(chat $P-demo-s1 bad $CHC); [ "$r" = "unkeyed closed" ] && ok "a connection with a wrong key is closed, answered nothing" || bad "an unkeyed connection: $r"
   r=$(chat nido-$C-dashboard greet); case "$r" in *'"fresh":true'*) ok "the keyed one is greeted: $r";; *) bad "the keyed connection: $r";; esac
-  r=$(docker inspect -f '{{json .Args}} {{json .Path}} {{json .Config.Labels}}' $CHC | chat nido-$C-dashboard argv); [ "$r" = "in-argv false" ] && ok "its key is in no argv and no label" || bad "the key: $r"
+  av=$(docker inspect -f '{{json .Args}} {{json .Path}} {{json .Config.Labels}}' $CHC); r=$(printf '%s\n' "$av" | chat nido-$C-dashboard argv); [ -n "$av" ] && [ "$r" = "in-argv false" ] && ok "its key is in no argv and no label" || bad "the key: $r"
   o=$(docker exec $CHC sh -c 'nido session:up :project demo s2 :wait true' 2>&1 | grep -v launcher | tail -3)
   case "$o" in *"Session ready: demo/s2"*) ok "the operator's chat may run a session verb on any session of the clutch";; *) bad "a session verb from the operator's chat: $o";; esac
   o=$(docker exec $CHC bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :upgrade {:id \"x\" :image \"$R1\"}))" 2>&1 | grep -v launcher | tail -1)
-  case "$o" in *":refused"*|*"nauthor"*) ok "and no upgrade: $(echo "$o" | cut -c1-160)";; *) bad "an upgrade from the operator's chat: $o";; esac
+  case "$o" in *":refused "*"control socket alone"*|*":refused "*"only for a container its token names"*) ok "and no upgrade: $(echo "$o" | cut -c1-160)";; *) bad "an upgrade from the operator's chat: $o";; esac
   # the greeting's connection is gone and no turn runs: the relay ends within a minute
   for i in $(seq 90); do [ "$(running $CHC)" = true ] || break; sleep 1; done
   [ "$(running $CHC)" = false ] && ok "nobody connected, its relay ended by itself after ${i}s" || bad "the abandoned chat container is $(running $CHC)"
   # what is left of it is an ended container, which the next chat's start removes (and the core's hourly
   # pass, not waited for here): gone, not merely not running
-  CHE="-e VCHAT=verify-next"; chat nido-$C-dashboard ask >/dev/null
-  [ "$(running $CHC)" = missing ] && ok "and the start of another chat removed it: gone" || bad "the ended chat container is still there: $(running $CHC)"
+  CHE="-e VCHAT=verify-next"; r=$(chat nido-$C-dashboard ask)
+  case "$r $(running $CHC)" in *":host \"nido-$C-chat-"*" missing") ok "and the start of another chat removed it: gone";; *) bad "another chat asked for: $r; the ended chat container is $(running $CHC)";; esac
   r=$(chat nido-$C-dashboard end); case "$r" in *":ended true"*) :;; *) bad "the second chat's end: $r";; esac; CHE=""
-  chat nido-$C-dashboard ask >/dev/null; r=$(chat nido-$C-dashboard end)
-  case "$r" in *":ended true"*) [ "$(running $CHC)" = missing ] && ok "asked to end, it is removed" || bad "ended, yet $CHC is $(running $CHC)";; *) bad "its end: $r";; esac
+  ra=$(chat nido-$C-dashboard ask); r=$(chat nido-$C-dashboard end)
+  case "$ra|$r" in *":host \"$CHC\""*"|"*":ended true"*) [ "$(running $CHC)" = missing ] && ok "asked to end, it is removed" || bad "ended, yet $CHC is $(running $CHC)";; *) bad "its start again and its end: $ra | $r";; esac
 fi
 
 step "a recovery-like run: its Job acts on the sessions its UnitOfWork names and their probes, and on no other"
@@ -605,12 +605,12 @@ jo=$(nido_shell :project demo s1 -- sh -c 'd=$(mktemp -d) && cd $d && jj git ini
 case "$jo" in *[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ok "jj git fetch in s1's container read it: $(echo "$jo" | tail -1)";; *) bad "jj in the session: $jo";; esac
 # decision 2: a session gets its credentials by env at its start, never the file; the cli, which
 # mounts the secrets, reads them from there and holds none in its environment
-case "$(in_cli 'env' 2>&1)" in *gho_*|*ghp_*) bad "the cli holds the GitHub token in its environment";; *) ok "the cli holds no token in its environment";; esac
-case "$(docker inspect -f '{{json .Config.Cmd}} {{json .Config.Entrypoint}} {{json .Args}}' $P-demo-s1)" in *gho_*|*ghp_*) bad "a token in s1's argv";; *) ok "s1's argv holds no token (it has it by env alone)";; esac
+case "$(in_cli 'env' 2>&1)" in *gho_*|*ghp_*) bad "the cli holds the GitHub token in its environment";; *NIDO_HOME=*) ok "the cli holds no token in its environment";; *) bad "the cli's environment was not read";; esac
+case "$(docker inspect -f '{{json .Config.Cmd}} {{json .Config.Entrypoint}} {{json .Args}}' $P-demo-s1)" in *gho_*|*ghp_*) bad "a token in s1's argv";; ?*) ok "s1's argv holds no token (it has it by env alone)";; *) bad "s1's argv was not read";; esac
 
 step "the census, as a Job in its own image, built FROM the release on demand (the release has no browser)"
-[ -z "$(docker run --rm $R1 sh -c 'command -v agent-browser chromium google-chrome' 2>/dev/null)" ] \
-  && ok "the release image carries no browser" || bad "a browser in the release image"
+r=$(docker run --rm $R1 sh -c 'for b in agent-browser chromium google-chrome; do command -v $b; done; echo looked' 2>/dev/null)
+[ "$r" = looked ] && ok "the release image carries no browser" || bad "a browser in the release image, or it was not looked at: $r"
 t0=$(date +%s)
 nido census :project demo :loads 3 > $T/census.out 2>&1 && e=0 || e=$?
 census_rows() { grep -E ' (ok|failed|timed-out|no-instance|not-measured) ' "$1" || true; }
@@ -695,8 +695,10 @@ id2=$(docker inspect -f '{{.Id}}' $P-demo-s2 2>/dev/null)
 so=$(printf '%s' "$NV" | nido runtime:secret:put nido-notion 2>&1 | grep -v launcher)
 case "$so" in *demo/s1*demo/s2*) ok "the verb that stores it names the sessions still on the old one: $(echo "$so" | tail -1 | cut -c1-220)";; *) bad "secret:put names no running session: $so";; esac
 case "$so" in *"$NV"*) bad "the verb printed the credential";; *) ok "and prints nothing of the credential";; esac
-nido session:up :project demo s1 :wait true > $T/s1n.out 2>&1
-has_nv s1 && bad "an up of running s1 replaced its container" || ok "an up of running s1 leaves it as it is"
+nido session:up :project demo s1 :wait true > $T/s1n.out 2>&1 && e=0 || e=$?
+if has_nv s1; then bad "an up of running s1 replaced its container"
+elif [ "$e" = 0 ] && [ "$(running $P-demo-s1)" = true ]; then ok "an up of running s1 leaves it as it is"
+else bad "up of running s1 exited $e, its container running: $(running $P-demo-s1): $(grep -v launcher $T/s1n.out | tail -4)"; fi
 in_cli 'rm -f /nido/code/demo-worktrees/s2/.setup-ran; echo kept > /nido/code/demo-worktrees/s2/.verify-kept'
 nido session:down :project demo s2 > $T/d2n.out 2>&1
 nido session:up :project demo s2 :wait true > $T/s2n.out 2>&1 && ok "s2 down and up" || bad "up s2: $(grep -v launcher $T/s2n.out | tail -5)"
@@ -707,7 +709,7 @@ in_cli 'test -f /nido/code/demo-worktrees/s2/.setup-ran && test -f /nido/code/de
 a2=$(curl -s -H "Host: s2.demo.localhost:$PORT" http://127.0.0.1:$PORT/ || true)
 case "$a2" in "demo app s2"*) ok "its app answers";; *) bad "s2's app after it was made again: $a2";; esac
 case "$(docker inspect -f '{{json .Config.Labels}} {{json .Args}}' $P-demo-s2)$(in_cli 'cat $NIDO_HOME/state/*/made-with.edn $NIDO_HOME/credential-changes/* 2>/dev/null')" in
-  *"$NV"*) bad "the credential is in s2's labels, argv or what nido records of when it changed";; *) ok "no label, argv or record of nido's holds the credential";; esac
+  *"$NV"*) bad "the credential is in s2's labels, argv or what nido records of when it changed";; *'"nido.session"'*':credentials-at'*) ok "no label, argv or record of nido's holds the credential";; *) bad "s2's labels, or nido's record of what it was made with, were not read";; esac
 # a hook may run in the dashboard's container and in the cli: both mount the secrets, both
 # hand the claude volume every session and Job mounts
 for c in dashboard cli; do
@@ -727,7 +729,7 @@ for s in s1 s2; do
   [ "$(running $P-demo-$s)" = missing ] && ok "$P-demo-$s removed" || bad "$P-demo-$s: $(running $P-demo-$s)"
   [ "$(psql_pg "select count(*) from pg_database where datname='$(sid $s)'")/$(psql_pg "select count(*) from pg_roles where rolname='$(sid $s)'")" = 0/0 ] \
     && ok "$s's database and role released" || bad "$s's database or role kept"
-  in_cli "test -e /nido/code/demo-worktrees/$s" && bad "$s's worktree kept" || ok "$s's worktree removed"
+  in_cli "test ! -e /nido/code/demo-worktrees/$s" && ok "$s's worktree removed" || bad "$s's worktree kept"
 done
 [ "$(running $P-demo-pg)" = true ] && ok "the project's pg service runs on for the next session" || bad "pg after destroys: $(running $P-demo-pg)"
 
@@ -776,7 +778,7 @@ jwt=$(docker inspect -f '{{.Config.WorkingDir}}' $P-jjdemo-j1 2>/dev/null)
 js=$(docker exec -w "$jwt" $P-jjdemo-j1 sh -c 'test -f .claude/settings.local.json && test -d .jj && jj st' 2>&1)
 case "$js" in *"The working copy has no changes."*) ok "j1's worktree ($jwt) holds nido's .claude/settings.local.json and \`jj st\` there is clean";; *) bad "jj st in j1: $js";; esac
 jl=$(docker exec -w "$jwt" $P-jjdemo-j1 jj file list 2>&1)
-case "$jl" in *settings.local.json*) bad "jj tracks nido's settings file: $jl";; *) ok "and jj tracks none of it";; esac
+case "$jl" in *settings.local.json*) bad "jj tracks nido's settings file: $jl";; *README*) ok "and jj tracks none of it";; *) bad "jj file list in j1: $jl";; esac
 # r7-sessions I1: a person's config moved aside a second time is <path>.nido-backup.<n>; jj ignores
 # every name write-config! can leave there (the image's /etc/nido/gitignore: *.nido-backup*)
 jb=$(docker exec -w "$jwt" $P-jjdemo-j1 sh -c 'for f in local.edn.nido-backup local.edn.nido-backup.2 x.env.nido-backup.3; do echo mine > "$f"; done; jj st; jj file list' 2>&1)
@@ -847,7 +849,7 @@ open_pv() {
 # empty where there is no record, whatever sed exits with: what reads it says FAIL
 pv_enc() { in_cli "sed -n 's/.*:enclosure \"\([^\"]*\)\".*/\1/p' \$NIDO_HOME/previews/nido--$PV.edn 2>/dev/null" || true; }
 # the preview as nido's own records have it: its leases, its record and the ports it holds
-pv_held() { in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote nido.platform.admission)) (println :leases (count (filter (comp #{:preview} :kind) (:leases (nido.platform.admission/status)))) :waits (count (filter (comp #{:preview} :kind) (:waiters (nido.platform.admission/status)))) :record (if (.exists (java.io.File. (str (System/getenv \"NIDO_HOME\") \"/previews/nido--$PV.edn\"))) 1 0) :ports (count (filter #{\"preview:nido/$PV\"} (vals (try (clojure.edn/read-string (slurp (str (System/getenv \"NIDO_HOME\") \"/state/ports.edn\"))) (catch Exception _ {}))))))'" 2>&1 | grep '^:leases' | tail -1; }
+pv_held() { in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote nido.boot.launcher) (quote nido.platform.admission)) (nido.boot.launcher/bind!) (println :leases (count (filter (comp #{:preview} :kind) (:leases (nido.platform.admission/status)))) :waits (count (filter (comp #{:preview} :kind) (:waiters (nido.platform.admission/status)))) :record (if (.exists (java.io.File. (str (System/getenv \"NIDO_HOME\") \"/previews/nido--$PV.edn\"))) 1 0) :ports (count (filter #{\"preview:nido/$PV\"} (vals (try (clojure.edn/read-string (slurp (str (System/getenv \"NIDO_HOME\") \"/state/ports.edn\"))) (catch Exception _ {}))))))'" 2>&1 | grep '^:leases' | tail -1; }
 pv_gone() { # container, by what
   [ "$(running "$1")" = missing ] && ok "$2 ended the preview: its container is gone" || bad "after $2 the preview's container is $(running "$1")"
   h=$(pv_held); [ "$h" = ":leases 0 :waits 0 :record 0 :ports 0" ] && ok "with its lease, its record and its port" || bad "$2 left of the preview: $h"
@@ -875,14 +877,14 @@ b=$(curl -s -m 60 $PR "http://$PV.nido.preview.localhost:$PORT/_verify" || true)
 # its end: the session's own verbs end it, each in a verb container that did not start it
 nido session:down :project nido $PV > $T/pvdown.out 2>&1 && ok "session:down exited 0" || bad "down of the preview's session: $(grep -v launcher $T/pvdown.out | tail -4)"
 pv_gone "$PVE" "the session's down"
-pl=$(open_pv); case "$pl $(cat $T/pv.body)" in "502 "*"is down; bring it up first"*) ok "and none starts while the session is down";; *) bad "a preview of a session that is down answered $pl: $(head -c 300 $T/pv.body)";; esac
+pl=$(open_pv); case "$pl $(cat $T/pv.body)" in "502 "*"is down. Bring it up first"*) ok "and none starts while the session is down";; *) bad "a preview of a session that is down answered $pl: $(head -c 300 $T/pv.body)";; esac
 nido session:up :project nido $PV :wait true > $T/pvup2.out 2>&1 && ok "the session is up again" || bad "up of the preview's session: $(grep -v launcher $T/pvup2.out | tail -4)"
 pl=$(open_pv); PVE2=$(pv_enc)
 case "$pl $PVE2" in "200 nido-ctr-"*) [ "$PVE2" != "$PVE" ] && ok "and its preview starts again, in $PVE2" || bad "the preview is still $PVE";; *) bad "after an up the preview answered $pl: $(head -c 300 $T/pv.body)";; esac
 nido session:destroy :project nido $PV > $T/pvx.out 2>&1 && ok "session:destroy exited 0" || bad "destroy of the preview's session: $(grep -v launcher $T/pvx.out | tail -4)"
 pv_gone "${PVE2:-none}" "the session's destroy"
 in_cli "test ! -e /nido/code/nido-worktrees/$PV" && [ "$(running $P-nido-$PV)" = missing ] && ok "its worktree and its container are gone too" || bad "the destroy left the worktree or $P-nido-$PV ($(running $P-nido-$PV))"
-pl=$(open_pv); [ "$pl" != 200 ] && [ -z "$(pv_enc)" ] && ok "and none starts of it any more ($pl)" || bad "a preview of a destroyed session answered $pl"
+pl=$(open_pv); case "$pl" in 200|000|403|"") false;; esac && [ -z "$(pv_enc)" ] && ok "and none starts of it any more ($pl)" || bad "a preview of a destroyed session answered $pl"
 in_cli 'cp /tmp/projects.before $NIDO_HOME/projects.edn; rm -rf $NIDO_HOME/side-chats/'$PV' $NIDO_HOME/projects/nido /nido/code/nido /nido/code/nido-worktrees'
 for e in "$PVE" "${PVE2:-}"; do case "$e" in nido-ctr-*) docker rm -f "$e" >/dev/null 2>&1 || true;; esac; done   # the containers nido recorded
 in_cli "rm -f \$NIDO_HOME/previews/nido--$PV.edn"
@@ -1015,7 +1017,7 @@ if [ -n "$queued" ]; then
   [ "$upx" = 0 ] && ok "the destroy waited: when it ended, s7's up had already ended, and succeeded" \
     || bad "when the destroy ended, s7's up had $([ -z "$upx" ] && echo "not ended" || echo "failed ($upx)"): $(in_cli "tail -3 '$queued'" 2>&1 | tr '\n' ' ')"
   [ "$(running $P-demo-s7)" = missing ] && ok "s7 stays destroyed: no container" || bad "s7 came back: $(running $P-demo-s7)"
-  in_cli "test -e /nido/code/demo-worktrees/s7" && bad "s7's worktree came back" || ok "nor its worktree"
+  in_cli "test ! -e /nido/code/demo-worktrees/s7" && ok "nor its worktree" || bad "s7's worktree came back"
   [ "$(psql_pg "select count(*) from pg_database where datname='$S7'")" = 0 ] && ok "nor its database" || bad "s7's database came back"
 else
   bad "s7's up did not queue in admission behind the holder sized from its own request: $(in_cli 'cat /tmp/hold.out' 2>&1 | tr '\n' ' ')"
@@ -1071,7 +1073,7 @@ for mode in exit kill; do
   ok "$mode: the holder (pid $hpid in the cli) is admitted, its description in the gate"
   [ $mode = kill ] && in_cli "kill -9 $hpid"   # the pid the holder printed
   i=0; while in_cli "kill -0 $hpid 2>/dev/null"; do i=$((i+1)); [ $i -gt 30 ] && break; sleep 2; done
-  in_cli "kill -0 $hpid 2>/dev/null" && bad "$mode: the holder still runs after 60s" || ok "$mode: the holder is gone"
+  in_cli "! kill -0 $hpid 2>/dev/null" && ok "$mode: the holder is gone" || bad "$mode: the holder still runs after 60s"
   nido session:up :project demo $ln :wait true > $T/$ln.out 2>&1 &
   upid=$!
   i=0; while kill -0 $upid 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 3; done
@@ -1085,8 +1087,8 @@ for mode in exit kill; do
   [ -z "$w" ] && ok "$mode: $ln's start did not wait behind the gone holder" || bad "$mode: $ln's start waited behind the gone holder: $w"
   # nothing in the cli reads the gate here: the description was read gone from another container —
   # the up's verb container, or the core
-  in_cli "test -f '$desc'" && bad "$mode: the gone holder's description is still in the gate" || ok "$mode: and its description is gone from the gate"
-  in_cli "test -e '${desc%.edn}.lock'" && bad "$mode: its lock file is still in the gate" || ok "$mode: and its lock file"
+  in_cli "test ! -e '$desc'" && ok "$mode: and its description is gone from the gate" || bad "$mode: the gone holder's description is still in the gate"
+  in_cli "test ! -e '${desc%.edn}.lock'" && ok "$mode: and its lock file" || bad "$mode: its lock file is still in the gate"
   nido session:destroy :project demo $ln > $T/x-$ln.out 2>&1 || bad "destroy $ln: $(grep -v launcher $T/x-$ln.out | tail -3)"
 done
 in_cli 'rm -f /tmp/hold2.clj /tmp/hold2.out'
@@ -1111,7 +1113,7 @@ a1=$(adm)
   || bad "the up of a stopped session took no admission ($a0 -> $a1)"
 [ "$(running $P-demo-s8)" = true ] && ok "an up (what revive runs) brings it back" || bad "s8 after up: $(running $P-demo-s8) — $(grep -v launcher $T/rv8.out | tail -4)"
 un=$(in_cli 'bb --config /opt/nido/src/bb.edn -e "(require (quote nido.session.casualties)) (prn (map :instance-id (:casualties (nido.session.casualties/unsettled))))"' 2>&1 | grep -v launcher | tail -1)
-case "$un" in *s8*) bad "s8 still owed after it came back: $un";; *) ok "and it is owed nothing once registered again";; esac
+case "$un" in *s8*) bad "s8 still owed after it came back: $un";; "("*) ok "and it is owed nothing once registered again";; *) bad "what is owed was not read: $un";; esac
 nido session:destroy :project demo s8 > $T/x8.out 2>&1 && ok "s8 destroyed" || bad "destroy s8: $(grep -v launcher $T/x8.out | tail -5)"
 
 step "two sessions of one workstream: two containers on one runtime, whose down the last one stopped commits"
@@ -1194,7 +1196,7 @@ nido session:up :project demo wp :runtime-key $WS :wait true > $T/wp2.out 2>&1 |
 case "$(lost)" in *wp*) bad "wp is up, and still held as lost: $(lost)";; *wu*) ok "wp back up settles wp alone: wu is still held as lost";; *) bad "wp back up settled wu too: $(lost)";; esac
 nido session:revive :dry-run true > $T/rv2.out 2>&1; grep -v launcher $T/rv2.out | grep -qw wu && ok "and revive still offers it" || bad "revive no longer offers wu: $(grep -v launcher $T/rv2.out | tail -3)"
 nido session:up :project demo wu :wait true > $T/wu2.out 2>&1 && [ "$(rt_of wu)" = "$RT" ] && ok "wu is up again, on $RT" || bad "up wu, on $(rt_of wu): $(grep -v launcher $T/wu2.out | tail -4)"
-case "$(lost)" in *wu*|*wp*) bad "still held as lost: $(lost)";; *) ok "and neither is held as lost any more";; esac
+case "$(lost)" in *wu*|*wp*) bad "still held as lost: $(lost)";; "["*) ok "and neither is held as lost any more";; *) bad "what is held as lost was not read: $(lost)";; esac
 work_in wp
 i=0; until case "$(rt_says $RT)" in *'"wp"'*) true;; *) false;; esac; do i=$((i+1)); [ $i -gt 40 ] && break; sleep 3; done
 d0=$(down_at $RT)
@@ -1202,7 +1204,7 @@ nido workstream:close :project demo :ws-id $WS :outcome dropped > $T/wclose.out 
 i=0; until [ "$(running $P-demo-wu)" = missing ] && in_cli 'test ! -e /nido/code/demo-worktrees/wu'; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 5; done
 [ $i -le 120 ] && ok "its own session is removed, container and worktree, while the person's is up" || bad "wu was not removed in 10 minutes: $(running $P-demo-wu); $(rt_says $RT)"
 works_on wp 90 && [ "$(running $P-demo-wp)" = true ] && ok "the person's session runs on, and their chat in it, 90s later" || bad "wp is $(running $P-demo-wp), and the chat in it is gone"
-[ "$(down_at $RT)" = "$d0" ] && ok "and no down of the runtime was committed by the removal" || bad "a down of $RT was committed: $(rt_says $RT), before it $d0"
+[ -n "$d0" ] && [ "$(down_at $RT)" = "$d0" ] && ok "and no down of the runtime was committed by the removal" || bad "a down of $RT was committed: $(rt_says $RT), before it $d0"
 nido session:down :project demo wp > $T/wp-d.out 2>&1; d1=$(down_at $RT)
 case "$d1" in ""|none|"$d0") bad "the person's down, the last, was not committed: $(rt_says $RT), before it $d0; $(grep -v launcher $T/wp-d.out | tail -3)";; *) ok "the person's down, the last, commits the runtime's";; esac
 nido session:destroy :project demo wp > $T/wp-x.out 2>&1 && ok "wp destroyed" || bad "destroy wp: $(grep -v launcher $T/wp-x.out | tail -4)"
@@ -1357,8 +1359,8 @@ JSON
     case "$r" in *"isolation route docker"*"0 failures, 0 errors"*"exit 0"*) ok "brian's stack-lock suite, in a container of its own through the CI gate: $(echo "$r" | grep '^Ran')";; *) bad "stack-lock: $(echo "$r" | tail -15)";; esac
     r=$(docker exec -w "$wt" $P-brian-b1 sh -c 'NIDO_CI_IMAGE=sha256:0000000000000000000000000000000000000000000000000000000000000000 bb ci:stack-lock:test 2>&1; echo "exit $?"' || true)
     case "$r" in *"nothing was verified"*"exit 2"*) ok "an image that is not there: exit 2, nothing verified, no other route";; *) bad "a missing image: $(echo "$r" | tail -5)";; esac
-    r=$(docker exec -w "$wt" $P-brian-b1 bb -e "(require '[clojure.test :as t] 'tasks.pid-namespace-test-runner-test) (t/test-vars [(resolve 'tasks.pid-namespace-test-runner-test/the-container-route-runs-a-suite-and-leaves-no-container-test)]) (println :tested) (println (some-> t/*report-counters* deref))" 2>&1 || true)
-    case "$r" in *FAIL*|*ERROR*|*skipped*) bad "the container route's own test: $(echo "$r" | tail -20)";; *:tested*) ok "and brian's own test of it: a read-only checkout, and a launcher that dies leaves no container";; *) bad "the container route's own test: $(echo "$r" | tail -20)";; esac
+    r=$(docker exec -w "$wt" $P-brian-b1 bb -e "(require '[clojure.test :as t] 'tasks.pid-namespace-test-runner-test) (let [v (resolve 'tasks.pid-namespace-test-runner-test/the-container-route-runs-a-suite-and-leaves-no-container-test)] (t/test-vars [v]) (println (str \"tested\" \"=\" (boolean (:test (meta v)))))) (println (some-> t/*report-counters* deref))" 2>&1 || true)
+    case "$r" in *FAIL*|*ERROR*|*skipped*) bad "the container route's own test: $(echo "$r" | tail -20)";; *tested=true*) ok "and brian's own test of it: a read-only checkout, and a launcher that dies leaves no container";; *) bad "the container route's own test: $(echo "$r" | tail -20)";; esac
   fi
   if [ "${CI_FROM_SESSION:-}" = 1 ]; then
     docker exec -w "$wt" $P-brian-b1 nido run :project brian b1 ci-light > $T/ci.out 2>&1 && e=0 || e=$?
@@ -1433,7 +1435,7 @@ JSON
   # refused by the gate, naming the volume: a pull that failed, or a gate that is down, proves nothing
   case "$r" in *nido-github*) bad "CI mounted the secrets volume";; *"$P-secrets"*"is not one of the CI's"*) ok "CI cannot mount the clutch's secrets volume";; *) bad "CI's mount of the secrets volume was not refused by the gate: $(echo "$r" | tail -1 | cut -c1-200)";; esac
   r=$(docker exec $P-brian-b1 docker run --rm --label nido.clutch=$C alpine true 2>&1 || true)
-  case "$r" in *"carries no nido"*|*Forbidden*) ok "CI cannot carry a nido.* label";; *) bad "a ci container labelled nido.clutch: $r";; esac
+  case "$r" in *"carries no label nido.clutch"*) ok "CI cannot carry a nido.* label";; *) bad "a ci container labelled nido.clutch: $r";; esac
   # this clutch's CI alone (the CI gate labels each ci-* it creates nido-ci.owner=<clutch>:<worktree>):
   # the runtime may hold other CI — a host's own — beside it
   cil=$(docker ps -a --filter label=nido-ci.owner --format '{{.Names}} {{.Label "nido-ci.owner"}}' | grep " $C:" | cut -d' ' -f1 | tr '\n' ' ')
@@ -1558,7 +1560,7 @@ trap - EXIT
 # this clutch's alone: other throwaway clutches (nido-build-*) may be running beside it
 [ -z "$(docker ps -aq --filter name=^/$P-)$(docker ps -aq --filter label=nido.clutch=$C)" ] && ok "no $P- container left" || bad "containers left: $(docker ps -a --filter name=^/$P- --format '{{.Names}}' | tr '\n' ' ')"
 left=""; for p in $PINS; do docker image inspect $p >/dev/null 2>&1 && left="$left $p"; done
-[ -z "$left" ] && ok "no release anchor left (nido-pin)" || bad "anchors left:$left"
+[ -n "$PINS" ] && [ -z "$left" ] && ok "no release anchor left (nido-pin)" || bad "anchors left:$left, of those looked for:$PINS"
 [ -z "$(docker volume ls -q --filter name=^$P-)" ] && ok "no $P- volume left" || bad "volumes left: $(docker volume ls -q --filter name=^$P- | tr '\n' ' ')"
 [ -z "$(docker network ls -q --filter name=^$P)" ] && ok "no $P network left" || bad "networks left"
 [ -z "$(docker images -q "nido:${C}1")$(docker images -q "nido:${C}2")$(docker images -q "$P-pgimg")$(built_images)" ] && ok "no build image left" || bad "images left: $(built_images | tr '\n' ' ') $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "^(nido:${C}|$P-pgimg)" | tr '\n' ' ')"

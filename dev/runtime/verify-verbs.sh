@@ -154,9 +154,11 @@ bb /tmp/reg.clj; mkdir -p projects/nido; echo "{:lands-locally? true :services [
 printf 'Verify Verbs <verify@nido.invalid>' | nido runtime:secret:put nido-committer 2>&1 | grep -q "Stored nido-committer" && ok "the clutch's committer is stored" || bad "nido-committer was not stored"
 if [ -n "${CLAUDE_TOKEN:-}" ]; then
   # accounts/add!, not container:token:add: that asks the account a question first, and stores none
-  # that is out of its usage — whose judgements this run reports PENDING
+  # that is out of its usage — whose judgements this run reports PENDING. A bare -e binds no Enclosure, in
+  # which alone nido-keep is asked, and add! answers a refusal rather than throwing it
   printf '%s' "$CLAUDE_TOKEN" | docker exec -i -w /opt/nido/src $P-cli bb --config /opt/nido/src/bb.edn \
-    -e "(require '[nido.platform.claude-accounts :as a]) (a/add! \"verify\" (clojure.string/trim (slurp *in*)))" >/dev/null 2>&1 \
+    -e "(require '[nido.platform.claude-accounts :as a] 'nido.boot.launcher) (nido.boot.launcher/bind!)
+        (when-not (:added (a/add! \"verify\" (clojure.string/trim (slurp *in*)))) (System/exit 1))" >/dev/null 2>&1 \
     && ok "a Claude account is stored" || bad "the Claude account was not stored"
 fi
 fi
@@ -365,7 +367,7 @@ if [ -n "${COSTS_OUT:-}" ]; then
   grep -q "run the bench in the core's container" $T/bench-costs-cli.out && ok "bench:costs from the cli writes nothing and names where it runs" || { bad "bench:costs from the cli"; show bench-costs-cli; }
   docker exec -i -w /opt/nido/src "$P-core" bb --config /opt/nido/src/bb.edn nido:bench:costs :kinds '[:explorer]' :samples ${COST_SAMPLES:-3} :nido-dir /nido/code/nido-costs :host "$(uname -n)" > $T/bench-costs.out 2>&1; answers 0 bench-costs $?
   in_cli 'cat /nido/code/nido-costs/resources/nido/admission/costs.edn' > "$COSTS_OUT"
-  cmp -s resources/nido/admission/costs.edn "$COSTS_OUT" && bad "bench:costs wrote no explorer cost" || ok "the table with the explorer's cost as measured: $COSTS_OUT"
+  grep -q ":explorer" "$COSTS_OUT" && ! cmp -s resources/nido/admission/costs.edn "$COSTS_OUT" && ok "the table with the explorer's cost as measured: $COSTS_OUT" || bad "bench:costs wrote no explorer cost"
 fi
 fi
 
@@ -466,7 +468,7 @@ QCLJ='(require (quote [nido.core.client :as c]) (quote [nido.core.landing :as l]
 (defn step [id] (:step (:queued-landing (st id))))
 (defn ends [id] (vec (ws/entries-of :nido id :landing)))
 (defn landed [id] (:commit (last (filter #(= :landed (:step %)) (ends id)))))
-(defn unpaid [] (vec (mapcat :unpaid-landings (vals (:states (c/states ""))))))
+(defn unpaid [] (vec (mapcat :unpaid-landings (vals (c/value! (c/states "") :states))))) ; throws where no core answers
 (defn rows [since types] (filter #(contains? types (:type %)) (:rows (c/accounting since (System/currentTimeMillis)))))
 '
 q() { in_core "$QCLJ $1"; }
@@ -684,8 +686,8 @@ for d in $WTS/$X /nido/code/nido; do cd \$d; nido workstream:pr:land 2>&1 | grep
 echo over
 SH
 then
-  o=$T/turn.turn-other-$N
-  grep '^in: ' $o | grep -q " $WTS/$B nido/$(wsid $B) $B\$" && ! grep -q "^in: $(docker exec $P-nido-$B hostname) " $o && ok "the core's turn of $B runs in a container of its own, in $B's working copy" || bad "where the turn ran: $(grep '^in: ' $o)"
+  o=$T/turn.turn-other-$N; h=$(docker exec $P-nido-$B hostname)
+  grep '^in: ' $o | grep -q " $WTS/$B nido/$(wsid $B) $B\$" && [ -n "$h" ] && ! grep -q "^in: $h " $o && ok "the core's turn of $B runs in a container of its own, in $B's working copy" || bad "where the turn ran: $(grep '^in: ' $o)"
   grep -q "^gate: refuses cd $WTS/$X " $o && ok "the turn's gate refuses the landing from $X's working copy" || bad "the gate, of a landing from $X: $(grep -A1 '^gate:' $o | tr '\n' ' ')"
   grep -q "^from $WTS/$X: pr:land · refused: This turn works on unit $B of $(wsid $B), and this directory is not its working copy, $WTS/$B — run it from there" $o \
     && ok "and so does the verb, in main's words, naming $B's own" || bad "a landing from $X: $(grep "^from $WTS/$X" $o | cut -c1-400)"
@@ -817,8 +819,7 @@ for s in $A $B; do
     [ "$(in_cli "$BARE log --format=%s main" | grep -cx "Queued: $s")" = 1 ] && ok "and main holds it once" || bad "main holds $s more than once, or not at all"
   else not_reached "that $s landed once"; fi
 done
-left=$(docker ps -a --filter label=nido.clutch=$C --filter label=nido.enclosure --filter status=created --format '{{.Names}}' | tr '\n' ' ')
-[ -z "$left" ] && ok "no container is left made and never started" || bad "left, never started: $left"
+left=$(docker ps -a --filter label=nido.clutch=$C --filter label=nido.enclosure --filter status=created --format '{{.Names}}') && [ -z "$left" ] && ok "no container is left made and never started" || bad "left, never started: $left"
 in_cli "rm -rf $CUT"
 fi
 # the landings' own upgrade puts the core on main's release, whose docker is the plain one; with none, back by hand
@@ -891,7 +892,7 @@ fi
 step "the landing after it is owed an upgrade again, and paid"
 open_ws $D; sess $D 'rm -f resources/user.clj' >/dev/null; change $D dev/runtime/verify-verbs.$D three; standin $D
 press $D; if ! landed $D 5400; then not_reached "the upgrade onto a landing after one that failed"; else
-in_cli "$BARE cat-file -e main:resources/user.clj" 2>/dev/null && bad "main still holds what broke the release" || ok "main no longer holds what broke the release"
+in_cli "$BARE cat-file -e main:resources && ! $BARE cat-file -e main:resources/user.clj" 2>/dev/null && ok "main no longer holds what broke the release" || bad "main still holds what broke the release, or could not be read"
 paid_up
 told "$(cat $T/landed.$D)"; r=$?; [ $r = 1 ] && ok "and nothing is told of $D" || bad "told of $D: $(tail -1 $T/told.out | cut -c1-400)"
 fi; fi; fi
@@ -931,7 +932,7 @@ sleep 120; [ "$(runs)" = 5 ] && ok "none is started in the two minutes after" ||
 step "the cause lifted: the next landing owes an upgrade of its own, and it is paid"
 mv "$HIST.away" "$HIST"
 press $D; if ! landed $D 5400; then not_reached "the upgrade after one that was given up"; else paid_up
-curl -s -m 30 "http://127.0.0.1:$PORT/operations" > $T/ops.html
+curl -s -f -m 30 "http://127.0.0.1:$PORT/operations" > $T/ops.html
 grep -q 'id=\|class=' $T/ops.html && ! grep -q "Failed upgrade" $T/ops.html && ok "and the Operations page no longer names the failed one" || bad "the Operations page after it"; fi
 fi
 [ -d "$HIST.away" ] && [ ! -e "$HIST" ] && mv "$HIST.away" "$HIST" || true
@@ -948,7 +949,8 @@ docker exec -d -w $WTS/$S $P-nido-$S sh -c 'echo $$ > /tmp/verify-program.pid; e
 # intake reads main every two minutes, and its first reading tells nobody: it must have made one
 i=0; until in_cli "find \$NIDO_HOME -type f -path '*main-nido*' 2>/dev/null" | grep -q .; do i=$((i+1)); [ $i -gt 40 ] && break; sleep 10; done
 [ $i -le 40 ] && ok "intake watches the scratch origin's main" || bad "intake keeps no reading of main"
-tip_of() { sess $1 "jj --ignore-working-copy log --no-graph -r @ -T commit_id"; }
+# a session's commit; where none is read, words no two readings share, so that nothing passes as not moved
+tip_of() { sess $1 "jj --ignore-working-copy log --no-graph -r @ -T commit_id" | grep -o '[0-9a-f]\{40\}$' || echo "no commit of $1 was read at $(date +%s)"; }
 # main moved by a commit that puts <text> into <file>: its new tip in M, 1 where it did not move
 move_main() { # <file> <text>
   M0=$(main_of)
@@ -962,7 +964,8 @@ until_q 420 "(every? #(= \"$M\" (get-in (st %) [:mains \"nido\" :commit])) [\"$(
 reports() { in_cli "find \$NIDO_HOME/core/turns \$NIDO_HOME/launch/jobs -type f -path '*$(wsid $1)*' -path '*rebase*' -exec grep -hs '^NIDO-REPORT' {} +" | grep "$M" || true; }
 answered() { reports $1 | tail -1; }
 for s in $E $S $K; do i=0; until [ -n "$(answered $s)" ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 10; done; answered $s > $T/rebase.$s; echo "  | $s: $(cut -c1-300 $T/rebase.$s)"; done
-on_main() { [ -n "$(sess $1 "jj --ignore-working-copy log --no-graph -r '$M & ::@' -T commit_id" | grep "$M")" ]; }
+# from the line's start: jj's word that it knows no such commit names it too
+on_main() { [ -n "$(sess $1 "jj --ignore-working-copy log --no-graph -r '$M & ::@' -T commit_id" | grep "^$M")" ]; }
 case "$(cat $T/rebase.$E)" in
   *":outcome :rebased"*) on_main $E && ok "the core rebased the idle $E onto main itself" || bad "$E reads rebased and is not on main"
      until_q 60 "(= \"$M\" (get-in (st \"$(wsid $E)\") [:units \"$E\" :base]))" && ok "and the core holds main as its base" || bad "$E's base is not main"
@@ -999,6 +1002,8 @@ while [ $rounds -lt $MOVES ]; do
     until_q 720 "(= \"$M\" (get-in (st \"$(wsid $s)\") [:units \"$s\" :base]))" || bad "move $rounds: $s was not rebased within 12 minutes"
   done
   for s in $E $S $K; do
+    i=0; until [ -n "$(answered $s)" ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 10; done
+    [ $i -le 60 ] || { seen=$((seen+1)); echo "  | move $rounds, $s: no rebase of it answered"; }
     reports $s | grep -v ':outcome :rebased\|:outcome :conflicted' | sort -u > $T/unvacant
     [ -s $T/unvacant ] || continue
     seen=$((seen+$(wc -l < $T/unvacant))); sed "s/^/  | move $rounds, $s: /" $T/unvacant | cut -c1-420
@@ -1020,7 +1025,8 @@ with_exec() { # <options…>
   docker exec $P-nido-$E rm -f /tmp/verify-own.pid
   docker exec -d "$@" -w $WTS/$E $P-nido-$E sh -c 'echo $$ > /tmp/verify-own.pid; exec sleep 600'
   i=0; until docker exec $P-nido-$E test -s /tmp/verify-own.pid; do i=$((i+1)); [ $i -gt 20 ] && break; sleep 1; done
-  sleep 3; occupied; docker exec $P-nido-$E sh -c 'kill $(cat /tmp/verify-own.pid)'; }
+  # the reading counts only where the program was there to be read: it is ended after it
+  sleep 3; _o=$(occupied); docker exec $P-nido-$E sh -c 'kill $(cat /tmp/verify-own.pid)' && echo "$_o" || echo "the program left in $E was not running"; }
 r=$(occupied); case "$r" in *":seen :vacant"*) ok "nobody is in $E to begin with";; *) bad "$E before: ${r:-no answer}";; esac
 r=$(with_exec -e NIDO_OWN_EXEC=600); case "$r" in *":seen :vacant"*) ok "one that carries nido's mark, within its 600s, is nobody";; *) bad "marked, 600s: ${r:-no answer}";; esac
 r=$(with_exec -e NIDO_OWN_EXEC=1); case "$r" in *":seen :occupied"*"$P-nido-$E\""*) ok "one past the 1s it was marked with is somebody";; *) bad "marked, 1s: ${r:-no answer}";; esac
@@ -1074,7 +1080,8 @@ git add -A; git -c user.name=verify -c user.email=v@v commit -q -m 'State the cl
 M=$(main_of)
 co_main() { in_cli 'cd /nido/code/nido && jj --ignore-working-copy log --no-graph -r main@origin -T commit_id' | tr -d '\r'; }
 if [ "$M" = "$B0" ]; then bad "main was not moved: $(tail -3 $T/moved.out)"; not_reached "what main holds of the claim"; else
-[ "$(co_main)" != "$M" ] && ok "main moved to $(short $M) at origin, and the project's checkout does not hold it" || echo "  | the checkout held $(short $M) at once: who fetched it is not told apart here"
+case "$(co_main)" in "$M") echo "  | the checkout held $(short $M) at once: who fetched it is not told apart here";;
+  "") bad "the checkout's main of origin could not be read";; *) ok "main moved to $(short $M) at origin, and the project's checkout does not hold it";; esac
 until_q 420 "(let [c (:claim-on-main (st \"$D\"))] (and (= :landed (:standing c)) (= [\"$M\"] (:commits c)) (= \"$M\" (:main c))))" \
   && ok "the core holds the claim landed, by $(short $M) alone, read at that main" || bad "after main moved: $(noted)"
 [ "$(co_main)" = "$M" ] && ok "and the checkout's main of origin is $(short $M)" || bad "the checkout's main of origin is $(co_main)"

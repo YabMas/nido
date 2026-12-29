@@ -190,7 +190,7 @@ PIN1=$(pin $R1); PIN2=$(pin $R2); PINX=$(pin $RX); PINXD=$(pin $RXD)
 A=/nido/ctl/upgrades/aside.edn   # on the control volume, which every role but the Jobs' mounts
 # an upgrade builds its runtime image and release with no cached layer (round 6, decision 2): minutes
 no_upgrader() { i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 2; done; }
-settled() { ! docker exec $P-core test -f $A 2>/dev/null; }
+settled() { docker exec $P-core sh -c "test ! -f $A" 2>/dev/null; }   # a core that cannot be asked has settled nothing
 # releases made of the first by editing its source, each its own way
 # mute: takes connections on its command socket and answers none, its store never opened; mute-reads:
 # the core whole, but its read socket takes connections and answers none; ends: exits before its store,
@@ -402,7 +402,7 @@ kill "$(cat $T/watch.pid)" 2>/dev/null || true
 echo "$out" | sed 's/^/  | /'
 max=$(sort -n $T/jobs.count | tail -1)
 case "$out" in *":exit 0"*"design:check"*"design-check-exit=0"*) ok "the Job completed in $(( $(date +%s) - t0 ))s and its design:check answered: $(echo "$out" | grep -o 'design-check-exit=[0-9]*' | head -1)";; *) bad "design Job: $out";; esac
-case "$out" in *"job-host: $P-cli"*) bad "the Job ran in the cli's own container";; *) ok "the Job ran in a container of its own";; esac
+case "$out" in *"job-host: $P-cli"*) bad "the Job ran in the cli's own container";; *"job-host: "*) ok "the Job ran in a container of its own";; *) bad "the Job did not say where it ran";; esac
 [ "${max:-0}" -ge 2 ] && ok "a nested Job ran beside it ($max Job containers at once)" || bad "no nested Job seen (max $max)"
 
 step "bb nido:test inside the runtime, from the cli, on the checkout on the code volume (a focused subset)"
@@ -420,9 +420,9 @@ echo "  long Job container: $job"
 m=$(docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' $job)
 case "$m" in *$P-ctl*|*$P-secrets*) bad "the Job mounts the control socket or the secrets: $m";; *) ok "the Job mounts neither the control socket nor the secrets";; esac
 r=$(docker exec $job bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :upgrade {:id \"x\"}))" 2>&1 | grep -v launcher | tail -1)
-case "$r" in *":refused"*) ok "the Job's own upgrade request is refused: $r";; *) bad "a Job asked for an upgrade: $r";; esac
+case "$r" in *":refused"*"control socket alone"*) ok "the Job's own upgrade request is refused: $r";; *) bad "a Job asked for an upgrade: $r";; esac
 r=$(docker exec -e NIDO_JOB_TOKEN=forged $job bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :end! \"$job\"))" 2>&1 | grep -v launcher | tail -1)
-case "$r" in *":refused"*) ok "a forged token is answered nothing";; *) bad "forged token: $r";; esac
+case "$r" in *":refused"*"only for a container its token names"*) ok "a forged token is answered nothing";; *) bad "forged token: $r";; esac
 jobbb() { docker exec $job bb --config /opt/nido/src/bb.edn -e "$1" 2>&1 | grep -v launcher | tail -1; }
 docker exec $job sh -c 'test ! -e /nido/ctl/ui-key && test ! -d /nido/ctl' && ok "the Job holds no dashboard key: it mounts no control volume" || bad "the Job reaches the key"
 hosts="http://$P-dashboard:8800"
@@ -446,7 +446,7 @@ r=$(jobbb "(require '[nido.core.client :as c]) (prn (c/runtime! :session {:verb 
 case "$r" in *":refused"*"control socket"*) ok "a session verb on another's session, asked on core.sock, is refused: $(echo "$r" | cut -c1-110)";; *) bad "cross-session destroy from a Job: $r";; esac
 [ -z "$(docker ps -aq --filter label=nido.role=verb --filter label=nido.clutch=$C)" ] && ok "and no verb container was started for it" || bad "a verb container was started"
 r=$(jobbb "(require '[nido.core.client :as c]) (prn (c/runtime! :land-upgrade {:commit \"main; rm -rf /\"}))")
-case "$r" in *":refused"*) ok "a landing that names no commit id is refused on core.sock";; *) bad "landing: $r";; esac
+case "$r" in *":refused"*"a landing names the commit it landed"*) ok "a landing that names no commit id is refused on core.sock";; *) bad "landing: $r";; esac
 gid1=$(docker inspect -f '{{.Id}}' $P-gate); cgid1=$(docker inspect -f '{{.Id}}' $P-ci-gate)
 r=$(nido core:upgrade :image $R2 2>&1 | grep -v launcher | tail -1)
 case "$r" in *"REFUSED"*"resolve the tag"*) ok "an upgrade onto a tag is refused: it is resolved on the person's side (decision 5)";; *) bad "upgrade by tag: $r";; esac
@@ -1000,7 +1000,8 @@ nido core:upgrade :image $PIN1 > $T/dashall.out 2>&1 || true
 grep -q "core upgraded: release ${C}1 is live" $T/dashall.out && ok "a whole-clutch upgrade after the move goes live" || bad "upgrade after the move: $(grep -v launcher $T/dashall.out | tail -2)"
 [ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$PIN1" ] && ok "and the dashboard is back on the core's release" || bad "$P-dashboard runs $(docker inspect -f '{{.Config.Image}}' $P-dashboard)"
 case "$(status)" in *"(the core's release)"*) ok "core:status reads every role on one release";; *) bad "status: $(status)";; esac
-docker exec $P-core cat /nido/ctl/upgrades/releases.edn 2>/dev/null | grep -q ':dashboard' && bad "the dashboard's own release is still recorded" || ok "the dashboard's own release record is dropped"
+rel=$(docker exec $P-core cat /nido/ctl/upgrades/releases.edn 2>&1 || true)
+case "$rel" in *":dashboard"*) bad "the dashboard's own release is still recorded";; *":current"*) ok "the dashboard's own release record is dropped";; *) bad "the record of releases could not be read: $rel";; esac
 
 step "a landing published from the dashboard outlives the dashboard container its upgrade replaces, and its outcome reaches the conversation (r6 decision 3)"
 # Publish, as the change bar does, from the dashboard's own container: the landing runs as a :publish Job,
@@ -1125,7 +1126,8 @@ docker exec -e EMARK="$EMARK" $P-cli sh -c 'set -e; cd /nido/code
   chmod +x /nido/code/evil-hooks/reference-transaction
   sed -i "s#/nido/code/nido#/nido/code/evil#g" $NIDO_HOME/projects.edn' > $T/evil.out 2>&1 || true
 EVIL=$(docker exec $P-cli git --git-dir=/nido/code/evil.git rev-parse main 2>/dev/null || echo none)
-case "$LANDED $EVIL" in [0-9a-f]*" "[0-9a-f]*) ok "nido's main holds ${LANDED%${LANDED#????????????}}; the tampered checkout's origin holds ${EVIL%${EVIL#????????????}}, a hook planted, the registry pointed elsewhere";;
+case "$LANDED $EVIL" in [0-9a-f]*" "[0-9a-f]*) docker exec $P-cli sh -c 'test -x /nido/code/evil-hooks/reference-transaction && grep -q /nido/code/evil $NIDO_HOME/projects.edn' \
+    && ok "nido's main holds ${LANDED%${LANDED#????????????}}; the tampered checkout's origin holds ${EVIL%${EVIL#????????????}}, a hook planted, the registry pointed elsewhere" || bad "the hook or the registry was not tampered with: $(cat $T/evil.out)";;
   *) bad "setting up: $(cat $T/origin.out $T/evil.out)";; esac
 (probe $P-cli sleep 5400 lander > $T/lander.out 2>&1 &)
 i=0; until aj=$(docker ps --filter label=nido.enclosure --filter label=nido.clutch=$C --format '{{.Names}}' | head -1) && [ -n "$aj" ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 2; done
@@ -1146,7 +1148,7 @@ cat > $T/stands.clj <<'E'
     (println "said")))
 E
 prepared() { # <commit>
-  r=$(land "{:commit \"$1\" :prepare? true}"); mid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1); up=/nido/machine/homes/$C/core/upgrades/${mid:-none}
+  r=$(land "{:commit \"$1\" :prepare? true}"); mid=$(echo "$r" | grep -o 'prep-[0-9a-f]*' | head -1); up=/nido/machine/homes/$C/core/upgrades/${mid:-none}
   [ -n "$mid" ] || { v="not started: $r"; return 1; }
   i=0; until docker exec $P-cli test -e $up.exit; do i=$((i+1)); [ $i -gt 1200 ] && break; sleep 3; done
   v=$(docker exec $P-cli cat $up.edn 2>&1 || true)
@@ -1160,8 +1162,9 @@ case "$v" in *":failed"*"does not hold"*) ok "a landing of the tampered checkout
 [ "$(docker inspect -f '{{.Id}}' $P-core)" = "$cid" ] && ok "and the core was not touched" || bad "the core was replaced"
 docker exec $P-cli git --git-dir=/nido/ctl/origin.git config --get-regexp '^remote\.' >/dev/null 2>&1 \
   && bad "the origin store names a remote: $(docker exec $P-cli git --git-dir=/nido/ctl/origin.git config --get-regexp '^remote\.')" \
-  || ok "the upgrader's store is on the control volume (/nido/ctl/origin.git) and names no remote: it fetches the URL the image carries"
-docker exec $P-cli test -e /nido/code/EVIL-HOOK-RAN && bad "the hook planted in the checkout ran" || ok "the hook planted in the checkout never ran"
+  || { docker exec $P-cli git --git-dir=/nido/ctl/origin.git config --get core.bare >/dev/null 2>&1 \
+    && ok "the upgrader's store is on the control volume (/nido/ctl/origin.git) and names no remote: it fetches the URL the image carries" || bad "the origin store could not be read"; }
+docker exec $P-cli test ! -e /nido/code/EVIL-HOOK-RAN && ok "the hook planted in the checkout never ran" || bad "the hook planted in the checkout ran, or the cli could not be asked"
 
 # the clutch onto BASE first, whole: the core then runs a commit nido's main holds, whose source the next
 # landing's is compared with
@@ -1219,7 +1222,7 @@ src=$(docker run --rm --entrypoint sh $COREIMG -c 'tail -1 /opt/nido/src/src/nid
 echo "$src" | sed 's/^/  | /'
 case "$src" in "$MARK"*0*"No such file"*"No such file"*) ok "the image carries nido's main and nothing of the tampered checkout (no repository either)";; *) bad "the image's source: $src";; esac
 st=$(status); case "$st" in *"serving:  yes"*) ok "the clutch serves on the landing";; *) bad "status: $st";; esac
-docker exec $P-cli test -e /nido/code/EVIL-HOOK-RAN && bad "the planted hook ran" || ok "the planted hook never ran"
+docker exec $P-cli test ! -e /nido/code/EVIL-HOOK-RAN && ok "the planted hook never ran" || bad "the planted hook ran, or the cli could not be asked"
 
 step "a clutch that is not the mothership follows release tags, never main (rebase carry of 631c1897)"
 # this clutch made one whose mothership is on another machine: it now follows nido's release tags
@@ -1411,7 +1414,8 @@ step "two cores of the clutch at once: one alone has the store, and a bring-up m
 # the core that serves goes on under its -prev name, as intake leaves the old one where the new one cannot start
 c0=$(docker inspect -f '{{.Id}}' $P-core); docker rename $P-core $P-core-prev
 boot $R1 nido:runtime:up :clutch $C :user $UIDGID :port $PORT :volumes $VOLS > $T/up-prev.out 2>&1 || true
-docker container inspect $P-core >/dev/null 2>&1 && bad "the bring-up made a core beside $P-core-prev: $(grep -v launcher $T/up-prev.out | tail -3)" || ok "a bring-up makes no core beside one that runs as $P-core-prev"
+docker container inspect $P-core >/dev/null 2>&1 && bad "the bring-up made a core beside $P-core-prev: $(grep -v launcher $T/up-prev.out | tail -3)" \
+  || { grep -q "$P-core-prev: running" $T/up-prev.out && ok "a bring-up makes no core beside one that runs as $P-core-prev" || bad "the bring-up did not say it left $P-core-prev running: $(grep -v launcher $T/up-prev.out | tail -3)"; }
 [ "$(docker inspect -f '{{.State.Running}} {{.Id}}' $P-core-prev 2>/dev/null)" = "true $c0" ] && ok "and leaves that one running" || bad "$P-core-prev: $(docker inspect -f '{{.State.Running}} {{.Id}}' $P-core-prev 2>&1)"
 # a second core all the same, by the argv nido starts one with
 docker rm -f $P-core >/dev/null 2>&1 || true

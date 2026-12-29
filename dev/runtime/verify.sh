@@ -102,7 +102,7 @@ step "a Job the core opens runs detached in its own container and calls the core
 out=$(probe $P-core status)
 echo "$out" | sed 's/^/  | /'
 case "$out" in *":exit 0"*"in-a-container"*"serving"*) ok "Job ran in a container and read the core over its socket";; *) bad "status Job: $out";; esac
-case "$out" in *"job-host: $P-core"*) bad "the Job ran in the core's own container";; *) ok "the Job's host is not the core's";; esac
+case "$out" in *"job-host: $P-core"*) bad "the Job ran in the core's own container";; *"job-host: "*) ok "the Job's host is not the core's";; *) bad "the Job did not say where it ran";; esac
 left=$(docker ps -aq --filter label=nido.clutch=$C --filter label=nido.enclosure | wc -l | tr -d ' ')
 [ "$left" = 0 ] && ok "its container was removed once its outcome was recorded" || bad "$left Job containers left"
 
@@ -120,7 +120,7 @@ i=0; until [ "$(docker ps -q --filter label=nido.clutch=$C --filter label=nido.e
 echo "  running Job containers: $(docker ps --filter label=nido.clutch=$C --filter label=nido.enclosure --format '{{.Names}} {{.Label "nido.attempt"}}' | tr '\n' ';')"
 job=$(docker ps --filter label=nido.clutch=$C --filter label=nido.enclosure --format '{{.Names}}' | head -1)
 m=$(docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' $job)
-case "$m" in *$P-ctl*|*$P-secrets*) bad "a Job mounts the control socket or the secrets: $m";; *) ok "a Job's container mounts neither the control socket nor the secrets ($job)";; esac
+case "$m" in *$P-ctl*|*$P-secrets*) bad "a Job mounts the control socket or the secrets: $m";; *$P-code*) ok "a Job's container mounts neither the control socket nor the secrets ($job)";; *) bad "a Job's mounts read: $m";; esac
 e=$(docker exec $job sh -c 'ls /nido/ctl /nido/secrets 2>&1; env | grep -c "NIDO_CTL_SOCKET\|NIDO_SECRETS"' || true)
 case "$e" in *"No such file"*"No such file"*0) ok "and sees neither path nor variable";; *) bad "a Job sees: $e";; esac
 docker exec $job sh -c 'test -r /nido/host-cgroup/cgroup.controllers && ! touch /nido/host-cgroup/x 2>/dev/null' && ok "it reads the runtime's cgroup tree at /nido/host-cgroup, read-only" || bad "a Job's /nido/host-cgroup is not read-only readable"
@@ -147,9 +147,9 @@ asker() { docker run --rm --name $P-asker $(run_args) $REL bb --config /opt/nido
 r=$(asker "(require '[nido.core.client :as c]) (prn (c/runtime! :run {:id \"nido-ctr-0123456789abcdef\" :argv [\"true\"]}))")
 case "$r" in *":refused"*"token"*) ok "a token-less start refused: $r";; *) bad "token-less start: $r";; esac
 r=$(docker run --rm --name $P-asker $(run_args) -e NIDO_JOB_TOKEN=forged $REL bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :end! \"$(docker ps -q --filter label=nido.clutch=$C --filter label=nido.enclosure | head -1)\"))" 2>&1 | grep -v launcher | tail -1)
-case "$r" in *":refused"*) ok "a forged token refused";; *) bad "forged token: $r";; esac
+case "$r" in *":refused"*"only for a container its token names"*) ok "a forged token refused";; *) bad "forged token: $r";; esac
 r=$(asker "(require '[nido.core.client :as c]) (prn (c/runtime! :upgrade {:id \"x\" :dir \"/\"}))")
-case "$r" in *":refused"*) ok "an upgrade asked on the core's socket refused";; *) bad "upgrade on core.sock: $r";; esac
+case "$r" in *":refused"*"only for a container its token names"*|*":refused"*"control socket alone"*) ok "an upgrade asked on the core's socket refused";; *) bad "upgrade on core.sock: $r";; esac
 r=$(docker exec $P-cli bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :upgrade {:id \"../x\" :dir \"/\"}))" 2>&1 | grep -v launcher | tail -1)
 case "$r" in *":refused"*"plain name"*) ok "on the control socket, an upgrade with a path for an id refused";; *) bad "upgrade id on ctl: $r";; esac
 
@@ -226,7 +226,8 @@ s=socket.create_connection(('$P-gate',2375))
 s.sendall(b'GET /_ping HTTP/1.1\r\nHost: d\r\nUpgrade: tcp\r\nConnection: Upgrade\r\n\r\nPOST /containers/create?name=$P-smuggled HTTP/1.1\r\nHost: d\r\nContent-Type: application/json\r\nContent-Length: 30\r\n\r\n{\"Image\":\"$TC\"}')
 import time; time.sleep(2); print(s.recv(4096)[:12])" 2>&1)
 sleep 1
-[ -z "$(docker ps -aq --filter name=^/$P-smuggled\$)" ] && ok "a create smuggled behind an Upgrade never reached the runtime" || { bad "smuggled create reached the runtime"; docker rm -f $P-smuggled >/dev/null; }
+if [ -n "$(docker ps -aq --filter name=^/$P-smuggled\$)" ]; then bad "smuggled create reached the runtime"; docker rm -f $P-smuggled >/dev/null
+else case "$r" in *HTTP/1.1*) ok "a create smuggled behind an Upgrade never reached the runtime";; *) bad "the gate answered nothing to it: $r";; esac; fi
 # a BuildKit build on the host's network rides the gate's /grpc stream, which it cannot read: only
 # the runtime's builder entitlements (daemon.json "builder": {"entitlements": {"network-host": false, "security-insecure": false, "device": false}}) refuse it
 r=$(printf 'FROM %s\nRUN ls /sys/class/net\n' $TC | docker run --rm -i --name $P-gate-probe --network $P-api --label nido.clutch=$C -e DOCKER_HOST=$GATE $TC \

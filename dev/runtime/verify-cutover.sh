@@ -266,6 +266,7 @@ echo 'model = "rehearsal"' > $AGENT/.codex/config.toml
 echo '{"claudeAiOauth":"stand-in"}' > $AGENT/.claude/.credentials.json
 echo '{"stand-in":true}' > $AGENT/.codex/auth.json
 echo '{}' > $AGENT/.codex/sessions/rehearsal.jsonl
+mkdir -p $AGENT/.claude/jobs; echo '{}' > $AGENT/.claude/jobs/rehearsal.json
 printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$FIRST_D" > $AGENT/.claude.json
 SID=""
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
@@ -361,7 +362,7 @@ sed 's/^/  | /' $T/preflight-real.out | grep -v launcher | tail -30
 
 # an Attempt that ended long before (its logs stay on the host as history) — the copy's own, if it
 # holds one; else one written now with an exit dated a week back
-OLDA=$(cd "$H" && find launch/jobs -path '*/attempt-*/exit' -mtime +2 2>/dev/null | while read -r e; do d=$(dirname "$e"); [ -s "$d/out" ] && { echo "$d"; break; }; done)
+OLDA=$(cd "$H" && find launch/jobs -path '*/attempt-*/exit' -mtime +2 2>/dev/null | while read -r e; do d=$(dirname "$e"); [ -s "$d/out" ] && { echo "$d"; break; }; done || true)
 if [ -z "$OLDA" ]; then
   OLDA="launch/jobs/rehearsal%2Fold-1/attempt-1"; mkdir -p "$H/$OLDA"
   echo '{"type":"result","result":"rehearsal: an old output"}' > "$H/$OLDA/out"; echo 0 > "$H/$OLDA/exit"; touch -t 202601010000 "$H/$OLDA/exit"
@@ -473,7 +474,7 @@ up=$(grep -n "^ *$P-core: " $T/import.out | head -1 | cut -d: -f1)
 [ -n "$st" ] && [ -n "$up" ] && [ "$st" -lt "$up" ] && ok "stored before its core started (line $up)" || bad "credentials not stored before the core started (stored: ${st:-none}, core: ${up:-none})"
 grep -q "settled by the move" $T/import.out && ok "$(grep -o '[0-9]* carried start failure(s) settled by the move' $T/import.out | head -1)" || bad "carried failures not settled"
 cli coordinator:status > $T/coord.out 2>&1 || true
-grep -qi "halt" $T/coord.out && ok "intake halted: the copy's triggers fire nothing" || bad "intake not halted: $(head -5 $T/coord.out)"
+grep -q "^Halted: " $T/coord.out && ok "intake halted: the copy's triggers fire nothing" || bad "intake not halted: $(head -5 $T/coord.out)"
 [ "$(docker exec $P-cli nido-keep get claude-token-rehearsal 2>/dev/null)" = "$STANDIN-claude-token-rehearsal" ] \
   && ok "the Claude account is the stand-in on the secrets volume" || bad "claude-token-rehearsal not on /nido/secrets"
 
@@ -494,7 +495,10 @@ own=$(($(wc -l < $T/old-links) - $(wc -l < $T/astray-links)))
 hc=$(docker exec $P-cli bb -e '(print (get-in (cheshire.core/parse-string (slurp "/nido/user/.claude/settings.json")) ["hooks" "Stop" 0 "hooks" 0 "command"]))' 2>/dev/null || true)
 hk="$hc $(docker exec $P-cli sh -c "$hc" 2>&1 || true) "
 [ "$hk" = "/nido/user/.claude/hooks/rehearsal.sh hooked " ] && ok "a hook named by the person's home directory runs at the runtime's" || bad "the person's hook in the runtime: $hk"
-for d in $(cut -d' ' -f2 $T/projects); do docker exec $P-cli sh -c "grep -rlE '$d(/|\"|$)' $mh/projects.edn" >/dev/null 2>&1 && bad "projects.edn still names $d" || ok "projects.edn names $d nowhere"; done
+for d in $(cut -d' ' -f2 $T/projects); do
+  w=$(docker exec $P-cli sh -c "test -s $mh/projects.edn || { echo 'no projects.edn'; exit; }; grep -qE '$d(/|\"|$)' $mh/projects.edn && echo named || echo nowhere" 2>&1 || true)
+  [ "$w" = nowhere ] && ok "projects.edn names $d nowhere" || bad "projects.edn, asked for $d: $w"
+done
 docker exec $P-cli sh -c "grep -q claude-token /nido/machine/homes/$n/claude-accounts.edn 2>/dev/null || grep -q rehearsal $mh/claude-accounts.edn" \
   && ok "the account is listed (claude-accounts.edn)" || bad "claude-accounts.edn: $(docker exec $P-cli cat $mh/claude-accounts.edn 2>&1)"
 docker exec $P-cli sh -c "test ! -e /nido/user/.claude/.credentials.json && test ! -e /nido/user/.codex/auth.json && test -f /nido/user/.claude/skills/rehearsal/SKILL.md && test -f /nido/user/.claude/CLAUDE.md && test -f /nido/user/.codex/config.toml" \
@@ -601,9 +605,11 @@ else grep -q "fukan pin REFUSED" $T/step.out && ok "a commit neither the copy no
 if [ "$c" = brian ]; then
   step "brian's design check through the clutch's fukan (decision 9)"
   t0=$(date +%s)
-  docker exec -i $P-cli nido design:check :cwd /nido/code/brian > $T/design.out 2>&1; e=$?
+  docker exec -i $P-cli nido design:check :cwd /nido/code/brian > $T/design.out 2>&1 && e=0 || e=$?
   sed 's/^/  | /' $T/design.out | grep -v launcher | tail -12
   # 0: holds, 1: a violation — both a reading fukan made; 2: undecidable (fukan did not answer)
+  # (a docker exec or a bb that failed exits 1 too: the verb's own answer is asked for)
+  grep -q -E "design:check (ok|REFUSED) · " $T/design.out || e="$e, no answer of the verb's"
   case $e in 0|1) ok "brian's nido:design:check answered in $(( $(date +%s) - t0 ))s (exit $e: $(grep -o 'design:check.*' $T/design.out | head -1 | head -c 120))";;
     *) bad "brian's design:check could not be decided (exit $e)";; esac
   # brian has no canvas, so its check reads nothing: the readings that matter are the fabric's — a
@@ -661,7 +667,9 @@ if [ -n "$s" ] && [ "$c" = brian ] && [ -n "${AUTHLESS:-}" ]; then
   pending "revive of brian/$s is not rehearsed: brian's private deps need a real GitHub token, and none was available here (the mothership's rehearsal revives nido/landing-queue, whose deps are public — not a brian session)"
 elif [ -z "$s" ]; then
   echo "  | the copy holds no casualty on an open workstream a person works in: revive has nothing to offer"
-  if TAIL=10 run_block "12 · revive"; then ok "revive ran and offered nothing, as the copy's sessions say (bringing a session back NOT exercised by this copy)"
+  if TAIL=10 run_block "12 · revive"; then
+    grep -q "Nothing to revive" $T/step.out && ok "revive ran and offered nothing, as the copy's sessions say (bringing a session back NOT exercised by this copy)" \
+      || pending "revive ran, and did not say there was nothing to revive, where no casualty to offer was found: read its lines above"
   else bad "revive exited non-zero with nothing to offer"; fi
 else
   cd_=$(dirname "$wd"); case "$cd_" in *-worktrees) cd_=${cd_%-worktrees};; */.worktrees) cd_=$(dirname "$cd_");; esac
@@ -772,14 +780,16 @@ sed 's/^/  | /' $T/drop.out | tail -8
 [ $e = 0 ] && grep -q "no longer reads runs" $T/drop.out && ok "dropped runs" || bad "history:drop :names [runs] failed (exit $e)"
 hl=$(docker exec $P-cli sh -c 'ls /nido/history' 2>&1 | tr '\n' ' ')
 case "$hl" in "jobs ") ok "the cli reads jobs alone now: $hl";; *) bad "after dropping runs the history is '$hl'";; esac
-docker inspect -f '{{index .Config.Labels "nido.history"}}' $P-core | grep -q "runs=" && bad "the core's label still names runs" || ok "the core's label names runs no more, so an upgrade does not bring it back"
+lb=$(docker inspect -f '{{index .Config.Labels "nido.history"}}' $P-core 2>&1 || true)
+case "$lb" in *runs=*) bad "the core's label still names runs";; *jobs=*) ok "the core's label names runs no more, so an upgrade does not bring it back";; *) bad "the core's label after the drop: '$lb'";; esac
 i=0; until cli core:status 2>/dev/null | grep -q "serving:  yes"; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
 cli core:status | grep -q "serving:  yes" && ok "the core serves again on what it reads" || bad "the core does not serve after the drop"
 set +e; eval "$dropb" > $T/drop.out 2>&1; e=$?; set -e
 sed 's/^/  | /' $T/drop.out | tail -4
-docker exec $P-cli test -e /nido/history && bad "after dropping all of it /nido/history is still there" || ok "all of it dropped: nothing of the old home is mounted (exit $e)"
+w=$(docker exec $P-cli sh -c 'test -e /nido/history && echo there || echo gone' 2>&1 || true)
+[ $e = 0 ] && grep -q "runtime:history:drop ok" $T/drop.out && [ "$w" = gone ] && ok "all of it dropped: nothing of the old home is mounted" || bad "after dropping all of it (exit $e) /nido/history reads: $w"
 kr=$(docker exec $P-cli bb --config /opt/nido/src/bb.edn -e "(require 'nido.platform.launch) (print (count (str (:stdout (nido.platform.launch/kept-record \"$OLDJOB\" 1)))))" 2>/dev/null | tail -1)
-[ "${kr:-0}" = 0 ] && ok "the old Attempt's out reads as absent, not an error" || bad "kept-record after the drop: '$kr'"
+[ "$kr" = 0 ] && ok "the old Attempt's out reads as absent, not an error" || bad "kept-record after the drop: '$kr'"
 
 if [ -n "$SID" ]; then
   step "the conversation resumes from its relocated directory"

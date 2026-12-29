@@ -167,7 +167,8 @@ poll() { nido_in 'bb -e "$(cat)"' 2>&1 <<'CLJ' || true
 (require '[nido.coordinator.source.phonehome :as s])
 (let [got (atom [])]
   (s/poll-once! {:type :phonehome} (fn [e] (swap! got conj e) :ok))
-  (doseq [e @got] (println "EMITTED" (:id e) "|" (:title e))))
+  (doseq [e @got] (println "EMITTED" (:id e) "|" (:title e)))
+  (println "POLLED"))
 CLJ
 }
 
@@ -203,7 +204,7 @@ EOF
   left=$(ssh -o BatchMode=yes "$REMOTE" "ls $RDIR/machine/homes/far/phonehome/outbox/ | wc -l; docker run --rm -u 0 -v $P-machine:/nido/machine --entrypoint sh $RIMG -c 'ls /nido/machine/homes/far/phonehome/outbox/ | wc -l'")
   [ "$(echo $left)" = "0 0" ] && ok "deleted from both remote outboxes" || bad "left on $REMOTE: $(echo $left)"
   out=$(poll)
-  echo "$out" | grep -q EMITTED && bad "a second pass emitted again" || ok "a second pass emits nothing"
+  echo "$out" | grep -q EMITTED && bad "a second pass emitted again" || { echo "$out" | grep -q '^POLLED' && ok "a second pass emits nothing" || bad "the second pass: $(echo "$out" | tail -3)"; }
 else
   step "a mothership-like clutch's intake fetches the outboxes of a far machine over ssh (a container of this run's)"
   skipped=1; echo "  NOT SHOWN  the network between two real machines: the far one here is a container on this one"
@@ -248,10 +249,10 @@ EOF
   rec=$(nido_in "ls /nido/machine/homes/$C/phonehome/received/; ls /nido/machine/homes/$C/phonehome/inbox/ 2>/dev/null | wc -l" || true)
   echo "$rec" | grep -q "$ID1.edn" && echo "$rec" | grep -q "$ID2.edn" && [ "$(echo "$rec" | tail -1 | tr -d ' ')" = 0 ] \
     && ok "both acknowledged into received/, the inbox empty" || bad "home: $rec"
-  left=$(docker exec $P-sshd sh -c "ls $O1 $O2 | grep -c edn" || true)
+  left=$(docker exec $P-sshd sh -c "ls $O1 $O2 > /tmp/left && grep -c edn /tmp/left" || true)
   [ "$left" = 0 ] && ok "deleted from both outboxes there" || bad "$left file(s) left in the outboxes there"
   docker exec $P-sshd sh -c 'ls /srv/machine/homes/one/phonehome/rejected' 2>/dev/null | grep -q '^junk.edn' && ok "what is no message is set aside there, in rejected/" || bad "junk.edn is not in rejected/"
-  out=$(poll); echo "$out" | grep -q EMITTED && bad "a second pass emitted again" || ok "a second pass emits nothing"
+  out=$(poll); echo "$out" | grep -q EMITTED && bad "a second pass emitted again" || { echo "$out" | grep -q '^POLLED' && ok "a second pass emits nothing" || bad "the second pass: $(echo "$out" | tail -3)"; }
   # the same address answering under a key that is not the one kept for it
   msg "$ID3" | seed "$O1/$ID3.edn"
   printf 'far-box %s\n' "$(docker run --rm "$IMG" sh -c 'ssh-keygen -q -t ed25519 -N "" -f /tmp/k >/dev/null && cut -d" " -f1,2 /tmp/k.pub')" | put nido-ssh-known-hosts

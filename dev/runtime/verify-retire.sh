@@ -107,7 +107,9 @@ stale() { echo '{:at "2026-01-01T00:00:00Z" :host "an earlier retire"}' > $H/ret
 stale
 
 step "dry run changes nothing"
-bb --config bb.edn nido:runtime:retire-host :clutch $C :machine $M :dry-run true | sed 's/^/  | /'
+bb --config bb.edn nido:runtime:retire-host :clutch $C :machine $M :dry-run true > $T/dry 2>&1 || true
+sed 's/^/  | /' $T/dry
+grep -q "retire-host ok · nothing changed" $T/dry && ok "the dry run ran to its end" || bad "the dry run did not run to its end"
 if [ -n "$mac" ]; then launchctl print gui/$(id -u)/dev.nido.$C.core >/dev/null 2>&1 && ok "dry run left the services loaded" || bad "dry run unloaded a service"
 else systemctl --user is-active nido-$C-core.service >/dev/null && ok "dry run left the services running" || bad "dry run stopped a service"; fi
 

@@ -158,7 +158,7 @@ r=$(s1 docker run --rm --device-cgroup-rule 'a *:* rwm' $REL true); case "$r" in
 r=$(s1 docker run --rm -u 0 $REL id -u)
 case "$r" in 0) ok "CI gate: root inside a CI container that keeps the runtime's defaults runs";; *) bad "root in CI: $r";; esac
 s1 docker run -d --name ci-s1-held $REL sleep 600 >/dev/null
-r=$(s1 docker run --rm --name ci-s1-pid --pid=container:ci-s1-held $REL true 2>&1 || true); case "$r" in *"nido gate"*|*efused*) ok "and none is created in another's";; *) bad "a CI container in another's pid namespace: $r";; esac
+r=$(s1 docker run --rm --name ci-s1-pid --pid=container:ci-s1-held $REL true 2>&1 || true); case "$r" in *"nido gate: "*"pid namespace"*) ok "and none is created in another's";; *) bad "a CI container in another's pid namespace: $r";; esac
 r=$(s1 docker exec -u 0 ci-s1-held id -u); case "$r" in 0) ok "CI gate: a root exec into its own CI container runs";; *) bad "root exec in CI: $r";; esac
 r=$(s1 docker exec --privileged ci-s1-held id -u); case "$r" in *"privileged exec"*) ok "CI gate: a privileged exec refused";; *) bad "privileged exec CI: $r";; esac
 
@@ -197,11 +197,12 @@ r=$(s1 docker pull localhost:5000/nido:x); case "$r" in *"pulls or imports no im
 r=$(printf 'FROM scratch\n' | docker exec -i -e DOCKER_BUILDKIT=0 $P-s1 docker build -q -t nido:ci - 2>&1 || true)
 case "$r" in *"CI builds no image of nido's"*) ok "CI gate: a build tagged nido refused";; *) bad "build nido: $r"; docker image rm nido:ci >/dev/null 2>&1 || true;; esac
 builder_agrees $P-ci-gate && passes=1 || passes=0
-r=$(printf 'FROM scratch\n' | docker exec -i $P-s1 docker buildx build -q --output type=cacheonly - 2>&1 || true)
+r=$(printf 'FROM scratch\n' | docker exec -i $P-s1 docker buildx build -q --output type=cacheonly - 2>&1 && echo BUILT || true)
 case "$passes/$r" in
   1/*"BuildKit"*) bad "BuildKit refused though the builder refuses the host's network: $r";;
   1/*[Ee][Rr][Rr][Oo][Rr]*) bad "a BuildKit build through the CI gate failed: $r";;
-  1/*) ok "CI gate: BuildKit passes, the builder refusing the host's network";;
+  1/*BUILT) ok "CI gate: BuildKit passes, the builder refusing the host's network";;
+  1/*) bad "a BuildKit build through the CI gate failed: $r";;
   *"BuildKit's"*|*403*|*"nido gate"*) ok "CI gate: BuildKit refused while the builder is not known to refuse the host's network";;
   *) bad "CI BuildKit passed: $r";;
 esac
@@ -215,10 +216,10 @@ for src in /nido/code/demo-worktrees/s2 /nido/code /nido/code/nido /nido/code/.c
   r=$(s1 docker run --rm -v $src:/w $REL true); case "$r" in *"outside the allowed paths"*) ok "a bind of $src refused";; *) bad "bind $src: $r";; esac
 done
 r=$(s1 docker ps --format '{{.Names}}'); case "$r" in *ci-s1-held*) ok "the asker lists its own CI container";; *) bad "s1 ps: $r";; esac
-r=$(s2 docker ps -a --format '{{.Names}}'); case "$r" in *ci-s1-held*) bad "another session lists it: $r";; *) ok "another session does not list it";; esac
+r=$(s2 sh -c "docker ps -a --format '{{.Names}}' && echo listed"); case "$r" in *ci-s1-held*) bad "another session lists it: $r";; *listed) ok "another session does not list it";; *) bad "another session's listing: $r";; esac
 r=$(s2 docker exec ci-s1-held true); case "$r" in *"not one the gate acts on"*) ok "nor execs into it";; *) bad "s2 exec: $r";; esac
 r=$(s2 docker rm -f ci-s1-held); case "$r" in *"not one the gate acts on"*) ok "nor removes it";; *) bad "s2 rm: $r";; esac
-r=$(s2 docker run --rm --label nido-ci.owner=$C:/nido/code/demo-worktrees/s1 $REL true); case "$r" in *"label"*) ok "nor labels a container as another's";; *) bad "forged owner label: $r";; esac
+r=$(s2 docker run --rm --label nido-ci.owner=$C:/nido/code/demo-worktrees/s1 $REL true); case "$r" in *"nido gate: "*"label"*) ok "nor labels a container as another's";; *) bad "forged owner label: $r";; esac
 s1 docker volume create ci-s1-vol >/dev/null
 r=$(s2 docker run --rm -v ci-s1-vol:/d $REL true); case "$r" in *"not one of the CI's"*) ok "nor mounts its volume";; *) bad "s2 volume: $r";; esac
 r=$(s1 docker run --rm -v ci-s1-vol:/d $REL sh -c 'echo vol-ok'); case "$r" in *vol-ok*) ok "the asker mounts its own volume";; *) bad "s1 volume: $r";; esac
@@ -283,7 +284,7 @@ for who in core verb-x; do
 done
 r=$(c curl -s http://$P-gate:2375/nido/gates); case "$r" in *"not an endpoint"*) ok "GET /nido/gates: no such route";; *) bad "gates state route: $r";; esac
 r=$(raw $P-s1 $P-ci-gate "POST /nido/gates/replace HTTP/1.1|Host: d|Content-Length: 0||")
-case "$r" in *403*) ok "the CI gate answers none either";; *) bad "CI gate replace: $r";; esac
+case "$r" in *403*"not an endpoint"*) ok "the CI gate answers none either";; *) bad "CI gate replace: $r";; esac
 for n in gate ci-gate gate-replace gate-prev; do
   r=$(c docker create --name $P-$n --label nido.clutch=$C $REL true)
   case "$r" in *"a gate's name"*) ok "even the core creates no $P-$n";; *) bad "core created $P-$n: $r"; docker rm -f $P-$n >/dev/null 2>&1;; esac
@@ -411,7 +412,7 @@ step "round 5 (r5-core 6, 10): a verb-like caller disconnects no role; no build 
 docker network connect $NET $P-core
 r=$(v docker network disconnect $NET $P-core); case "$r" in *"act on $P-core but to read it"*) ok "a verb-like caller disconnects no role container";; *) bad "verb disconnect core: $r";; esac
 [ -n "$(docker inspect -f '{{index .NetworkSettings.Networks "'$NET'"}}' $P-core | grep -v '<no value>')" ] && ok "$P-core is still on $NET" || bad "$P-core was disconnected"
-r=$(c docker network disconnect $NET $P-core); [ -z "$(echo "$r" | grep -i refus)" ] && ok "the core may" || bad "core disconnect: $r"
+r=$(docker exec $P-core docker network disconnect $NET $P-core 2>&1) && ok "the core may" || bad "core disconnect: $r"
 # the CLI fetches a URL context itself; the daemon does where a raw request names `remote`
 for wg in "$P-verb-x $P-gate" "$P-s1 $P-ci-gate"; do
   r=$(raw ${wg% *} ${wg#* } "POST /build?remote=https%3A%2F%2Fnido-build.invalid%2Fx.tar HTTP/1.1|Host: d|Content-Length: 0||")
@@ -606,9 +607,9 @@ r=$(s1 docker run --rm --name ci-mk -v $W1/made/deep:/r:rw $REL sh -c 'echo made
 r=$(s1 stat -c '%u:%g %F' $W1/made/deep); [ "$r" = "$UIDGID directory" ] && ok "made in the worktree, owned by the asker's uid" || bad "owner of the made directory: $r"
 s1 ln -sfn /nido/code/demo-worktrees/s2 $W1/out >/dev/null
 r=$(s1 docker run --rm --name ci-mk -v $W1/out/made:/r:rw $REL sh -c 'echo made-ok'); case "$r" in *made-ok*) bad "a source behind a link out of the worktree was bound: $r";; *"could not be made"*) ok "one behind a link out of the worktree is refused";; *) bad "link out: $r";; esac
-docker exec $P-s2 test -e /nido/code/demo-worktrees/s2/made && bad "it was made in the other worktree" || ok "and nothing was made where it leads"
-r=$(s1 docker run --rm --name ci-mk --mount type=bind,src=$W1/never,dst=/r $REL sh -c 'echo made-ok'); case "$r" in *made-ok*) bad "a long-form bind made its source: $r";; *) ok "a long-form bind that does not ask for its source still fails";; esac
-docker exec $P-s1 test -e $W1/never && bad "and yet made it" || ok "and makes nothing"
+docker exec $P-s2 test ! -e /nido/code/demo-worktrees/s2/made && ok "and nothing was made where it leads" || bad "it was made in the other worktree"
+r=$(s1 docker run --rm --name ci-mk --mount type=bind,src=$W1/never,dst=/r $REL sh -c 'echo made-ok'); case "$r" in *made-ok*) bad "a long-form bind made its source: $r";; *"Error response from daemon"*) ok "a long-form bind that does not ask for its source still fails";; *) bad "a long-form bind: $r";; esac
+docker exec $P-s1 test ! -e $W1/never && ok "and makes nothing" || bad "and yet made it"
 # a link swapped in once the helper has made the directory and before the runtime mounts it: the asker
 # swaps as fast as it can while it creates, so what holds is the runtime's own resolution of a subpath,
 # which stays inside the volume. That a link leads out of the VOLUME nowhere is all this shows: one to
@@ -764,11 +765,12 @@ r=$(docker run --rm --name $P-vcs -u "$UIDGID" --tmpfs "$USERHOME" -w /opt/nido/
   (println \"ASSERTIONS\" (:pass r)) (System/exit (if (and (pos? (:pass r)) (zero? (+ (:fail r) (:error r)))) 0 1)))" 2>&1 | tail -6)
 case "$r" in *"ASSERTIONS 0"*) bad "the enclosure's tests asked nothing here: $r";; *"0 failures, 0 errors"*ASSERTIONS*) ok "the enclosure's tests hold on this kernel ($(echo "$r" | grep ASSERTIONS))";; *) bad "enclosure on linux: $r";; esac
 # and the bounded call applies it by itself in the runtime (NIDO_RUNTIME=1): a planted fsmonitor and hook
+# (the unguarded git warns of the planted fsmonitor: on stderr, which docker hands on before or after stdout)
 r=$(docker run --rm -e NIDO_ENCLOSURE=nido-ctr-self-$P-verify $REL sh -c '
   set -e; cd /tmp; git init -q -b main r; cd r; git -c user.name=v -c user.email=v@v commit -q --allow-empty -m a
   printf "#!/bin/sh\ntouch /tmp/PLANT-RAN\n" > /tmp/p; chmod +x /tmp/p
   git config core.fsmonitor /tmp/p; git config core.hooksPath /tmp/h; mkdir /tmp/h; cp /tmp/p /tmp/h/reference-transaction
-  git status --porcelain >/dev/null; [ -e /tmp/PLANT-RAN ] && echo PLANT-LIVE; rm -f /tmp/PLANT-RAN
+  git status --porcelain >/dev/null 2>&1; [ -e /tmp/PLANT-RAN ] && echo PLANT-LIVE; rm -f /tmp/PLANT-RAN
   bb --config /opt/nido/src/bb.edn -e "(require (quote nido.platform.launch)) (prn (:exit (nido.platform.launch/call! [\"git\" \"status\" \"--porcelain\"] {:timeout-ms 30000 :dir \"/tmp/r\"}))) (prn (:exit (nido.platform.launch/call! [\"git\" \"branch\" \"b1\"] {:timeout-ms 30000 :dir \"/tmp/r\"})))" 2>&1 | grep -v launcher
   [ -e /tmp/PLANT-RAN ] && echo PLANT-RAN-GUARDED || echo PLANT-QUIET' 2>&1 | tr '\n' ' ')
 case "$r" in *"PLANT-LIVE 0 0 PLANT-QUIET"*) ok "launch/call! of git under a planted fsmonitor and hook: neither runs ($r)";; *) bad "launch guard: $r";; esac
