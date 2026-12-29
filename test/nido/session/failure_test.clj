@@ -153,8 +153,9 @@
     (spit (str (fs/path state-dir "logs" "repl.log"))
           (str "nido: repl starting 2026-12-23T00:00:00Z\nan earlier run's own trouble\nnido: repl exited 2 — again in 3s\n"
                "nido: repl starting 2026-12-23T00:00:05Z\n" (str/join "\n" lines) "\nnido: repl exited 1 — again in 3s\n"
-               ;; begun as the bring-up waits: the run before it ended in this one
-               "nido: repl starting " (.truncatedTo (java.time.Instant/now) java.time.temporal.ChronoUnit/SECONDS) "\n"))
+               ;; begun as the bring-up waits, so after it began to, however long that takes: the run
+               ;; before it ended in this one
+               "nido: repl starting " (.truncatedTo (.plusSeconds (java.time.Instant/now) 60) java.time.temporal.ChronoUnit/SECONDS) "\n"))
     (try
       (with-redefs [nido.platform.runtime/image-id (fn [_ i] i)]
         (csession/up! (containers/owned call "session" (str "brian/" session)) {:clutch "b" :project "brian" :session session :worktree wt :state-dir state-dir
