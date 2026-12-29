@@ -105,7 +105,7 @@ cleanup() {
   # the anchors nido pinned them by
   clear_clutch
   for d in "$HIST" "$HIST.away"; do rmdir "$d" 2>/dev/null || true; done
-  for r in $R1 $R2 $R3 $R4 $(for c in ${LANDED:-}; do echo nido:$(echo $c | cut -c1-12); done); do
+  for r in $R1 $R2 $R3 $R4 $(for c in ${BASEC:-} ${LANDED:-}; do echo nido:$(echo $c | cut -c1-12); done); do
     id=$(docker image inspect -f '{{.Id}}' $r 2>/dev/null) || continue
     docker image rm $r "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true
   done
@@ -174,6 +174,19 @@ case "$o" in *"$real"*|*github*) bad "the scratch checkout names the real origin
 [ "$(echo "$o" | grep -c "$ORIGIN")" -ge 3 ] && ok "the release, main's own release.origin and the checkout's remote are all $ORIGIN" || { bad "$o"; exit 1; }
 in_cli 'nido-keep get nido-github >/dev/null; test $? = 3' && ok "and the clutch holds no GitHub token" || { bad "a GitHub token is on the secrets volume"; exit 1; }
 set +e  # from here every check reports, and the run goes on to the teardown
+
+running() { nido core:status 2>/dev/null > $T/status.out; sed -n 's/^running:  *\([^ ]*\).*/\1/p' $T/status.out | head -1; }
+# The services on a commit nido's main holds, before anything lands. ${C}1 was built by hand, from none:
+# whether it is past a landing cannot be told, so no landing moves it [landing-upgrade-takes-no-service-back],
+# and what one leaves owed is asked for again and again. The way out is the one its refusal names.
+on_main() {
+  [ "$(running)" = "${C}1" ] || return 0
+  BASEC=$(in_cli 'git --git-dir=/nido/code/git/nido.git rev-parse main' | tr -d '\r')
+  nido core:upgrade > $T/base.out 2>&1
+  i=0; until [ "$(running)" = "$(echo $BASEC | cut -c1-12)" ] && grep -q "serving:  yes" $T/status.out; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 3; done
+  case "$(running)" in "$(echo $BASEC | cut -c1-12)") ok "core:upgrade by hand put the services onto a commit nido's main holds ($(echo $BASEC | cut -c1-12))";;
+    *) bad "core:upgrade by hand onto nido's main: $(grep -v launcher $T/base.out | tail -3)";; esac
+}
 
 WTS=/nido/code/nido-worktrees
 V=${V:-v1}; W=${W:-w1}; L=${L:-l1}  # the plain session and the workstream's (REUSE=1 with another name starts anew)
@@ -417,6 +430,7 @@ fi
 fi
 
 if part land; then
+on_main
 step "nido land, to the scratch origin, of a change no claim reads"
 nido session:up :project nido $L > $T/upl.out 2>&1
 i=0; until docker ps --format '{{.Names}}' | grep -qx $P-nido-$L; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 2; done
@@ -481,6 +495,7 @@ say() { q "(let [s (st \"$1\")] (println \"$2:\" (pr-str {:step (step \"$1\") :c
 # main's tests cut down to three namespaces, once: one of them waits while the hold file is there
 HOLD=/nido/code/verify-verbs.hold; HELD=/nido/code/verify-verbs.held
 small_suite() {
+  on_main
   in_cli "$BARE cat-file -e main:test/nido/verify_hold_test.clj" 2>/dev/null && return 0
   echo "  | the scratch origin's main is given a tree with three small test namespaces; the whole suite is not what is looked at here"
   in_cli "set -e; rm -rf /nido/code/small; git clone -q /nido/code/git/nido.git /nido/code/small; cd /nido/code/small
@@ -539,7 +554,6 @@ main_is() { # <base> <n> <s>…
   [ -z "$(in_cli "$BARE rev-list --merges $b..main")" ] && in_cli "$BARE merge-base --is-ancestor $b main" && ok "main is linear" || bad "main is not linear from $(short $b)"
   signed=0; for c in $got; do in_cli "$BARE cat-file commit $c" | grep -q "^gpgsig -----BEGIN SSH SIGNATURE" && signed=$((signed+1)); done
   [ $signed = "$n" ] && ok "each of them signed" || bad "$signed of $n new commit(s) are signed"; }
-running() { nido core:status 2>/dev/null > $T/status.out; sed -n 's/^running:  *\([^ ]*\).*/\1/p' $T/status.out | head -1; }
 serves() { [ -n "$1" ] && case "$(running)" in "$1"*) grep -q "serving:  yes" $T/status.out;; *) false;; esac; }
 # the core serves release <r>, and the upgrade that put it there has gone, the cli it replaces last included
 await_release() { end=$(( $(date +%s) + $2 )); while :; do
