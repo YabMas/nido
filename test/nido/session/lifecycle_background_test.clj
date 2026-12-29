@@ -14,21 +14,26 @@
    [nido.platform.task-args :as task-args]))
 
 (deftest wait-false-returns-addressable-without-bringing-the-container-up
-  (with-session {}
-    (fn [wt {:keys [up spawned homes]}]
-      (let [r (lifecycle/up! "feat" {:project "brian" :wait false})]
-        (is (= {:session "feat" :boot-pid 4321} (dissoc r :log))
-            "it returns the handoff of the bring-up it spawned")
-        (is (re-find #"/state/brian--feat/logs/up\.log$" (:log r))
-            "whose output is the session's own state directory's"))
-      (is (empty? @up) "no container comes up in the calling process")
-      (is (= ["feat"] @spawned) "one background bring-up is spawned")
-      (is (= {:project-dir wt :project-name "brian" :instance-id "brian--feat"
-              :runtime-key "feat" :session-name "feat" :boot-pid 4321}
-             (dissoc (get (state/read-registry) wt) :created-at))
-          "the placeholder names the bring-up and no container, so cwd resolution finds the session")
-      (is (= :booting (state/entry-phase (get (state/read-registry) wt))))
-      (is (= [false] (map :design? @homes)) "the home is written, without the design"))))
+  ;; a machine that gives its boot an id, and one that gives none
+  (doseq [boot [{:id "B1" :began-at "2020-01-01T00:00:00Z"} nil]]
+    (with-session {}
+      (fn [wt {:keys [up spawned homes]}]
+        (with-redefs [proc/host-boot (constantly boot)]
+          (let [r (lifecycle/up! "feat" {:project "brian" :wait false})]
+            (is (= {:session "feat" :boot-pid 4321} (dissoc r :log))
+                "it returns the handoff of the bring-up it spawned")
+            (is (re-find #"/state/brian--feat/logs/up\.log$" (:log r))
+                "whose output is the session's own state directory's"))
+          (is (empty? @up) "no container comes up in the calling process")
+          (is (= ["feat"] @spawned) "one background bring-up is spawned")
+          (is (= (cond-> {:project-dir wt :project-name "brian" :instance-id "brian--feat"
+                          :runtime-key "feat" :session-name "feat" :boot-pid 4321}
+                   boot (assoc :host-boot (:id boot)))
+                 (dissoc (get (state/read-registry) wt) :created-at))
+              (str "the placeholder names the bring-up and no container, so cwd resolution finds the session,"
+                   " and the boot it was made in exactly where that has an id"))
+          (is (= :booting (state/entry-phase (get (state/read-registry) wt))))
+          (is (= [false] (map :design? @homes)) "the home is written, without the design"))))))
 
 (deftest a-start-handed-over-carries-what-a-failed-start-keeps
   ;; the background up! is the one that keeps the failure, so what it is not told is lost

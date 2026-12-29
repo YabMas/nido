@@ -315,12 +315,26 @@
 
 (deftest one-that-is-written-to-too-slowly-goes-on-where-it-was-cut-off
   (with-core
-    (fn [c]
-      (let [send-text! @#'api/send-text! slow? (atom false)]
-        (with-redefs [api/send-text! (fn [w ^String text]
-                                       (when (and @slow? (.contains text ":type")) (Thread/sleep 300))
+    (fn [{:keys [store derivation] :as c}]
+      (let [send-text! @#'api/send-text! held? (atom false) let-go (promise) commits (atom 0)
+            server #(:server @(:life @derivation))
+            both-follow? #(= 2 (count @(:subs (server))))
+            ;; a step is sent under the server's lock: with that free again, all of the last one was
+            all-sent? #(and (= (store/position store) (get-in (engine/value (:engine (server))) [:state :pos]))
+                            (locking (:lock (server)) true))]
+        ;; a queue of half the commits: it is full whichever message the writer is held at
+        (with-redefs [serve/defaults (assoc @#'serve/defaults :queue 4)
+                      api/send-text! (fn [w ^String text]
+                                       (when (and @held? (.contains text ":type")) (deref let-go 60000 nil))
                                        (send-text! w text))]
-          (is (some #{:cut-off} (:sent (new-workstreams! c (fn [commit] (reset! slow? true) (commit)))))))))))
+          (let [{:keys [sent]} (new-workstreams! c (fn [commit]
+                                                     (is (eventually both-follow?))
+                                                     (reset! held? true)
+                                                     (commit)
+                                                     (when (= 2 (swap! commits inc))
+                                                       (is (eventually all-sent?) "no step waits for one that is not written to")
+                                                       (deliver let-go true))))]
+            (is (some #{:cut-off} sent) (str "sent " sent))))))))
 
 (deftest a-follower-is-told-that-memory-halted-the-engine-and-not-that-it-is-behind
   (with-core

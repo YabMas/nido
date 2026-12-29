@@ -2,7 +2,8 @@
   "The reaper (nido.core.reconcile/reap!): it commits nothing resting on an Enclosure until its
    reading has answered and its end is confirmed [reap-converges], and every outcome it commits
    carries the Enclosure's meter [every-attempt-is-metered]."
-  (:require [clojure.string :as str]
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.core.buffer :as buffer]
             [nido.core.domain :as d]
@@ -1004,3 +1005,43 @@
     (when (:start-ticks me)
       (is (true? (reconcile/launcher-alive? (update me :process-started - 3600000))))
       (is (false? (reconcile/launcher-alive? (update me :start-ticks inc)))))))
+
+(defn- asked-in-the-container
+  "What `pid-running-in?` answers when its script, told of `proc` where it says /proc, is run by
+   this machine's own sh in place of a container's."
+  [proc pid since ticks]
+  (let [real launch/call!]
+    (with-redefs [launch/call! (fn [argv opts]
+                                 (let [[sh c script :as run] (drop-while #(not= "sh" %) argv)]
+                                   (assert (= 3 (count run)) (pr-str argv))
+                                   (real [sh c (str/replace script "/proc" proc)] opts)))]
+      (#'reconcile/pid-running-in? "a-container" pid since ticks))))
+
+(deftest the-script-that-asks-a-container-for-a-pid-tells-its-process-from-another
+  (testing "of a made-up /proc, on any machine"
+    (let [root (str (fs/create-temp-dir))
+          tck  (parse-long (str/trim (:out (launch/call! ["getconf" "CLK_TCK"] {:timeout-ms 5000}))))
+          at   (+ 1700000000000 (quot (* 1000 12345) tck))]
+      (try
+        (spit (str (fs/path root "stat")) "cpu  1 2 3\nbtime 1700000000\nprocesses 9\n")
+        (fs/create-dirs (fs/path root "7"))
+        ;; the name is free text, a parenthesis and spaces in it
+        (spit (str (fs/path root "7" "stat")) (str "7 (a) b (c) S " (str/join " " (range 4 22)) " 12345 99 98\n"))
+        (is (true? (asked-in-the-container root 7 0 12345)))
+        (is (false? (asked-in-the-container root 7 at 12346)) "its number was given to another start")
+        (is (true? (asked-in-the-container root 7 at nil)))
+        (is (false? (asked-in-the-container root 7 (- at 3600000) nil)))
+        (is (false? (asked-in-the-container root 8 at 12345)) "there is no such process")
+        (finally (fs/delete-tree root)))))
+  (testing "of this machine's real processes"
+    (if-not (fs/exists? "/proc/self/stat")
+      (println "nido.core.reconcile-test: this machine has no /proc; asking after real processes checked nothing")
+      (let [{:keys [pid process-started start-ticks]} (launch/launcher)
+            ended (.start (ProcessBuilder. ["true"]))]
+        (.waitFor ended)
+        (is (pos-int? start-ticks))
+        (is (true? (asked-in-the-container "/proc" pid 0 start-ticks)) "alive, by the ticks nido recorded of it")
+        (is (true? (asked-in-the-container "/proc" pid process-started nil)) "alive, by the wall clock nido recorded")
+        (is (false? (asked-in-the-container "/proc" pid process-started (inc start-ticks))) "its number was given to another start")
+        (is (false? (asked-in-the-container "/proc" pid (- process-started 3600000) nil)))
+        (is (false? (asked-in-the-container "/proc" (.pid ended) process-started start-ticks)) "gone")))))

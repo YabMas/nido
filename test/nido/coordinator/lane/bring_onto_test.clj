@@ -79,6 +79,13 @@
     (is (m/validate rebase/RebaseOutcome o) (pr-str o))
     o))
 
+(defn- again!
+  "`bring!` onto the main a rebase cut off a moment ago went onto. A commit's time is in whole seconds,
+   and jj refuses to make a commit there already is, as this one would be within the second."
+  [unit commit]
+  (Thread/sleep 1100)
+  (bring! unit commit))
+
 (defn- file [wt f] (let [p (fs/path wt f)] (when (fs/exists? p) (slurp (str p)))))
 
 (deftest a-clean-rebase-keeps-what-is-uncommitted
@@ -133,7 +140,7 @@
                          o  (cut m2)]
                      (is (= [:failed nil] ((juxt :outcome :paths) o)) "it says nothing of a newer main")
                      (is (str/includes? (:words o) "a.txt")))
-                   (is (= {:outcome :conflicted :onto m1 :paths ["a.txt"]} (bring! unit m1)))))))))
+                   (is (= {:outcome :conflicted :onto m1 :paths ["a.txt"]} (again! unit m1)))))))))
 
 (deftest a-held-aside-conflict-whose-undo-fails-is-named
   (in-repo :git
@@ -237,7 +244,7 @@
                    (is (= :occupied (:outcome (bring! unit m1))) "retried onto the same main")
                    (is (= was (tips)) "nothing was put back"))
                  (reset! there nil)
-                 (is (= :conflicted (:outcome (bring! unit m1))) "once vacant, put back and tried again"))))))
+                 (is (= :conflicted (:outcome (again! unit m1))) "once vacant, put back and tried again"))))))
 
 (deftest putting-back-a-cut-off-rebase-moves-nothing-when-the-retry-would-carry-an-occupied-workspace
   ;; [carried-workspace-occupied-is-not-moved]: a workspace that came to stand on the arc the undo
@@ -258,7 +265,7 @@
                    (is (= :occupied (:outcome (bring! unit m1))))
                    (is (= was (tip!)) "the cut-off rebase was not put back")
                    (reset! there nil)
-                   (is (= :conflicted (:outcome (bring! unit m1))) "once vacant, put back and tried again")))))))
+                   (is (= :conflicted (:outcome (again! unit m1))) "once vacant, put back and tried again")))))))
 
 (deftest a-rebase-an-agent-left-is-never-put-back
   (doseq [kind [:jj :git]]

@@ -277,8 +277,8 @@ nido workstream:show :project nido :ws-id "$WS" > $T/ws-show.out 2>&1; answers 0
 step "a commit made in a session, and by a Job, carries the clutch's name"
 r=$(sess $V 'jj new -m probe >/dev/null 2>&1; echo x > probe.txt; jj log --no-graph -r @ -T "author ++ \"|\" ++ committer"; jj abandon >/dev/null 2>&1')
 case "$r" in *"verify@nido.invalid"*"|"*"verify@nido.invalid"*) ok "in a session: $r";; *) bad "in a session: $r";; esac
-r=$(in_core "(require '[nido.platform.launch :as l]) (let [d (str (babashka.fs/create-temp-dir))] (l/sh! {:dir d :timeout-ms 20000} \"git\" \"init\" \"-q\" \".\") (println (:out (l/sh! {:dir d :timeout-ms 20000} \"git\" \"var\" \"GIT_COMMITTER_IDENT\"))))")
-case "$r" in *"Verify Verbs <verify@nido.invalid>"*) ok "a guarded git call of the core's: $r";; *) bad "the core's git: $r";; esac
+r=$(in_core "(require '[nido.platform.launch :as l]) (let [d (str (babashka.fs/create-temp-dir)) g (fn [& a] (let [r (apply l/sh! {:dir d :timeout-ms 20000} \"git\" a)] (if (= 0 (:exit r)) (clojure.string/trim (:out r)) (str \"git \" (first a) \" exit \" (:exit r) \" \" (:err r)))))] (g \"init\" \"-q\" \".\") (println (g \"log\" \"-1\" \"--format=%an <%ae>|%cn <%ce>\" (g \"commit-tree\" (g \"write-tree\") \"-m\" \"probe\"))))")
+case "$r" in *"Verify Verbs <verify@nido.invalid>|Verify Verbs <verify@nido.invalid>"*) ok "a commit by a guarded git call of the core's: $r";; *) bad "the core's git: $r";; esac
 fi
 
 if part records; then

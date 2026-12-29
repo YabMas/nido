@@ -79,6 +79,15 @@
              (sut/host-boot)))
       (is (= 0.52 (sut/load-average))))))
 
+(deftest the-boot-s-id-is-the-kernel-s-own
+  (let [f "/proc/sys/kernel/random/boot_id"]
+    (if-not (fs/exists? f)
+      (println "nido.platform.process-test: this machine has no" f "- reading the real one checked nothing")
+      ;; read by another program: what is under test is how nido reads a /proc file
+      (let [said (str/trim (:out (nido.platform.launch/call! ["cat" f] {:timeout-ms 5000})))]
+        (is (re-matches #"[0-9a-f-]{36}" said))
+        (is (= said (:id (sut/host-boot))))))))
+
 ;; ---------------------------------------------------------------------------
 ;; wait-within! — a wall clock on a launched process
 

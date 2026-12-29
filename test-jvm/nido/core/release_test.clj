@@ -423,3 +423,12 @@
             (is (= resumed (store/leases s))))
           (finally (writer/stop! w))))
       (finally (store/close s)))))
+
+(deftest the-host-boot-a-start-accounts-for-is-the-kernel-s-own
+  ;; on the JVM, which the core runs on: babashka reads a /proc file otherwise
+  (let [f "/proc/sys/kernel/random/boot_id"]
+    (if-not (.exists (io/file f))
+      (println "nido.core.release-test: this machine has no" f "- reading the real one checked nothing")
+      (let [said (.trim ^String (:out (launch/call! ["cat" f] {:timeout-ms 5000})))]
+        (is (re-matches #"[0-9a-f-]{36}" said))
+        (is (= said (#'release/host-boot-id)))))))

@@ -40,10 +40,22 @@
   (let [d (str (fs/create-temp-dir {:prefix "enc-linux"}))]
     (try (f #(str d "/" %)) (finally (fs/delete-tree d)))))
 
+(defn- placed-in
+  "The Enclosure process `pid`, else this one, is in by its place, or nil where nothing says one."
+  ([] (placed-in (.pid (java.lang.ProcessHandle/current))))
+  ([pid] (#'container/placed-by #{} pid)))
+
+(defn- taken-in
+  "The Enclosure of the process that took in orphan `pid`, or nil where that is the container's first,
+   which is nobody's place, or one that is in none: a Job's own init, below the first, carries the Job's."
+  [pid]
+  (let [p (parse-long (second (#'container/stat-of pid)))]
+    (when (< 1 p) (placed-in p))))
+
 (defn- in-own
-  "Call `f` as a process of this container's own Enclosure."
+  "Call `f` as a process of the Enclosure this one is in, else of this container's own."
   [f]
-  (with-redefs-fn {#'launch/placement (constantly {:env {"NIDO_ENCLOSURE" (container/self-id)}})} f))
+  (with-redefs-fn {#'launch/placement (constantly {:env {"NIDO_ENCLOSURE" (or (placed-in) (container/self-id))}})} f))
 
 (defn- called
   "What the bounded call of shell `script`, made in this container's own Enclosure, answers at a
@@ -115,9 +127,14 @@
               (let [m (set (:members (enclosure/members call id)))]
                 (is (every? m [chat bare kept]))
                 (is (not-any? m [other-pid orphan]))))
-            (let [r (enclosure/end! call id)]
+            (let [job (taken-in orphan)
+                  r   (enclosure/end! call id)]
               (is (true? (:ended r)) (str (:why r)))
-              (is (some #{orphan} (:undecided r)) "the one no ancestor places is said, and holds up no end")
+              ;; a Job is its container, so what is in the Job ends as its container does
+              (if job
+                (do (is (= (placed-in) job) "the Job's own init took in the one whose starter is gone: it is in the Job this runs in")
+                    (is (not-any? #{orphan} (:undecided r)) "and is not said to be undecided"))
+                (is (some #{orphan} (:undecided r)) "the one no ancestor places is said, and holds up no end"))
               (is (every? ended? [chat bare kept]))
               (is (every? lives? [other-pid orphan]) "another chat's, and what may be another's, are left"))
             (finally (run! kill! [chat other-pid orphan bare kept]) (.destroyForcibly p))))))))

@@ -1666,3 +1666,53 @@
         (is (nil? (#'launch/owner-durable enc)) "the detached start the record authorizes"))
       (is (re-find #"not-an-owned-process" (str (#'launch/owner-durable enc)))
           "and it is not remembered as confirmed"))))
+
+;; ── the forks refused [a-refused-run-is-resource-exhausted] ──────────────────
+
+(deftest no-count-of-refused-forks-is-not-a-count-of-none
+  (let [above #(#'launch/refusals-above (str *root* "/cg") "/a/b")
+        put!  (fn [f s] (fs/create-dirs (fs/parent (str *root* "/cg/" f))) (spit (str *root* "/cg/" f) s))]
+    (fs/create-dirs (str *root* "/cg/a/b"))
+    (is (nil? (above)) "no level keeps one")
+    (put! "a/b/pids.events" "max 0\n")
+    (is (= 0 (above)) "one level does, and nothing was refused")
+    (put! "a/pids.events" "max 9\n")
+    (put! "a/pids.events.local" "max 4\n")
+    (is (= 4 (above)) "each level's own, not what it sums of those below"))
+  (testing "nor is it kept as one"
+    (let [kept (fn [n] (with-redefs [launch/cgroup-pid-refusals (constantly n)]
+                         (let [dir (io/file (str *root* "/kept-" n))]
+                           (fs/create-dirs dir)
+                           (#'launch/keep-pid-refusals! dir "pid-refusals-before")
+                           (when (fs/exists? (io/file dir "pid-refusals-before"))
+                             (slurp (io/file dir "pid-refusals-before"))))))]
+      (is (nil? (kept nil)))
+      (is (= "0" (kept 0))))))
+
+(deftest the-forks-this-machine-refused-are-read-off-its-own-cgroup
+  (let [;; read by another program; nil where this process's cgroup keeps no count
+        said    (fn [f] (some-> (launch/call! ["sh" "-c" (str "g=$(sed -n 's/^0:://p' /proc/self/cgroup) && sed -n 's/^max //p' \"/sys/fs/cgroup$g/" f "\"")]
+                                              {:timeout-ms 5000})
+                                :out str/trim parse-long))
+        dir     (io/file (str *root* "/refusals"))
+        wrapped (fn []
+                  (fs/create-dirs dir)
+                  (let [p (.start (doto (ProcessBuilder. ^java.util.List
+                                         (#'launch/wrapper-argv (str dir) {:lock 1 :piddir 0 :tether 0 :refusals 1 :in :other :out :kept :err :kept}
+                                                                nil ["true"]))
+                                    (.redirectErrorStream true)))]
+                    (slurp (.getInputStream p))
+                    (is (= 0 (.waitFor p)))
+                    (when (fs/exists? (io/file dir "pid-refusals")) (parse-long (slurp (io/file dir "pid-refusals"))))))
+        before  (said "pids.events")
+        own     (or (said "pids.events.local") before)
+        kept    (wrapped)]
+    (if (nil? before)
+      (do (println "nido.platform.launch-test: this process's cgroup keeps no count of refused forks; reading a real one checked nothing")
+          (is (nil? kept) "and the wrapper keeps none, rather than 0"))
+      (let [above (#'launch/cgroup-pid-refusals)]
+        ;; the count only rises, and may between two readings
+        (is (some? kept) "the wrapper read it")
+        (is (<= before (or kept -1) (said "pids.events")))
+        (is (some? above) "the launcher read it")
+        (is (<= own (or above -1)) "its own level's, and its ancestors' with it")))))
