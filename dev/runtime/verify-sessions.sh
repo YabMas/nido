@@ -105,7 +105,7 @@ running() { r=$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null) && echo
 clear_clutch() {
   ids=$(docker ps -aq --filter label=nido.clutch=$C); [ -n "$ids" ] && docker rm -f $ids >/dev/null 2>&1 || true
   # what carries no label of the clutch's goes by its exact name: a prefix is a longer clutch's too
-  for x in gate ci-gate signer gate-prev ci-gate-prev signer-prev locker; do docker rm -f "$P-$x" >/dev/null 2>&1 || true; done
+  for x in gate ci-gate signer gate-prev ci-gate-prev signer-prev locker; do docker rm -f -v "$P-$x" >/dev/null 2>&1 || true; done
   for v in machine code claude cache ctl secrets signer signer-key demo-pg-data brian-pg-data brian-document-service-data; do docker volume rm -f $P-$v >/dev/null 2>&1 || true; done
   docker network rm $P $P-api $P-ci >/dev/null 2>&1 || true
 }
@@ -825,7 +825,7 @@ CLJ
   cd /nido/code/nido && git init -q -b main && git add -A && git -c user.name=nido -c user.email=nido@localhost commit -qm init
   git worktree add -q -b $PV /nido/code/nido-worktrees/$PV
   cp \$NIDO_HOME/projects.edn /tmp/projects.before
-  bb -e '(let [f (str (System/getenv \"NIDO_HOME\") \"/projects.edn\")] (spit f (pr-str (assoc (clojure.edn/read-string (slurp f)) \"nido\" {:directory \"/nido/code/nido\"}))))'
+  bb --config /opt/nido/src/bb.edn -e '(let [f (str (System/getenv \"NIDO_HOME\") \"/projects.edn\")] (spit f (pr-str (assoc (clojure.edn/read-string (slurp f)) \"nido\" {:directory \"/nido/code/nido\"}))))'
   bb --config /opt/nido/src/bb.edn -e '(require (quote nido.ui.side-chat)) ((resolve (quote nido.ui.side-chat/append!)) \"$PV\" :started nil {:role :ui})'" > $T/pv.out 2>&1 \
   || bad "the preview's chat and worktree: $(grep -v launcher $T/pv.out | tail -4)"
 for how in "GET" "POST"; do
@@ -962,7 +962,7 @@ case "$g" in '["'*) [ "$g" = "$d" ] && ok "the gate passes the runtime's ExecIDs
 nido session:up :project demo s7o :wait true > $T/s7b.out 2>&1 && bad "up s7o was made over a release that still runs" || ok "s7o's own up refuses meanwhile"
 grep -q "was not seen to end and may still run" $T/s7b.out && ok "naming it: $(grep -o 'a command run on that copy[^(]*' $T/s7b.out | head -1 | cut -c1-200)" || bad "up s7o's refusal: $(grep -v launcher $T/s7b.out | tail -3)"
 [ "$(waits)" = 1 ] && ok "and no second one was started beside it" || bad "DROP ROLE under way: $(waits)"
-docker rm -f $P-locker >/dev/null
+docker rm -f -v $P-locker >/dev/null   # with the volume its image declares
 i=0; until [ "$(waits)" = 0 ] || [ $i -ge 30 ]; do i=$((i+1)); sleep 1; done
 [ "$(psql_pg "select count(*) from pg_roles where rolname='$S7'")" = 0 ] && ok "let go, it ends by itself, its work done" || bad "s7o's role is still there"
 nido session:up :project demo s7o :wait true > $T/s7c.out 2>&1 && ok "then up s7o pays the release and provisions" || bad "up s7o after it ended: $(grep -v launcher $T/s7c.out | tail -5)"

@@ -30,13 +30,15 @@ s=$(shown); case "$s" in *'"ka"'*|*' ka'*|*'[ka'*) bad "what is shown still hold
 [ -n "$c0" ] && [ "$(chats_of $UP)" = "$c0" ] && ok "and its $c0 chats are not ended" || bad "the Session held $c0 chats and holds $(chats_of $UP)"
 works kb && [ "$(held $UP kb)" = "$kb0" ] && ok "kb and the chat in it are as they were" || bad "kb was $kb0 and is $(held $UP kb)"
 nido session:up :project demo ka :runtime-key $K3 :wait true > $T/ka2.out 2>&1; H=$(held $UP ka)
-case "$H" in "up :brought-up "*) ok "ka is up in the log as its session:up returns";; *) bad "after the up ka is: $H; $(grep -v launcher $T/ka2.out | tail -4)";; esac
+# by the bring-up's own word, or by its heartbeat where the core heard that first
+case "$H" in "up :brought-up "*|"up :beat "*) ok "ka is up in the log as its session:up returns";; *) bad "after the up ka is: $H; $(grep -v launcher $T/ka2.out | tail -4)";; esac
 
 step "one of two sessions stopped on purpose is down at once, the other stays up; the last takes the Session down"
 nido session:down :project demo ka > $T/ka3.out 2>&1; H=$(held $UP ka)
 case "$H" in "down :stopped "*) ok "ka is down by :stopped as its session:down returns";; *) bad "after its down ka is: $H";; esac
 works_on kb 90 && [ "$(held $UP kb)" = "$kb0" ] && [ "$(down_at $UP)" = none ] && ok "90s later kb and its chat go on, with no fact of kb and no down of the Session" || bad "kb was $kb0 and is $(held $UP kb); $(rt_says $UP)"
-case "$(held $UP ka)" in "down :stopped "*) ok "and ka did not come up again by a late heartbeat";; *) bad "ka is $(held $UP ka)";; esac
+# down still, or, once intake recorded that it left the Session, nothing is held of it
+H=$(held $UP ka); case "$H" in "down :stopped "*|"none "*) ok "and ka did not come up again by a late heartbeat ($H)";; *) bad "ka is $H";; esac
 nido session:down :project demo kb > $T/kb3.out 2>&1
 case "$(held $UP kb)|$(down_at $UP)" in *"|none"|*"|") bad "kb was the last, and no down of the Session is committed: $(rt_says $UP)";; "down "*) ok "kb's down, the last, is committed with the Session's";; *) bad "kb: $(held $UP kb)";; esac
 
@@ -89,10 +91,11 @@ held_until $UP ka "up :beat" 20 && ok "and ka, heard, is up in the log" || bad "
 [ "$(held $UP kb)|$(down_at $UP)" = "$b0|$d0" ] && [ "$(docker inspect -f '{{.State.StartedAt}}' $P-intake)" = "$i0" ] && ok "with no new fact of kb, no down of the Session, and intake the same process" || bad "kb was $b0 and is $(held $UP kb); $(rt_says $UP); intake started $i0, now $(docker inspect -f '{{.State.StartedAt}}' $P-intake)"
 
 step "a session that runs no service, stopped on purpose, stays down"
+in_cli 'echo "{:profiles {:full {:services :all :worktree {:strategy :git-worktree}} :lite {:services [] :worktree {:strategy :git-worktree}}}}" > $NIDO_HOME/projects/demo/session-profiles.edn'
 nido session:up :project demo kl :session-profile :lite :wait true > $T/kl.out 2>&1; LRT=$(rt_of kl)
 if held_until $LRT kl "up " 60; then
   nido session:down :project demo kl > $T/kl2.out 2>&1; held_until $LRT kl "down :stopped" 10 || bad "after its down kl is: $H"
-  l0=$(held $LRT kl); sleep 200; [ "$(held $LRT kl)" = "$l0" ] && ok "kl is down still, 200s later" || bad "kl was $l0 and is $(held $LRT kl)"
+  l0=$(held $LRT kl); sleep 200; H=$(held $LRT kl); case "$H" in "$l0"|"none "*) ok "kl is down still, 200s later ($H)";; *) bad "kl was $l0 and is $H";; esac
 else bad "kl never came up in the log: $H; $(grep -v launcher $T/kl.out | tail -4)"; fi
 nido session:destroy :project demo kl > $T/kl3.out 2>&1 || bad "destroy kl: $(grep -v launcher $T/kl3.out | tail -3)"
 
