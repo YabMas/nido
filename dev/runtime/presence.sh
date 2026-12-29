@@ -1,14 +1,19 @@
 # Sourced by verify-sessions.sh: which sessions are up, as the core records it in its log
 # (:session-presence, one fact per change), looked at from outside while containers are killed,
 # stopped, and the core is replaced. Uses that script's ok, bad, step, nido, in_cli and work_in.
-# What a session's Session holds of it, "<up|down|none> <why> <at, epoch ms>": the time moves with
-# every fact, so the same answer twice says that nothing was committed between.
+# The last fact the core committed of a session, read from its log, "<up|down|none> <why> <at, epoch ms>":
+# the time moves with every fact, so the same answer twice says that nothing was committed between. The
+# Session itself forgets a session that left it, within seconds of its stop.
+fact_of() { # <runtime> <session>: the fact, as the log's row
+  echo "select row from murmur_change where rel = 'session-presence' and op = 'assert' and row like '%:ws \"session:demo/$1\"%' and row like '%:name \"$2\",%' order by pos desc, idx desc limit 1;" \
+    | in_cli 'sqlite3 -readonly "$NIDO_HOME/core/murmur.db"' 2>&1 | tail -1; }
 held() { # <runtime> <session>
-  in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote [nido.core.client :as c])) (let [r (c/state (c/session-key \"demo\" \"$1\")) p (get-in r [:state :presence \"$2\"])] (println (cond (nil? (:state r)) \"unanswered\" (nil? p) \"none\" (:up? p) \"up\" :else \"down\") (:why p) (:at p)))'" 2>&1 | grep -v launcher | tail -1; }
+  _f=$(fact_of "$1" "$2")
+  case "$_f" in "") echo "none";; *":op :came-up"*|*":op :went-down"*) printf '%s\n' "$_f" | sed 's/^{:at \([0-9]*\),.*:op :\([a-z-]*\),.*:why \(:[a-z-]*\).*/\2 \3 \1/; s/^came-up/up/; s/^went-down/down/';; *) echo "unread: $_f";; esac; }
 held_until() { # <runtime> <session> <what it begins with> <seconds>: the last answer in $H
   _e=$(( $(date +%s) + $4 )); while :; do H=$(held "$1" "$2"); case "$H" in "$3"*) return 0;; esac; [ "$(date +%s)" -ge $_e ] && return 1; sleep 2; done; }
 since_of() { # <runtime> <session>: the registration the last fact of it is of
-  in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote [nido.core.client :as c])) (println (str \"since:\" (get-in (c/state (c/session-key \"demo\" \"$1\")) [:state :presence \"$2\" :since])))'" 2>&1 | sed -n 's/^since://p' | tail -1; }
+  fact_of "$1" "$2" | sed -n 's/.*:since "\([^"]*\)".*/\1/p'; }
 last_beat() { in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote [nido.platform.heartbeat :as h])) (println (get (h/beats (System/getenv \"NIDO_HOME\") [[\"demo\" \"$1\"]]) [\"demo\" \"$1\"]))'" 2>&1 | grep -v launcher | tail -1; }
 # the sessions the board, the TUI and the pane show as up
 shown() { in_cli "bb --config /opt/nido/src/bb.edn -e '(require (quote nido.boot.launcher)) (nido.boot.launcher/bind!) (println (vec (sort ((requiring-resolve (quote nido.coordinator.work/live-session-names)) :demo))))'" 2>&1 | grep -v launcher | tail -1; }
@@ -37,8 +42,7 @@ step "one of two sessions stopped on purpose is down at once, the other stays up
 nido session:down :project demo ka > $T/ka3.out 2>&1; H=$(held $UP ka)
 case "$H" in "down :stopped "*) ok "ka is down by :stopped as its session:down returns";; *) bad "after its down ka is: $H";; esac
 works_on kb 90 && [ "$(held $UP kb)" = "$kb0" ] && [ "$(down_at $UP)" = none ] && ok "90s later kb and its chat go on, with no fact of kb and no down of the Session" || bad "kb was $kb0 and is $(held $UP kb); $(rt_says $UP)"
-# down still, or, once intake recorded that it left the Session, nothing is held of it
-H=$(held $UP ka); case "$H" in "down :stopped "*|"none "*) ok "and ka did not come up again by a late heartbeat ($H)";; *) bad "ka is $H";; esac
+H=$(held $UP ka); case "$H" in "down :stopped "*) ok "and ka did not come up again by a late heartbeat";; *) bad "ka is $H";; esac
 nido session:down :project demo kb > $T/kb3.out 2>&1
 case "$(held $UP kb)|$(down_at $UP)" in *"|none"|*"|") bad "kb was the last, and no down of the Session is committed: $(rt_says $UP)";; "down "*) ok "kb's down, the last, is committed with the Session's";; *) bad "kb: $(held $UP kb)";; esac
 
@@ -95,7 +99,7 @@ in_cli 'echo "{:profiles {:full {:services :all :worktree {:strategy :git-worktr
 nido session:up :project demo kl :session-profile :lite :wait true > $T/kl.out 2>&1; LRT=$(rt_of kl)
 if held_until $LRT kl "up " 60; then
   nido session:down :project demo kl > $T/kl2.out 2>&1; held_until $LRT kl "down :stopped" 10 || bad "after its down kl is: $H"
-  l0=$(held $LRT kl); sleep 200; H=$(held $LRT kl); case "$H" in "$l0"|"none "*) ok "kl is down still, 200s later ($H)";; *) bad "kl was $l0 and is $H";; esac
+  l0=$(held $LRT kl); sleep 200; H=$(held $LRT kl); case "$H" in "$l0") ok "kl is down still, 200s later";; *) bad "kl was $l0 and is $H";; esac
 else bad "kl never came up in the log: $H; $(grep -v launcher $T/kl.out | tail -4)"; fi
 nido session:destroy :project demo kl > $T/kl3.out 2>&1 || bad "destroy kl: $(grep -v launcher $T/kl3.out | tail -3)"
 

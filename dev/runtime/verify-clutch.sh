@@ -138,7 +138,7 @@ cleanup() {
   docker image rm $R1 $R2 $RX $RXD $RXH $RXP $RXN $RXM $RXR $RXE $RXS $RXO $RXQ $RXU >/dev/null 2>&1 || true
   for img in ${LANDIMG:-} ${BASEIMG:-} ${COREIMG:-} ${TIMG:-}; do docker image rm $img >/dev/null 2>&1 || true; done
   # each release's anchor (nido-pin:<id>), by the ids recorded as they were built
-  for id in ${PIN0:-} ${GPIN:-} ${PIN1:-} ${PIN2:-} ${PINX:-} ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
+  for id in ${PIN0:-} ${GPIN:-} ${PIN1:-} ${PIN2:-} ${PINX:-} ${PINXD:-} ${LPIN:-} ${BPIN:-} ${WPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
   docker image rm "nido-census@*" >/dev/null 2>&1 || true
   unplant
   docker image rm nido:$C-gr $P-plant >/dev/null 2>&1 || true
@@ -1211,6 +1211,7 @@ gone_upgrader
 origin_main $CORECH
 r=$(land "{:commit \"$CORECH\" :surface-only? true}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1)
 v=$(verdict $lid); echo "  | $v"
+WPIN=$(docker image inspect -f '{{.Id}}' $COREIMG 2>/dev/null || echo none)   # what that one built: the maker below builds the commit again
 case "$v" in *":failed"*"differs from the running core"*"outside the dashboard: nido.core.release"*) ok "a core change asked as Surface-only is refused, by the upgrader's own comparison, which names it";; *) bad "a core change asked as Surface-only: $r / $v";; esac
 [ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$LPIN" ] && [ "$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' ')" = "$dcid0" ] && ok "and moved nothing" || bad "a role was moved by it"
 gone_upgrader
@@ -1457,7 +1458,7 @@ docker volume rm -f $P-machine >/dev/null 2>&1 || true  # the runtime's machine 
 grep -v launcher $T/down.out | tr '\n' ' ' | sed 's/^/  | /'; echo
 # each release's anchor (nido-pin:<id>) goes with it: nothing of this clutch runs any more
 # by the ids recorded at the start: pruning may have removed a release's tag already
-for id in $PIN0 ${GPIN:-} $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-} ${BASEID:-} ${NB:-} ${LBASE:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
+for id in $PIN0 ${GPIN:-} $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${WPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-} ${BASEID:-} ${NB:-} ${LBASE:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
 docker image rm $R1 $R2 $RX $RXD $RXH $RXP $RXN $RXM $RXR $RXE $RXS $RXO $RXQ $RXU nido:$C-gr >/dev/null 2>&1 || true
 for img in ${LANDIMG:-} ${BASEIMG:-} ${COREIMG:-} ${TIMG:-}; do docker image rm $img >/dev/null 2>&1 || true; done
 trap - EXIT
@@ -1466,7 +1467,7 @@ trap - EXIT
 [ -z "$(docker volume ls -q --filter name=$P-)" ] && ok "no $P- volume left" || bad "volumes left"
 [ -z "$(docker network ls -q --filter name=$P-)" ] && ok "no $P- network left" || bad "networks left"
 [ -z "$(docker images -q "nido:$C*")" ] && ok "no nido:$C image left" || bad "images left"
-left=""; for id in $PIN0 ${GPIN:-} $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image inspect "nido-pin:${id#sha256:}" >/dev/null 2>&1 && left="$left $id";; esac; done
+left=""; for id in $PIN0 ${GPIN:-} $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${WPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image inspect "nido-pin:${id#sha256:}" >/dev/null 2>&1 && left="$left $id";; esac; done
 [ -z "$left" ] && ok "no anchor of this run's releases left" || bad "anchors left:$left"
 rm -rf "$T"
 echo; echo "$(uname -n) $(uname -m)${PART:+ part $PART}: $pass passed, $fail failed, $pend pending"
