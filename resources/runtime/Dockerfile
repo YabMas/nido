@@ -116,10 +116,15 @@ RUN case "$TARGETARCH" in arm64) a=aarch64; s=${COZO_SHA256_arm64};; *) a=x86_64
 ENV DISABLE_AUTOUPDATER=1
 COPY npm-package.json /opt/nido/tools/npm/package.json
 COPY npm-package-lock.json /opt/nido/tools/npm/package-lock.json
-# npm goes on without a native package whose download was cut off, and claude's own install then
-# fails: tried again, twice at most.
+# npm goes on without a native package whose download was cut off: claude's own install then fails, and
+# npm calls one without codex's, or without the claude the chat's adapter runs, a good one. An install is
+# good once all three are there; else it is made again, twice at most.
 RUN cd /opt/nido/tools/npm \
- && { npm ci --no-audit --no-fund || npm ci --no-audit --no-fund || npm ci --no-audit --no-fund; } \
+ && case "$TARGETARCH" in arm64) a=arm64;; *) a=x64;; esac \
+ && whole() { node_modules/.bin/claude --version && node_modules/.bin/codex --version \
+      && test -x node_modules/@anthropic-ai/claude-agent-sdk-linux-$a/claude \
+      || { echo "npm error: the install lacks a native package of claude, codex or claude-agent-sdk" >&2; return 1; }; } \
+ && t=1 && until npm ci --no-audit --no-fund && whole; do [ $t -lt 3 ] || exit 1; t=$((t+1)); done \
  && npm cache clean --force \
  && for b in claude codex claude-agent-acp mcp-server-postgres; do \
       p=/opt/nido/tools/npm/node_modules/.bin/$b; \

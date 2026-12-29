@@ -50,12 +50,22 @@
       "a step that says no error is quoted by its last lines"))
 
 (deftest npm-is-tried-again-twice-at-most
-  (let [run (second (re-find #"(?s)RUN cd /opt/nido/tools/npm(.*?)&& npm cache clean" (slurp "resources/runtime/Dockerfile")))]
-    (doseq [[fails tries exit] [[0 1 0] [1 2 0] [2 3 0] [9 3 1]]]
+  ;; an install that failed, and one that npm calls good and that lacks a native package: npm leaves
+  ;; an optional one out where its download fails, and exits 0
+  (let [run (second (re-find #"(?s)RUN cd /opt/nido/tools/npm(.*?)&& npm cache clean" (slurp "resources/runtime/Dockerfile")))
+        sdk "@anthropic-ai/claude-agent-sdk-linux-arm64/claude"]
+    (doseq [lack [:failed ".bin/claude" ".bin/codex" sdk]
+            [bad tries exit] [[0 1 0] [1 2 0] [2 3 0] [9 3 1]]]
       (fs/with-temp-dir [d {}]
-        (let [r (p/sh {:dir (str d)} "sh" "-c" (str "npm() { echo x >> tries; [ $(wc -l < tries) -gt " fails " ]; }; true "
-                                                    run))]
-          (is (= [tries exit] [(count (fs/read-all-lines (fs/path d "tries"))) (:exit r)]) (str fails " failures")))))))
+        (let [npm (str "npm() { echo x >> tries; rm -rf node_modules; n=$(wc -l < tries);"
+                       (when (= :failed lack) (str " [ $n -gt " bad " ] || return 1;"))
+                       " for f in .bin/claude .bin/codex " sdk "; do mkdir -p node_modules/${f%/*};"
+                       " printf '#!/bin/sh\\necho 1\\n' > node_modules/$f; chmod +x node_modules/$f; done;"
+                       (when (string? lack) (str " [ $n -gt " bad " ] || rm node_modules/" lack ";"))
+                       " }; ")
+              r   (p/sh {:dir (str d) :extra-env {"TARGETARCH" "arm64"}} "sh" "-c" (str npm "true " run))]
+          (is (= [tries exit] [(count (fs/read-all-lines (fs/path d "tries"))) (:exit r)])
+              (str bad " installs without " lack ": " (:err r))))))))
 
 (deftest a-landing-s-result-is-there-before-the-exit-that-says-so
   ;; A landing follows the exit file and then reads the result: an upgrade that replaced the cli
