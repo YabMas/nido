@@ -49,7 +49,8 @@
     "Take back a Job whose recorded Attempt runs apart — detached in a Job's container — and whose
      Launcher no longer runs (a core that stopped while it ran, an opener that died): await it to
      its end, submit its outcome, and let go of its container once that is recorded. True where
-     this process now awaits it; false where its Attempt is no such one, for the reaper to fail. One
+     this process now awaits it; false where its Attempt is no such one, or is an explorer's,
+     which ends with the process that started it, for the reaper to end and fail. One
      whose start was never answered for is held until nothing of it is left, then failed."
     {:signature [:=> [:catn [:runner :map] [:ws :string] [:job :map]] :boolean]
      :delegates [launch/apart-attempt? launch/unanswered? launch/end-unanswered! launch/await-outcome! launch/still-held launch/release! launch/held-for]}

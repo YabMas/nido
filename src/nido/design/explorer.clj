@@ -80,7 +80,8 @@
 (defn- watch!
   "End explorer Job `job` once nothing has used it for `*idle-ms*` (`used`, an atom of epoch ms), or
    once a start that waits for admission would be let in by its room (`admission/room-wanted?`),
-   saying which in `why`: :idle or :room. Ends with the Job."
+   saying which in `why`: :idle or :room. Ends with the Job. A thread of the process that started the
+   explorer: once that process is gone, the core ends the Job (`nido.core.turn/adopt!`)."
   [job used why]
   (let [idle-ms *idle-ms* watch-ms *watch-ms*]
     (doto (Thread.

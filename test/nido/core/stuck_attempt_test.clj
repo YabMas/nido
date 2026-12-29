@@ -354,6 +354,31 @@
             (is (await-until #(some #{[:record-outcome "j1" :failed]} @sent)))
             (is (await-until #(empty? @(:live runner))) "and let go, with no restart of the core")))))))
 
+(deftest an-explorer-whose-dashboard-is-gone-is-ended-and-no-other-job-taken-back-is
+  ;; Its watch is a thread of the dashboard that started it: taken back by the core as any Attempt
+  ;; that outlived its opener is, it stood unused, holding its memory, until its budget ran out.
+  (let [pass (fn [type]
+               (let [st     (assoc-in d/empty-state [:jobs "j1"]
+                                      (assoc (running "j1") :type type :owner {:kind :operator :id "c"}
+                                             :launch {:attempt 1 :enclosure "e1" :at 1 :bound {:launcher {:host "dashboard" :pid 7}}}))
+                     ended  (atom []) reaped (atom [])]
+                 (with-redefs [launch/unanswered?    (constantly false)
+                               launch/apart-attempt? (constantly true)
+                               launch/await-outcome! (fn [_] (Thread/sleep 60000))]
+                   (with-executor {:start started :over? (constantly true)}
+                     (fn [{:keys [runner]}]
+                       (reconcile/reap! {:states (constantly {"operator:c" st})
+                                         :submit (fn [c] (swap! reaped conj (:command c)) nil)
+                                         :alive? (constantly false) :live (constantly {:live #{"e1"}})
+                                         :end!   (fn [id] (swap! ended conj [id (count @reaped)]) {:ended true})
+                                         :sample (constantly {:usage {}})
+                                         :exited (constantly {:exited #{}}) :kept (constantly {})
+                                         :adopt  (fn [ws t] (turn/adopt! runner ws t)) :retry-ms 1})
+                       [@ended (mapv (juxt :job :outcome (comp :reason :detail)) @reaped) (boolean (seq @(:live runner)))])))))]
+    (is (= [[["e1" 0]] [["j1" :failed :launcher-gone]] false] (pass :explorer))
+        "its container is ended, and only then its Job")
+    (is (= [[] [] true] (pass :fukan-check)) "a check's end is still awaited here")))
+
 (deftest what-an-unanswered-start-did-is-unknown-and-a-landing-steps-asks-nobody
   (let [ended (fn [job over? start]
                 (let [out (promise)]

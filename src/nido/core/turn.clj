@@ -49,7 +49,8 @@
    Its Launcher is this process. An Attempt that runs apart from every process — a Job's
    container, started detached — outlives its Launcher: once that no longer runs, the core that
    starts next takes it back (`adopt!`, asked by the reaper) and awaits it to the outcome it ends
-   with, removing its container once that is recorded. Any other Attempt is not taken back: once
+   with, removing its container once that is recorded — but for an explorer's, which ends with the
+   dashboard that started it. Any other Attempt is not taken back: once
    its Launcher no longer runs, the reaper (core-reconcile) ends the Job and its Enclosure. An Attempt a core before the factory design launched — it keeps a
    `run-<n>` directory and no record — is ended the same way, here, the first time its Job is seen.
 
@@ -497,6 +498,12 @@
     (swap! live assoc k {:thread t :adopted true})
     (.start t)))
 
+(def ^:private ends-with-its-opener
+  "The JobTypes whose Attempt is worth nothing once the process that opened its Job is gone: fukan's
+   explorer, reached only through the dashboard that started it, which alone sees whether it is used
+   and ends it for a start that wants its room."
+  #{:explorer})
+
 (defn ^{:malli/schema [:=> [:cat :map :string :map] :boolean]} adopt!
   "Take back Job `t` of stream `ws`, whose current Attempt is recorded and whose Launcher no longer
    runs — a core that stopped while it ran, or an opener that died — where that Attempt runs apart
@@ -504,7 +511,8 @@
    records the outcome it ends with, as it would have for an Attempt it started — read by its
    executor for a turn, from its exit for a client Job. Answers whether it is awaited here now: true
    for one already awaited, false for one that cannot be taken back (its processes were this
-   host's), which the reaper then fails as before. One whose start was never answered for is held
+   host's) or that ends with its opener (`ends-with-its-opener`), whose Enclosure the reaper then
+   ends and whose Job it fails. One whose start was never answered for is held
    here too, until nothing of it is left: a listing that does not name its container is no word
    that the start is over. Where the runtime does not say whether such a one runs, nothing is
    decided — it is neither ended nor failed — and the reaper's next pass asks again. One whose Job
@@ -525,6 +533,7 @@
         true)
       open?
       (do (await-gone! runner ws job n (get-in t [:launch :enclosure]) (launcher-gone-outcome t)) true)
+      (ends-with-its-opener (:type t)) false
       (not (and (int? n) (launch/apart-attempt? (launch-key ws job) n))) false
       (some? (:owner t)) (do (await-adopted-client! runner ws job n (get-in t [:launch :enclosure]) started)
                               (converge-again! runner ws)
