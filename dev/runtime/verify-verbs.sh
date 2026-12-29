@@ -549,11 +549,26 @@ landed() { # <s> <seconds>
     bad "$1 did not land"; say "$(wsid $1)" $1
     in_cli "find \$NIDO_HOME/core/turns \$NIDO_HOME/launch/jobs -type f -path '*$(wsid $1)*' -path '*landing*' -exec cat {} + 2>/dev/null" > "$T/job.$1"; red_tests "$T/job.$1"
     return 1; fi; }
-# main from <base>: linear, <n> commits, those landed in the order named, each signed
+# <x>, Landed after <y>, may be on main before it: the queue takes the earliest-placed change that is
+# ready, so only where <y> was still being prepared when <x>'s landing was opened
+overtook() { # <x> <y>
+  q "(let [js (fn [id p] (map :machine (filter #(.startsWith ^String (:id %) p) (vals (:jobs (st id))))))
+           opened (reduce max 0 (keep :opened-at (js \"$(wsid $1)\" \"land landing \")))
+           ready  (reduce max 0 (mapcat #(keep :ended-at (:attempts %)) (js \"$(wsid $2)\" \"prepare landing \")))]
+       (println (str \"overtook:\" (and (pos? opened) (pos? ready) (< opened ready)))))" | grep -q '^overtook:true'; }
+# the sessions named, which are given in their Lands' order, in the order main from <base> holds them
+as_landed() { # <base> <s>…
+  b=$1; shift; for c in $(in_cli "$BARE rev-list --reverse $b..main" | tr -d '\r'); do
+    for s in "$@"; do [ "$(cat "$T/landed.$s")" = "$c" ] && echo "$s"; done; done; }
+# main from <base>: linear, <n> commits, those landed in the order named — the Lands' — save one that
+# overtook another still being prepared, each signed
 main_is() { # <base> <n> <s>…
   b=$1; n=$2; shift 2; got=$(in_cli "$BARE rev-list --reverse $b..main" | tr -d '\r' | tr '\n' ' ')
+  order=$(as_landed $b "$@" | tr '\n' ' '); by="in the Lands' order"
+  if [ $# = 2 ] && [ "$order" = "$2 $1 " ]; then
+    overtook $2 $1 && { set -- $2 $1; by="$1 first, ready while $2 was still being prepared"; }; fi
   want=$(for s in "$@"; do cat "$T/landed.$s"; done | tr '\n' ' ')
-  [ "$(echo $got | wc -w | tr -d ' ')" = "$n" ] && [ "$(echo $got)" = "$(echo $want)" ] && ok "main holds $n new commit(s), what landed and in the Lands' order" || bad "main from $(short $b) holds '$got', not '$want'"
+  [ "$(echo $got | wc -w | tr -d ' ')" = "$n" ] && [ "$(echo $got)" = "$(echo $want)" ] && ok "main holds $n new commit(s), what landed, $by" || bad "main from $(short $b) holds '$got', not '$want'"
   [ -z "$(in_cli "$BARE rev-list --merges $b..main")" ] && in_cli "$BARE merge-base --is-ancestor $b main" && ok "main is linear" || bad "main is not linear from $(short $b)"
   signed=0; for c in $got; do in_cli "$BARE cat-file commit $c" | grep -q "^gpgsig -----BEGIN SSH SIGNATURE" && signed=$((signed+1)); done
   [ $signed = "$n" ] && ok "each of them signed" || bad "$signed of $n new commit(s) are signed"; }
@@ -666,7 +681,7 @@ any_landed $A $B && paid_up
 fi
 
 if part needswork; then
-step "nido:land:step: the second of three changes conflicts with the first, and the third lands behind it"
+step "nido:land:step: one of three changes conflicts with the one landed before it, and the third lands all the same"
 small_suite; A=n1-$N; B=n2-$N; D=n3-$N; X=n4-$N
 for s in $A $B $D; do open_ws $s; done
 change $A dev/runtime/verify-verbs.both-$N one; change $B dev/runtime/verify-verbs.both-$N two; change $D dev/runtime/verify-verbs.$D three
@@ -674,7 +689,12 @@ echo "  | all three go over stand-in outcomes: what is looked at is the queue"
 for s in $A $B $D; do standin $s; done
 BASE=$(main_of)
 press $A $B $D
-landed $A 5400; landed $D 3600
+# the three are prepared at once, and whichever of the two that conflict is ready first lands first
+W=one
+until_q 5400 "(some #(or (#{:needs-work :asks-person} (step %)) (and (landed %) (:closed? (st %)))) [\"$(wsid $A)\" \"$(wsid $B)\"])"
+q "(println (str \"first:\" (boolean (landed \"$(wsid $B)\"))))" | grep -q '^first:true' && { x=$A; A=$B; B=$x; W=two
+  overtook $A $B && ok "$A was ready first and went first, $B still being prepared" || bad "$A, Landed after $B, went first though $B was ready"; }
+landed $A 300; landed $D 3600
 if [ -s $T/landed.$A ] && [ -s $T/landed.$D ]; then main_is $BASE 2 $A $D; else not_reached "main's order and signatures"; fi
 # with the first not on main, the second meets no conflict
 if [ -s $T/landed.$A ]; then
@@ -683,7 +703,7 @@ say "$(wsid $B)" $B
 q "(let [e (last (ends \"$(wsid $B)\"))] (println (str \"end:\" (:step e) (:cause e) \" \" (:words e))))" > $T/end.out
 grep -q "^end::refused:conflict .*verify-verbs.both-$N" $T/end.out && ok "refused as a conflict, in words that name the file" || bad "how $B ended: $(grep '^end:' $T/end.out | cut -c1-300)"
 q "(let [s (st \"$(wsid $B)\")] (println (str \"left:\" (contains? (:grants s) :merge) (:closed? s))))" | grep -q '^left:truefalse' && ok "its Land stands and its workstream is open, for its agent to clear and queue again" || bad "$B's grant or its workstream is gone"
-in_cli "$BARE show main:dev/runtime/verify-verbs.both-$N" | grep -qx one && ok "main holds the first one's file, not the second's" || bad "main's verify-verbs.both-$N"
+in_cli "$BARE show main:dev/runtime/verify-verbs.both-$N" | grep -qx $W && ok "main holds the first one's file, not the second's" || bad "main's verify-verbs.both-$N"
 [ -z "$(sess $B "jj --ignore-working-copy log --no-graph -r '@ & conflicts()' -T commit_id")" ] && ok "the conflict was not left in $B's worktree" || bad "$B's worktree holds the conflict"
 else not_reached "$B's conflict with $A, which is not on main"; fi
 any_landed $A $D && paid_up
