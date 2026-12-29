@@ -715,10 +715,15 @@ else not_reached "$B's conflict with $A, which is not on main"; fi
 any_landed $A $D && paid_up
 
 step "nido:workstream:pr:land, asked in a turn of the unit's own: refused from any other working copy, admitted from its own"
-# a turn runs the image of the core that starts it, and the upgrade paid above put main's own release there
+# the upgrade paid above put main's own release under the core: the one with the stand-in agent follows it
 if [ ! -s $T/landed.$A ]; then not_reached "a landing asked from inside a unit's turn: $B has nothing to clear"
 elif ! turn_release; then [ -n "${IMAGE_FAILED:-}" ] || bad "the core does not run the release with the stand-in agent: $(running)"; not_reached "a landing asked from inside a unit's turn"
 else ok "the core runs a release whose turns can be given a script"
+# a turn runs in its session's image: $B's session, made before that release, is made again on it, as a
+# down and an up does, before $X's holds the workstream's sessions up
+nido session:down :project nido $B > $T/down.out 2>&1; nido session:up :project nido $B > $T/up.out 2>&1
+i=0; until [ "$(docker inspect -f '{{.Image}} {{.State.Running}}' $P-nido-$B 2>/dev/null)" = "$(idof $R4) true" ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 5; done
+[ $i -le 60 ] && ok "$B's session is made again on that release" || { bad "$B's session is not on that release"; show down 3; show up 6; }
 # a second unit of $B's workstream, whose session is a working copy of the same workstream and not $B's
 q "(println (str \"unit:\" (if (seq (:events (wc/act! :nido \"$(wsid $B)\" {:command :open-unit :unit \"$X\" :project \"nido\" :goal \"Another working copy\"}))) \"opened\" \"refused\")))" | grep -q '^unit:opened' \
   && until_q 300 "(= :ready (get-in (st \"$(wsid $B)\") [:units \"$X\" :session :status]))" && ok "$X, a second unit of $B's workstream, is up" || bad "no second unit of $B's workstream came up"
