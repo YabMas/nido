@@ -1476,7 +1476,19 @@
         (spit (str (fs/path d "memory.current")) "1000\n")
         (spit (str (fs/path d "memory.stat")) "anon 1\ninactive_file 100\nactive_file 300\n")
         (is (= 600 (get-in (sample) [:usage :mem-bytes :value])))
-        (is (= ["stats" "inspect" "stats"] @asked) "its full id is asked for once, and nothing else"))
+        (is (= ["inspect" "stats"] @asked)
+            "its full id is asked for once, and nothing of the runtime once its cgroup can be read: `stats` takes two seconds")
+        (is (nil? (get-in (sample) [:usage :cpu-pct])) "no CPU time counted, no figure")
+        (with-redefs-fn {#'container/cpu-window-ms 200}
+          #(do (spit (str (fs/path d "cpu.stat")) "usage_usec 1000000\nuser_usec 1\n")
+               (is (nil? (get-in (sample) [:usage :cpu-pct])) "a first reading has nothing to be measured over")
+               (spit (str (fs/path d "cpu.stat")) "usage_usec 1400000\nuser_usec 1\n")
+               (is (nil? (get-in (sample) [:usage :cpu-pct])) "nor has one made too soon after it")
+               (Thread/sleep 400)
+               (let [pct (get-in (sample) [:usage :cpu-pct :value])]
+                 (is (and (int? pct) (< 20 pct 101)) "0.4 s of CPU over the 0.4 s and more since the first")
+                 (is (= pct (get-in (sample) [:usage :cpu-pct :value])) "asked again at once, the same figure"))))
+        (is (= ["inspect" "stats"] @asked)))
       (finally (fs/delete-tree root)))))
 
 (deftest what-a-cis-containers-use-is-read-by-the-job-that-asked

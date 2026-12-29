@@ -1535,6 +1535,35 @@
                                                ["inactive_file" "active_file"])))))))
         (cgroup-dirs host/runtime-cgroup-root full-id)))
 
+(def ^:private cpu-window-ms
+  "The least time a CPU figure is measured over: over less, one burst reads as what the container
+   uses."
+  1000)
+
+(def ^:private cpu-readings
+  "The last reading of each Job container's CPU this process kept, by full id: {:at <nanoTime>
+   :usec <the CPU time it had used> :pct <its share since the reading before, once there is one>}."
+  (atom {}))
+
+(defn- cgroup-cpu
+  "The CPU share of the container `full-id`, a whole percent (100 is one core), from the CPU time
+   its cgroup counts: over the time since this process's reading before, or that reading's figure
+   where less than `cpu-window-ms` has passed. nil at the first reading and where it cannot be read."
+  [full-id]
+  (when-let [usec (some #(some->> (read-bytes (str % "/cpu.stat")) (re-find #"(?m)^usage_usec (\d+)") second parse-long)
+                        (cgroup-dirs host/runtime-cgroup-root full-id))]
+    (let [now (System/nanoTime)]
+      (get-in (swap! cpu-readings
+                     (fn [m]
+                       (let [{:keys [at] was :usec} (get m full-id)
+                             ms (when at (quot (- now (long at)) 1000000))]
+                         (if (and ms (< ms (long cpu-window-ms)))
+                           m
+                           (assoc (if (> (count m) 512) {} m) full-id
+                                  (cond-> {:at now :usec usec}
+                                    ms (assoc :pct (max 0 (Math/round (/ (- usec (long was)) (* ms 10.0)))))))))))
+              [full-id :pct]))))
+
 (defn ^{:malli/schema [:=> [:cat fn?] [:maybe [:map-of :string :int]]]}
   ci-used
   "{Job container id bytes}: the memory the containers each CI Job's CI created use now, by the Job
@@ -1603,19 +1632,24 @@
     (delegated?)
     {:unavailable true :why "a process that reaches no runtime reads no Job container's usage"}
     :else
-    (let [res (call [(runtime) "stats" "--no-stream" "--format" "{{.MemUsage}}|{{.CPUPerc}}" id] {:timeout-ms call-ms})]
-      (cond
-        (no-such? res) {:usage {}}
-        :else (if-let [why (why-not "container stats" res)]
-                {:unavailable true :why why}
-                (let [[mem cpu] (str/split (str/trim (:out res)) #"\|")
-                      full (full-id-of call id)
-                      peak (some-> full cgroup-peak)
-                      ;; what the runtime prints counts the cache in use; its own cgroup says how much
-                      used (or (some-> full cgroup-used) (bytes-of mem))]
-                  (cond-> {:usage {:mem-bytes {:value used :partial false}
-                                   :cpu-pct   {:value (cpu-pct cpu) :partial false}}}
-                    peak (assoc-in [:usage :mem-peak] {:value peak :partial false}))))))))
+    (let [full (full-id-of call id)]
+      ;; Its own cgroup says all of it at once. The runtime's `stats` measures for about two seconds
+      ;; before it answers, and the gate reads every running Job before it admits one: it is asked
+      ;; only of a container whose cgroup cannot be read here.
+      (if-let [used (some-> full cgroup-used)]
+        (let [peak (cgroup-peak full)
+              cpu  (cgroup-cpu full)]
+          {:usage (cond-> {:mem-bytes {:value used :partial false}}
+                    cpu  (assoc :cpu-pct {:value cpu :partial false})
+                    peak (assoc :mem-peak {:value peak :partial false}))})
+        (let [res (call [(runtime) "stats" "--no-stream" "--format" "{{.MemUsage}}|{{.CPUPerc}}" id] {:timeout-ms call-ms})]
+          (cond
+            (no-such? res) {:usage {}}
+            :else (if-let [why (why-not "container stats" res)]
+                    {:unavailable true :why why}
+                    (let [[mem cpu] (str/split (str/trim (:out res)) #"\|")]
+                      {:usage {:mem-bytes {:value (bytes-of mem) :partial false}
+                               :cpu-pct   {:value (cpu-pct cpu) :partial false}}}))))))))
 
 (defn- listed
   "The Enclosure ids of this clutch's Job containers `docker ps` lists under `filters`: those named
