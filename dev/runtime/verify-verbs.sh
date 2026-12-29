@@ -41,6 +41,8 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 #              it over once, and leaves one with a program of a person's in it until that has ended; then main
 #              moves MOVES more times (4) under the idle sessions, and nobody may be seen in any of them;
 #              an exec carrying nido's own mark is nobody until its deadline, one without it is somebody
+#   explorer   the dashboard replaced while its drawing stands: the core ends the explorer nobody shows any
+#              more, within about a minute, and its admission is given back
 #   claims     a drain waits with a claim: main moves at origin alone, and intake fetches it in its own
 #              container and notes in the core which commit landed the claim. Last, for it leaves a
 #              generic on main's canvas
@@ -56,14 +58,14 @@ cd "$(dirname "$0")/../.."
 . dev/runtime/cutover-block.sh  # cutover_block
 { # read whole before any of it runs
 if [ $# -gt 0 ]; then ONLY="$*"; fi
-for p in ${ONLY:-}; do case " cli sessions records fabric bench pages review land release queue needswork restart unanswered upgrade unstarted rebase claims " in
+for p in ${ONLY:-}; do case " cli sessions records fabric bench pages review land release queue needswork restart unanswered upgrade unstarted rebase explorer claims " in
   *" $p "*) ;; *) echo "no part is named $p"; exit 2;; esac; done
 C=${C:-build-v}
 P=nido-$C
 UIDGID="$(id -u):$(id -g)"
 PORT=${PORT:-18931}
 R1=nido:${C}1
-R2=nido:${C}r2  # the part restart's: what the core then runs, under another name
+R2=nido:${C}r2  # the parts restart's and explorer's: what the core then runs, under another name
 R4=nido:${C}r4  # the part needswork's: the same, its claude one that runs what a turn is told here
 R3=nido:${C}r3  # the part unanswered's: the same, its docker one that can fail to answer a start
 VOLS="machine=$P-machine,code=$P-code,claude=$P-claude,cache=$P-cache"
@@ -1094,6 +1096,33 @@ if move_main dev/runtime/verify-verbs.shell-$N shell; then
 fi
 sess $E 'kill $(cat /tmp/verify-shell.pid)' >/dev/null
 fi
+fi
+
+if part explorer; then
+step "the dashboard replaced while its drawing stands: the explorer it leaves is ended, and its room given back"
+drawn() { # the explorers admitted now, a line each: the container
+  nido admission:status 2>/dev/null | tr -d '\r' | awk '$2 == "explorer"' | sed -n 's/.*{:enclosure "\([^"]*\)"}.*/\1/p'; }
+curl -s -o /dev/null "http://127.0.0.1:$PORT/structure?project=nido"
+i=0; while :; do c=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/structure/explorer/nido/"); [ "$c" = 503 ] && [ $i -lt 90 ] || break; i=$((i+1)); sleep 2; done
+drawn > $T/drawn; old=$(docker inspect -f '{{.Id}}' $P-dashboard)
+if [ "$c" != 200 ] || [ ! -s $T/drawn ]; then bad "no drawing stands: /structure/explorer/nido/ answers $c, explorers admitted: $(tr '\n' ' ' < $T/drawn)"; not_reached "what becomes of it"
+else ok "a drawing stands, in $(tr '\n' ' ' < $T/drawn)"
+# the moment the dashboard that shows it is gone, to the second, while the upgrade goes on
+(while docker inspect -f '{{.State.Running}}' $old 2>/dev/null | grep -q true; do sleep 1; done; date +%s > $T/old.gone) & seen=$!
+cur=$(docker inspect -f '{{.Image}}' $P-core); REL2=$(named r2x)
+printf 'FROM nido-pin:%s\nENV NIDO_RELEASE=%s\n' "${cur#sha256:}" $REL2 | image_build --label nido.build=$P -t $R2 - || { image_failed $R2; exit 1; }
+nido core:upgrade :image "$(idof $R2)" > $T/swap.out 2>&1; grep -v 'nido launcher' $T/swap.out | tail -3 | cut -c1-260 | sed 's/^/  | /'
+if ! await_release $REL2 600 || [ ! -s $T/old.gone ]; then kill $seen 2>/dev/null; bad "the dashboard was not replaced: $(running)"; not_reached "what becomes of its drawing"
+else ok "the dashboard is another container, on $REL2"
+gone=$(cat $T/old.gone); left=; freed=
+while [ $(( $(date +%s) - gone )) -lt 300 ]; do
+  [ -n "$left" ] || { up=; while read -r x; do docker inspect -f '{{.State.Running}}' $x 2>/dev/null | grep -q true && up=1; done < $T/drawn; [ -n "$up" ] || left=$(( $(date +%s) - gone )); }
+  # an answer that names its count of leases was read; none is no word that they are gone
+  nido admission:status 2>/dev/null > $T/leases; grep -q '^leases:' $T/leases && ! grep -qFf $T/drawn $T/leases && freed=$(( $(date +%s) - gone ))
+  [ -n "$left" ] && [ -n "$freed" ] && break; sleep 2; done
+[ -n "$left" ] && [ $left -le 90 ] && ok "its explorer is ended ${left}s after it went" || bad "its explorer: ${left:-still there 300}s after it went"
+[ -n "$freed" ] && [ $freed -le 90 ] && ok "and no lease of it is left, ${freed}s after" || bad "its lease: ${freed:-still held 300}s after"
+fi; fi
 fi
 
 if part claims; then
