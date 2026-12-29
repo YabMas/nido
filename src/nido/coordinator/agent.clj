@@ -436,34 +436,36 @@
       (catch Exception e
         {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))}))))
 
-(def ^:dynamic *readmit-ms*
-  "How long an opener waits before it starts its Job's Attempt again, the host's gate not having
-   admitted it before its record. A test seam: only a test binds it shorter."
-  30000)
+(defn- give-back!
+  "Give client Job `job` of stream `k`'s admission back, its Attempt's record having been refused
+   because the host's gate did not admit it (`:not-admitted`): the Job is Starved again and asked for
+   again at its own place in line [order-is-class-then-arrival], its budget counting none of the
+   wait, as a turn's is (`nido.core.turn`). A pause where the core refuses to take it back, so whoever
+   starts it again never spins."
+  [k job]
+  (let [from (:from (peek (get-in (job-of k job) [:machine :admissions])))
+        o    (client/command! k (str "unadmit/" k "/" job "/1/" from) {:command :unadmit-job :job job})]
+    (when-not (seq (:events o)) (Thread/sleep (long *poll-ms*)))))
 
 (defn- start-admitted!
-  "Start client Job `job` of stream `k`'s Attempt — `start` (fn [job recorder]) starts Job `job`'s
-   Attempt through recorder port `recorder` — and, for as long as the core refuses its record
-   because the host's gate did not admit it at once (`:not-admitted`), start it again as a fresh
-   Job: `reopen!` (fn [job]) ends Job `job`, which committed nothing, waits `*readmit-ms*`, opens
-   the call's next Job and awaits its admission, answering {:job <its id>} or, where none was
-   admitted, {:answer <the call's answer>}. Waiting is bounded by no budget of the call's: the
-   refused Job is ended rather than held admitted, so the dispatcher's budget — which counts a
-   Job's admissions — never runs over the wait, and the budget arms afresh over the Job that is
-   admitted and starts [waiting-spends-no-wall-clock-agent], so a call held longer than its budget
-   still runs it whole. Answers {:job <the Job that started, or whose start was answered> :st
-   <the start's answer>}, or {:answer …} from `reopen!`."
-  [start k job reopen!]
-  (loop [job job]
+  "Start client Job `job` of stream `k`'s Attempt — `start` (fn [recorder]) starts it through a
+   recorder port — and, for as long as the core refuses its record because the host's gate did not
+   admit it at once (`:not-admitted`), give its admission back (`give-back!`), wait until it is
+   admitted again and start it again: one Job throughout, nothing of it committed, so it never goes
+   to the back of the line. Answers the start's answer, or {:not-admitted adm}, `adm` how the wait
+   ended (`await-admitted`) where the Job was not admitted again."
+  [start k job]
+  (loop []
     (let [refusal (volatile! nil)
-          st (start job (update (recorder k job) :attempt
-                                (fn [f] (fn [a] (let [r (f a)]
-                                                  (vreset! refusal (when (= :refused (:recorded r)) (:reason r)))
-                                                  r)))))]
+          st (start (update (recorder k job) :attempt
+                            (fn [f] (fn [a] (let [r (f a)]
+                                              (vreset! refusal (when (= :refused (:recorded r)) (:reason r)))
+                                              r)))))]
       (if (and (not (:started st)) (= :unrecorded (:refused st)) (= :not-admitted @refusal))
-        (let [r (reopen! job)]
-          (if (:job r) (recur (:job r)) r))
-        {:job job :st st}))))
+        (do (give-back! k job)
+            (let [adm (admitted k job)]
+              (if (= :admitted adm) (recur) {:not-admitted adm})))
+        st))))
 
 (def ^:dynamic *gone-retry-ms*
   "How long after a try that did not confirm that nothing of an unanswered start is left the next is
@@ -718,15 +720,14 @@
                                  (throw (ex-info "a call needs a :run-id or an :out-file for its log"
                                                  {:reason :no-log}))))
                   type     (or (:job-type call) (:role loop-launch) (if command? :command :agent-call))
-                  new-job  #(str (name type) "-" (subs (str (random-uuid)) 0 8))
-                  job      (new-job)
-                  told     (fn [job opened]
+                  job      (str (name type) "-" (subs (str (random-uuid)) 0 8))
+                  told     (fn [opened]
                              (when-let [f (:on-open call)]
                                (when-not (not-reached opened)
                                  (try (f {:stream stream :job job}) (catch Throwable _ nil))))
                              opened)
-                  open!    (fn [job]
-                             (told job (client/command! stream (str "open/" stream "/" job)
+                  open!    (fn []
+                             (told (client/command! stream (str "open/" stream "/" job)
                                             (cond-> {:command :open-job :job job :type type :owner owner
                                                      :budget-ms budget
                                                      ;; the opener awaits it: gone before its
@@ -745,16 +746,13 @@
                                               ;; holds no measurement of [request-is-the-kinds-peak]
                                               (pos-int? (get-in call [:caps :memory]))
                                               (assoc :memory-cap (get-in call [:caps :memory]))))))
-                  opened   (try (open! job)
+                  opened   (try (open!)
                                     (catch Throwable e
                                       ;; it may have committed before the client gave up on it
                                       (try (end-job! stream job :cancelled nil nil) (catch Throwable _ nil))
                                       (throw e)))]
               (or (not-reached opened)
                   (let [ended (volatile! false)
-                        ;; the call's current Job: a fresh one replaces a Job the host's gate did
-                        ;; not admit at its start (`start-admitted!`)
-                        jobv  (volatile! job)
                         ;; the Claude account a container's agent ran under, to mark spent where
                         ;; the account refused it
                         account (volatile! nil)
@@ -782,7 +780,7 @@
                         end!  (fn [outcome launched output & [m left]]
                                 (vreset! endv [outcome launched output m left])
                                 (let [interrupted (volatile! (Thread/interrupted))
-                                      record!     #(end-job! stream @jobv outcome launched output m left)]
+                                      record!     #(end-job! stream job outcome launched output m left)]
                                   (try
                                     (let [o (try (record!)
                                                  (catch Throwable e
@@ -800,41 +798,27 @@
                                                              " was not marked spent: " (ex-message e))))))
                                       o)
                                     (finally (when @interrupted (.interrupt (Thread/currentThread)))))))
-                        ;; The Job `old` whose start the host's gate refused is ended, so its
-                        ;; admission stops counting against the budget, and after `*readmit-ms*`
-                        ;; the call opens its next Job and awaits its admission.
-                        reopen! (fn [old]
-                                  (end-job! stream old :cancelled nil nil)
-                                  (Thread/sleep (long *readmit-ms*))
-                                  (let [nj (new-job)
-                                        o  (open! nj)]
-                                    (if-let [a (not-reached o)]
-                                      (do (vreset! ended true) a)
-                                      (let [_   (vreset! jobv nj)
-                                            adm (admitted stream nj)]
-                                        (cond
-                                          (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
-                                          (:ended adm)       (do (vreset! ended true)
-                                                                 {:answer :ended :job nj
-                                                                  :state (case (:ended adm) :failed :failed :aborted :aborted :cancelled)})
-                                          :else              {:job nj})))))]
+                        ;; why the call does not run, where its Job's wait ended as `adm`
+                        waited-out (fn [adm]
+                                     (cond
+                                       (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
+                                       (:never-fits adm)  (do (vreset! ended true)
+                                                              {:answer :not-started :job job :refused :never-fits :because (:never-fits adm)})
+                                       :else              (do (vreset! ended true)
+                                                              {:answer :ended :job job
+                                                               :state (case (:ended adm) :failed :failed :aborted :aborted :cancelled)})))]
                     (try
                       (let [adm (admitted stream job)]
                         (cond
-                          (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
-                          (:never-fits adm)  (do (vreset! ended true)
-                                                 {:answer :not-started :job job :refused :never-fits :because (:never-fits adm)})
-                          (:ended adm)       (do (vreset! ended true)
-                                                 {:answer :ended :job job
-                                                  :state (case (:ended adm) :failed :failed :aborted :aborted :cancelled)})
+                          (not= :admitted adm) (waited-out adm)
                           :else
                           (let [{:keys [argv stdin line refused log-from reads-only] adapter-env :env}
                                 (prepare! call caller log-path agent)]
                             (if refused
                               (do (end! :failed nil nil)
                                   {:answer :not-started :job job :refused :host-refused :because refused})
-                              (let [started (start-admitted!
-                                             (fn [job rec]
+                              (let [st      (start-admitted!
+                                             (fn [rec]
                                               (let [lkey (launch-key stream job)
                                                     enc  (enclosure/make {:kind :job :id lkey} :job
                                                                          {:caps (cond-> (or (:caps call) {})
@@ -864,11 +848,10 @@
                                                                     idle (assoc :heartbeat idle))}
                                                  (string? stdin) (assoc :stdin stdin))
                                                enc))))
-                                             stream job reopen!)
-                                    {job :job st :st} started
-                                    lkey    (when job (launch-key stream job))]
+                                             stream job)
+                                    lkey    (launch-key stream job)]
                                 (cond
-                                 (:answer started) started
+                                 (:not-admitted st) (waited-out (:not-admitted st))
                                  (not (:started st))
                                   (do (when (:may-run st) (await-gone! stream job (:may-run st)))
                                       (when-not (= :unrecorded (:refused st)) (end! :failed nil nil))
@@ -971,19 +954,19 @@
                                                      (launch/await-outcome! st)
                                                      (catch Throwable _ {:ended :on-request})
                                                      (finally (Thread/interrupted)))]
-                                          (ended-whole stream @jobv o)
+                                          (ended-whole stream job o)
                                           {:outcome o
                                            ;; ended at nido's request because the call threw
                                            :state (if (= :on-request (:ended o))
                                                     :failed
                                                     (ended-state o false false))})))
                               ;; thrown with its start not answered for: over once nothing of it is left
-                              _ (when (and (not ran) (not @ended) (launch/start-open? (launch-key stream @jobv) 1))
-                                  (await-gone! stream @jobv nil))
+                              _ (when (and (not ran) (not @ended) (launch/start-open? (launch-key stream job) 1))
+                                  (await-gone! stream job nil))
                               state (when ran (or (:state ran)
                                                   (ended-state (:outcome ran) (:cancelled? ran) (:degenerate? ran))))]
                           (when-not @ended
-                            (let [kept (try (launch/kept-record (launch-key stream @jobv) 1)
+                            (let [kept (try (launch/kept-record (launch-key stream job) 1)
                                             (catch Throwable _ nil))]
                               ;; always measured — empty where nothing is known — never unmetered
                               (try (end! (if (= :cancelled state) :cancelled :failed)
@@ -992,10 +975,10 @@
                                    (catch Throwable _ nil))))
                           (if ran
                             ;; the Attempt ran: its Job ended, with the Outcome it ended with
-                            (as-committed stream @jobv {:answer :ended :job @jobv :state state
+                            (as-committed stream job {:answer :ended :job job :state state
                                                         :outcome (:outcome ran)}
                                           (:outcome ran))
-                            {:answer :not-started :job @jobv :refused :host-refused
+                            {:answer :not-started :job job :refused :host-refused
                              :because (str "the call threw: " (or (ex-message e) (str e)))})))
                       (finally
                         ;; Every way out but one that recorded an end ends the Job, so nothing is

@@ -336,8 +336,11 @@
    leases a core before it took (`admission/keyed`) and admits none of them twice; a running Job
    whose lease is gone — taken by a core that stopped before naming its container — has one taken
    for it, nested as `:hold!` nests, and where the gate cannot admit it at once the next sync asks
-   again. A lease no running Job wants is withdrawn once it is past a minute's grace, while the
-   admission it was taken for commits; one naming an Enclosure is left to end with it. A start's
+   again. A lease no running Job wants is withdrawn a minute after the first sync that found it so —
+   never counted from when it was taken, since the pass that took it submits its admission only once
+   every other Job has been asked for — while the admission it was taken for commits; and never while
+   an Attempt's start is taking hold of it, which would find it on the gate still and go on under a
+   lease about to end. One naming an Enclosure is left to end with it. A start's
    CPU is the centicores its Job requests — as declared where its opener declared them, else raised
    to what `cpu-of` (fn [type]) measured its JobType at. A kind the gate's cost table lacks
    requests the memory cap of the Enclosure the Job's opener starts it in, where its memory Request
@@ -353,13 +356,15 @@
         leases  (atom {})
         grace   (policy/of [:machine :lease-grace-ms])
         probe-ms *probe-ms*
+        ;; Held while a lease is withdrawn, and while one is found or taken and claimed.
+        handover (Object.)
         gate-key (let [home (try (nido-home) (catch Throwable _ ""))] #(str home "#" %))
         ;; A lease a core before this one took under the same key, still held: adopted, not taken
         ;; again.
         adopt!  (fn [k]
                   (when-let [l (try ((req 'nido.platform.admission/keyed) (gate-key k))
                                     (catch Throwable t (log "reading the gate's leases failed:" (.getMessage t)) nil))]
-                    (swap! leases assoc k {:lease l :at (System/currentTimeMillis) :contained? (boolean (:container l))})
+                    (swap! leases assoc k {:lease l :contained? (boolean (:container l))})
                     l))
         ;; Nested only in the lease of the Job that owns it, never in whatever lease this process
         ;; happens to hold: independent Jobs reserve side by side.
@@ -388,7 +393,7 @@
                                  ;; what its opener declared it takes, over what its kind measured
                                  (pos-int? request-bytes) (assoc :request-bytes request-bytes)))]
                         (when-not (:starved r)
-                          (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}))
+                          (swap! leases assoc k {:lease r}))
                         r)))
         ;; Lease `k`'s Enclosure named as its container where a process runs in it now — never an
         ;; empty one, which reads as ended. True once named; a lease withdrawn meanwhile is not
@@ -466,21 +471,22 @@
      ;; submitted, so no Attempt is committed that could start unadmitted, and its starter gives the
      ;; Job's admission back (`:unadmit-job`), so it waits Starved and the dispatcher asks again.
      :admit! (fn [ws job]
-               (when-let [k (ensure! ws job)]
-                 (claim! k)
-                 k))
+               (locking handover
+                 (when-let [k (ensure! ws job)]
+                   (claim! k)
+                   k)))
      ;; The Enclosure an Attempt of Job `job` of stream `ws` is recorded to run in, named on that
      ;; Job's lease as awaited before its process can start: a core that stops before naming it
      ;; once a process runs there leaves a lease the kernel still holds [held-is-read-off-the-kernel].
      :expect! (fn [ws job enclosure]
-                (let [k (ensure! ws job)
+                (let [[k claimed]
                       ;; Claimed for this Attempt in the same step that reads it, so a sync that
                       ;; would withdraw it — its Job's admission is committed, but not yet in the
                       ;; states the sync was handed, and the lease is past its grace — leaves it
                       ;; held: it is this Attempt's, and the Attempt's record is committed.
-                      claimed (when k (claim! k))]
+                      (locking handover (when-let [k (ensure! ws job)] [k (claim! k)]))]
                   (when (and k (nil? claimed))
-                    ;; withdrawn between finding it and claiming it: no lease covers the Attempt
+                    ;; let go of between finding it and claiming it: no lease covers the Attempt
                     (throw (ex-info (str "the lease " k " was withdrawn before its Attempt's Enclosure was named")
                                     {:key k :enclosure enclosure})))
                   (when-let [{:keys [lease contained?]} claimed]
@@ -493,28 +499,34 @@
               (if (contains? @leases k)
                 ;; Dispatched again before its admission was published: the lease it took holds.
                 true
-                (let [r (take! k start)]
+                (let [r (locking handover (or (:lease (get @leases k)) (take! k start)))]
                   (cond
                     (:never-fits r) {:never-fits (:never-fits r)}
                     (:shut-out? r)  {:shut-out? true}
                     :else           (not (:starved r))))))
      :sync! (fn [desired]
               (let [now (System/currentTimeMillis)
-                    ;; A lease an Attempt's record claimed (`:expect!`) and no sync has seen yet
-                    ;; gets its grace again from that claim: its Job's admission is committed,
-                    ;; only not yet in the states handed here.
-                    stale? (fn [k {:keys [at seen? expected-at]}]
+                    ;; One no sync has seen its Job run under has its grace from the first sync
+                    ;; that found it unwanted, and again from an Attempt's claim (`:expect!`): its
+                    ;; Job's admission is committed, only not yet in the states handed here.
+                    stale? (fn [k {:keys [unwanted-at seen? expected-at]}]
                              (and (not (contains? desired k))
                                   (or seen?
-                                      (> (- now (max at (or expected-at 0))) grace))))
-                    ;; Withdrawn in one step against `:expect!`'s claim, so a lease is never
-                    ;; withdrawn between that claim and the naming it was claimed for.
-                    [before _] (swap-vals! leases #(into {} (remove (fn [[k v]] (stale? k v))) %))]
-                (doseq [[k {:keys [lease] :as v}] before
-                        :when (stale? k v)]
-                  ;; Withdrawn only where no Enclosure is named: a named one ends with its work.
-                  (try ((req 'nido.platform.admission/release!) lease)
-                       (catch Throwable t (log "releasing a memory lease failed:" (.getMessage t)))))
+                                      (and unwanted-at
+                                           (> (- now (max unwanted-at (or expected-at 0))) grace)))))]
+                ;; Off this process's hold and off the gate as one, so no start finds on the gate,
+                ;; and goes on under, a lease that is being withdrawn.
+                (locking handover
+                  (let [[before _] (swap-vals! leases #(into {} (comp (remove (fn [[k v]] (stale? k v)))
+                                                                      (map (fn [[k v]] [k (if (or (contains? desired k) (:unwanted-at v))
+                                                                                            v
+                                                                                            (assoc v :unwanted-at now))])))
+                                                             %))]
+                    (doseq [[k {:keys [lease] :as v}] before
+                            :when (stale? k v)]
+                      ;; Withdrawn only where no Enclosure is named: a named one ends with its work.
+                      (try ((req 'nido.platform.admission/release!) lease)
+                           (catch Throwable t (log "releasing a memory lease failed:" (.getMessage t)))))))
                 (doseq [k (sort-by #(parent-depth desired %) (keys desired))
                         :when (not (contains? @leases k))]
                   (try (take! k (get desired k))

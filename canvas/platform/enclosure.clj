@@ -303,9 +303,10 @@
      the runtime and the temporary directory of the worktree it works in, on the code volume. Pure."
     {:signature [:function [:=> [:catn [:clutch :string]] :map]
                  [:=> [:catn [:clutch :string] [:worktree [:maybe :string]]] :map]]})
-  (Operation cpu-pct
-    "A CPU reading of the runtime's, decimals and all, as a whole percent; nil where it is none."
-    {:signature [:=> [:catn [:s [:maybe :string]]] [:maybe :int]]})
+  (Operation populated?
+    "Whether a Job container's cgroup holds a process now, read without asking the runtime of that
+     container; nil where that is not known here."
+    {:signature [:=> [:catn [:call fn?] [:id [:maybe :string]]] [:maybe :boolean]]})
   (Operation job-caps
     "An asker's caps clamped to the Job class's: memory and tasks at most the class's, nothing
      else but a CI mark with the project command it runs, and the census's image. Pure."

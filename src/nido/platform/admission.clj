@@ -624,7 +624,9 @@
 
 (defn- ^:dynamic *read-container*
   "What the runtime says of Enclosure `container` now: `{:live? bool :used-bytes n :members
-   [pid…]}`. An {:enclosure id} lives while its driver lists a member (`enclosure/members`) and
+   [pid…]}`. An {:enclosure id} lives while its driver lists a member (`enclosure/members`), which is
+   not asked of a Job container whose cgroup says it holds a process (`container/populated?`) — its
+   members, processes of no container of ours, are then left out — and
    uses what the driver samples. A population that cannot be read counts as live — so does every
    Enclosure to a process that reaches no runtime (`container/delegated?`), which would ask the
    core once per Enclosure; a memory that cannot be read is nil, `:unread? true` beside it, and the
@@ -639,11 +641,13 @@
     (foreign? container) {:live? false :foreign? true}
 
     (:enclosure container)
-    (let [m (try (enclosure/members *container-call* (:enclosure container))
-                 (catch Exception e {:unavailable true :why (ex-message e)}))]
+    (let [up? (try (container/populated? *container-call* (:enclosure container)) (catch Exception _ nil))
+          m   (when-not up?
+                (try (enclosure/members *container-call* (:enclosure container))
+                     (catch Exception e {:unavailable true :why (ex-message e)})))]
       (cond
-        (:unavailable m)      {:live? true :unread? true}
-        (empty? (:members m)) {:live? false}
+        (:unavailable m)                      {:live? true :unread? true}
+        (and (not up?) (empty? (:members m))) {:live? false}
         :else (let [used (try (get-in (enclosure/sample *container-call* (:enclosure container))
                                       [:usage :mem-bytes :value])
                               (catch Exception _ nil))
@@ -652,7 +656,8 @@
                                (container/runtime?) (try (container/ci-used *container-call*) (catch Exception _ nil))
                                :else {})
                     used (when ci (+ used (get ci (:enclosure container) 0)))]
-                (cond-> {:live? true :members (:members m) :used-bytes used}
+                (cond-> {:live? true :used-bytes used}
+                  m           (assoc :members (:members m))
                   (nil? used) (assoc :unread? true)))))
 
     :else {:live? true}))

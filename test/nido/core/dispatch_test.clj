@@ -550,6 +550,10 @@
                   nido.platform.enclosure/members    (fn [_ _] {:members []})]
       ((:hold! port) "p/ws-1/claimed/1" {:kind :agent-run})
       ((:hold! port) "p/ws-1/unclaimed/1" {:kind :agent-run})
+      (Thread/sleep 1100)
+      ((:sync! port) {})
+      (is (= [] @released)
+          "the pass that took them went on past the grace before it submitted their admissions: the first sync after it withdraws neither")
       ;; Past a grace of a second: the claim, not a sync that came quickly, is what keeps it.
       (Thread/sleep 1100)
       ((:expect! port) "p/ws-1" "claimed" "e1")
@@ -561,6 +565,31 @@
         ((:sync! port) {"p/ws-1/claimed/1" {:kind :agent-run}})
         ((:sync! port) {})
         (is (= 2 (count @released)))))))
+
+(deftest an-attempt-started-while-its-lease-is-withdrawn-takes-one-of-its-own
+  ;; Row 8 of the live round: a sync let go of a lease and was still taking it off the gate when the
+  ;; Attempt it was taken for began. The start found it on the gate, went on under it, and was refused
+  ;; once it was gone: "holds no longer".
+  (let [gate     (atom {})
+        n        (atom 0)
+        port     (with-redefs [nido.core.policy/of (fn [path] (if (= path [:machine :lease-grace-ms]) 100 100))]
+                   (#'nido.core.release/machine-port (constantly nil) (fn [_] {"p/ws-1/j/1" {:kind :agent-run}})))
+        withdrawing (promise)]
+    (with-redefs [nido.platform.admission/keyed      (fn [k] (some #(when (= k (:key %)) %) (vals @gate)))
+                  nido.platform.admission/try-admit! (fn [_ {:keys [key]}] (let [l {:id (str "L" (swap! n inc)) :key key}]
+                                                                             (swap! gate assoc (:id l) l) l))
+                  nido.platform.admission/release!   (fn [l] (deliver withdrawing true) (Thread/sleep 300) (swap! gate dissoc (:id l)) nil)
+                  nido.platform.admission/contain!   (fn [l _] (if (@gate (:id l)) l (throw (ex-info (str (:id l) " holds no longer") {}))))
+                  nido.platform.enclosure/members    (fn [_ _] {:members []})]
+      ((:hold! port) "p/ws-1/j/1" {:kind :agent-run})
+      (let [syncs (future (dotimes [_ 3] (Thread/sleep 150) ((:sync! port) {})))]
+        (is (true? (deref withdrawing 5000 nil)) "unwanted past its grace, it is withdrawn")
+        ((:admit! port) "p/ws-1" "j")
+        (Thread/sleep 400)
+        (is (nil? (try ((:expect! port) "p/ws-1" "j" "e1") nil (catch Exception e (ex-message e))))
+            "its Attempt goes on under a lease that holds")
+        (is (= ["L2"] (keys @gate)))
+        @syncs))))
 
 (deftest an-awaited-enclosure-is-named-once-a-process-runs-in-it-with-no-sync
   ;; Naming waits on no commit: a process that starts after the last sync still has its Enclosure

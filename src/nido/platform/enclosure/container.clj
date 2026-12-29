@@ -1468,27 +1468,13 @@
                     (cond-> {:exit (or (parse-long (str code)) -1)} (= "true" oom) (assoc :oom-killed true))
                     {:running true})))))))
 
-(defn- bytes-of
-  "A size the runtime prints (\"1.5GiB\", \"512MiB\", \"12kB\") in bytes, or nil."
-  [s]
-  (when-let [[_ n u] (re-find #"([\d.]+)\s*([KMGT]?i?B)" (str s))]
-    (long (* (parse-double n)
-             (get {"B" 1 "kB" 1e3 "KB" 1e3 "KiB" 1024 "MB" 1e6 "MiB" 1048576 "GB" 1e9 "GiB" 1073741824
-                   "TB" 1e12 "TiB" 1099511627776} u 1)))))
-
 (defn- read-bytes [path]
   (try (String. (Files/readAllBytes (Paths/get (str path) (make-array String 0))) "UTF-8")
        (catch Exception _ nil)))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :int]]}
-  cpu-pct
-  "The CPU share the runtime prints for a container (\"12.34%\"), as the whole percent a Job's
-   meter keeps (`nido.core.job` reads integers), or nil. Pure."
-  [s]
-  (some-> (re-find #"[\d.]+" (str s)) parse-double Math/round long))
-
 (def ^:private full-ids
-  "Each Job container's full id, by Enclosure id, read once: what its cgroup is named by."
+  "Each Job container's full id, by Enclosure id, as the runtime last listed them: what its cgroup
+   is named by."
   (atom {}))
 
 (defn- cgroup-dirs
@@ -1503,17 +1489,26 @@
    (str root "/docker/" full-id)])
 
 (defn- full-id-of
-  "Job container `id`'s full id, asked of the runtime once, or nil where its tree of cgroups is not
-   mounted here (every container nido starts mounts it read-only, `host/runtime-cgroup-root`) or it
-   does not say."
+  "Job container `id`'s full id, as {:full id}: the runtime is asked for every Job container's in one
+   listing, and again only for one it has not named before. {:gone true} where the runtime runs no
+   such container; or {:why why} where its tree of cgroups is not mounted here (every container nido
+   starts mounts it read-only, `host/runtime-cgroup-root`) or it does not say."
   [call id]
-  (when (.isDirectory (io/file host/runtime-cgroup-root))
-    (or (get @full-ids id)
-        (let [r (call [(runtime) "inspect" "--type" "container" "-f" "{{.Id}}" id] {:timeout-ms call-ms})
-              v (str/trim (str (:out r)))]
-          (when (and (= 0 (:exit r)) (re-matches #"[0-9a-f]{64}" v))
-            (swap! full-ids #(assoc (if (> (count %) 512) {} %) id v))
-            v)))))
+  (cond
+    (not (.isDirectory (io/file host/runtime-cgroup-root)))
+    {:why "the runtime's cgroups are not mounted here"}
+    (get @full-ids id) {:full (get @full-ids id)}
+    :else
+    (let [r (call [(runtime) "ps" "--no-trunc" "--filter" (str "label=" label) "--format" "{{.ID}}\t{{.Names}}"]
+                  {:timeout-ms call-ms})]
+      (if-let [why (why-not "container ps" r)]
+        {:why why}
+        (let [seen (into {} (keep (fn [l] (let [[full n] (str/split (str/trim l) #"\t" 2)]
+                                            (when (and (re-matches #"[0-9a-f]{64}" (str full)) (re-matches job-id-pattern (str n)))
+                                              [n full]))))
+                         (str/split-lines (str (:out r))))]
+          (swap! full-ids #(into (if (> (count %) 512) {} %) seen))
+          (if-let [full (get seen id)] {:full full} {:gone true}))))))
 
 (defn- cgroup-peak
   "The memory peak of the container `full-id`, from its own cgroup's memory.peak in the runtime's
@@ -1563,6 +1558,19 @@
                                   (cond-> {:at now :usec usec}
                                     ms (assoc :pct (max 0 (Math/round (/ (- usec (long was)) (* ms 10.0)))))))))))
               [full-id :pct]))))
+
+(defn ^{:malli/schema [:=> [:cat fn? [:maybe :string]] [:maybe :boolean]]}
+  populated?
+  "Whether the cgroup of Job container `id` holds a process now: true where the kernel says so, read
+   without asking the runtime of that container; nil where that is not known here — an id of no Job
+   container, a process that reaches no runtime, a cgroup that cannot be read or is gone — for the
+   caller to ask the runtime (`members`)."
+  [call id]
+  (when (and (re-matches job-id-pattern (str id)) (not (delegated?)))
+    (when-let [full (:full (full-id-of call id))]
+      (when (some #(some->> (read-bytes (str % "/cgroup.events")) (re-find #"(?m)^populated 1$"))
+                  (cgroup-dirs host/runtime-cgroup-root full))
+        true))))
 
 (defn ^{:malli/schema [:=> [:cat fn?] [:maybe [:map-of :string :int]]]}
   ci-used
@@ -1632,24 +1640,22 @@
     (delegated?)
     {:unavailable true :why "a process that reaches no runtime reads no Job container's usage"}
     :else
-    (let [full (full-id-of call id)]
-      ;; Its own cgroup says all of it at once. The runtime's `stats` measures for about two seconds
-      ;; before it answers, and the gate reads every running Job before it admits one: it is asked
-      ;; only of a container whose cgroup cannot be read here.
-      (if-let [used (some-> full cgroup-used)]
-        (let [peak (cgroup-peak full)
-              cpu  (cgroup-cpu full)]
-          {:usage (cond-> {:mem-bytes {:value used :partial false}}
-                    cpu  (assoc :cpu-pct {:value cpu :partial false})
-                    peak (assoc :mem-peak {:value peak :partial false}))})
-        (let [res (call [(runtime) "stats" "--no-stream" "--format" "{{.MemUsage}}|{{.CPUPerc}}" id] {:timeout-ms call-ms})]
-          (cond
-            (no-such? res) {:usage {}}
-            :else (if-let [why (why-not "container stats" res)]
-                    {:unavailable true :why why}
-                    (let [[mem cpu] (str/split (str/trim (:out res)) #"\|")]
-                      {:usage {:mem-bytes {:value (bytes-of mem) :partial false}
-                               :cpu-pct   {:value (cpu-pct cpu) :partial false}}}))))))))
+    ;; Its own cgroup says all of it at once. Never the runtime's `stats`: it measures for two seconds
+    ;; before it answers, and the gate reads every running Job before it admits one.
+    (loop [{:keys [full gone why]} (full-id-of call id) again? true]
+      (cond
+        gone {:usage {}}
+        why  {:unavailable true :why why}
+        :else
+        (if-let [used (cgroup-used full)]
+          (let [peak (cgroup-peak full) cpu (cgroup-cpu full)]
+            {:usage (cond-> {:mem-bytes {:value used :partial false}}
+                      cpu  (assoc :cpu-pct {:value cpu :partial false})
+                      peak (assoc :mem-peak {:value peak :partial false}))})
+          ;; ended since it was named, or in a cgroup that cannot be read: a new listing tells which
+          (if again?
+            (do (swap! full-ids dissoc id) (recur (full-id-of call id) false))
+            {:unavailable true :why (str "the cgroup of container " id " could not be read")}))))))
 
 (defn- listed
   "The Enclosure ids of this clutch's Job containers `docker ps` lists under `filters`: those named

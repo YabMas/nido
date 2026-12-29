@@ -4871,7 +4871,7 @@
   "The commands a clutch's operator stream admits: its opening, the Jobs a person's verb opens
    under it — each admitted, starved or expired by the dispatcher, its Attempt recorded and ended —
    the conversations of the chats run in its Enclosure, and its days' rows."
-  #{:open-operator :open-job :admit-job :starve-job :expire-job :record-attempt :record-stuck
+  #{:open-operator :open-job :admit-job :starve-job :unadmit-job :expire-job :record-attempt :record-stuck
     :record-outcome :account-operator-day :record-chat-conversation
     ;; a landing a person runs for no workstream
     :admit-push :record-push-refused :record-hand-landing :answer-upgrade})

@@ -153,6 +153,36 @@
       (is (< (- (System/currentTimeMillis) t0) 45000) "and its Attempt was ended, not awaited out")
       (is (= {:reason :owner-ended} (:detail (job stream "review-judge-")))))))
 
+(deftest a-call-the-gate-does-not-admit-at-its-start-keeps-its-job
+  ;; [order-is-class-then-arrival] the core refused its Attempt's record, its Job's lease gone: the Job
+  ;; gives its admission back and is admitted again at its own place, never ended and opened anew
+  ;; behind every Job opened since.
+  (with-home [tmp "r1"]
+    (let [real-recorder @#'agent/recorder
+          real-command  client/command!
+          refusals      (atom 1)
+          given-back    (atom 0)]
+      (with-redefs [agent/recorder   (fn [k job]
+                                       (update (real-recorder k job) :attempt
+                                               (fn [f] (fn [a] (if (<= 0 (swap! refusals dec))
+                                                                 {:recorded :refused :reason :not-admitted}
+                                                                 (f a))))))
+                    client/command!  (fn [k key command]
+                                       (let [o (real-command k key command)]
+                                         ;; the dispatcher, which this in-process core runs none of
+                                         (when (= :unadmit-job (:command command))
+                                           (swap! given-back inc)
+                                           (is (seq (:events o)) (pr-str o))
+                                           (is (= :starved (get-in (job stream "review-judge-") [:machine :state])))
+                                           (real-command k (str key "/again") {:command :admit-job :job (:job command)}))
+                                         o))]
+        (let [r (binding [agent/*poll-ms* 50] (agent/launch! (call tmp "r1" :job-type :review-judge)))]
+          (is (= :succeeded (:answer r)) (pr-str (dissoc r :output)))
+          (is (= 1 @given-back))
+          (is (= 1 (count (filter #(str/starts-with? (:id %) "review-judge-") (vals (:jobs (:state (client/state stream)))))))
+              "one Job throughout")
+          (is (= (:job r) (:id (job stream "review-judge-")))))))))
+
 (deftest a-call-whose-job-ended-before-its-completion-answers-the-job-s-end
   ;; [one-shot-call-seam] the call answered, but its owner's end cancelled the Job before nido
   ;; recorded the completion: the core refuses it, and the answer is the Job's end, not :succeeded

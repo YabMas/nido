@@ -203,25 +203,52 @@
         (= "stats" (second argv)) {:exit 0 :err "" :out "1MiB / 8GiB|0.00%\n"}
         :else {:exit 1 :out "" :err "unexpected"}))))
 
-(deftest the-gate-asks-the-runtime-of-each-container-once-a-read
-  ;; Each ask reads every start's container; one answer per container per read, never kept past
-  ;; the read it was made for.
-  (let [ids   (mapv #(str "nido-ctr-000000000000000" %) (range 5))
-        calls (atom 0)]
-    (with-redefs [nido.platform.launch/call! (runtime-call (constantly (set ids)) calls)
-                  container/runtime?   (constantly true)
-                  container/delegated? (constantly false)
-                  ;; as where no runtime's cgroup tree is mounted: its peaks cost one ask more
-                  nido.platform.host/runtime-cgroup-root "/nonexistent"]
-      (let [leases  (mapv #(admission/contain! (admission/admit! :light {}) {:enclosure %}) ids)
-            _       (reset! calls 0)
-            records (#'admission/read-records)]
-        (is (= (set (map :id leases)) (set (map :id records))) "every one of them holds")
-        (is (= #{1048576} (set (map #(get-in % [:nido.platform.admission/reading :used-bytes]) records)))
-            "each read by what its own container uses")
-        (is (= 11 @calls) "its members and its usage, once each, and one listing of every CI's containers"))
-      (#'admission/read-records)
-      (is (= 22 @calls) "the next read asks again"))))
+(defn- job-cgroups
+  "A tree of cgroups as the runtime's is mounted, holding one Job container of `mem` bytes and one
+   process for each of `ids`; answers its root and what `docker ps` lists of them."
+  [ids mem]
+  (let [dir  (str (fs/create-temp-dir))
+        full (into {} (map-indexed (fn [i id] [id (format "%064x" (inc i))])) ids)]
+    (doseq [id ids :let [d (fs/path dir "nido-jobs.slice" (full id))]]
+      (fs/create-dirs d)
+      (spit (str (fs/path d "memory.current")) (str mem "\n"))
+      (spit (str (fs/path d "memory.stat")) "anon 1\ninactive_file 0\nactive_file 0\n")
+      (spit (str (fs/path d "cgroup.events")) "populated 1\nfrozen 0\n"))
+    {:root dir :listing (apply str (map (fn [id] (str (full id) "\t" id "\n")) ids))}))
+
+(deftest the-gate-reads-every-container-without-asking-the-runtime-of-each
+  ;; Each ask reads every start's container. A look at any number of them costs the listings, never a
+  ;; call for each: the live round's row 8 waited two seconds for every running Job, several times
+  ;; over, before one was admitted.
+  (let [ids   (mapv #(str "nido-ctr-0000000000000a0" %) (range 8))
+        {cgroups :root :keys [listing]} (job-cgroups ids 1048576)
+        calls (atom [])
+        call  (fn [argv _]
+                (swap! calls conj (second argv))
+                (case (second argv)
+                  "ps"    {:exit 0 :err "" :out (if (some #(str/includes? (str %) "nido.enclosure") argv) listing "")}
+                  "top"   {:exit 0 :err "" :out "PID\n100\n"}
+                  "stats" (do (Thread/sleep 2000) {:exit 0 :err "" :out "1MiB / 8GiB|0.00%\n"})
+                  {:exit 1 :out "" :err "unexpected"}))]
+    (try
+      (with-redefs [nido.platform.launch/call! call
+                    container/runtime?   (constantly true)
+                    container/delegated? (constantly false)
+                    nido.platform.host/runtime-cgroup-root cgroups]
+        (let [leases  (mapv #(admission/contain! (admission/admit! :light {}) {:enclosure %}) ids)
+              _       (reset! calls [])
+              records (#'admission/read-records)]
+          (is (= (set (map :id leases)) (set (map :id records))) "every one of them holds")
+          (is (= #{1048576} (set (map #(get-in % [:nido.platform.admission/reading :used-bytes]) records)))
+              "each read by what its own container uses")
+          (is (= ["ps"] @calls) "one listing of every CI's containers, and no call of any one container")
+          (let [t0 (System/nanoTime)
+                l  (admission/try-admit! :light {:key "asked"})
+                ms (quot (- (System/nanoTime) t0) 1000000)]
+            (is (:id l) "admitted beside the eight")
+            (is (< ms 1500) (str "with eight running Jobs, in " ms " ms: no Job's reading is waited for")))
+          (is (= #{"ps"} (set @calls)))))
+      (finally (fs/delete-tree cgroups)))))
 
 (deftest a-description-is-read-before-the-listing-it-is-judged-by
   ;; A read without the gate's lock, under way while Enclosures start and are named on their leases:

@@ -695,11 +695,6 @@
              "NIDO_CTL_SOCKET" "NIDO_SECRETS" "NIDO_GITHUB_TOKEN" "NOTION_TOKEN" "bad name" "A=B"]]
     (is (not (container/asker-env? k)) k)))
 
-(deftest a-cpu-reading-with-decimals-is-read-and-the-peak-memory-is-kept
-  (is (= 12 (container/cpu-pct "12.34%")))
-  (is (= 0 (container/cpu-pct "0.00%")))
-  (is (= 250 (container/cpu-pct "249.6%"))))
-
 (deftest a-launcher-in-another-container-is-gone-once-its-container-is
   (with-redefs [container/delegated? (constantly false)]
     (let [answer (fn [res] (fn [_ _] res))
@@ -1461,24 +1456,27 @@
       (finally (fs/delete-tree root)))))
 
 (deftest a-jobs-own-figure-is-less-the-cache-it-uses-too
-  ;; round 13, 5: the runtime's own figure keeps the active cache, which the kernel takes back
+  ;; round 13, 5: the runtime's own figure keeps the active cache, which the kernel takes back. The
+  ;; live round, row 8: the runtime's `stats` takes two seconds a container, so it is asked of none.
   (let [root (str (fs/create-temp-dir)) job "nido-ctr-00000000000000e5" full (apply str (repeat 64 "9"))
-        asked (atom [])
-        call (fn [argv _] (swap! asked conj (second argv))
-               (case (second argv) "stats" {:exit 0 :out "900B|12.0%"} "inspect" {:exit 0 :out full}))
+        asked (atom []) listed (atom (str full "\t" job "\n"))
+        call (fn [argv _] (swap! asked conj (second argv)) {:exit 0 :out (if (= "ps" (second argv)) @listed "") :err ""})
         sample #((:sample container/driver) call job)
         d (fs/path root "nido.slice" "nido-jobs.slice" (str "docker-" full ".scope"))]
     (try
       (with-redefs [nido.platform.host/runtime-cgroup-root root
                     container/runtime? (constantly true) container/delegated? (constantly false)]
-        (is (= 900 (get-in (sample) [:usage :mem-bytes :value])) "where its cgroup cannot be read, the runtime's")
+        (is (:unavailable (sample)) "listed, and its cgroup cannot be read: unknown, never 0")
+        (is (nil? (container/populated? call job)))
         (fs/create-dirs d)
         (spit (str (fs/path d "memory.current")) "1000\n")
         (spit (str (fs/path d "memory.stat")) "anon 1\ninactive_file 100\nactive_file 300\n")
-        (is (= 600 (get-in (sample) [:usage :mem-bytes :value])))
-        (is (= ["inspect" "stats"] @asked)
-            "its full id is asked for once, and nothing of the runtime once its cgroup can be read: `stats` takes two seconds")
-        (is (nil? (get-in (sample) [:usage :cpu-pct])) "no CPU time counted, no figure")
+        (reset! asked [])
+        (is (= {:usage {:mem-bytes {:value 600 :partial false}}} (sample)) "no CPU time counted, no figure of it")
+        (spit (str (fs/path d "cgroup.events")) "populated 0\nfrozen 0\n")
+        (is (nil? (container/populated? call job)) "empty: the runtime says whether it has ended")
+        (spit (str (fs/path d "cgroup.events")) "populated 1\nfrozen 0\n")
+        (is (true? (container/populated? call job)))
         (with-redefs-fn {#'container/cpu-window-ms 200}
           #(do (spit (str (fs/path d "cpu.stat")) "usage_usec 1000000\nuser_usec 1\n")
                (is (nil? (get-in (sample) [:usage :cpu-pct])) "a first reading has nothing to be measured over")
@@ -1488,7 +1486,13 @@
                (let [pct (get-in (sample) [:usage :cpu-pct :value])]
                  (is (and (int? pct) (< 20 pct 101)) "0.4 s of CPU over the 0.4 s and more since the first")
                  (is (= pct (get-in (sample) [:usage :cpu-pct :value])) "asked again at once, the same figure"))))
-        (is (= ["inspect" "stats"] @asked)))
+        (is (= [] @asked) "named once, the runtime is asked nothing more of it")
+        (fs/delete-tree d)
+        (reset! listed "")
+        (is (= {:usage {}} (sample)) "gone: it uses nothing")
+        (is (= ["ps"] @asked))
+        (with-redefs [nido.platform.host/runtime-cgroup-root "/nonexistent"]
+          (is (:unavailable (sample)) "no tree of cgroups here: unknown")))
       (finally (fs/delete-tree root)))))
 
 (deftest what-a-cis-containers-use-is-read-by-the-job-that-asked
