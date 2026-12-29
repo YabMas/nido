@@ -969,6 +969,7 @@ ids0() { for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | 
 before=$(ids0)
 nido core:upgrade :only dashboard :image $PINXO > $T/dash-other.out 2>&1 || true
 grep -q "dashboard move REFUSED — release $C-other differs from the running core (${C}1) outside the dashboard: " $T/dash-other.out && [ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$PIN1" ] && ok "onto a release whose core is another than the one that runs it is refused, nothing moved" || bad "onto $C-other: $(grep -v launcher $T/dash-other.out | tail -2)"
+no_upgrader   # it ends some seconds after its verdict, and holds the next one out until then
 nido core:upgrade :only dashboard :image $PIN2 > $T/dash.out 2>&1 || true
 sed 's/^/  | /' $T/dash.out | grep -v launcher | tail -4
 grep -q "dashboard moved: release ${C}2 is live on the dashboard alone" $T/dash.out && ok "core:upgrade :only dashboard moved the dashboard alone" || bad "dashboard move: $(grep -v launcher $T/dash.out | tail -3)"
@@ -1176,15 +1177,16 @@ docker exec $P-cli git --git-dir=/nido/ctl/origin.git config --get-regexp '^remo
     && ok "the upgrader's store is on the control volume (/nido/ctl/origin.git) and names no remote: it fetches the URL the image carries" || bad "the origin store could not be read"; }
 docker exec $P-cli test ! -e /nido/code/EVIL-HOOK-RAN && ok "the hook planted in the checkout never ran" || bad "the hook planted in the checkout ran, or the cli could not be asked"
 
-# the clutch onto BASE first, whole: the core then runs a commit nido's main holds, whose source the next
-# landing's is compared with
+# ${C}1 was built by hand, from no commit nido's main holds: whether it is past a landing cannot be told, so
+# no landing moves it [landing-upgrade-takes-no-service-back]. The upgrade by hand its answer names puts the
+# clutch onto BASE, whole: the core then runs a commit nido's main holds, whose source the next landing's is
+# compared with
 r=$(land "{:commit \"$BASEC\"}"); echo "  | $r"
-case "$r" in *":refused"*"does not stand"*) ok "a landing whose release has no data made is refused, nothing started";; *) bad "a landing nothing was made for: $r";; esac
-prepared $BASEC && ok "the release of the base is built and its data made, by a maker a Job's token may ask for" || bad "making the base's data: $v"
-[ "$(docker inspect -f '{{.Id}}' $P-core)" = "$cid" ] && ok "which moved nothing" || bad "the core was replaced by it"
-r=$(land "{:commit \"$BASEC\"}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1)
-v=$(verdict $lid); echo "  | $v"
-case "$v" in *":upgraded"*) ok "a landing of the base upgraded the whole clutch onto $BASEIMG";; *) bad "base landing: $v";; esac
+case "$r" in *":refused"*"release ${C}1 holds the landing"*"could not be read in the store of nido's main"*"core:upgrade"*) ok "a landing onto a clutch whose release nido's main does not hold is refused, naming the way out";; *) bad "a landing on a release built by hand: $r";; esac
+[ "$(docker inspect -f '{{.Id}}' $P-core)" = "$cid" ] && ! docker inspect $P-upgrade >/dev/null 2>&1 && ok "nothing started, nothing moved" || bad "the core was replaced by it, or an upgrader started"
+nido core:upgrade > $T/base.out 2>&1 || true
+gone_upgrader; cli_back
+grep -q "core upgraded: release $(echo $BASEC | cut -c1-12) is live" $T/base.out && ok "that way out, core:upgrade by hand, puts the whole clutch onto nido's main ($BASEIMG)" || bad "onto the base: $(grep -v launcher $T/base.out | tail -3)"
 BPIN=$(docker image inspect -f '{{.Id}}' $BASEIMG 2>/dev/null || echo none)
 gone_upgrader
 dcid0=$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' ')
@@ -1212,7 +1214,9 @@ v=$(verdict $lid); echo "  | $v"
 case "$v" in *":failed"*"differs from the running core"*"outside the dashboard: nido.core.release"*) ok "a core change asked as Surface-only is refused, by the upgrader's own comparison, which names it";; *) bad "a core change asked as Surface-only: $r / $v";; esac
 [ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$LPIN" ] && [ "$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' ')" = "$dcid0" ] && ok "and moved nothing" || bad "a role was moved by it"
 gone_upgrader
-prepared $CORECH && ok "its release is built and its data made" || bad "making the core change's data: $v"
+r=$(land "{:commit \"$CORECH\"}"); echo "  | $r"
+case "$r" in *":refused"*"does not stand"*) ok "a landing whose release has no data made is refused, nothing started";; *) bad "a landing nothing was made for: $r";; esac
+prepared $CORECH && ok "its release is built and its data made, by a maker a Job's token may ask for" || bad "making the core change's data: $v"
 r=$(land "{:commit \"$CORECH\"}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1); echo "  | $r"
 [ -n "$lid" ] && ok "the core started it" || bad "the core started no upgrade for it (the asking Job: $(docker inspect -f '{{.State.Status}}' $aj 2>&1 | tail -1)): $r"
 i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 3; done
