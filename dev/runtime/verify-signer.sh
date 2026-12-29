@@ -182,7 +182,8 @@ case "$r" in *"copies 3"*"refusal nil"*"after []"*) ok "a landing signs its copi
 in_s1 "JJ_USER=other JJ_EMAIL=other@localhost jj --config signing.behavior='\"drop\"' new --no-edit @- -m theirs" >/dev/null 2>&1
 THEIRS=$(in_s1 "jj log --ignore-working-copy --no-graph -r 'subject(exact:\"theirs\")' -T change_id")
 WHOSE='author.name() ++ " " ++ if(signature, signature.status(), "none") ++ " " ++ description.first_line()'
-theirs() { in_s1 "jj log --ignore-working-copy --no-graph -r '$THEIRS' -T '$WHOSE'"; }
+# (the program the repository names above would be the one that checks the signature: named here, the real one does)
+theirs() { in_s1 "jj --config signing.backends.ssh.program='\"/usr/local/bin/nido-sign\"' log --ignore-working-copy --no-graph -r '$THEIRS' -T '$WHOSE'"; }
 r=$(theirs); [ "$r" = "other none theirs" ] && ok "another author's unsigned commit stands alone" || bad "another author's commit: $r"
 nido_in_s1 "(require '[nido.platform.jj :as jj]) (println (jj/jj! \"/nido/code/demo-worktrees/s1\" \"--ignore-working-copy\" \"describe\" \"-r\" \"$THEIRS\" \"-m\" \"theirs by nido\"))" > $T/theirs.out
 r=$(theirs); [ "$r" = "other good theirs by nido" ] && ok "nido's rewrite of it is signed, and its author stays: $r" || bad "nido's rewrite of another author's commit: $r ($(cat $T/theirs.out))"

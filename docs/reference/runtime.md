@@ -446,7 +446,9 @@ control volume (`/nido/ctl/origin.git`, one fetch at a time across the clutch's 
 the runtime image (its bases by their pinned digests) and the release image FROM its content id,
 through the gate, from a clean export — `git archive` out of that store — of what the clutch follows (main's
 tip on the mothership, the newest release tag elsewhere: *What a clutch upgrades onto*), or of `:commit <c>`
-where main holds it;
+where main holds it. The build asks the machine's gate for 6 GiB and waits ten minutes for it at most: then the
+upgrade is refused, nothing stopped, with the commands that need no room; a landing's is asked for again and
+counts as no try;
 no checkout, git configuration or projects registry on the code volume is read. All of that is the maker's
 (`nido-<c>-make-<id>`, `start-maker!`), which stops nothing and is no upgrade under way; it then has a
 container of the new image (`nido-<c>-data-<id>`: the machine volume alone, no network, no credential, 6 GiB

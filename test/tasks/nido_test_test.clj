@@ -493,11 +493,12 @@
   ;; process with 0, fails or passes
   (let [base (str (fs/create-temp-dir {:prefix "cut-jvm-"}))
         root (core/nido-source-dir)
-        run  (fn [ends]
+        run  (fn [ends & [before]]
                (spit (str (fs/path base "test-jvm" "early_test.clj"))
                      (str "(ns early-test (:require [clojure.test :refer [deftest is run-tests]]))\n"
                           "(create-ns 'inner)\n"
                           "(intern 'inner (with-meta 'fails {:test (fn [] (is false))}))\n"
+                          before
                           "(deftest t (binding [clojure.test/*report-counters* nil] (run-tests 'inner)) (is true) " ends ")\n"))
                (let [child (#'nido-test/start-jvm-suite!
                             base {:machine (str (fs/create-temp-dir {:dir base})) :tmp base
@@ -519,6 +520,10 @@
         (is (= [1 false] ((juxt :exit :cut-short?) c)) (:text c))
         (is (= [{:ns "early-test" :test "t"}] (:failing (#'nido-test/suite-report 1 [c])))
             "the test that failed, by its own namespace and not by the last one it ran"))
+      (let [c (run "(is false)" "(clojure.test/use-fixtures :once (fn [f] (run-tests 'inner) (f)))\n")]
+        (is (= [1 false] ((juxt :exit :cut-short?) c)) (:text c))
+        (is (= [{:ns "early-test" :test "t"}] (:failing (#'nido-test/suite-report 1 [c])))
+            "a fixture that ran another namespace first takes no failure from its own, and brings none of that one's"))
       (finally (fs/delete-tree base)))))
 
 (deftest the-suite-run-is-the-loaded-tree-s-own

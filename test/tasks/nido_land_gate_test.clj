@@ -1503,6 +1503,9 @@
     (testing "another upgrade under way is no try"
       (is (= [["nido/a" ["c1"] false true "x"]]
              (:sent (pay {"nido/a" {:unpaid-landings [(assoc one :tries 2)]}} {:failed "x" :way-out "w" :held? true :another? true})))))
+    (testing "nor is one the machine had no room for, however often [upgrade-tries-are-bounded]"
+      (is (= [["nido/a" ["c1"] false true "x"]]
+             (:sent (pay {"nido/a" {:unpaid-landings [(assoc one :tries 4)]}} {:failed "x" :way-out "w" :held? true :no-room? true})))))
     (testing "one that says it stays owed is told of no landing"
       (is (= [] (:sent (pay {"nido/a" {:unpaid-landings [one]}} {:failed "x" :way-out "w" :stays-owed? true})))))
     (testing "a dashboard that may not move alone has the whole clutch owed instead, and is no try"
@@ -1761,6 +1764,8 @@
     (is (:another? (:result (through-core {:answer {:refused "an upgrade of clutch m runs (nido-m-upgrade)" :running true}}))))
     (is (:another? (#'land/lock-refusal {:refused "another upgrade of this clutch runs" :held-by "h"})))
     (is (not (:another? (:result (through-core {:answer {:refused "starting the upgrade: exit 125"}}))))))
+  (testing "that the machine had no room is passed on, of an upgrade as of a making"
+    (is (:no-room? (:result (through-core {:verdict {:failed "no room" :held? true :no-room? true}})))))
   (testing "one cut off before its verdict says nothing of the landing either"
     (is (:held? (:result (through-core {:verdict nil})))))
   (testing "one that ran to its limit without a verdict is no try to make again: it is failed, and told"

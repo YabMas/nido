@@ -76,7 +76,7 @@
                  :settle-after-ms   (* 2 minute-ms) ; a hand landing's push unanswered this long has main read for it
                  :budget-ms         (* 90 minute-ms) ; one landing's time in the lane
                  :prepare-budget-ms (* 4 hour-ms) ; one preparation, its review and its judges included
-                 :upgrade-budget-ms (* 2 hour-ms)} ; a release built and served, and the 90 minutes it is followed for
+                 :upgrade-budget-ms (* 2 hour-ms)} ; a release built and served, and the 100 minutes it is followed for
    ;; The readings' engine (`nido.core.derivation`).
    :derivation  {:batch     500                    ; positions stepped between two looks at the heap
                  ;; what was stepped is in the store after this many positions of a long fold, or

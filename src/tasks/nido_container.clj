@@ -689,7 +689,7 @@
    (`tasks.nido-land/restart-daemon!`), of the upgrade's verdict `r`: the dashboard alone moved, the
    whole clutch upgraded, or :failed, saying why and what was restored or was not, with :held? where the
    upgrade was refused for what says nothing of the landing and may be gone at the next try,
-   :unprepared? where what it goes on from is what is missing, and :wider? where the dashboard alone may
+   :unprepared? where what it goes on from is what is missing, :no-room? where the machine had no room, and :wider? where the dashboard alone may
    not be moved onto it. Pure."
   [landed r dashboard-only?]
   (cond-> (if (:live r)
@@ -699,6 +699,7 @@
                           (when (:mixed r) (str " — the core stays on " (:mixed r) ", intake, the dashboard and the cli are on " (:others r))))})
     (:again? r) (assoc :held? true)
     (:unprepared? r) (assoc :unprepared? true)
+    (:no-room? r) (assoc :held? true :no-room? true)
     (:wider? r) (assoc :wider? true)))
 
 (def ^:private silent-ms
@@ -728,16 +729,58 @@
                   (not (fs/exists? (upgrade-file id "exit")))
                   (or (fs/exists? f) (not (fs/exists? (upgrade-file id "log"))))))))
 
+(def ^:private room-wait-ms
+  "How long a release image's build waits for the machine's room. Bounded: what holds the room may be a Job
+   past its time, or a session, that only a core that works ends, and the release may be upgraded because
+   its core does not. A landing's is asked for again, and is no try."
+  (* 10 60 1000))
+
+(def ^:private data-wait-ms
+  "How long the making of the board's data waits for it, once the image is built: longer, since the build
+   is lost with it."
+  (* 30 60 1000))
+
+(defn- with-room
+  "What `f` answers, called under a lease of `runtime/data-memory` of the machine's memory, given back as it
+   ends; or, `f` never called, {:no-room why} where the gate had none within `wait-ms`, {:never-fits why}
+   where it never can. `what` is said to wait. Its place in line is kept from ask to ask. A release image's
+   build is given what the making of the data is: no one has measured it."
+  [what wait-ms class say f]
+  (let [until (+ (System/currentTimeMillis) wait-ms)]
+    (loop [said? false]
+      (let [{:keys [starved never-fits] :as lease}
+            (admission/try-admit! :readings-prepare {:request-bytes runtime/data-memory :class class :key (str "upgrade/" what)})]
+        (cond
+          never-fits    {:never-fits never-fits}
+          (not starved) (try (f) (finally (admission/release! lease)))
+          (<= until (System/currentTimeMillis)) {:no-room starved}
+          :else (do (when-not said? (say (str what " waits for the machine's memory: " starved)))
+                    (Thread/sleep 1000)
+                    (recur true)))))))
+
+(defn- no-room
+  "The refusal of an upgrade the machine had no room for, `why`: for a person's (not `landed`) with the
+   commands that need none — of `commit`, where its release `image` is not built yet. Pure."
+  [why {:keys [landed dashboard-only commit image]}]
+  {:no-room? true
+   :refused  (str "the machine had no room for it: " why
+                  (when-not landed
+                    (str "\nTo go on without waiting for room:\n"
+                         (when-not image
+                           (str "  on the runtime's host, in a checkout of nido at " commit ":\n    bb nido:runtime:image:build\n"
+                                "  then, with the sha256:<id> it printed:\n"))
+                         "    nido core:upgrade :image " (or image "sha256:<id>")
+                         (if dashboard-only " :only dashboard" " :without-data true") "\n")))})
+
 (defn- made
   "What the readings of the release image `image` (its release name `release`) go on from, made for
    upgrade `id` beside the services in a container of that image (`runtime/run-release!`), once the
-   machine admits its memory, requested as any Job's: `release/make-readings!`'s answer, :again? too where
-   the machine could never admit it."
+   machine admits its memory (`with-room`): `release/make-readings!`'s answer, :again? too where
+   the machine could never admit it, or {:no-room why}."
   [id image release class say]
-  (try (admission/with-lease :readings-prepare
-         {:request-bytes runtime/data-memory :class class
-          :on-wait #(say (str "waiting for the machine's memory: " %))}
-         #(release/make-readings! (fn [argv o] (runtime/run-release! launch/call! {:image image :release release} id argv o)) say))
+  (try (let [r (with-room "the making of the board's data" data-wait-ms class say
+                 #(release/make-readings! (fn [argv o] (runtime/run-release! launch/call! {:image image :release release} id argv o)) say))]
+         (if-let [why (:never-fits r)] {:failed why :again? true} r))
        (catch Exception e {:failed (or (ex-message e) (str (class e))) :again? true})))
 
 (defn ^{:malli/schema [:=> [:cat :string [:maybe :map] :boolean] :any]}
@@ -906,12 +949,19 @@
         image (or (some-> (:image o) str)
                   (let [_ (say (str "building the release image of " (subs target 0 12)))
                         lines (atom [])
-                        r (launch/call! (cond-> ["bb" "--config" "/opt/nido/src/bb.edn" "nido:runtime:image:build"
-                                                 ":dir" export ":commit" (subs target 0 12)]
-                                          release-tag (into [":tag" release-tag]))
-                                        {:timeout-ms 3600000 :err :out
-                                         :on-line (fn [l] (swap! lines conj l) (say (str "  " l)) nil)})
+                        ;; under no lock, and given back before anything else is waited for
+                        r (with-room "the release image's build" room-wait-ms (if landed :unit :person) say
+                            #(launch/call! (cond-> ["bb" "--config" "/opt/nido/src/bb.edn" "nido:runtime:image:build"
+                                                    ":dir" export ":commit" (subs target 0 12)]
+                                             release-tag (into [":tag" release-tag]))
+                                           {:timeout-ms 3600000 :err :out
+                                            :on-line (fn [l] (swap! lines conj l) (say (str "  " l)) nil)}))
                         _ (drop-export!)
+                        _ (when-let [why (or (:no-room r) (:never-fits r))]
+                            (decide! (cond-> (no-room why {:landed landed :dashboard-only dashboard-only :commit (subs target 0 12)})
+                                       ;; what no wait would admit is a try, so it comes to an end
+                                       (:never-fits r) (-> (dissoc :no-room?) (assoc :again? true))))
+                            (exit! 1))
                         ;; the pinned image the build made (`image-build`), else its tag
                         built (some #(let [[_ tag pin] (re-find #"^built (nido:\S+)(?: as ((?:nido@)?sha256:[0-9a-f]{64}))?" %)]
                                        (or pin tag)) @lines)
@@ -928,8 +978,9 @@
                                (do (decide! {:refused (str "there is no image " image " to upgrade onto") :again? true}) (exit! 1)))
                     _ (say (str "preparing the board's data for release " (or release-named (runtime/tag-of pinned))
                                 " · the current release goes on until it is ready"))
-                    {:keys [ready failed again? stood?]} (made id pinned release-named (if landed :unit :person) say)]
+                    {:keys [ready failed again? stood?] why :no-room} (made id pinned release-named (if landed :unit :person) say)]
                 (cond
+                  why (decide! (no-room why {:landed landed :image pinned}))
                   ;; a person may have put the services onto it while its data was being made
                   (and failed landed
                        (runtime/landing-served? launch/call! landed false

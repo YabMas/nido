@@ -3973,7 +3973,8 @@
    begun at `started-at` where the core saw it end — for the landings of `state` among `commits`: it
    stays owed, its next try after a growing wait, or has failed once it was tried as often as
    `landing/put-off` allows. A try is counted once, whoever tells of it. One that found another
-   upgrade under way (`behind?`) is no try: the count stays, and it is looked at again soon."
+   upgrade under way, or no room on the machine (`behind?`), is no try: the count stays, and it is looked
+   at again soon."
   [state {:keys [commits tries words started-at behind? now]}]
   (let [open (filter #(and (some #{(:commit %)} commits) (not (:failed? %))) (:unpaid-landings state))
         new  (remove #(and started-at (:tried-at %) (>= (:tried-at %) started-at)) open)

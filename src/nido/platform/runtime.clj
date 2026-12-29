@@ -608,8 +608,8 @@
   "The longest one upgrader's container runs, a recovery's included. While it runs no other upgrade
    starts and what it set aside is left to it, so one that hangs must end: `timeout` ends it from its
    start, needing no living core. Whoever follows an upgrade waits `upgrade-wait-ms`, which is
-   counted from this."
-  (* 85 60 1000))
+   counted from this. It covers the ten minutes its build may wait for the machine's room."
+  (* 95 60 1000))
 
 (def ^{:malli/schema :int} upgrade-wait-ms
   "How long whoever started an upgrade waits for its verdict: past the upgrader's own end."
@@ -617,9 +617,9 @@
 
 (def ^{:malli/schema :int} make-limit-ms
   "The longest one maker's container runs (`start-maker!`): the release image's build, both tries at
-   the data its readings go on from (`nido.core.release/readings-ms`), and the wait for the machine's
-   memory. Ended from its start by `timeout`, as the upgrader is."
-  (* 190 60 1000))
+   the data its readings go on from (`nido.core.release/readings-ms`), and both waits for the machine's
+   memory, the build's and the data's. Ended from its start by `timeout`, as the upgrader is."
+  (* 200 60 1000))
 
 (def ^{:malli/schema :int} make-wait-ms
   "How long whoever started a maker waits for its word: past its own end."
@@ -2595,12 +2595,13 @@
 (defn ^{:malli/schema [:=> [:cat fn?] [:maybe :string]]}
   fetch-origin!
   "Fetch nido's main and its release tags (`release/*`, as origin holds them, pruned of any origin
-   no longer holds) from `origin-url` into `origin-store` (made where missing), through the
+   no longer holds) from `origin-url` into `origin-store` (made whole and sealed first where missing,
+   `sealed/make-repository!`), through the
    bounded call `call`, one fetch at a time across the clutch's containers (`with-store-lock`),
    recording when it started and, once it succeeded, when (`origin-fetched`): nil, or why not. The
    store can be written for as long as the fetch takes alone (`sealed/repository-unsealed`)."
   [call]
-  (with-store-lock (fn [] (sealed/repository-unsealed origin-store #(fetch-origin-locked! call)))))
+  (with-store-lock (fn [] (fetch-origin-locked! call))))
 
 (defn- fetch-origin-locked!
   [call]
@@ -2610,11 +2611,13 @@
     (cond
       (nil? url) "this release carries no origin to fetch nido's main from (resources/runtime/release.origin)"
       :else
-      (let [init (when-not (.exists (java.io.File. (str origin-store "/HEAD")))
-                   (call ["git" "init" "-q" "--bare" origin-store] {:timeout-ms call-ms}))]
+      (let [init (sealed/make-repository! origin-store #(call ["git" "init" "-q" "--bare" %] {:timeout-ms call-ms}))]
         (if (and init (not (ok? init)))
           (str "making " origin-store " failed: " (out init))
-          (do (mark! :started)
+          (sealed/repository-unsealed
+           origin-store
+           (fn []
+              (mark! :started)
               ;; a local origin (a rehearsal's) is fetched by its own leave: the guarded call
               ;; refuses every transport to a local path (`nido.platform.vcs-guard`), and this
               ;; store and its URL are nothing a Job writes
@@ -2625,7 +2628,7 @@
                                     600000)]
                 (if (ok? r)
                   (do (mark! :succeeded) nil)
-                  (str "fetching main from " url " failed: " (out r))))))))))
+                  (str "fetching main from " url " failed: " (out r)))))))))))
 
 (defn ^{:malli/schema [:=> [:cat fn? [:maybe :string]]
                         [:or [:map [:commit :string]] [:map [:none [:= true]]] [:map [:unread :string]]]]}

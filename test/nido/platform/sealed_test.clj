@@ -131,6 +131,39 @@
               (fs/delete-tree dest {:force true})
               (is (not (fs/exists? dest))))))))))
 
+(deftest the-first-fetch-finds-the-store-as-sealed-as-any-later-one
+  (with-volume
+    (fn [d]
+      (let [real   (str d "/real") store (str d "/ctl/origin.git") landed (repo! real "landed")
+            kept   #(for [f (mapcat (fn [n] (file-seq (fs/file store n))) ["config" "hooks" "info" "objects/info"])
+                          :when (some (fn [p] (str/ends-with? (str p) "WRITE")) (fs/posix-file-permissions f))]
+                      (str (fs/relativize store f)))
+            seen   (atom nil)
+            fetch! #(runtime/fetch-origin! (fn [argv opts]
+                                             (when (some #{"fetch"} argv) (reset! seen (vec (kept))))
+                                             (launch/call! argv opts)))
+            fetched? #(= [nil landed []] [(fetch!) (runtime/origin-commit launch/call! nil) @seen])
+            gone!  #(fs/delete-tree store {:force true})]
+        (with-redefs [runtime/origin-url (constantly real)]
+          (is (fetched?) (str "made and fetched into at once, what could be written: " @seen))
+          (testing "one a kill left before it was sealed"
+            (gone!)
+            (launch/call! ["git" "init" "-q" "--bare" store] {:timeout-ms 30000})
+            (is (fetched?) (str @seen)))
+          (testing "one a kill left half made is made anew"
+            (doseq [left [[] ["HEAD"] ["HEAD" "config"]]]
+              (gone!)
+              (fs/create-dirs (str store "/hooks"))
+              (doseq [f left] (spit (str store "/" f) ""))
+              (is (fetched?) (str left @seen))))
+          (testing "and what a kill left of a making is gone after the next"
+            (gone!)
+            (is (thrown? Exception (runtime/fetch-origin! (fn [argv opts] (launch/call! argv opts) (throw (ex-info "killed" {}))))))
+            (is (not (fs/exists? store)) "none stands under its name before it is whole")
+            (fs/create-dirs (str store ".making-x/hooks"))
+            (is (fetched?))
+            (is (= ["origin.git" "origin.git.lock"] (sort (map fs/file-name (fs/list-dir (str d "/ctl"))))))))))))
+
 (deftest a-directory-in-a-files-place-takes-no-write
   ;; the file was put into that directory, and the write was lost unsaid
   (with-volume

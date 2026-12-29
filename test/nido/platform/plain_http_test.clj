@@ -23,8 +23,17 @@
     ;; the last is what a docker client sends of a socket's path
     (doseq [h ["d" "docker" "api.moby.localhost" "nido-c1-gate:2375" "127.0.0.1:2375" "[::1]:2375" "[fe80::1]" "%2Fvar%2Frun%2Fdocker.sock"]]
       (is (= "/_ping" (:path (ask h))) h))
-    (doseq [h ["a b" "" "a,b" "d/x" "u@d" "d:" "d:x" "d:1:2" "[::1" "::1" "http://d"]]
+    (doseq [h ["a b" "a,b" "d/x" "u@d" "d:" "d:x" "d:1:2" "[::1" "::1" "http://d"]]
       (is (= "a request's Host is not a plain name or address" (:refused (ask h))) (pr-str h)))))
+
+;; the literal request buildx opens its connection to the builder with: it names no host in the one Host
+;; line it must send (RFC 9112 §3.2), which no reader can take for a name
+(deftest a-host-line-that-names-nothing-reads-one-way
+  (is (= {:method "POST" :path "/grpc" :params {} :framing {:length 0}
+          :headers [["Host" ""] ["User-Agent" "moby-client/v0.6.0 linux/arm64"] ["Content-Length" "0"]
+                    ["Connection" "Upgrade"] ["Upgrade" "h2c"]]}
+         (request (str "POST /grpc HTTP/1.1\r\nHost: \r\nUser-Agent: moby-client/v0.6.0 linux/arm64\r\n"
+                       "Content-Length: 0\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n")))))
 
 (deftest a-request-that-reads-two-ways-is-refused
   (doseq [[what s]

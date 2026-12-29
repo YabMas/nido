@@ -13,7 +13,7 @@
   "Files nido writes in its runtime where a link a Job leaves could lead the write elsewhere."
   (Claim no-link-names-what-nido-runs
     "A link a Job leaves where nido writes changes none of what says which image nido runs or which commit a release is built from: on the control volume the image records, the upgrades' records, each export once it is written, and the origin store between fetches carry no write bit but while nido's own writer of them has its turn, and no file of the store does even then: a fetch puts a new file in an old one's place, and the store's hooks and alternates stay closed to that too. Sealing a tree, deleting one or sweeping what runs left goes through no link in it, so nothing outside it changes its mode or goes. The writes whose text a Job can choose - an executor's files for a turn or a call, an Attempt's standard input, a file rendered into a worktree and the record of it - follow no link below their root: one in the file's place is replaced, one in a directory's is refused. Nor does what the launcher writes of an Attempt while it lives, its usage and its refused forks among it, follow one in the file's place. It does not cover other writes nido makes in place where Jobs write: such a link can still lead one to a file of the control volume that is written as it runs (what ssh learned of hosts, a lock file, an export while it is being written, a ref a fetch has just moved, until that fetch ends), make a file there under the writer's own name, or lead it elsewhere on the volumes Jobs write anyway. Nor does it say anything of a program of the clutch's own that gives itself the write bit."
-    {:evidence "test" :reads [platform-sealed store! unsealed repository-unsealed seal-tree! write-below! make-parents-below!] :kind "guarantee" :source "judged"})
+    {:evidence "test" :reads [platform-sealed store! unsealed make-repository! repository-unsealed seal-tree! write-below! make-parents-below!] :kind "guarantee" :source "judged"})
   (Operation write-new!
     "Write a file whole or not at all, through a name beside it nobody can guess; a link in its place
      is replaced."
@@ -50,6 +50,10 @@
   (Operation seal-tree!
     "Take the write bit from a directory of the control volume and all it holds."
     {:signature [:=> [:catn [:dir :any]] :any]})
+  (Operation make-repository!
+    "Where no whole bare git repository stands at a path, have a function make one beside it, which takes
+     the path only once it is whole and, on the control volume, sealed; what a kill left half made goes."
+    {:signature [:=> [:catn [:store :any] [:init fn?]] :any]})
   (Operation repository-unsealed
     "The answer of a function run while a bare git repository of the control volume can be fetched
      into, its configuration, hooks and alternates sealed all the same."

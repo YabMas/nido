@@ -113,7 +113,7 @@ CACHE="--mount type=volume,src=$P-cache,dst=/nido/user/.m2,volume-subpath=m2 --m
 nido_in() { # a mothership-like role container of clutch $C, running `$1` (sh) with nido's source at /w
   docker run --rm -i -u "$UID_:$GID_" --tmpfs "/nido/user:uid=$UID_,gid=$GID_,mode=0755,exec" $CACHE $SRC ${NET:-} \
     -e NIDO_RUNTIME=1 -e NIDO_SECRETS=/nido/secrets -e NIDO_MACHINE=/nido/machine -e NIDO_HOME=/nido/machine/homes/$C \
-    -e NIDO_ENCLOSURE=$P-intake-probe \
+    -e NIDO_ENCLOSURE=nido-ctr-self-$P-intake-probe \
     -v $P-secrets:/nido/secrets -v $P-machine:/nido/machine "$IMG" \
     sh -c "mkdir -p /tmp/w && cp -a /src/. /tmp/w/ && cd /tmp/w && $1"
 }
@@ -123,7 +123,7 @@ TK=$(docker run --rm "$IMG" sh -c 'ssh-keygen -q -t ed25519 -N "" -C nido-verify
 printf '%s\n' "$TK" | put nido-ssh-key && unset TK
 printf 'Host far-alias\n  HostName 192.0.2.7\n  User farer\n  Port 2222\n' | put nido-ssh-config
 out=$(docker run --rm -u "$UID_:$GID_" --tmpfs "/nido/user:uid=$UID_,gid=$GID_,mode=0755,exec" -v $P-secrets:/nido/secrets "$IMG" sh -c \
-  'nido-keep get nido-ssh-key | ssh-agent sh -c "ssh-add -q - && echo key-loads"; ssh-keygen -y -f /nido/secrets/nido-ssh-key >/dev/null 2>&1 && echo opened')
+  'nido-keep get nido-ssh-key | ssh-agent sh -c "ssh-add -q - && echo key-loads"; ssh-keygen -y -f /nido/secrets/nido-ssh-key >/dev/null 2>&1 && echo opened; true')
 [ "$out" = "key-loads" ] && ok "the key carried in by stdin loads in an agent, and no path opens it" || bad "carried key: $out"
 out=$(nido_in 'bb -e "$(cat)"' 2>&1 <<'CLJ' || true
 (require '[nido.platform.phonehome :as p] '[babashka.process :as proc])

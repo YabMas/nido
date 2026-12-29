@@ -13,7 +13,8 @@
    - its query is key=value pairs joined by &, none empty, no key twice, each escape %XX, the
      decoded text UTF-8 with no control character; no `;` and no `#`;
    - each header is a name, a colon straight after it, and a value; none is folded and none is
-     repeated but `repeatable`; spaces round a value are dropped, and no other character is; one Host;
+     repeated but `repeatable`; spaces round a value are dropped, and no other character is; one Host,
+     which names a host or nothing;
    - its body is framed by one Content-Length (digits alone) or by Transfer-Encoding: chunked, not
      both; a chunk's size is hex digits alone, and no trailer follows the last;
    - it expects nothing but 100-continue.
@@ -129,8 +130,9 @@
       :else {:framing nil})))
 
 (def ^:private plain-host
-  "What a Host names: a name or an IPv4 address, or an IPv6 one in brackets, each with a port or none."
-  #"([A-Za-z0-9._~%-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?")
+  "What a Host names: a name or an IPv4 address, or an IPv6 one in brackets, each with a port or none; or
+   nothing, as a client that dials no name says it (buildx)."
+  #"|([A-Za-z0-9._~%-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?")
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   parse-head

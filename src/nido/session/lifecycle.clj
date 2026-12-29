@@ -46,6 +46,7 @@
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
    [nido.platform.enclosure.container :as container]
+   [nido.platform.io :as io]
    [nido.platform.jj :as pjj]
    [nido.platform.vcs-guard :as vcs-guard]
             [nido.platform.launch :as launch]
@@ -1193,17 +1194,66 @@
   (cond-> ctx
     on (assoc :instance-id on :runtime-key (or (engine/runtime-key-of wt-path) runtime-key))))
 
+(defn- worktree-holder
+  "Which session other than `ctx`'s has its worktree, as a person reads it, or nil: the one the
+   registry holds an entry of there; or, where the worktree is there and is not the one of the
+   session's own name, one whose state directory's record still names it — the worktree record where
+   no session record is left. The directory is the same whatever link it is reached through, but
+   where the other's worktree is itself a link: a checkout such links share is no session's. Throws
+   where a record cannot be read, since it may name one."
+  [{:keys [project-name name wt-path own-path instance-id on]}]
+  (let [path     (unfollowed wt-path)
+        own?     (= path (unfollowed own-path))
+        same?    (fn [wt] (or (= path (unfollowed wt))
+                              (and (not own?) (not (fs/sym-link? wt)) (= (canonical wt-path) (canonical wt)))))
+        another  (fn [p n] (when (and n (not= [p n] [project-name name])) (str p "/" n)))
+        ours     (set [(state/session-key project-name name) instance-id on])
+        recorded (fn [id]
+                   (let [r (io/read-edn (state/session-state-file id))]
+                     (if r
+                       (some (fn [[wt n]] (when (same? wt) (another (or (:project-name r) project-name) n)))
+                             (state/members r))
+                       (when (some same? (state/read-instance-worktrees id)) (str "the session of " id)))))]
+    (or (some (fn [[wt e]] (when-let [who (another (:project-name e) (:session-name e))] (when (same? wt) who)))
+              (state/read-registry))
+        (when (and (not own?) (fs/exists? wt-path) (fs/directory? (state/state-dir)))
+          (some recorded (for [d (fs/list-dir (state/state-dir))
+                               :let [id (str (fs/file-name d))]
+                               :when (and (fs/directory? d) (not (ours id)))]
+                           id))))))
+
+(defn- refuse-anothers-worktree!
+  "Throw {:reason :anothers-worktree :held-by …} where another session has `ctx`'s worktree: a
+   refusal, before anything is stopped, made or recorded, and never kept as a start failure."
+  [verb {:keys [name wt-path] :as ctx}]
+  (when-let [who (worktree-holder ctx)]
+    (throw (ex-info (str "Refusing to " (clojure.core/name verb) " session " name " in " wt-path ": it is the worktree of "
+                         who ". A session's services run in a worktree of its own: use that session, or start " name
+                         " without :path or with a directory no session has.")
+                    {:reason :anothers-worktree :path (str wt-path) :session name :held-by who}))))
+
+(defn- worktree-lock [wt-path]
+  (str "worktree-" (java.util.UUID/nameUUIDFromBytes (.getBytes ^String (unfollowed wt-path) "UTF-8"))))
+
 (defn- with-session
   "Run `(f ctx)` holding session `name`'s lifecycle lock, `ctx` read under it — so a verb that
    waited reads what the one before it left. Every verb is of the runtime the session is registered
    on (`as-registered`): an up moves it to its caller's only once a down took it off that one, since
    the chat a person has in it runs until that down
-   [a-session-moves-runtimes-only-over-a-down]."
+   [a-session-moves-runtimes-only-over-a-down]. One that starts it is refused in another session's
+   worktree (`refuse-anothers-worktree!`), and holds that worktree's lock from asking to its end, so
+   of two sessions started in one directory at once the second finds the first there."
   [name opts verb f]
   (let [{:keys [project-name]} (with-context name opts)]
     (let [key (state/session-key project-name name)]
       (with-verb-lock (session-lock key) key verb
-        #(f (as-registered (with-context name opts)))))))
+        (fn []
+          (let [ctx (with-context name opts)]
+            (if (#{:up :restart :reset} verb)
+              (with-verb-lock (worktree-lock (:wt-path ctx)) (:wt-path ctx) verb
+                #(do (refuse-anothers-worktree! verb ctx)
+                     (f (as-registered ctx))))
+              (f (as-registered ctx)))))))))
 
 (defn- with-runtime-stop
   "Run `f` holding the lock every stop of a session on runtime `instance-id` holds, for `verb`, from
@@ -1464,6 +1514,15 @@
   (when (= :booting (state/entry-phase (registry-entry wt-path)))
     (state/remove-from-registry! (str wt-path))))
 
+(defn- clearing-entry!
+  "Run `f`, which takes what session `name`'s failed start left out of the registry. Where it throws
+   that is logged and no more, so the start's own failure is the one told."
+  [name f]
+  (try (f)
+       (catch Exception t
+         (core/log-step (str "warning: the registry entry of " name "'s failed start was not cleared: "
+                             (ex-message t))))))
+
 (def ^:private boot-opts
   "The options a background bring-up is started with: which runtime it comes up on, and all that a
    failed start keeps, since it is the one that keeps it — the caller's :origin among them. Keyed
@@ -1597,7 +1656,8 @@
 
    Worktree creation routes by source-repo VCS: jj-colocated → `jj workspace add`; plain git →
    `git worktree add`. A poisoned jj worktree is recreated, which removes it, so that is refused
-   {:reason :not-owned} like destroy! for one not the session's own.
+   {:reason :not-owned} like destroy! for one not the session's own. A `:path` naming a worktree
+   another session has is refused {:reason :anothers-worktree :held-by …}.
 
    Where a destroy stopped as it removed the worktree, the answer holds :warning, which says so and
    what puts the files back: every caller shows it to whoever asked."
@@ -1620,8 +1680,15 @@
           ;; the verb this start is the start of: a restart's and a reset's is theirs
           (::start-of opts :up) name opts ctx existed?
           (fn []
-            (forget-kept! ctx)
-            (make-worktree! ctx profile poisoned?)
+            (try
+              (forget-kept! ctx)
+              (make-worktree! ctx profile poisoned?)
+              (catch Throwable e
+                ;; The placeholder a background start outside nido's runtime found here is its own;
+                ;; one asked beside a boot that still runs leaves that boot's.
+                (when-not (and (false? (:wait opts)) (live-boot-pid wt-path))
+                  (clearing-entry! name #(clear-placeholder! wt-path)))
+                (throw e)))
             ;; A session running now is briefed again in place: its bring-up finds everything
             ;; running. One whose entry still names a container that stopped without a down — a
             ;; reboot, a dockerd restart — is not running: it is brought up as any other, placeholder
@@ -1667,15 +1734,13 @@
                       ;; may be that very outage) keeps the entry (r8-sessions N1).
                       ;; A registry that cannot be written now (a full disk, which may be the failure
                       ;; itself) keeps the placeholder of a bring-up that has ended, which reads down.
-                      (try
-                        (if (and stale (not (try (csession/gone? launch/call! nil (str (:container stale)))
+                      (clearing-entry!
+                       name
+                       #(if (and stale (not (try (csession/gone? launch/call! nil (str (:container stale)))
                                                  (catch Exception _ false))))
                           (when (= :booting (state/entry-phase (registry-entry wt-path)))
                             (state/upsert-registry! (str wt-path) stale))
-                          (clear-placeholder! wt-path))
-                        (catch Exception t
-                          (core/log-step (str "warning: the registry entry of " name "'s failed start was not cleared: "
-                                              (ex-message t)))))
+                          (clear-placeholder! wt-path)))
                       (throw e))))))))))))))))
 
 (defn- chat-dirs

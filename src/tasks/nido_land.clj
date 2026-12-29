@@ -2324,7 +2324,7 @@
    printing it, until it is done. {:prepared landed :onto :image :release :groups :stood?},
    {:dashboard-moved landed}, {:upgraded landed}, {:already landed} where it runs already,
    {:failed why :way-out}, with :unprepared? where nothing made for it stands, with :wider? where the
-   dashboard alone may not be moved onto it, with
+   dashboard alone may not be moved onto it, with :no-room? where the machine had no room to build it, with
    :held? where nothing was tried, or what was tried was cut off before its verdict and
    before its own limit (`runtime/upgrade-limit-ms`, `runtime/make-limit-ms`), so nothing is known of how it goes, and with :another? too where it was not because another upgrade
    of the clutch runs."
@@ -2361,6 +2361,7 @@
                                                   (or (boolean prepare?) (< (- (System/currentTimeMillis) started) limit)))
                                      :way-out "nido core:status from the cli says what serves; fix the cause, then nido core:upgrade there"}
                               (:unprepared? v) (assoc :unprepared? true)
+                              (:no-room? v) (assoc :no-room? true)
                               (:wider? v) (assoc :wider? true)))))
               (and prepare? (nido-container/making-lost? id started))
               {:failed "its maker ended without a word" :held? true :way-out upgrade-by-hand}
@@ -2949,12 +2950,13 @@
 
 (defn- not-paid
   "What the streams of an upgrade `owed` are told of a try of it that paid nothing, `r`: that another
-   upgrade ran, which is no try; that nothing was tried or it was cut off, one more in a row; else that
+   upgrade ran, or that the machine had no room for it, which is no try; that nothing was tried or it was cut off, one more in a row; else that
    it failed — each with why."
-  [owed {:keys [failed skipped held? another?]}]
-  (cond-> {:paid? false :words (or failed skipped)}
-    another?                  (assoc :behind? true)
-    (and held? (not another?)) (assoc :tries (inc (:tries owed 0)))))
+  [owed {:keys [failed skipped held? another? no-room?]}]
+  (let [no-try? (or another? no-room?)]
+    (cond-> {:paid? false :words (or failed skipped)}
+      no-try?                   (assoc :behind? true)
+      (and held? (not no-try?)) (assoc :tries (inc (:tries owed 0))))))
 
 (defn- tell-upgrade!
   "Tell every stream of `states` with a landing an upgrade onto `commit` stands for how it went:
@@ -3100,7 +3102,9 @@
         code (records/awaiting-core-restart
               (fn []
                 (if (some? (System/getenv "NIDO_UPGRADE_JOB"))
-                  (upgrade-here! run)
+                  ;; it only follows a container that waits for memory of its own: what this Job was
+                  ;; admitted for stands aside, so it never keeps that room from what it waits for
+                  (aside #(upgrade-here! run))
                   (let [cfg (System/getProperty "babashka.config")
                         r   ((jobs/command-runner ({:settle :landing-settle :prepare :readings-prepare} run :core-upgrade))
                              (-> ["bb"] (into (when cfg ["--config" cfg])) (conj "nido:land:upgrade")

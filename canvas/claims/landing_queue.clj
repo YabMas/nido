@@ -469,7 +469,7 @@
   {:evidence "round" :owner landing/join-upgrade :reads [landing/join-upgrade] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-tries-are-bounded
-  "decide's :answer-upgrade, told of a try that started no upgrade, keeps the landings it names owed, their next try after the landings' backoff core-policy states, until the tries in a row are as many as a landing's interruptions may be; then it records their upgrade failed, with the last try's reason. Told that another upgrade was met, it puts them off without counting."
+  "decide's :answer-upgrade, told of a try that started no upgrade, keeps the landings it names owed, their next try after the landings' backoff core-policy states, until the tries in a row are as many as a landing's interruptions may be; then it records their upgrade failed, with the last try's reason. Told that another upgrade was met, or that the machine had no room for it, it puts them off without counting."
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim lane-admits-in-arrival-order

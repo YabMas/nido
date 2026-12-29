@@ -222,19 +222,51 @@
                                             (filter fs/directory? refs)))
      :files (remove (comp kept? str) (concat (filter fs/regular-file? (kids store)) (filter fs/regular-file? refs)))}))
 
+(defn- seal-store!
+  "Take every write bit from the bare git repository `store`, its directories last."
+  [store]
+  (let [{:keys [kept files dirs]} (store-parts store)]
+    (doseq [k kept] (mode! k (if (fs/directory? k) sealed-dir sealed-file)))
+    (doseq [x files] (mode! x sealed-file))
+    (doseq [d dirs] (mode! d sealed-dir))))
+
+(defn ^{:malli/schema [:=> [:cat :any fn?] :any]}
+  make-repository!
+  "Where no whole bare git repository stands at `store`, have `init` make one, called with where: beside
+   `store`, under a name nobody can guess, and given `store`'s name only once it is whole and, on the
+   control volume, sealed. What a kill left half made, there or under such a name, goes. What `init`
+   answered, or nil where one stood. The caller sees that one runs at a time."
+  [store init]
+  (let [whole? (fn [d] (every? #(fs/exists? (fs/path d %)) ["HEAD" "config" "refs" "objects/pack"]))
+        prefix (str (fs/file-name store) ".making-")
+        tmp    (fs/path (fs/parent store) (str prefix (random-uuid)))
+        sweep! #(doseq [d (fs/list-dir (fs/parent store)) :when (str/starts-with? (str (fs/file-name d)) prefix)]
+                  (fs/delete-tree d {:force true}))]
+    (when-not (whole? store)
+      (sweep!)
+      (try
+        (let [r (init (str tmp))]
+          (when (whole? tmp)
+            ;; a directory is given another name only while it can itself be written
+            (when (on-volume? store) (seal-store! tmp) (mode! tmp open-dir))
+            (when (fs/exists? store {:nofollow-links true}) (fs/delete-tree store {:force true}))
+            (into-place! tmp store)
+            (when (on-volume? store) (mode! store sealed-dir)))
+          r)
+        (finally (sweep!))))))
+
 (defn ^{:malli/schema [:=> [:cat :any fn?] :any]}
   repository-unsealed
   "The answer of `f`, run while the bare git repository `store` can be fetched into, and sealed after,
    where it lies on the control volume: every file it holds stays sealed meanwhile, and its hooks and
-   where it looks for objects whole — only its other directories are open, for git to put files into. The caller sees that one runs at a time. A `store` `f` makes is sealed once made."
+   where it looks for objects whole — only its other directories are open, for git to put files into. One a kill left
+   open is sealed first. The caller sees that one runs at a time."
   [store f]
   (if-not (on-volume? store)
     (f)
-    (let [dirs! (fn [mode] (doseq [d (:dirs (store-parts store))] (mode! d mode)))]
-      (when (fs/exists? store) (mode! store open-dir) (dirs! open-dir))
+    (do
+      (when (fs/exists? store)
+        (seal-store! store)
+        (doseq [d (:dirs (store-parts store))] (mode! d open-dir)))
       (try (f)
-           (finally
-             (when (fs/exists? store)
-               (doseq [k (:kept (store-parts store))] (mode! k (if (fs/directory? k) sealed-dir sealed-file)))
-               (doseq [x (:files (store-parts store))] (mode! x sealed-file))
-               (dirs! sealed-dir)))))))
+           (finally (when (fs/exists? store) (seal-store! store)))))))

@@ -55,6 +55,7 @@ P=nido-$C
 NET=$P
 CINET=$P-ci
 UIDGID="$(id -u):$(id -g)"
+USERHOME="/nido/user:uid=$(id -u),gid=$(id -g),mode=0755,exec"
 BUILT=""
 # a cutover's history root on the runtime's host (the home's own dir, under $HOME so OrbStack shares it)
 HIST=$HOME/$P-hist
@@ -554,7 +555,7 @@ r=$(s1 docker run --rm --name ci-vl --mount type=volume,dst=/d,volume-label=nido
 tok() { python3 -c "import secrets; print(secrets.token_hex(32))"; }
 sha() { python3 -c "import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())" "$1"; }
 who() { # token — whom the core takes its holder for, and what it answers a destroy of another's session it asks
-  docker run --rm --name $P-probe -v /var/run/docker.sock:/var/run/docker.sock -e NIDO_CLUTCH=$C -e NIDO_ENCLOSURE=nido-enc-verify -e T=$1 $RID bb --config /opt/nido/src/bb.edn -e "
+  docker run --rm --name $P-probe -v /var/run/docker.sock:/var/run/docker.sock -e NIDO_CLUTCH=$C -e NIDO_ENCLOSURE=nido-ctr-self-$P-verify -e T=$1 $RID bb --config /opt/nido/src/bb.edn -e "
 (require '[nido.platform.launch :as l] '[nido.platform.enclosure.container :as k] '[nido.platform.runtime :as r])
 (let [t (System/getenv \"T\")]
   (println (str \"ASKER=\" (k/asker-of l/call! t)))
@@ -579,11 +580,12 @@ wait $stepc 2>/dev/null || true; docker image rm ci-step-$C >/dev/null 2>&1 || t
 printf 'FROM %s\nLABEL nido.clutch=%s-y\nRUN sleep 120\n' $REL $C | DOCKER_BUILDKIT=0 docker build --no-cache --force-rm -t $P-y-step - >/tmp/$P-step.out 2>&1 &
 stepc=$!
 i=0; until stp=$(docker ps -q --filter label=nido.clutch=$C-y) && [ -n "$stp" ]; do i=$((i+1)); [ $i -ge 60 ] && break; sleep 1; done
+stn=$(docker inspect -f '{{.Name}}' "$stp" 2>/dev/null) || true; stn=${stn#/}
 docker run -d --init --name $P-y-verb-0 --label nido.clutch=$C-y $REL sleep 120 >/dev/null
-r=$(docker run --rm --name $P-probe -v /var/run/docker.sock:/var/run/docker.sock -e NIDO_CLUTCH=$C-y -e NIDO_ENCLOSURE=nido-enc-verify $RID bb --config /opt/nido/src/bb.edn -e "
+r=$(docker run --rm --name $P-probe -v /var/run/docker.sock:/var/run/docker.sock -e NIDO_CLUTCH=$C-y -e NIDO_ENCLOSURE=nido-ctr-self-$P-verify $RID bb --config /opt/nido/src/bb.edn -e "
 (require '[nido.platform.launch :as l] '[nido.platform.enclosure.container :as k] '[nido.platform.runtime :as r])
 (doseq [d (r/down! l/call! {:clutch \"$C-y\" :volumes (k/volumes nil \"$C-y\")} false)] (println (:name d) (:did d)))" 2>&1 || true)
-if [ -n "$stp" ] && [ "$(docker inspect -f '{{.State.Running}}' $stp 2>/dev/null)" = true ]; then ok "taking clutch $C-y down leaves a build's step that says its label running"; else bad "the step of the build is gone, or was never seen: $r"; fi
+if [ -n "$stp" ] && [ "$(docker inspect -f '{{.State.Running}}' $stp 2>/dev/null)" = true ] && [ "${r#*"$stn :kept"}" != "$r" ]; then ok "taking clutch $C-y down leaves a build's step that says its label running"; else bad "the step of the build is gone or was never seen, or the clutch was not taken down: $r"; fi
 [ -z "$(docker ps -aq --filter name=^/$P-y-verb-0\$)" ] && ok "and removes the clutch's own" || bad "the clutch's own container stays: $r"
 docker rm -f $P-y-verb-0 >/dev/null 2>&1 || true; [ -n "$stp" ] && docker rm -f $stp >/dev/null 2>&1 || true
 wait $stepc 2>/dev/null || true; docker image rm $P-y-step >/dev/null 2>&1 || true
@@ -731,8 +733,9 @@ r=$(docker logs $P-gate 2>&1 | grep -v 'builder\|on 2375' | head -5 || true; doc
 rm -f /tmp/$P-w.out /tmp/$P-wire.py
 
 step "round 4, decision 2: git and jj run by nido in the runtime run no program a repository names"
-# nido's own suite of plants, run in this release's image — its git and jj — with no core, no clutch
-r=$(docker run --rm --name $P-vcs -w /opt/nido/src $REL bb -cp src:test -e "
+# nido's own suite of plants, run in this release's image — its git and jj — with no core, no clutch, as
+# a user the modes of a file bind, which root's are not
+r=$(docker run --rm --name $P-vcs -u "$UIDGID" --tmpfs "$USERHOME" -w /opt/nido/src $REL bb -cp src:test -e "
 (require 'clojure.test 'nido.platform.vcs-guard-test)
 (let [r (clojure.test/run-tests 'nido.platform.vcs-guard-test)] (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))" 2>&1 | tail -3)
 case "$r" in *"0 failures, 0 errors"*) ok "every plant (hooks and config hooks, fsmonitor, alternates' refs command, external diff, textconv, clean filter, credential helper, ssh command, local upload-pack, remote helper, trailer command, signing; jj's diff formatter, signing, git executable) runs unguarded and not guarded, and every key the image's git documents is placed: $(echo "$r" | head -1)";; *) bad "vcs guard in the image: $r";; esac
@@ -754,21 +757,21 @@ cp /tmp/o "$h/$n"; g odd-ref
 EOF
 r=$(tr '\n' ' ' < /tmp/$P-odd.out); rm -f /tmp/$P-odd.out
 [ "$r" = "none=passed ordinary=refused odd=refused below-odd=refused odd-ref=passed " ] && ok "a link below refs is refused whatever its name, one that is no valid UTF-8 too, and a ref of such a name is not" || bad "links of odd names: $r"
-# what the enclosure asks of the kernel (its processes, their ends, whose environment it reads), as the image's own user
-r=$(docker run --rm --name $P-vcs -w /opt/nido/src $REL bb -cp src:test -e "
+# what the enclosure asks of the kernel (its processes, their ends, whose environment it reads), as a user that is not root
+r=$(docker run --rm --name $P-vcs -u "$UIDGID" --tmpfs "$USERHOME" -w /opt/nido/src $REL bb -cp src:test -e "
 (require 'clojure.test 'nido.platform.enclosure-linux-test)
 (let [r (clojure.test/run-tests 'nido.platform.enclosure-linux-test)]
   (println \"ASSERTIONS\" (:pass r)) (System/exit (if (and (pos? (:pass r)) (zero? (+ (:fail r) (:error r)))) 0 1)))" 2>&1 | tail -6)
 case "$r" in *"ASSERTIONS 0"*) bad "the enclosure's tests asked nothing here: $r";; *"0 failures, 0 errors"*ASSERTIONS*) ok "the enclosure's tests hold on this kernel ($(echo "$r" | grep ASSERTIONS))";; *) bad "enclosure on linux: $r";; esac
 # and the bounded call applies it by itself in the runtime (NIDO_RUNTIME=1): a planted fsmonitor and hook
-r=$(docker run --rm -e NIDO_ENCLOSURE=nido-enc-verify $REL sh -c '
+r=$(docker run --rm -e NIDO_ENCLOSURE=nido-ctr-self-$P-verify $REL sh -c '
   set -e; cd /tmp; git init -q -b main r; cd r; git -c user.name=v -c user.email=v@v commit -q --allow-empty -m a
   printf "#!/bin/sh\ntouch /tmp/PLANT-RAN\n" > /tmp/p; chmod +x /tmp/p
   git config core.fsmonitor /tmp/p; git config core.hooksPath /tmp/h; mkdir /tmp/h; cp /tmp/p /tmp/h/reference-transaction
   git status --porcelain >/dev/null; [ -e /tmp/PLANT-RAN ] && echo PLANT-LIVE; rm -f /tmp/PLANT-RAN
   bb --config /opt/nido/src/bb.edn -e "(require (quote nido.platform.launch)) (prn (:exit (nido.platform.launch/call! [\"git\" \"status\" \"--porcelain\"] {:timeout-ms 30000 :dir \"/tmp/r\"}))) (prn (:exit (nido.platform.launch/call! [\"git\" \"branch\" \"b1\"] {:timeout-ms 30000 :dir \"/tmp/r\"})))" 2>&1 | grep -v launcher
   [ -e /tmp/PLANT-RAN ] && echo PLANT-RAN-GUARDED || echo PLANT-QUIET' 2>&1 | tr '\n' ' ')
-case "$r" in *PLANT-LIVE*PLANT-QUIET*) ok "launch/call! of git under a planted fsmonitor and hook: neither runs ($r)";; *) bad "launch guard: $r";; esac
+case "$r" in *"PLANT-LIVE 0 0 PLANT-QUIET"*) ok "launch/call! of git under a planted fsmonitor and hook: neither runs ($r)";; *) bad "launch guard: $r";; esac
 
 step "nothing left behind"
 cleanup; trap - EXIT

@@ -154,6 +154,81 @@
           "the session reads down, not starting, once its bring-up has failed")
       (is (= 1 (count @kept)) "and the failure is kept"))))
 
+(deftest a-start-that-fails-before-its-bring-up-removes-its-placeholder
+  ;; outside nido's runtime the background up! finds its parent's placeholder already there
+  (doseq [step [#'lifecycle/forget-kept! #'lifecycle/make-worktree!]]
+    (with-session {}
+      (fn [wt {:keys [kept]}]
+        (state/upsert-registry! wt {:instance-id "brian--feat" :boot-pid 4321})
+        (with-redefs-fn {step (fn [& _] (throw (ex-info "disk full" {})))
+                         #'proc/process-alive? (constantly true)}
+          (fn []
+            (is (thrown-with-msg? Exception #"disk full" (lifecycle/up! "feat" {:project "brian" :wait false})))
+            (is (contains? (state/read-registry) wt) "a start beside a live boot leaves that boot's placeholder")
+            (is (thrown-with-msg? Exception #"disk full" (lifecycle/up! "feat" {:project "brian" :wait true})))))
+        (is (not (contains? (state/read-registry) wt)) (str step))
+        (is (= 2 (count @kept)) "and each failure is kept"))))
+  (testing "a full entry is never touched"
+    (with-session {}
+      (fn [wt _]
+        (state/upsert-registry! wt {:instance-id "brian--feat" :container "c"})
+        (with-redefs-fn {#'lifecycle/make-worktree! (fn [& _] (throw (ex-info "disk full" {})))}
+          #(is (thrown? Exception (lifecycle/up! "feat" {:project "brian"}))))
+        (is (= "c" (:container (get (state/read-registry) wt))))))))
+
+(deftest no-session-starts-in-anothers-worktree
+  ;; [session-own-working-copy]: B given A's worktree ran its services there, and read A's entry as
+  ;; its own, so started without admission
+  (with-session {}
+    (fn [wt {:keys [up kept homes]}]
+      (let [base    (str (fs/parent wt))
+            at      #(str (fs/path base %))
+            admits  (atom 0)
+            start!  (fn [s & [opts]]
+                      (binding [lifecycle/*admit* (delay (swap! admits inc))]
+                        (lifecycle/up! s (merge {:project "brian"} opts))))
+            refused (fn [s path] (try (start! s {:path path}) nil
+                                      (catch clojure.lang.ExceptionInfo e (select-keys (ex-data e) [:reason :held-by]))))
+            anothers {:reason :anothers-worktree :held-by "brian/feat"}]
+        (with-redefs [lifecycle/worktree-path (fn [_ _ n] (at n))]
+          (start! "feat" {:runtime-key "ws-1"})
+          (let [entry (get (state/read-registry) wt)
+                quiet (fn [what]
+                        (is (= entry (get (state/read-registry) wt)) what)
+                        (is (= [1 1 1 0] [(count @up) (count @homes) @admits (count @kept)])
+                            (str what ": nothing is brought up, briefed, admitted or kept"))
+                        (is (not (fs/exists? (state/instance-state-dir "brian--b"))) what))]
+            (is (= anothers (refused "b" wt)))
+            (quiet "one that is up")
+            (fs/create-sym-link (at "link") wt)
+            (is (= anothers (refused "b" (at "link"))))
+            (quiet "one reached through a link")
+            (doseq [verb [lifecycle/restart! lifecycle/reset!]]
+              (is (thrown-with-msg? Exception #"brian/feat" (verb "b" {:project "brian" :path wt}))))
+            (quiet "a restart or a reset"))
+          (testing "one that is down is its own still"
+            (lifecycle/down! "feat" {:project "brian"})
+            (is (= anothers (refused "b" wt)))
+            (fs/delete (state/session-state-file "brian--feat"))
+            (is (= {:reason :anothers-worktree :held-by "the session of brian--feat"} (refused "b" wt))
+                "named by its worktree record alone"))
+          (testing "what goes on working"
+            (reset! up [])
+            (doseq [d ["c" "plain"]] (fs/create-dirs (at d)))
+            (start! "feat" {:path wt :runtime-key "ws-1"})
+            (start! "feat" {:path wt :runtime-key "ws-1"})
+            (start! "c" {:runtime-key "ws-1"})
+            (start! "d" {:path (at "plain")})
+            (start! "d" {:path (at "plain")})
+            (is (= ["feat" "feat" "c" "d" "d"] (map :session @up)))
+            (is (= {:reason :anothers-worktree :held-by "brian/d"} (refused "b" (at "plain")))
+                "a plain directory is its first session's from then on"))
+          (testing "a directory a destroyed session had is nobody's"
+            (state/remove-from-registry! wt)
+            (fs/delete-tree (state/instance-state-dir "brian--feat"))
+            (start! "b" {:path wt})
+            (is (= "b" (:session-name (get (state/read-registry) wt))))))))))
+
 (deftest a-failed-bring-up-puts-back-the-stale-entry-it-replaced
   ;; r6-sessions N2: a background up of a session whose container stopped without a down (a reboot,
   ;; a dockerd restart) replaces its entry with a placeholder; when that bring-up fails, the entry

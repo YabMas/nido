@@ -10,6 +10,7 @@
             [clojure.java.io :as io]
             [nido.core.client :as client]
             [nido.core.release :as release]
+            [nido.platform.admission :as admission]
             [nido.platform.enclosure.container :as container]
             [nido.platform.launch :as launch]
             [nido.platform.runtime :as runtime]
@@ -96,11 +97,14 @@
     (is (not (own?)))))
 
 (defn- maker-says
-  "The verdict of a landing's making whose steps answer as `stubs` ({var answer}) say."
+  "The verdict of a landing's making whose steps answer as `stubs` ({var answer}) say; of another upgrade
+   where they name its `:args`, with what it said. `:gate` answers every ask of the machine's gate, and
+   `:held` (an atom) is told of each lease and build."
   [stubs]
   (let [dir (str (fs/create-temp-dir {:prefix "nido-maker"}))
-        r   {:fetch nil :reading {:commit base} :unread nil :onto base :export nil :core "sha256:00" :build {:exit 1} :code 1}
-        {:keys [fetch reading unread onto export core build lines served? code]} (merge r stubs)]
+        r   {:fetch nil :reading {:commit base} :unread nil :onto base :export nil :core "sha256:00" :build {:exit 1} :code 1
+             :gate (fn [_] {:id "lease"}) :held (atom []) :args [":landed" "0123456789ab" ":make" "true" ":prepare" "true"]}
+        {:keys [fetch reading unread onto export core build lines served? code gate held args pin]} (merge r stubs)]
     (try
       (spit (str (fs/path dir "u1.seen")) "")
       (with-redefs [c/upgrade-dir (constantly dir)
@@ -116,12 +120,19 @@
                     runtime/landing-served? (constantly (boolean served?))
                     runtime/tag-naming (constantly nil)
                     runtime/export-origin! (fn [& _] (if (fn? export) (export) export))
-                    runtime/pin-image (constantly nil)
-                    launch/call! (fn [_ {:keys [on-line]}] (run! on-line lines) build)]
+                    runtime/pin-image (constantly pin)
+                    runtime/release-target (constantly {:commit base :target "main@origin"})
+                    c/room-wait-ms 0
+                    c/data-wait-ms 0
+                    admission/try-admit! (fn [kind o] (swap! held conj [:asked kind (:request-bytes o) (:class o)]) (gate o))
+                    admission/release! (fn [_] (swap! held conj :given-back) nil)
+                    launch/call! (fn [argv {:keys [on-line]}] (swap! held conj [:built (nth argv 3)]) (run! on-line lines) build)]
         (with-out-str
-          (is (= {:code code} (try (c/upgrade-run ":id" "u1" ":landed" "0123456789ab" ":make" "true" ":prepare" "true")
+          (is (= {:code code} (try (apply c/upgrade-run ":id" "u1" args)
                                 (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
-      (edn/read-string (slurp (str (fs/path dir "u1.edn"))))
+      (if (fs/exists? (fs/path dir "u1.edn"))
+        (edn/read-string (slurp (str (fs/path dir "u1.edn"))))
+        (slurp (str (fs/path dir "u1.log"))))
       (finally (fs/delete-tree dir)))))
 
 (deftest what-says-nothing-of-the-landing-is-tried-again
@@ -145,6 +156,47 @@
     (let [r (maker-says stubs)]
       (is (string? (:failed r)))
       (is (not (:held? r)) (str what " " (pr-str r))))))
+
+(deftest a-release-image-is-built-only-in-room-the-machine-s-gate-gave
+  ;; [jobs-by-type] [no-start-around-the-gate]
+  (let [build  [:built "nido:runtime:image:build"]
+        full   (fn [_] {:starved "needs 10240 MiB, 900 MiB free"})
+        landed [":landed" "0123456789ab"]]
+    (doseq [[what args class] [["a maker's, for a landing" (into landed [":make" "true" ":prepare" "true"]) :unit]
+                               ["a dashboard's, for a landing" (into landed [":only" "dashboard"]) :unit]
+                               ["a person's maker" [":make" "true"] :person]
+                               ["a person's, without the data" [":without-data" "true"] :person]]
+            :let [held (atom [])]]
+      (maker-says {:args args :held held})
+      (is (= [[:asked :readings-prepare runtime/data-memory class] build :given-back] @held) (str what ": given back before anything else is asked"))
+      (reset! held [])
+      (maker-says {:args args :held held :gate full})
+      (is (= [:asked] (distinct (map #(if (vector? %) (first %) %) @held))) (str what ": nothing is built without it")))
+    (testing "no room is no try of a landing's: it is told apart from what failed"
+      (is (= {:held? true :no-room? true} (select-keys (maker-says {:gate full}) [:held? :no-room?])))
+      (is (not (:no-room? (maker-says {:gate (fn [_] {:starved "x" :never-fits "it can never start here"})})))
+          "what can never fit is a try, so it comes to an end")
+      (is (str/includes? (maker-says {:gate (fn [_] {:starved "x" :never-fits "x"}) :args [":without-data" "true"]}) "bb nido:runtime:image:build\n")))
+    (testing "nor is the data's, asked for once the build's was given back"
+      (let [once (fn [] (let [n (atom 0)] (fn [_] (if (= 1 (swap! n inc)) {:id "lease"} (full nil)))))
+            pin  (str "sha256:" (apply str (repeat 64 "a")))
+            on   {:pin pin :build {:exit 0} :lines [(str "built nido:abc as " pin)]}]
+        (is (true? (:no-room? (maker-says (assoc on :gate (once))))))
+        (is (str/includes? (maker-says (assoc on :gate (once) :args [":make" "true"]))
+                           (str "nido core:upgrade :image " pin " :without-data true\n"))
+            "the image that stands already is named")))
+    (testing "a person is refused, nothing stopped, with the two commands that need no room"
+      (let [said (maker-says {:gate full :args [":without-data" "true"]})]
+        (is (str/includes? said "bb nido:runtime:image:build\n"))
+        (is (str/includes? said "nido core:upgrade :image sha256:<id> :without-data true\n"))
+        (is (str/includes? said "core upgrade REFUSED"))
+        (is (str/includes? said "nothing was stopped")))
+      (is (str/includes? (maker-says {:gate full :args [":only" "dashboard"]}) "nido core:upgrade :image sha256:<id> :only dashboard\n")))))
+
+(deftest an-upgrade-s-time-covers-what-it-waits-for
+  (let [build (* 60 60 1000) room @#'c/room-wait-ms]
+    (is (<= (+ build room) runtime/upgrade-limit-ms))
+    (is (<= (+ build room @#'c/data-wait-ms (release/readings-ms)) runtime/make-limit-ms))))
 
 (deftest a-landing-what-serves-holds-once-main-is-fetched-is-paid
   ;; [landing-upgrade-takes-no-service-back]: it was built and swapped once more

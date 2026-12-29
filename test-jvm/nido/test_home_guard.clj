@@ -50,8 +50,8 @@
 (defn naming-failures!
   "Have every failure and error clojure.test reports of the runner's own tests written to the file `out`
    names, where it names one, as `[:fail ns test]`: the namespace the runner was in and the deftest it ran,
-   nil for one reported outside every test (a fixture). What a test run by a test reports is counted
-   apart, and is not written."
+   nil for one reported outside every test (a fixture). What a run started by a test or a fixture of theirs
+   reports is counted apart, and is not written."
   [out]
   (when-not (str/blank? out)
     (let [in    (atom nil)
@@ -62,8 +62,9 @@
                   (let [{:keys [ns counters]} @in]
                     (when (identical? counters t/*report-counters*)
                       (spit out (str (pr-str [:fail (str ns) (some-> (last t/*testing-vars*) meta :name str)]) "\n") :append true))))]
-      (also! :begin-test-ns #(when (empty? t/*testing-vars*)
-                               (reset! in {:ns (ns-name (:ns %)) :counters t/*report-counters*})))
+      ;; the namespace the runner began, until that one ends: one begun meanwhile is a test's or a fixture's
+      (also! :begin-test-ns (fn [m] (swap! in #(or % {:ns (ns-name (:ns m)) :counters t/*report-counters*}))))
+      (also! :end-test-ns (fn [_] (when (identical? (:counters @in) t/*report-counters*) (reset! in nil))))
       (also! :fail fail!)
       (also! :error fail!))))
 
