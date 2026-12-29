@@ -176,6 +176,9 @@ in_cli 'nido-keep get nido-github >/dev/null; test $? = 3' && ok "and the clutch
 set +e  # from here every check reports, and the run goes on to the teardown
 
 running() { nido core:status 2>/dev/null > $T/status.out; sed -n 's/^running:  *\([^ ]*\).*/\1/p' $T/status.out | head -1; }
+# the name of a release made here of the one that serves: that one's commit in front, as every release's
+# name has it, so that whether it holds a landing can be told and the landing's upgrade is not refused
+named() { echo "$(running | cut -c1-12)-$C$1"; }
 # The services on a commit nido's main holds, before anything lands. ${C}1 was built by hand, from none:
 # whether it is past a landing cannot be told, so no landing moves it [landing-upgrade-takes-no-service-back],
 # and what one leaves owed is asked for again and again. The way out is the one its refusal names.
@@ -617,11 +620,11 @@ runs = [subprocess.run(["sh", "-c", h], input=event, capture_output=True, text=T
 print("gate:", "none" if not runs else "refuses" if any(r.returncode == 2 for r in runs) else "admits" if all(r.returncode == 0 for r in runs) else "broke", command)
 for r in runs: print("  gate said:", (r.stderr.strip() or "nothing")[-400:].replace("\n", " "))
 PY
-  _cur=$(docker inspect -f '{{.Image}}' $P-core)
-  printf 'FROM nido-pin:%s\nUSER 0\nRUN mv /opt/nido/bin/claude /opt/nido/bin/claude.real\nCOPY --chmod=0755 claude ask-gate /opt/nido/bin/\nENV NIDO_RELEASE=%sr4\n' "${_cur#sha256:}" $C > $T/turn/Dockerfile
+  _cur=$(docker inspect -f '{{.Image}}' $P-core); REL4=$(named r4)
+  printf 'FROM nido-pin:%s\nUSER 0\nRUN mv /opt/nido/bin/claude /opt/nido/bin/claude.real\nCOPY --chmod=0755 claude ask-gate /opt/nido/bin/\nENV NIDO_RELEASE=%s\n' "${_cur#sha256:}" $REL4 > $T/turn/Dockerfile
   image_build --label nido.build=$P -t $R4 $T/turn || { image_failed "$R4, the stand-in agent's"; return 1; }
   nido core:upgrade :image "$(idof $R4)" > $T/swap.out 2>&1; grep -v 'nido launcher' $T/swap.out | tail -3 | cut -c1-260 | sed 's/^/  | /'
-  await_release ${C}r4 600; }
+  await_release $REL4 600; }
 # a turn of unit <s>, started by the core on <s>'s workstream as job <job>, doing what stdin's script says;
 # what it printed is in $T/turn.<job>, whose last line of the script's own is "over"
 turn() { # <s> <job>
@@ -743,10 +746,10 @@ if ! in_cli "test -e $HELD"; then bad "the landing's tests never ran"; say "$(ws
   not_reached "the core replaced under them, and what became of the landing"
 else ok "the landing's tests are running, and held"
 # what the core runs now, under another name: a release of its own to every reader
-cur=$(docker inspect -f '{{.Image}}' $P-core); was=$(docker inspect -f '{{.Id}}' $P-core)
-printf 'FROM nido-pin:%s\nENV NIDO_RELEASE=%sr2\n' "${cur#sha256:}" $C | image_build --label nido.build=$P -t $R2 - || { image_failed $R2; exit 1; }
+cur=$(docker inspect -f '{{.Image}}' $P-core); was=$(docker inspect -f '{{.Id}}' $P-core); REL2=$(named r2)
+printf 'FROM nido-pin:%s\nENV NIDO_RELEASE=%s\n' "${cur#sha256:}" $REL2 | image_build --label nido.build=$P -t $R2 - || { image_failed $R2; exit 1; }
 nido core:upgrade :image "$(idof $R2)" > $T/swap.out 2>&1; grep -v 'nido launcher' $T/swap.out | tail -3 | cut -c1-260 | sed 's/^/  | /'
-await_release ${C}r2 600; [ "$(docker inspect -f '{{.Id}}' $P-core)" != "$was" ] && serves ${C}r2 && ok "the core is another container, on ${C}r2" || bad "the core was not replaced: $(running)"
+await_release $REL2 600; [ "$(docker inspect -f '{{.Id}}' $P-core)" != "$was" ] && serves $REL2 && ok "the core is another container, on $REL2" || bad "the core was not replaced: $(running)"
 [ "$(main_of)" = "$BASE" ] && ok "nothing was pushed yet" || bad "main moved while the tests were held"
 say "$(wsid $A)" "$A, under the new core"
 in_cli "rm -f $HOLD"
@@ -787,11 +790,11 @@ if [ "\${1:-} \${2:-}" = "run -d" ] && [ -d $CUT ]; then
 fi
 exec "\$real" "\$@"
 SH
-cur=$(docker inspect -f '{{.Image}}' $P-core)
-printf 'FROM nido-pin:%s\nUSER 0\nRUN mv /usr/local/bin/docker /usr/local/bin/docker.real\nCOPY --chmod=0755 docker /usr/local/bin/docker\nENV NIDO_RELEASE=%sr3 NIDO_JOB_START_MS=%s\n' "${cur#sha256:}" $C $START_MS > $T/cut/Dockerfile
+cur=$(docker inspect -f '{{.Image}}' $P-core); REL3=$(named r3)
+printf 'FROM nido-pin:%s\nUSER 0\nRUN mv /usr/local/bin/docker /usr/local/bin/docker.real\nCOPY --chmod=0755 docker /usr/local/bin/docker\nENV NIDO_RELEASE=%s NIDO_JOB_START_MS=%s\n' "${cur#sha256:}" $REL3 $START_MS > $T/cut/Dockerfile
 image_build --label nido.build=$P -t $R3 $T/cut || { image_failed $R3; exit 1; }
 nido core:upgrade :image "$(idof $R3)" > $T/swap.out 2>&1; grep -v 'nido launcher' $T/swap.out | tail -3 | cut -c1-260 | sed 's/^/  | /'
-if ! await_release ${C}r3 600 || [ "$(docker exec $P-core printenv NIDO_JOB_START_MS)" != "$START_MS" ]; then
+if ! await_release $REL3 600 || [ "$(docker exec $P-core printenv NIDO_JOB_START_MS)" != "$START_MS" ]; then
   bad "the core does not run the release whose starts can be cut: $(running)"; not_reached "both starts that are not answered"
 else ok "the core runs a release whose starts can be cut, each with ${START_MS}ms to answer"
 in_cli "rm -rf $CUT; mkdir -p $CUT; echo withhold > $CUT/$(wsid $A); echo between > $CUT/$(wsid $B)"
