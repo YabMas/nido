@@ -81,6 +81,13 @@ clear_all() {
   for v in $P-code $P-x-secrets $P-ctl $P-secrets $P-machine $P-claude $P-cache $P-signer; do docker volume rm -f $v >/dev/null 2>&1 || true; done
   rm -rf "$HIST"
 }
+# a build ended at its RUN leaves the layer of its LABEL, an image without a name: the last id the
+# builder said, removed by that id, once it is read to carry the clutch label the Dockerfile gave
+label_layer() { # <the build's output> <its nido.clutch label>
+  l=$(sed -n 's/^ ---> \([0-9a-f]\{12,64\}\)$/\1/p' "$1" | tail -1)
+  [ -n "$l" ] && [ "$(docker image inspect -f '{{index .Config.Labels "nido.clutch"}}' "$l" 2>/dev/null)" = "$2" ] || return 0
+  docker image rm "$l" >/dev/null 2>&1 || true
+}
 cleanup() {
   [ "${KEEP:-}" = 1 ] && { echo "KEEP=1: left up"; return; }
   clear_all
@@ -575,7 +582,7 @@ docker run -d --init --name $P-chat-0123456789abcdef --label nido.clutch=$C --la
 r=$(who $T2); case "$r" in *"ASKER=$P-chat-0123456789abcdef"*let-through*) ok "the same labels under the name the core gives a chat's are the operator's";; *) bad "the control: $r";; esac
 docker rm -f $P-chat-0123456789abcdef >/dev/null 2>&1 || true
 [ -n "$stp" ] && docker rm -f $stp >/dev/null 2>&1 || true
-wait $stepc 2>/dev/null || true; docker image rm ci-step-$C >/dev/null 2>&1 || true
+wait $stepc 2>/dev/null || true; docker image rm ci-step-$C >/dev/null 2>&1 || true; label_layer /tmp/$P-step.out $C
 # a build whose Dockerfile says another clutch's label, on the runtime's own socket: taking that clutch
 # down leaves its step running, and removes the one container that has the label under a name of the clutch's
 printf 'FROM %s\nLABEL nido.clutch=%s-y\nRUN sleep 120\n' $REL $C | DOCKER_BUILDKIT=0 docker build --no-cache --force-rm -t $P-y-step - >/tmp/$P-step.out 2>&1 &
@@ -589,7 +596,7 @@ r=$(docker run --rm --name $P-probe -v /var/run/docker.sock:/var/run/docker.sock
 if [ -n "$stp" ] && [ "$(docker inspect -f '{{.State.Running}}' $stp 2>/dev/null)" = true ] && [ "${r#*"$stn :kept"}" != "$r" ]; then ok "taking clutch $C-y down leaves a build's step that says its label running"; else bad "the step of the build is gone or was never seen, or the clutch was not taken down: $r"; fi
 [ -z "$(docker ps -aq --filter name=^/$P-y-verb-0\$)" ] && ok "and removes the clutch's own" || bad "the clutch's own container stays: $r"
 docker rm -f $P-y-verb-0 >/dev/null 2>&1 || true; [ -n "$stp" ] && docker rm -f $stp >/dev/null 2>&1 || true
-wait $stepc 2>/dev/null || true; docker image rm $P-y-step >/dev/null 2>&1 || true
+wait $stepc 2>/dev/null || true; docker image rm $P-y-step >/dev/null 2>&1 || true; label_layer /tmp/$P-step.out $C-y
 
 step "a restart goes on once its client is gone"
 s1 docker run -d --name ci-rs $REL sh -c 'trap "" TERM; while :; do sleep 1; done' >/dev/null

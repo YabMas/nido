@@ -68,8 +68,11 @@ cwd to resolve, so name it: `:project <p> <session>`.
 command (`/usr/local/bin/nido`): `nido <verb> [args]` runs `nido:<verb>` from the current directory
 against the release's own bb.edn (`/opt/nido/src/bb.edn`), so `nido work`, `nido activate`,
 `nido owed` and the session verbs work in `nido shell` as on a host. A bare `bb nido:<verb>` there
-finds no bb.edn of nido's unless the cwd is a nido checkout — where it runs that checkout's code,
-which is what a nido worktree's tests and landing want.
+finds no bb.edn of nido's unless the cwd is a nido checkout — where, in a session's container or a
+Job's, it runs that checkout's code, which is what a nido worktree's tests and landing want. In the
+cli and the clutch's other roles it does not: their image is read-only, and `bb` in a checkout stops
+at `Error building classpath. … (Read-only file system)`. There every verb is `nido <verb>`, the
+release's own; a checkout's own code runs in its session (`nido shell`).
 
 ### In every shell of the runtime
 

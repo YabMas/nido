@@ -138,7 +138,7 @@ cleanup() {
   docker image rm $R1 $R2 $RX $RXD $RXH $RXP $RXN $RXM $RXR $RXE $RXS $RXO $RXQ $RXU >/dev/null 2>&1 || true
   for img in ${LANDIMG:-} ${BASEIMG:-} ${COREIMG:-} ${TIMG:-}; do docker image rm $img >/dev/null 2>&1 || true; done
   # each release's anchor (nido-pin:<id>), by the ids recorded as they were built
-  for id in ${PIN1:-} ${PIN2:-} ${PINX:-} ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
+  for id in ${PIN0:-} ${GPIN:-} ${PIN1:-} ${PIN2:-} ${PINX:-} ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
   docker image rm "nido-census@*" >/dev/null 2>&1 || true
   unplant
   docker image rm nido:$C-gr $P-plant >/dev/null 2>&1 || true
@@ -178,6 +178,9 @@ printf 'FROM %s\nENV NIDO_RELEASE=%s-broken-dash\nRUN rm /opt/nido/src/src/nido/
 ok "$R1, $R2, $RX and $RXD built in $(( $(date +%s) - t0 ))s"
 # nido's origin, as these releases carry it (resources/runtime/release.origin): a bare repository on
 # the control volume, which a later step fills — not GitHub, so a landing here builds what it holds
+# the image verb anchored $R1 as it built it; the build below gives the tag another content, and that
+# anchor (nido-pin:<id>) stays: recorded here, removed with the rest
+PIN0=$(docker image inspect -f '{{.Id}}' $R1)
 for img in $R1 $R2 $RX $RXD; do
   printf 'FROM %s\nRUN printf "/nido/ctl/verify-origin.git\\n" > /opt/nido/src/resources/runtime/release.origin\n' $img \
     | image_build --label nido.build=$P -t $img - || { image_failed "$img, its origin the scratch one"; exit 1; }
@@ -515,6 +518,7 @@ boot $R1 nido:runtime:gates:replace :clutch $C :dir /opt/nido/src :commit $C-gr 
 grep -E "^built|\{:ci-gate" $T/gates-plant.out | sed 's/^/  | /'
 grep -q "{:ci-gate :replaced, :gate :replaced, :signer :replaced}" $T/gates-plant.out && ok "both gates replaced from the checkout in $(( $(date +%s) - t0 ))s" || bad "gates:replace :dir: $(grep -v launcher $T/gates-plant.out | tail -5)"
 nb=$(sed -n 's/^built nido-runtime:[0-9a-f]* as \(sha256:[0-9a-f]*\)$/\1/p' $T/gates-plant.out | tail -1); NB=$nb
+GPIN=$(sed -n "s/^built nido:$C-gr as \(sha256:[0-9a-f]*\)\$/\1/p" $T/gates-plant.out | tail -1)   # the gates' release: its anchor too
 # core I2 (round 6): BuildKit's cache is CI's too (/grpc), so no layer of the base, nor of the release on
 # it, is taken from a cache — and a cache of this Dockerfile's layers is there by now (the images step).
 # A FROM pinned by digest reads CACHED where its content is present: content-addressed by that digest,
@@ -1447,7 +1451,7 @@ docker volume rm -f $P-machine >/dev/null 2>&1 || true  # the runtime's machine 
 grep -v launcher $T/down.out | tr '\n' ' ' | sed 's/^/  | /'; echo
 # each release's anchor (nido-pin:<id>) goes with it: nothing of this clutch runs any more
 # by the ids recorded at the start: pruning may have removed a release's tag already
-for id in $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-} ${BASEID:-} ${NB:-} ${LBASE:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
+for id in $PIN0 ${GPIN:-} $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-} ${BASEID:-} ${NB:-} ${LBASE:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
 docker image rm $R1 $R2 $RX $RXD $RXH $RXP $RXN $RXM $RXR $RXE $RXS $RXO $RXQ $RXU nido:$C-gr >/dev/null 2>&1 || true
 for img in ${LANDIMG:-} ${BASEIMG:-} ${COREIMG:-} ${TIMG:-}; do docker image rm $img >/dev/null 2>&1 || true; done
 trap - EXIT
@@ -1456,7 +1460,7 @@ trap - EXIT
 [ -z "$(docker volume ls -q --filter name=$P-)" ] && ok "no $P- volume left" || bad "volumes left"
 [ -z "$(docker network ls -q --filter name=$P-)" ] && ok "no $P- network left" || bad "networks left"
 [ -z "$(docker images -q "nido:$C*")" ] && ok "no nido:$C image left" || bad "images left"
-left=""; for id in $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image inspect "nido-pin:${id#sha256:}" >/dev/null 2>&1 && left="$left $id";; esac; done
+left=""; for id in $PIN0 ${GPIN:-} $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image inspect "nido-pin:${id#sha256:}" >/dev/null 2>&1 && left="$left $id";; esac; done
 [ -z "$left" ] && ok "no anchor of this run's releases left" || bad "anchors left:$left"
 rm -rf "$T"
 echo; echo "$(uname -n) $(uname -m)${PART:+ part $PART}: $pass passed, $fail failed, $pend pending"
