@@ -257,7 +257,8 @@ at=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}
 printf 'model = "standin"\nmodel_provider = "s"\n[model_providers.s]\nname = "s"\nbase_url = "http://%s:8080/v1"\nwire_api = "responses"\n' "$at" | in_cli 'cat > /nido/user/.codex/config.toml'
 sess "sed -i 's/(-> run :id str)/(str (get run :id))/' src/demo/board.clj; jj describe -m 'Read the id by get' >/dev/null 2>&1; jj --quiet diff --summary" > $KEPT/change-codex.out
 in_cli 'grep -q "get run :id" /nido/code/demo-worktrees/'$S'/src/demo/board.clj' && ok "the code its claim reads is changed again, so a judge is due" || bad "the second change: $(cat $KEPT/change-codex.out)"
-asked_claude() { in_cli "{ ls -d $V/call.*; cat $V/refused; } 2>/dev/null | wc -l" | tr -d ' \r'; }
+# by a review's Jobs alone: nido asks claude for a board title or a conductor's turn beside it, and is refused
+asked_claude() { in_cli "{ grep -h '^job=review-' $V/call.*/who; grep ' review-[a-z]*-[0-9a-f]*\$' $V/refused; } 2>/dev/null | wc -l" | tr -d ' \r'; }
 c0=$(asked_claude); t1=$(in_cli 'date +%s' | tr -d '\r')
 docker events --filter type=container --filter label=nido.clutch=$C --filter event=start --format '{{.Actor.ID}} {{.Actor.Attributes.name}}' > $KEPT/started-codex 2>/dev/null & EVENTS=$!
 sleep 2
