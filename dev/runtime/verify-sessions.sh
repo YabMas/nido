@@ -420,7 +420,7 @@ cat > $T/peer.clj <<'CLJ'
   (System/exit 0))
 CLJ
 peer_start() { # container, name, what it asks
-  docker cp $T/peer.clj $1:/tmp/peer.clj >/dev/null
+  docker exec -i $1 sh -c 'cat > /tmp/peer.clj' < $T/peer.clj   # no docker cp: the cli's image is read-only
   docker exec $1 sh -c "rm -f /tmp/peer-$2.out"
   docker exec -d $1 sh -c "exec bb --config /opt/nido/src/bb.edn /tmp/peer.clj $3 > /tmp/peer-$2.out 2>&1"
 }
@@ -995,7 +995,7 @@ cat > $T/hold.clj <<'CLJ'
   (flush)
   @(promise))
 CLJ
-docker cp $T/hold.clj nido-$C-cli:/tmp/hold.clj >/dev/null
+docker exec -i nido-$C-cli sh -c 'cat > /tmp/hold.clj' < $T/hold.clj   # no docker cp: its image is read-only
 docker exec -d nido-$C-cli sh -c 'bb --config /opt/nido/src/bb.edn /tmp/hold.clj > /tmp/hold.out 2>&1'
 i=0; until in_cli 'grep -q "^holder" /tmp/hold.out' 2>/dev/null; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 2; done
 in_cli 'cat /tmp/hold.out' | sed 's/^/  | /'
@@ -1050,7 +1050,7 @@ cat > $T/hold2.clj <<'CLJ'
   (Thread/sleep (if (= "exit" mode) 15000 600000))
   (System/exit 0))
 CLJ
-docker cp $T/hold2.clj nido-$C-cli:/tmp/hold2.clj >/dev/null
+docker exec -i nido-$C-cli sh -c 'cat > /tmp/hold2.clj' < $T/hold2.clj   # no docker cp: its image is read-only
 # s7's holder first goes (it ends 150s after it started): a second holder would wait behind it
 i=0; while [ -n "$(in_cli 'ps -o pid,args | grep "[h]old\.clj"')" ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
 for mode in exit kill; do

@@ -405,9 +405,11 @@ case "$out" in *":exit 0"*"design:check"*"design-check-exit=0"*) ok "the Job com
 case "$out" in *"job-host: $P-cli"*) bad "the Job ran in the cli's own container";; *"job-host: "*) ok "the Job ran in a container of its own";; *) bad "the Job did not say where it ran";; esac
 [ "${max:-0}" -ge 2 ] && ok "a nested Job ran beside it ($max Job containers at once)" || bad "no nested Job seen (max $max)"
 
-step "bb nido:test inside the runtime, from the cli, on the checkout on the code volume (a focused subset)"
+step "bb nido:test inside the runtime, in a Job opened from the cli, on the checkout on the code volume (a focused subset)"
+# in a Job, as nido and its agents run it: the cli's own image is read-only, and bb, given a checkout's bb.edn, writes there
 t0=$(date +%s)
-docker exec -w /nido/code/nido $P-cli bb nido:test :namespaces '[nido.platform.docker-gate-test nido.platform.runtime-test nido.session.declared-test nido.session.container-test nido.platform.enclosure-host-driver-test nido.platform.launch-test tasks.nido-admission-test tasks.nido-container-export-test]' > $T/test.out 2>&1 && e=0 || e=$?
+probe $P-cli reach-for /nido/code/nido 1200 "bb nido:test :namespaces '[nido.platform.docker-gate-test nido.platform.runtime-test nido.session.declared-test nido.session.container-test nido.platform.enclosure-host-driver-test nido.platform.launch-test tasks.nido-admission-test tasks.nido-container-export-test]'; echo nido-test-exit=\$?" | awk '{ gsub(/\\n/, "\n") } 1' > $T/test.out 2>&1
+e=$(sed -n 's/.*nido-test-exit=\([0-9]*\).*/\1/p' $T/test.out | tail -1); e=${e:-unknown}
 keep clutch-test $T/test.out
 grep -E "Ran [0-9]+ tests|[0-9]+ failures|FAIL in|ERROR in" $T/test.out | head -12 | sed 's/^/  | /'
 [ "$e" = 0 ] && ok "bb nido:test passed inside the runtime in $(( $(date +%s) - t0 ))s" || bad "bb nido:test in the runtime exited $e: $(tail -8 $T/test.out)"
@@ -589,7 +591,11 @@ step "an upgrade cut off at each point is put back (r2-core B4)"
 # each its own upgrade's, by its id: of one upgrade the core starts a second recovery no sooner than five
 # minutes after the first
 AN=0
-aside() { AN=$((AN+1)); docker exec $P-core sh -c "mkdir -p /nido/ctl/upgrades && printf '{:id \"cut-off-$AN\" :old \"$1\" :old-release \"${C}1\" :new \"$PIN2\" :roles [$2]}' > $A"; }
+# written as nido writes it (nido.platform.sealed): the directory holds no write bit between its writes
+aside() { # <image> <roles> [<the role it is written from, the core>]
+  AN=$((AN+1)); printf '{:id "cut-off-%s" :old "%s" :old-release "%s" :new "%s" :roles [%s]}' $AN "$1" ${C}1 "$PIN2" "$2" \
+    | docker exec -i $P-${3:-core} bb --config /opt/nido/src/bb.edn -e "(require 'nido.platform.sealed) (nido.platform.sealed/store! \"$A\" (slurp *in*))" >/dev/null 2>&1 \
+    || bad "the record of the upgrade cut off, cut-off-$AN, could not be written"; }
 put_back() { r=$1; want=$2; i=0
   until [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-$r 2>/dev/null)" = "true $want" ] && settled; do
     i=$((i+1)); [ $i -gt 120 ] && return 1; sleep 2; done; }
@@ -631,7 +637,7 @@ put_back dashboard "$img" && [ "$(docker inspect -f '{{.Id}}' $P-dashboard)" = "
 # 4. the core itself set aside: no core runs, so intake puts it back
 no_upgrader
 docker stop -t 10 $P-core >/dev/null && docker rename $P-core $P-core-prev
-AN=$((AN+1)); docker exec $P-cli sh -c "printf '{:id \"cut-off-$AN\" :old \"$img\" :old-release \"${C}1\" :new \"$PIN2\" :roles [:core]}' > $A"
+aside "$img" ":core" cli
 docker restart -t 10 $P-intake >/dev/null
 i=0; until [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>/dev/null)" = "true $img" ]; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 2; done
 [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>/dev/null)" = "true $img" ] && ok "the core set aside with no core running: intake put it back" || bad "core cut off: $(docker ps -a --filter name=$P-core --format '{{.Names}} {{.Status}}')"
@@ -644,7 +650,7 @@ put_back core "$img" && ok "and the core, serving, settled the record intake lef
 # 4b. the core recorded and stopped, the upgrade cut off before the rename: intake starts the same container again
 no_upgrader; docker rm -f $P-upgrade >/dev/null 2>&1 || true
 id0=$(docker inspect -f '{{.Id}}' $P-core)
-AN=$((AN+1)); docker exec $P-cli sh -c "printf '{:id \"cut-off-$AN\" :old \"$img\" :old-release \"${C}1\" :new \"$PIN2\" :roles [:core]}' > $A"
+aside "$img" ":core" cli
 docker stop -t 30 $P-core >/dev/null
 docker restart -t 10 $P-intake >/dev/null
 i=0; until [ "$(docker inspect -f '{{.State.Running}}' $P-core)" = true ]; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 2; done
@@ -1020,7 +1026,7 @@ step "a published landing the core ends records its end, and a dashboard on whic
 HIST7=/nido/machine/vr7-chat-$C.edn; PUBS7=/nido/machine/homes/$C/publishes/verify/r7c; W7=/nido/machine/vr7-watch-$C.out
 no_upgrader
 docker exec $P-cli sh -c "rm -rf $HIST7 $PUBS7 $W7" || true
-docker cp dev/runtime/vr7-landing.clj $P-dashboard:/tmp/vr7-landing.clj || true
+docker exec -i $P-dashboard sh -c 'cat > /tmp/vr7-landing.clj' < dev/runtime/vr7-landing.clj || true   # no docker cp: its image is read-only
 docker exec -d $P-dashboard sh -c "bb --config /opt/nido/src/bb.edn /tmp/vr7-landing.clj watch $HIST7 > $W7 2>&1" || true
 i=0; until docker exec $P-cli sh -c "grep -qs '^watching' $W7"; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 1; done
 docker exec -d $P-dashboard bb --config /opt/nido/src/bb.edn /tmp/vr7-landing.clj publish || true
@@ -1037,7 +1043,7 @@ i=0; until docker exec $P-cli sh -c "grep -qs 'Whether this landing published is
 docker exec $P-cli sh -c "grep -qs 'Whether this landing published is not known' $HIST7" && ok "and the note is kept in the conversation's history" || bad "no note in $HIST7 within 30s"
 docker exec $P-cli sh -c "rm -rf $HIST7 $PUBS7 $W7" || true
 
-docker cp dev/runtime/vr6-publish.clj $P-dashboard:/tmp/vr6-publish.clj || true
+docker exec -i $P-dashboard sh -c 'cat > /tmp/vr6-publish.clj' < dev/runtime/vr6-publish.clj || true   # no docker cp: its image is read-only
 dash0=$(docker inspect -f '{{.Id}}' $P-dashboard 2>/dev/null || true)
 docker exec -d -e VR6_GO=$GO $P-dashboard bb --config /opt/nido/src/bb.edn /tmp/vr6-publish.clj || true
 i=0; until docker exec $P-cli sh -c "grep -qs 'a stand-in landing runs' $PUBS/*.log"; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 1; done
@@ -1056,7 +1062,7 @@ i=0; until docker exec $P-cli sh -c "grep -qs '^publish exited · ' $PUBS/*.log"
 out=$(docker exec $P-cli sh -c "cat $PUBS/*.log" 2>&1 || true)
 echo "$out" | sed 's/^/  | /' | tail -5
 case "$out" in *"land pushed · 0123456789abcdef"*"publish exited · 0"*) ok "the landing outlived its publisher: it pushed, and its own Job wrote its exit";; *) bad "the landing did not finish after its dashboard went: $out";; esac
-docker cp dev/runtime/vr6-publish.clj $P-dashboard:/tmp/vr6-publish.clj || true
+docker exec -i $P-dashboard sh -c 'cat > /tmp/vr6-publish.clj' < dev/runtime/vr6-publish.clj || true   # no docker cp: its image is read-only
 said=$(docker exec $P-dashboard bb --config /opt/nido/src/bb.edn /tmp/vr6-publish.clj say $HIST 2>&1 | grep -v launcher || true)
 echo "$said" | sed 's/^/  | /' | tail -3
 case "$said" in *"Published to main as 0123456789abcdef"*) ok "the dashboard that took its place tells the conversation how the landing ended";; *) bad "the conversation was not told: $said";; esac
