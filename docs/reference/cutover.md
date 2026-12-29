@@ -72,6 +72,8 @@ sitting — the devbox's pass in between. In that window:
   run of this tree's code on a machine — the landing itself — until the machine's last host clutch
   is retired (step 3) and what it started has ended: start no big work on one side while the other
   runs any.
+- **Upgrade brian's clutch only once a release tag holds the runtime** (step 16): neither
+  `nido core:upgrade` or `core:update` there, nor its dashboard's update, before that.
 - **Prepare the Mac's checkout first**: run step 1 (both blocks) on the Mac before the devbox's
   pass — the devbox's step 11 runs on the Mac, from `~/nido-cutover`.
 
@@ -240,6 +242,21 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    that mounts the runtime's socket runs that id and never the tag `nido:<commit>`: a CI build of a
    clutch already on this runtime can move any tag, and what these commands start has the socket. In a
    new terminal the names block above reads it back from `$X-image`.
+
+   **The release must be named after the commit it was built from.** By that name the clutch later tells
+   whether it holds a landing; under a name that is no commit of nido's main, the mothership is refused
+   every upgrade a landing leaves owed:
+
+   ```sh
+   # cutover 2 · name
+   h=$(git -C "$N" rev-parse --short=12 HEAD); r=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$R" | sed -n 's/^NIDO_RELEASE=//p')
+   if [ -n "$h" ] && [ "$r" = "$h" ]; then echo "MATCH $r"; else echo "NO MATCH: the release is named '$r', the checkout's commit is '$h'"; fi
+   ```
+
+   Go on only at `MATCH`. A name that is the commit with `-d…` behind it: a file of `$N` was changed
+   (`git -C "$N" status --short` names it); put it back. Another commit altogether: a jj repository lies
+   above `$N`, and the build named that one's commit (`(cd "$N" && jj root)` says where); set `N` to a
+   directory outside it and do step 1 again. Then build again, and check again.
 
 3. **Retire the host's services**, on the machine the clutch leaves. From inside a container the
    export sees none of the host's processes, so the host's own check runs here, with its babashka.
@@ -626,6 +643,26 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
     `~/.claude` or `~/.codex` is bound into the clutch. A clutch moved to another machine is then
     dropped at its source: `bb nido:clutch:moved-away :name <c> [:host <ssh host of the target>
     :home <its home there>]`.
+
+16. **The first release tag that holds the runtime.** The mothership follows nido's main; brian's
+    clutch follows the newest `release/…` tag, and every tag cut before the runtime landed names a
+    commit without it. Until a newer one is cut, an upgrade asked for in brian's clutch goes for that
+    old release. Nothing there asks for one by itself: a core starts an upgrade only for a landing of
+    nido, which only the mothership makes. So brian's clutch, cut over first, stays on the release of its
+    step 2 and waits. Its board may say meanwhile that it is not behind: it counts to that old tag.
+
+    The tag is cut once the mothership runs in the runtime and its board reads right (step 14), in its
+    cli on the Mac:
+
+    ```sh
+    docker exec -i nido-mothership-cli nido release
+    ```
+
+    It verifies main's tip first where no verdict stands (the whole suite and the design check), and cuts
+    nothing where that is not green. Not from the host's old nido before the mothership's cutover: nothing
+    has shown that it can verify the runtime's tree. Then brian's clutch may be upgraded, whenever it
+    suits: `ssh devbox docker exec -i nido-brian-cli nido core:upgrade`, whose log names the release it
+    exports. It must be the new tag.
 
 Export writes no copy of the home: it names where the home lies and writes the filter the import
 streams it with — what is machine-local (session homes, the socket, pid/lock files, checkouts,
