@@ -1577,7 +1577,8 @@
    the services out of that host, so no boot or login starts one there. Refused, too, for a link in
    place of the home's secrets/ or of a credential there. Exits 1 on a refusal, and when
    a service ran at any time since the export began — one that has stopped again included
-   (`ran-since`): the manifest is written last, so no import takes what a refused export leaves."
+   (`ran-since`): asked once everything is written, right before the manifest is given its name, so no
+   import takes what a refused export leaves."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:to :user-home :source-machine})
         told      (some-> (:user-home opts) (str/replace #"(?<=.)/+$" ""))
@@ -1682,11 +1683,8 @@
               (fs/create-file (fs/path sd svc) {:posix-file-permissions (fs/str->posix "rw-------")})
               (spit (str (fs/path sd svc)) v)))
           (println "export ·" (count excludes) "machine-local path(s) left behind ·" (count creds) "credential(s)")
-          (when-let [ran (seq (ran-since home before))]
-            (refuse! (str (:name c) "'s services ran while it was exported: " (str/join ", " (map name ran))
-                          " — " to " may miss what they wrote; stop them, remove it and export again")))
-          ;; last: an import takes only an export that holds it, so a refused one's is none
-          (spit (str (fs/path to "manifest.edn"))
+          ;; written whole beside its name, which an import takes an export by
+          (spit (str (fs/path to "manifest.edn.part"))
                 (with-out-str
                   (clojure.pprint/pprint
                    {:clutch      (:name c)
@@ -1716,6 +1714,11 @@
                                           n))
                     :home-bytes  need
                     :exported-at (str (java.time.Instant/now))})))
+          ;; the last look, with nothing between it and the name: a refused export is none an import takes
+          (when-let [ran (seq (ran-since home before))]
+            (refuse! (str (:name c) "'s services ran while it was exported: " (str/join ", " (map name ran))
+                          " — " to " may miss what they wrote; stop them, remove it and export again")))
+          (fs/move (fs/path to "manifest.edn.part") (fs/path to "manifest.edn") {:atomic-move true})
           (when (= "1" (System/getenv "NIDO_RUNTIME"))
             (println "export · the clutch's signing key is not carried: it stays in its signer's volume here, and the"
                      "machine that imports this makes one of its own, whose public half goes to GitHub as a signing key"))

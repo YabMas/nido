@@ -351,3 +351,33 @@
     (is (= "k\n" (printed {:exit 0 :out "k\n\n"})))
     (is (nil? (printed {:exit 0 :out "\n"})))
     (is (nil? (printed {:exit 1 :out "x\n"})))))
+
+(deftest a-service-started-again-while-the-retire-waited-is-not-recorded-as-retired
+  ;; the whole verb, in a process of its own, which it exits: a supervisor that holds nothing at the first look at each service
+  (doseq [mac? [true false] back? [true false]]
+    (let [m    (str (fs/create-temp-dir))
+          home (fs/path m "homes" "nido-build-none")
+          form `(do (require '~'tasks.nido-retire)
+                    (let [asked# (atom 0)]
+                      (with-redefs-fn
+                        {(resolve 'tasks.nido-retire/mac?) (constantly ~mac?)
+                         (resolve 'tasks.nido-retire/port-free?) (constantly true)
+                         (resolve 'tasks.nido-retire/run)
+                         (fn [& argv#]
+                           (let [has# (fn [w#] (some (fn [a#] (= w# a#)) argv#))
+                                 again# (fn [] (and ~back? (< 3 (swap! asked# inc))))]
+                             (merge {:exit 0 :out "501\n" :err ""}
+                                    (cond (has# "print") {:exit (if (again#) 0 113)}
+                                          (has# "show") {:out "LoadState=not-found\nActiveState=inactive\n"}
+                                          (has# "is-active") {:out (if ~back? "active\n" "inactive\n")}
+                                          (has# "is-enabled") {:exit 1 :out "not-found\n"}
+                                          (has# "pid=,args=") {:out "1 init\n"}
+                                          (has# "pid=,ppid=") {:out "1 0\n"}))))}
+                        (fn [] ((resolve 'tasks.nido-retire/retire-host-cmd) ":clutch" "nido-build-none" ":machine" ~m)))))]
+      (try
+        (fs/create-dirs home)
+        (let [{:keys [exit out err]} (babashka.process/sh {:dir (System/getProperty "user.dir")} "bb" "--config" "bb.edn" "-e" (pr-str form))]
+          (is (= (if back? 1 0) exit) (str out err))
+          (is (= (not back?) (fs/exists? (fs/path home retire/retired-file))))
+          (is (= back? (boolean (re-find #"STILL LOADED · \S*nido-build-none" out))) out))
+        (finally (fs/delete-tree m))))))

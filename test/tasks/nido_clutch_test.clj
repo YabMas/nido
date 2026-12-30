@@ -1540,7 +1540,7 @@
       (let [m   (str parent "/.nido")
             c   (clutch/register! {:name "mothership" :band [8800 12799]} m)
             ;; `running`: what each look at the services finds; `during`: what happens meanwhile
-            run (fn [out {:keys [running during]}]
+            run (fn [out {:keys [running during naming]}]
                   (let [checks (atom running) code (atom nil)
                         text (with-out-str
                                (with-redefs [clutch/current      (constantly [:clutch c])
@@ -1548,6 +1548,7 @@
                                              nc/services-running (fn [] (let [r (first @checks)] (swap! checks rest) (or r [])))
                                              nc/running-sessions (constantly [])
                                              nc/carried-logs     (fn [& _] (when during (during)) [])
+                                             nc/hostname         (fn [] (when naming (naming)) "h")
                                              secrets/read-secret (constantly nil)
                                              nc/exit!            #(reset! code %)]
                                  (nc/export-cmd ":to" out)))]
@@ -1571,7 +1572,12 @@
                   (run (str parent "/ran-" role) {:during #(apply put-file! (:home c) (conj file (str "written by " role)))})]
               (is (= 1 code))
               (is (str/includes? text (str "ran while it was exported: " role " ")))
-              (is (not manifest?)))))))))
+              (is (not manifest?)))))
+        (testing "one that ran while the manifest itself was made too"
+          (let [{:keys [text code manifest?]} (run (str parent "/late") {:naming #(put-file! (:home c) "core" "control.db" "late")})]
+            (is (= 1 code))
+            (is (str/includes? text "ran while it was exported: core "))
+            (is (not manifest?))))))))
 
 (deftest an-import-runtime-import-did-not-start-is-refused-before-anything-is-changed
   ;; [one-writer-across-cutover]: that verb's claim and its reading of the old home are the protection
@@ -1941,7 +1947,7 @@
   (let [src     (slurp "src/tasks/nido_clutch.clj")
         read-of (fn [s] (into #{} (map (comp keyword second))
                               (concat (re-seq #"\(:([a-z][a-z?-]*) man\)" s) (re-seq #"\(get-in man \[:([a-z?-]+)" s))))
-        written (->> (subs src (str/index-of src "(spit (str (fs/path to \"manifest.edn\"))"))
+        written (->> (subs src (str/index-of src "(spit (str (fs/path to \"manifest.edn"))
                      (#(subs % 0 (str/index-of % "(println \"export ")))
                      (re-seq #"(?m)^\s*\{?:([a-z][a-z?-]*)\s")
                      (into #{} (map (comp keyword second))))

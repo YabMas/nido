@@ -79,6 +79,32 @@
             (true? h)  "the supervisor still holds it"
             :else      h))))
 
+(defn- systemd-standing
+  "Whether systemd neither runs service `unit` nor would start it at a login: {:ended? :gone? :said}, :gone?
+   that it has no file of it, :said what it answered."
+  [unit]
+  (let [on   (str/trim (:out (run "systemctl" "--user" "is-active" unit)))
+        {:keys [out err]} (run "systemctl" "--user" "is-enabled" unit)
+        said (str/trim (str out))
+        gone? (or (= "not-found" said)
+                  (and (= "" said) (boolean (re-find #"(?i)no such file|not[- ]found|could not be found" (str err)))))]
+    {:gone?  gone?
+     :ended? (boolean (and (contains? #{"inactive" "failed" "unknown"} on)
+                           (or gone? (contains? #{"disabled" "masked" "static" "linked"} said))))
+     :said   (str "it is " on ", and " (if (= "" said) (str "whether a login starts it is not known: " (str/trim (str err))) said))}))
+
+(defn- plist-of [unit] (fs/path (fs/home) "Library" "LaunchAgents" (str unit ".plist")))
+
+(defn- unit-back
+  "Why service `unit`, taken out of the host supervisor's hands, runs or would run again, or nil."
+  [unit]
+  (if (str/ends-with? unit ".service")
+    (let [{:keys [ended? said]} (systemd-standing unit)] (when-not ended? said))
+    (let [h (held? unit)]
+      (cond (true? h) "the supervisor holds it again"
+            h h
+            (fs/exists? (plist-of unit)) (str "a login would start it: " (plist-of unit))))))
+
 (defn- retire-unit!
   "Take service `unit` out of the host supervisor's hands: on macOS boot it out of the person's GUI
    domain and move its plist into ~/Library/LaunchAgents/retired-nido/, so no login loads it
@@ -96,21 +122,14 @@
                         off? (zero? (:exit off))
                         ;; disable knows the unit by its file; one whose file is gone is only stopped
                         stop (when-not off? (run "systemctl" "--user" "stop" unit))
-                        on   (str/trim (:out (run "systemctl" "--user" "is-active" unit)))
-                        {:keys [out err]} (run "systemctl" "--user" "is-enabled" unit)
-                        said (str/trim (str out))
-                        gone? (or (= "not-found" said)
-                                  (and (= "" said) (boolean (re-find #"(?i)no such file|not[- ]found|could not be found" (str err)))))]
-                    (if (and (contains? #{"inactive" "failed" "unknown"} on)
-                             (or gone? (and off? (contains? #{"disabled" "masked" "static" "linked"} said))))
+                        {:keys [ended? gone? said]} (systemd-standing unit)]
+                    (if (and ended? (or gone? off?))
                       {:unit unit :did :disabled}
                       {:unit unit :did :failed
                        :why (str/join " " (remove str/blank?
-                                                  [(str/trim (str (:err off))) (str/trim (str (:err stop)))
-                                                   (str "it is " on ", and " (if (= "" said) (str "whether a login starts it is not known: " (str/trim (str err))) said))]))})))
-      (let [la     (fs/path (fs/home) "Library" "LaunchAgents")
-            plist  (fs/path la (str unit ".plist"))
-            into   (fs/path la "retired-nido" (str unit ".plist"))
+                                                  [(str/trim (str (:err off))) (str/trim (str (:err stop))) said]))})))
+      (let [plist  (plist-of unit)
+            into   (fs/path (fs/parent plist) "retired-nido" (str unit ".plist"))
             plist? (fs/exists? plist)]
         (cond (string? held)                 {:unit unit :did :failed :why held}
               (and (not held) (not plist?))  {:unit unit :did :absent}
@@ -337,6 +356,29 @@
 
 (declare running-agents agent-line worktrees-of or-stop)
 
+(defn- record-retired!
+  "Record under home `home` that its host is retired, as `record`, unless `look`, asked with nothing left to
+   do but that write, answers lines saying what of the clutch runs: those then, else nil."
+  [home record look]
+  (let [text (pr-str record)]
+    (or (seq (look))
+        (do (spit (str (fs/path home retired-file)) text) nil))))
+
+(defn- runs-again
+  "What of the clutch at home `home` runs on this host, or would at a login, as the lines that name it: the
+   processes its records name, `spared?` ({:pid :standing}) but for those the person says are not its, the agents of the person's, its
+   Attempts, its dashboard's port `port` and its services `units`."
+  [home units port spared?]
+  (vec (concat
+        (for [p (host-processes home) :when (not (spared? p))]
+          (if (= :recorded (:standing p)) (str "  STILL RUNNING · " (describe p)) (doubt-line p)))
+        (map agent-line (or-stop "retire-host INCOMPLETE · the services are out of the supervisor's hands" #(running-agents home)))
+        (for [{:keys [turn pid]} (host-turns home)
+              :when (not (spared? {:pid pid :standing (:standing (standing home pid [{:file (str turn "/pid")}]))}))]
+          (str "  STILL RUNNING · Attempt " turn " pid " pid))
+        (when-not (port-free? port) [(str "  dashboard port " port ": STILL BOUND — whatever listens there must stop")])
+        (for [u units :let [why (unit-back u)] :when why] (str "  STILL LOADED · " u " " why)))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   retire-host-cmd
   "`bb nido:runtime:retire-host [:clutch <c>] [:machine <dir>] [:wait <seconds>] [:stop-sessions
@@ -356,8 +398,8 @@
    export carries it and the runtime offers each session for revive. Once the host's Attempts
    ended, the person's agents are looked for again — one started meanwhile is named and the retire
    does not complete while it runs. It then checks the
-   dashboard's port is free, so the runtime can publish it, and — all of that done — records the
-   retire at the home's root (`retired-file`). Exits 0 when nothing of the clutch runs on the host
+   dashboard's port is free, so the runtime can publish it, and — all of that done, and nothing of it
+   running again at one last look (`runs-again`) — records the retire at the home's root (`retired-file`). Exits 0 when nothing of the clutch runs on the host
    any more, 1 when something still does — each named with its pid and the record naming it, and
    the command that ends it — 2 on bad input."
   [& args]
@@ -441,13 +483,17 @@
         (doseq [p doubt] (println (doubt-line p)))
         (doseq [{:keys [unit why]} failed] (println "  STILL LOADED ·" unit (or why "")))
         (println (str "  dashboard port " port ": " (if free? "free" "STILL BOUND — whatever listens there must stop")))
-        (if (or dry? (and (empty? failed) (empty? turns) (empty? left) (empty? doubt) (empty? agents) free?))
-          (do (when-not dry?
-                (spit (str (fs/path home retired-file))
-                      (pr-str (cond-> {:at (str (java.time.Instant/now)) :units (mapv :unit did)
-                                       :attempts (vec (sort @waited))}
-                                (seq spared) (assoc :left (mapv #(select-keys % [:pid :files :args :cwd]) spared))))))
-              (println "retire-host ok ·" (if dry? "nothing changed" "nothing of the clutch runs on this host")))
+        ;; what was looked at first may be running again after the wait and the ends
+        (if (and (or dry? (and (empty? failed) (empty? turns) (empty? left) (empty? doubt) (empty? agents) free?))
+                 (not (when-not dry?
+                        (when-let [again (record-retired! home
+                                                          (cond-> {:at (str (java.time.Instant/now)) :units (mapv :unit did)
+                                                                   :attempts (vec (sort @waited))}
+                                                            (seq spared) (assoc :left (mapv #(select-keys % [:pid :files :args :cwd]) spared)))
+                                                          #(runs-again home (map :unit did) port (fn [p] (left? (:pid p) (:standing p)))))]
+                          (run! println again)
+                          true))))
+          (println "retire-host ok ·" (if dry? "nothing changed" "nothing of the clutch runs on this host"))
           (do (println "retire-host INCOMPLETE · what is named STILL, IN DOUBT or AGENT above runs: end it, then run this again")
               (System/exit 1)))))))
 
