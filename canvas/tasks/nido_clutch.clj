@@ -179,7 +179,8 @@
   (Operation code-plan
     "Where the import copies each directory :code names, decided before any is: each to the place the
      records' paths under it are relocated to and nido looks for it — or why not: two in one place,
-     one named twice, a checkout not named, worktrees no copied directory accounts for, a directory
+     one named twice, a checkout not named, worktrees no copied directory accounts for where a session lay
+     in them or the project names their directory (said, not refused, where neither), a directory
      whose recorded paths would point elsewhere. One may be named by the path it had at the source. For one copied from elsewhere, where the
      source had it too. Pure."
     {:signature [:=> [:catn [:man :map] [:code [:maybe :map]] [:declared [:map-of :string [:maybe :string]]]] :map]

@@ -1138,7 +1138,16 @@
                      (str/join (:refused (all nido {"nido" "/t/nido"} ["/h/Code/nido-worktrees/s1" "/h/Code/nido"])))) "the default place, once a session lay there")
         (let [{:keys [copied]} (all nido {"nido" "/t/nido" "nido-worktrees" "/t/wts"} ["/h/Code/nido-worktrees/s1"])]
           (is (= "/nido/code/nido-worktrees" (get copied "/h/Code/nido-worktrees")) "on another machine, by its project's name"))))
-    (is (:copies (plan nido {"nido" "/h/Code/nido"})) "worktrees not named are the preflight's to ask for")))
+    (testing "the default place with no copy and no session there is said, and the import goes on"
+      (let [uncopied (fn [code & ss] (:uncopied (nc/code-plan (assoc (man nido) :session-dirs ss) code {})))]
+        (is (:copies (plan nido {"nido" "/h/Code/nido"})))
+        (is (re-find #"^no copy of the worktrees of project nido, /h/Code/nido-worktrees; the export records no session there"
+                     (str (first (uncopied {"nido" "/h/Code/nido"} "/h/Code/nido" "/h/Code/nido-worktrees2/s1")))))
+        (is (nil? (uncopied {"nido" "/h/Code/nido" "nido-worktrees" "/h/Code/nido-worktrees"})) "nothing is said of one that is copied")
+        (is (nil? (uncopied {"nido" "/h/Code/nido"} "/h/Code/nido-worktrees/s1")) "one a session lay in is refused, above")
+        (is (nil? (:uncopied (nc/code-plan (man {"p" {:directory "/h/p" :worktrees "/h/p/.worktrees" :worktrees-dir ".worktrees"}})
+                                           {"p" "/h/p"} {})))
+            "nor of one inside a checkout that is")))))
 
 (deftest a-clutch-already-there-is-refused-before-anything-is-made
   (let [says (fn [run & [inspect]]
@@ -1942,9 +1951,9 @@
 (deftest a-runtime-import-ends-well-only-once-its-core-serves-and-only-with-repositories-it-can-read
   (with-parent
     (fn [parent]
-      (put-file! parent "manifest.edn" (pr-str {:clutch "b" :exported-at "t" :band [8810 8899]
-                                                :projects {"p" {:directory "/h/Code/p"}}}))
-      (let [run (fn [answer & {:keys [hold code more] :or {hold {:home? false :code? false :began nil} code "{p \"/h/Code/p\"}"}}]
+      (let [man0 {:clutch "b" :exported-at "t" :band [8810 8899] :projects {"p" {:directory "/h/Code/p"}}}
+            _    (put-file! parent "manifest.edn" (pr-str man0))
+            run (fn [answer & {:keys [hold code more] :or {hold {:home? false :code? false :began nil} code "{p \"/h/Code/p\"}"}}]
                   (let [exited (atom []) calls (atom []) out (java.io.StringWriter.) err (java.io.StringWriter.)
                         id (str "sha256:" (apply str (repeat 64 "1")))]
                     (try
@@ -1986,6 +1995,20 @@
         (let [{:keys [exited out]} (run #(says "yes" %))]
           (is (= [] exited))
           (is (str/includes? out "runtime:import ok · b serves")))
+        (testing "worktrees it was given no copy of are named before anything is copied, and it goes on"
+          (put-file! parent "manifest.edn" (pr-str (assoc-in man0 [:projects "p" :worktrees] "/h/Code/p-worktrees")))
+          (let [{:keys [exited out]} (run #(says "yes" %))
+                at #(str/index-of out %)]
+            (is (= [] exited))
+            (is (at "no copy of the worktrees of project p, /h/Code/p-worktrees; the export records no session there"))
+            (is (< (or (at "no copy of the worktrees") 1e9) (at "copying /h/Code/p"))))
+          (put-file! parent "sessions.edn" (pr-str {"s1" {:project-dir "/h/Code/p-worktrees/s1"}}))
+          (let [{:keys [exited out err]} (run #(says "yes" %))]
+            (is (= [1] exited) "one a session lay in is refused")
+            (is (re-find #"p-worktrees, where the clutch has 1 session" err))
+            (is (not (str/includes? out "copying"))))
+          (fs/delete (fs/path parent "sessions.edn"))
+          (put-file! parent "manifest.edn" (pr-str man0)))
         (testing "the board's data is made by the release that will run, over the home at its core's path, before any core serves"
           (let [{:keys [calls out]} (run #(says "yes" %))
                 [before after] (split-with (complement #{:up}) calls)

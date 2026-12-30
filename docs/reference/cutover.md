@@ -175,7 +175,9 @@ its `:directory`, first); one directory named twice; a project whose checkout is
 directory named otherwise than where its project's `session.edn` has the runtime look (`<project>-worktrees`
 unless it says). It also refuses worktrees nothing in `CODE` accounts for, where a session of the clutch lay
 there or the project names a directory of its own for them: name that directory, an empty one where there
-are none. A directory may be named by the path it had where the clutch came from, `{"/work/wip" "/here/wip"}`:
+are none. Where neither is so it says `no copy of the worktrees of project …` and goes on: it cannot see whether
+that directory exists on the host the clutch left. The preflight can, and refuses a `CODE` that leaves out one that
+does. A directory may be named by the path it had where the clutch came from, `{"/work/wip" "/here/wip"}`:
 it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it.
 
 1. **The checkout.** The host steps run from a fresh checkout of the landed commit, never from

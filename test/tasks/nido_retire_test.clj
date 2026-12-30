@@ -135,6 +135,20 @@
           "never in place of the one that is here"))
     (is (= ["nido's checkout /c/nido"] (retire/code-gaps (select-keys projects ["nido"]) (dissoc all "nido") existing)))))
 
+(deftest default-worktrees-that-are-on-the-host-are-asked-for-though-no-session-is-recorded-in-them
+  ;; only the host can see them: the import, which cannot, goes on without them
+  (fs/with-temp-dir [d {}]
+    (let [at    (fn [p] (str (fs/path d p)))
+          ps    (into {} (for [p ["held" "empty" "absent"]]
+                           [p {:directory (at p) :worktrees (retire/worktrees-of p (at p) nil)}]))
+          code  (into {"fukan" (at "fukan")} (for [p (keys ps)] [p (at p)]))
+          gaps  (fn [code] (retire/code-gaps ps code (#'retire/here ps)))]
+      (doseq [p (keys ps)] (fs/create-dirs (at p)))
+      (fs/create-dirs (fs/path d "held-worktrees" "wip"))
+      (fs/create-dirs (fs/path d "empty-worktrees"))
+      (is (= [(str "empty's worktrees " (at "empty-worktrees")) (str "held's worktrees " (at "held-worktrees"))] (gaps code)))
+      (is (= [] (gaps (assoc code "held-worktrees" (at "held-worktrees") "empty-worktrees" (at "empty-worktrees"))))))))
+
 (deftest only-an-agent-working-on-what-the-cutover-copies-holds-the-retire
   (let [as [{:pid 1 :cwd "/c/nido-worktrees/s1"} {:pid 2 :cwd "/c/other"} {:pid 3 :cwd nil}
             {:pid 4 :cwd "/h/.nido/homes/m/sessions/nido/s1"} {:pid 5 :cwd "/c/nido-worktrees-old"}]]

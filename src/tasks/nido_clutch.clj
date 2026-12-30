@@ -2496,7 +2496,10 @@
    dir}), decided before a byte of any is: {:copies [{:name :dir :to}] — :to the name under
    /nido/code — and :copied {dir /nido/code/<to>}}, which both copies them and relocates what the
    clutch's records name under them (`moves-for`), and, where a copy is not made from where the source
-   had the directory, :lay {/nido/code/<to> the source's path of it}; or {:refused [why …]}, one sentence each: two
+   had the directory, :lay {/nido/code/<to> the source's path of it}, and, where a project's default
+   worktrees directory has no copy named and no recorded session in it, :uncopied [said …], one line
+   each — whether it holds anything only the host the clutch left can see, where the preflight refuses
+   for it (`tasks.nido-retire/code-gaps`); or {:refused [why …]}, one sentence each: two
    directories that would land in one place, never renamed apart; one directory named twice; a
    project whose checkout none is; and a directory whose recorded paths would point elsewhere than
    where its copy lies — a checkout, or a worktrees directory other than the one the project's
@@ -2528,6 +2531,14 @@
         lies     (fn [d] (or (moved-to copied d) d))
         place    (fn [p] (str "/nido/code/" (code-volume-name man p)))
         said     (fn [xs] (str/join " and " (sort xs)))
+        ;; the worktrees no copy accounts for: nothing says where they went. A project may have made
+        ;; none — then no session lay there, and the directory is only where the next would
+        unnamed  (for [[p {:keys [directory worktrees]}] projects
+                       :when (and worktrees (nil? (moved-to copied worktrees)))
+                       :let [under? (fn [d] (or (= d worktrees) (str/starts-with? (str d) (str worktrees "/"))))]]
+                   {:p p :dir worktrees :sessions (count (filter under? session-dirs))
+                    :own? (not= worktrees (worktrees-of p directory nil nil))})
+        lost?    (fn [{:keys [sessions own?]}] (or (pos? sessions) own?))
         refused
         (concat
          (for [{:keys [name dir]} copies :when (not (re-matches #"/[^']+" dir))]
@@ -2552,18 +2563,17 @@
                                          "/nido/user")]
                :when (and at (not= at there))]
            (str "the worktrees of project " p ", " worktrees ", would lie at " at ", and its session.edn has the clutch look for them at " there))
-         ;; named by nobody: nothing says where they went. A project may have made none — then no session
-         ;; of the clutch lay there, and the directory is only where the next would
-         (for [[p {:keys [directory worktrees]}] projects
-               :let [under? (fn [d] (or (= d worktrees) (str/starts-with? (str d) (str worktrees "/"))))
-                     ss     (filter under? session-dirs)]
-               :when (and worktrees (nil? (moved-to copied worktrees))
-                          (or (seq ss) (not= worktrees (worktrees-of p directory nil nil))))]
-           (str ":code names no copy of the worktrees of project " p ", " worktrees
-                (if (seq ss) (str ", where the clutch has " (count ss) " session(s)") ", a directory of its own")
-                " — name the directory that holds them by that path, {" (pr-str worktrees) " <directory>}"
-                " (an empty one where there are none)")))]
-    (if (seq refused) {:refused (vec refused)} (cond-> {:copies copies :copied copied} (seq lay) (assoc :lay lay)))))
+         (for [{:keys [p dir sessions]} (filter lost? unnamed)]
+           (str ":code names no copy of the worktrees of project " p ", " dir
+                (if (pos? sessions) (str ", where the clutch has " sessions " session(s)") ", a directory of its own")
+                " — name the directory that holds them by that path, {" (pr-str dir) " <directory>}"
+                " (an empty one where there are none)")))
+        uncopied (for [{:keys [p dir]} (remove lost? unnamed)]
+                   (str "no copy of the worktrees of project " p ", " dir "; the export records no session there"
+                        " — anything in it stays on the host the clutch left"))]
+    (if (seq refused)
+      {:refused (vec refused)}
+      (cond-> {:copies copies :copied copied} (seq lay) (assoc :lay lay) (seq uncopied) (assoc :uncopied (vec uncopied))))))
 
 (def ^:private agent-credentials
   "What of the person's agent directories an import never carries, by agent: the credential files
@@ -3015,6 +3025,8 @@
                                        nm)]
             (fail! why)))
         (println "runtime:import ·" (:clutch man) "as" nm "from" from)
+        (when-not resume?
+          (doseq [u (:uncopied plan)] (println "runtime:import ·" u)))
         (prepare! (fn [argv opts] (launch/call! argv opts)) settings)
         (when-not resume?
           (call (import-argv settings from (into import-args [":check" "true"])))

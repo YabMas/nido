@@ -710,6 +710,12 @@
                 :when (not (contains? code h))]
             (str h " (a harness.edn borrows from /nido/code/" h ": name a checkout of it as \"" h "\")"))))))
 
+(defn- here
+  "Which of the checkouts and worktrees directories `projects` name are on this host, an empty one
+   too: a directory that is there is asked for by name, never guessed to hold nothing of anyone's."
+  [projects]
+  (set (filter fs/directory? (mapcat (juxt :worktrees :directory) (vals projects)))))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
   harness-source
   "The checkout a harness.edn's :from borrows from, by its name, or nil: /nido/code/<name>/… as the
@@ -861,8 +867,7 @@
                            [p {:directory dir
                                :worktrees (worktrees-of p dir (:worktrees-dir sess))
                                :harness (harness-source (str from))}]))
-          existing (set (filter fs/directory? (mapcat (juxt :worktrees :directory) (vals projects))))
-          gaps    (code-gaps projects code existing)
+          gaps    (code-gaps projects code (here projects))
           filter  (clutch-task/stream-filter (clutch-task/export-exclusions (str home)))
           recent  (clutch-task/carried-logs (str home) (- (System/currentTimeMillis) (* 24 3600 1000)))
           home-b  (some-> (clutch-task/copy-bytes (str home) filter)
