@@ -87,7 +87,10 @@
         {:keys [out err]} (run "systemctl" "--user" "is-enabled" unit)
         said (str/trim (str out))
         gone? (or (= "not-found" said)
-                  (and (= "" said) (boolean (re-find #"(?i)no such file|not[- ]found|could not be found" (str err)))))]
+                  ;; said of the unit by name: a bus that is not there is "No such file or directory" too
+                  (and (= "" said)
+                       (boolean (some #(and (str/includes? % unit) (re-find #"(?i)no such file|not[- ]found|could not be found" %))
+                                      (str/split-lines (str err))))))]
     {:gone?  gone?
      :ended? (boolean (and (contains? #{"inactive" "failed" "unknown"} on)
                            (or gone? (contains? #{"disabled" "masked" "static" "linked"} said))))
@@ -235,7 +238,7 @@
    :recorded — by one record, it started no later than the time the entry gives and its command line or its
    directory names the clutch: one of `roots` (the home, its projects' checkouts and worktrees), a
    directory of the entry's, or its session's instance. :other — by every record, it started after
-   the entry was written and names none of it. Else :doubt. Pure."
+   the entry was written and names none of it, both its command line and its directory read. Else :doubt. Pure."
   [{:keys [started args cwd]} records roots]
   (let [names? (fn [dirs s] (and s (seq dirs) (not= s ((clutch/relocator (zipmap dirs (repeat "\u0000"))) s))))
         of (fn [{:keys [file at dirs instance-id]}]
@@ -245,7 +248,7 @@
                                                 (str args " " cwd))))
                    late  (and at started (> started (+ at 2000)))]
                (cond (and named at started (not late)) :recorded
-                     (and late (not named))            :other
+                     (and late (not named) args cwd)   :other
                      :else                             :doubt)))
         by (map of records)]
     (cond (some #{:recorded} by) :recorded
@@ -257,7 +260,8 @@
 (defn- standing
   "Process `pid`'s :standing (`standing-of`) by `records`, with what it was judged on: :started, :args, :cwd."
   [home pid records]
-  (let [args (some-> (run "ps" "-ww" "-o" "args=" "-p" (str pid)) :out str/trim not-empty)
+  (let [ps   (run "ps" "-ww" "-o" "args=" "-p" (str pid))
+        args (when (zero? (:exit ps)) (not-empty (str/trim (:out ps))))
         proc {:started (started-ms pid) :args args :cwd (some-> (cwd-of pid) canonical-or-self)}]
     (assoc proc :standing (standing-of proc
                                        (for [r records]
@@ -348,9 +352,15 @@
 
 (defn- describe [{:keys [pid files]}] (str "pid " pid " · " (str/join ", " files)))
 
+(defn- running-line [{:keys [pid postmaster?] :as p}]
+  (str "  STILL RUNNING · " (describe p) " — end it: kill -" (if postmaster? "INT " "TERM ") pid))
+
+(defn- attempt-line [{:keys [turn pid]}]
+  (str "  STILL RUNNING · Attempt " turn " pid " pid " — wait longer (:wait), or end it: kill -TERM " pid))
+
 (defn- doubt-line [{:keys [pid cwd args] :as p}]
   (str "  IN DOUBT, not ended · " (describe p) " — nothing shows it is the process recorded: it runs "
-       (pr-str (subs (str args) 0 (min 160 (count (str args))))) " in " (or cwd "a directory that could not be read")
+       (if args (pr-str (subs args 0 (min 160 (count args)))) "a command line that could not be read") " in " (or cwd "a directory that could not be read")
        ". Look at it (ps -ww -p " pid "): end it yourself where it is the clutch's, else run this again with :leave ["
        pid "], which says it is not"))
 
@@ -364,6 +374,12 @@
     (or (seq (look))
         (do (spit (str (fs/path home retired-file)) text) nil))))
 
+(defn- attempt-process
+  "The Attempt `turn` (`host-turns`') as the process its record names, with its :standing, as `host-processes` answers one."
+  [home {:keys [turn pid]}]
+  (let [file (str turn "/pid")]
+    (merge {:pid pid :files [file]} (standing home pid [{:file file}]))))
+
 (defn- runs-again
   "What of the clutch at home `home` runs on this host, or would at a login, as the lines that name it: the
    processes its records name, `spared?` ({:pid :standing}) but for those the person says are not its, the agents of the person's, its
@@ -371,11 +387,9 @@
   [home units port spared?]
   (vec (concat
         (for [p (host-processes home) :when (not (spared? p))]
-          (if (= :recorded (:standing p)) (str "  STILL RUNNING · " (describe p)) (doubt-line p)))
+          (if (= :recorded (:standing p)) (running-line p) (doubt-line p)))
         (map agent-line (or-stop "retire-host INCOMPLETE · the services are out of the supervisor's hands" #(running-agents home)))
-        (for [{:keys [turn pid]} (host-turns home)
-              :when (not (spared? {:pid pid :standing (:standing (standing home pid [{:file (str turn "/pid")}]))}))]
-          (str "  STILL RUNNING · Attempt " turn " pid " pid))
+        (for [t (host-turns home) :when (not (spared? (attempt-process home t)))] (attempt-line t))
         (when-not (port-free? port) [(str "  dashboard port " port ": STILL BOUND — whatever listens there must stop")])
         (for [u units :let [why (unit-back u)] :when why] (str "  STILL LOADED · " u " " why)))))
 
@@ -449,11 +463,10 @@
       (let [until  (+ (System/currentTimeMillis) (* 1000 wait-s))
             waited (atom #{})
             ;; the person's word on a process counts only where nothing shows it is the recorded one
-            left?  (fn [pid standing] (and (leave pid) (not= :recorded standing)))
+            left?  (fn [{:keys [pid standing]}] (boolean (and (leave pid) (not= :recorded standing))))
+            left-turn? (fn [{:keys [pid] :as t}] (and (leave pid) (left? (attempt-process home t))))
             turns  (loop []
-                     (let [t (vec (remove (fn [{:keys [turn pid]}]
-                                            (and (leave pid) (left? pid (:standing (standing home pid [{:file (str turn "/pid")}])))))
-                                          (host-turns home)))]
+                     (let [t (vec (remove left-turn? (host-turns home)))]
                        (swap! waited into (map :turn t))
                        (if (or dry? (empty? t) (> (System/currentTimeMillis) until))
                          t
@@ -469,17 +482,16 @@
             agents (when-not dry? (or-stop "retire-host INCOMPLETE · the services are out of the supervisor's hands" #(running-agents home)))
             _ (doseq [a agents] (println (agent-line a)))
             {[& procs] :recorded doubts :doubt} (group-by :standing (host-processes home))
-            {spared true doubt false} (group-by #(boolean (left? (:pid %) (:standing %))) doubts)
+            {spared true doubt false} (group-by left? doubts)
+            spared (into (vec spared) (comp (filter left-turn?) (map #(attempt-process home %))) (host-turns home))
             _ (doseq [p procs] (println (str "  " (if (and stop? (not dry?)) "to end" "runs") " · " (describe p))))
             _ (doseq [p spared] (println (str "  left, not the clutch's by your word · " (describe p))))
             left  (if (and stop? (not dry?) (seq procs)) (end-processes! procs) procs)
             failed (filter #(= :failed (:did %)) did)
             free?  (port-free? port)]
-        (doseq [{:keys [turn pid]} turns]
-          (println "  STILL RUNNING · Attempt" turn "pid" pid "— wait longer (:wait), or end it: kill -TERM" pid))
-        (doseq [{:keys [pid postmaster?] :as p} left]
-          (println "  STILL RUNNING ·" (describe p) "— end it:" (if postmaster? (str "kill -INT " pid) (str "kill -TERM " pid))
-                   (if stop? "" "(or run again with :stop-sessions true)")))
+        (doseq [t turns] (println (attempt-line t)))
+        (doseq [p left]
+          (println (running-line p) (if stop? "" "(or run again with :stop-sessions true)")))
         (doseq [p doubt] (println (doubt-line p)))
         (doseq [{:keys [unit why]} failed] (println "  STILL LOADED ·" unit (or why "")))
         (println (str "  dashboard port " port ": " (if free? "free" "STILL BOUND — whatever listens there must stop")))
@@ -490,7 +502,7 @@
                                                           (cond-> {:at (str (java.time.Instant/now)) :units (mapv :unit did)
                                                                    :attempts (vec (sort @waited))}
                                                             (seq spared) (assoc :left (mapv #(select-keys % [:pid :files :args :cwd]) spared)))
-                                                          #(runs-again home (map :unit did) port (fn [p] (left? (:pid p) (:standing p)))))]
+                                                          #(runs-again home (map :unit did) port left?))]
                           (run! println again)
                           true))))
           (println "retire-host ok ·" (if dry? "nothing changed" "nothing of the clutch runs on this host"))

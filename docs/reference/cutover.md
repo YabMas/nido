@@ -288,7 +288,7 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    (`launch/jobs/session:…`, which end with their session, never on their own), a preview, the
    private, shared, template and test clusters (`test-pg/`), a postmaster by SIGINT, Postgres's fast
    shutdown — and checks the dashboard's port is free. A pid the host has given to another process since
-   is left alone. One it cannot tell is never ended: it is named with what it runs and where (`IN DOUBT, not
+   is left alone. One it cannot tell, or whose command line or directory it could not read, is never ended: it is named with what it runs and where (`IN DOUBT, not
    ended · pid …`), and the retire stays INCOMPLETE until you end it, or run the block again with
    `:leave [<pid> …]`, your word that it is not the clutch's, which `retired-host.edn` keeps. A systemd unit
    whose `disable` failed is `failed` while its file is there, stopped or not: a login would start it.

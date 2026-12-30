@@ -294,6 +294,9 @@
       (is (= :doubt (of {:started (+ t 60000) :cwd "/c/nido-worktrees/s1"} entry)) "it names the session, and is younger than the entry")
       (is (= :doubt (of {:started nil :cwd "/c/nido-worktrees/s1"} entry)) "the host does not say when it started")
       (is (= :doubt (of {:args nil :cwd nil} entry)))
+      (doseq [unread [{:args nil} {:cwd nil} {:args nil :cwd nil}]]
+        (is (= :doubt (of (merge {:started (+ t 60000)} unread) entry))
+            "younger than the entry, and what the host did not say of it may name the clutch"))
       (is (= :doubt (of {:cwd "/c/nido-old"} entry)) "a sibling's directory is not the clutch's")
       (is (= :doubt (of {:args "x nido--s10"} entry)) "nor another instance's name"))
     (is (= :recorded (of {:started (+ t 60000) :cwd "/c/nido-worktrees/s1"} entry {:file "state/nido--s1/repl.pid" :at (+ t 90000)}))
@@ -312,6 +315,13 @@
       (let [ps (retire/host-processes home)]
         (is (= {(.pid repl) :recorded (.pid unsure) :doubt} (into {} (map (juxt :pid :standing)) ps))
             "the other's process is not named; the one in doubt is, as in doubt"))
+      (testing "what it runs could not be read, whatever ps printed before it failed"
+        (let [run @#'retire/run]
+          (doseq [failed [{:exit 124 :out "" :err "ps did not end within 60000 ms"} {:exit 1 :out "sleep 9\n" :err ""}]]
+            (with-redefs-fn {#'retire/run (fn [& argv] (if (= "ps" (first argv)) failed (apply run argv)))}
+              #(let [p (first (filter (comp #{(.pid other)} :pid) (retire/host-processes home)))]
+                 (is (= :doubt (:standing p)) "it is named, in doubt")
+                 (is (str/includes? (#'retire/doubt-line p) "it runs a command line that could not be read in ")))))))
       (testing "one that ended while the retire looked, its pid another's now, is sent nothing"
         (let [sent (atom [])]
           (binding [retire/*grace-ms* {:term 300 :fast 300}]
@@ -340,6 +350,9 @@
         "disable said it did, and a login would start it")
     (is (= :failed (:did (retire (merge held {"is-active" {:out "inactive\n"} "is-enabled" {:exit 1 :err "Failed to connect to bus"}}))))
         "one that cannot be asked of")
+    (testing "the bus's own missing file says nothing of the unit's"
+      (is (= :failed (:did (retire (merge held {"is-active" {:exit 3 :out "inactive\n"}
+                                                "is-enabled" {:exit 1 :err "Failed to connect to bus: No such file or directory"}}))))))
     (testing "its file is gone and it still ran: stopped, nothing left to start it"
       (is (= :disabled (:did (retire (merge held {"disable" {:exit 1 :err "Unit file nido-x-core.service does not exist."}
                                                   "is-active" {:exit 3 :out "inactive\n"}
@@ -352,32 +365,70 @@
     (is (nil? (printed {:exit 0 :out "\n"})))
     (is (nil? (printed {:exit 1 :out "x\n"})))))
 
+(deftest what-the-last-look-finds-running-is-named-with-the-command-that-ends-it
+  (let [home  (str (fs/create-temp-dir))
+        front (spawn! [] home) pm (spawn! [] home) turn (spawn! [] home)
+        rec!  (fn [rel p] (let [f (fs/path home rel)] (fs/create-dirs (fs/parent f)) (spit (str f) (str (.pid p) "\n"))))]
+    (try
+      (rec! "state/p--s1/repl-front.pid" front)
+      (rec! "shared/p/pg-data/postmaster.pid" pm)
+      (rec! "launch/jobs/j1/attempt-1/pid" turn)
+      (with-redefs-fn {#'retire/running-agents (constantly []) #'retire/port-free? (constantly true)}
+        #(let [lines (#'retire/runs-again home [] 1 (constantly false))]
+           (is (= 3 (count lines)) (pr-str lines))
+           (doseq [[p sig] [[front "TERM"] [pm "INT"] [turn "TERM"]]]
+             (is (some (fn [l] (and (str/includes? l (str "STILL RUNNING · ")) (str/ends-with? l (str "end it: kill -" sig " " (.pid p))))) lines)
+                 (pr-str lines)))))
+      (finally (run! #(.destroy %) [front pm turn]) (fs/delete-tree home)))))
+
+(defn- retire-in-a-child
+  "The whole verb over the home of clutch nido-build-none in machine directory `m`, in a process of its
+   own, which it exits: a supervisor that holds nothing at the first look at each service, and where
+   `back?` runs each again after it."
+  [m mac? back? & args]
+  (let [form `(do (require '~'tasks.nido-retire)
+                  (let [asked# (atom 0)]
+                    (with-redefs-fn
+                      {(resolve 'tasks.nido-retire/mac?) (constantly ~mac?)
+                       (resolve 'tasks.nido-retire/port-free?) (constantly true)
+                       (resolve 'tasks.nido-retire/run)
+                       (fn [& argv#]
+                         (let [has# (fn [w#] (some (fn [a#] (= w# a#)) argv#))
+                               again# (fn [] (and ~back? (< 3 (swap! asked# inc))))]
+                           (merge {:exit 0 :out "501\n" :err ""}
+                                  (cond (has# "print") {:exit (if (again#) 0 113)}
+                                        (has# "show") {:out "LoadState=not-found\nActiveState=inactive\n"}
+                                        (has# "is-active") {:out (if ~back? "active\n" "inactive\n")}
+                                        (has# "is-enabled") {:exit 1 :out "not-found\n"}
+                                        (has# "pid=,args=") {:out "1 init\n"}
+                                        (has# "pid=,ppid=") {:out "1 0\n"}))))}
+                      (fn [] ((resolve 'tasks.nido-retire/retire-host-cmd) ":clutch" "nido-build-none" ":machine" ~m ~@args)))))]
+    (babashka.process/sh {:dir (System/getProperty "user.dir")} "bb" "--config" "bb.edn" "-e" (pr-str form))))
+
 (deftest a-service-started-again-while-the-retire-waited-is-not-recorded-as-retired
-  ;; the whole verb, in a process of its own, which it exits: a supervisor that holds nothing at the first look at each service
   (doseq [mac? [true false] back? [true false]]
     (let [m    (str (fs/create-temp-dir))
-          home (fs/path m "homes" "nido-build-none")
-          form `(do (require '~'tasks.nido-retire)
-                    (let [asked# (atom 0)]
-                      (with-redefs-fn
-                        {(resolve 'tasks.nido-retire/mac?) (constantly ~mac?)
-                         (resolve 'tasks.nido-retire/port-free?) (constantly true)
-                         (resolve 'tasks.nido-retire/run)
-                         (fn [& argv#]
-                           (let [has# (fn [w#] (some (fn [a#] (= w# a#)) argv#))
-                                 again# (fn [] (and ~back? (< 3 (swap! asked# inc))))]
-                             (merge {:exit 0 :out "501\n" :err ""}
-                                    (cond (has# "print") {:exit (if (again#) 0 113)}
-                                          (has# "show") {:out "LoadState=not-found\nActiveState=inactive\n"}
-                                          (has# "is-active") {:out (if ~back? "active\n" "inactive\n")}
-                                          (has# "is-enabled") {:exit 1 :out "not-found\n"}
-                                          (has# "pid=,args=") {:out "1 init\n"}
-                                          (has# "pid=,ppid=") {:out "1 0\n"}))))}
-                        (fn [] ((resolve 'tasks.nido-retire/retire-host-cmd) ":clutch" "nido-build-none" ":machine" ~m)))))]
+          home (fs/path m "homes" "nido-build-none")]
       (try
         (fs/create-dirs home)
-        (let [{:keys [exit out err]} (babashka.process/sh {:dir (System/getProperty "user.dir")} "bb" "--config" "bb.edn" "-e" (pr-str form))]
+        (let [{:keys [exit out err]} (retire-in-a-child m mac? back?)]
           (is (= (if back? 1 0) exit) (str out err))
           (is (= (not back?) (fs/exists? (fs/path home retire/retired-file))))
           (is (= back? (boolean (re-find #"STILL LOADED · \S*nido-build-none" out))) out))
         (finally (fs/delete-tree m))))))
+
+(deftest an-attempt-left-by-the-person-s-word-is-named-and-kept-in-the-record
+  (let [m    (str (fs/create-temp-dir))
+        home (fs/path m "homes" "nido-build-none")
+        rec  "launch/jobs/j1/attempt-1/pid"
+        p    (spawn! [] m)]
+    (try
+      (fs/create-dirs (fs/parent (fs/path home rec)))
+      (spit (str (fs/path home rec)) (str (.pid p)))
+      (let [{:keys [exit out err]} (retire-in-a-child m true false ":wait" "0" ":leave" (str "[" (.pid p) "]"))]
+        (is (= 0 exit) (str out err))
+        (is (str/includes? out (str "left, not the clutch's by your word · pid " (.pid p) " · " rec)) out)
+        (is (= [{:pid (.pid p) :files [rec]}]
+               (map #(select-keys % [:pid :files]) (:left (clojure.edn/read-string (slurp (str (fs/path home retire/retired-file)))))))))
+      (is (.isAlive p))
+      (finally (.destroy p) (fs/delete-tree m)))))
