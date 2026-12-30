@@ -57,6 +57,12 @@
    a delay of that map, made on first use."
   nil)
 
+(def ^:dynamic *projects*
+  "What answers the registry of projects whose repositories a git or jj call may run on beside the
+   credentials (`nido.platform.vcs-guard`): the current clutch's; an import, which brings a clutch in
+   before it is registered, binds the reading of that clutch's own."
+  (fn [] (config/read-projects)))
+
 (def ^:dynamic *operator*
   "The operator port, bound by each composition root that starts an owned process for its clutch:
    (fn []) answering a fresh Enclosure of its clutch's operator — of class :operator, owned by the
@@ -1265,7 +1271,7 @@
           {:keys [refused done] :as guarded}
           (when (vcs-guard/active?)
             (vcs-guard/guard argv {:dir dir :env env :secrets? (vcs-guard/holds-secrets?)
-                                   :checkouts #(keep :directory (vals (config/read-projects)))
+                                   :checkouts #(keep :directory (vals (*projects*)))
                                    :left-ms #(- deadline (System/currentTimeMillis))
                                    :read #(config-read %1 %2 %3 (min 10000 (- deadline (System/currentTimeMillis))))}))
           left (delay (when done

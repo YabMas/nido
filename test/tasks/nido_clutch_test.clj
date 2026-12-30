@@ -20,7 +20,7 @@
    [nido.metrology.sample]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
-   [nido.platform.launch]
+   [nido.platform.launch :as launch]
    [nido.platform.enclosure.container]
    [nido.platform.process :as process]
    [nido.platform.runtime]
@@ -1226,7 +1226,7 @@
             dst-m   (str dst-u "/.nido")
             dst-dir (str (fs/create-dirs (fs/path dst-u "Code" "nido")))
             out     (str parent "/export")
-            children (atom [])]
+            children (atom []) registry (atom nil)]
         (fs/create-dirs src-dir)
         ;; q's worktrees lie inside its checkout
         (put-file! h "projects.edn" (pr-str {"nido" {:directory src-dir :landing :push-main} "q" {:directory (str src-u "/Code/q")}}))
@@ -1343,12 +1343,14 @@
                       clutch/current        (constantly [:legacy dst-m])
                       nc/run-child!         (fn [c form in] (swap! children conj [(:name c) form in]) "")
                       nc/exit!              (fn [c] (throw (ex-info "exited" {:code c})))
+                      nc/tracked            (let [ask @#'nc/tracked] (fn [wc f] (reset! registry (launch/*projects*)) (ask wc f)))
                       clutch/machine-dir    (constantly dst-m)]
           (let [said (with-out-str
                        (with-redefs [nc/rebased-dir (fn [_ d] (str/replace d src-u dst-u))]
                          (nc/import-cmd ":from" out ":claim" "c1" ":home" (str parent "/runtime-machine/.imports/mothership/home")
                                         ":remote-host" "devbox")))]
             (is (str/includes? said "bb nido:runtime:up :clutch mothership") "import names the containers that serve the clutch")
+            (is (= dst-dir (get-in @registry ["nido" :directory])) "a working copy is asked beside the registry that came with the home, relocated")
             (is (re-find #"1 link\(s\) inside \S+/Code/nido-worktrees/s1 left as they are, .*: kin" said))))
         (let [home (str dst-m "/homes/mothership")
               ws   (edn-at home "projects" "nido" "ws.edn")]
@@ -2475,6 +2477,106 @@
           (is (= ["" ""] (map #(sh! (str "cd '" % "' && jj diff --summary 2>&1")) [(str to "/p") (str wt "/j1")]))
               "a workspace elsewhere than beside its repository finds it, and holds no change")
           (is (= {:files 0 :links 0 :kept (:kept did)} (#'nc/relocate-checkouts! moves)) "once"))))))
+
+(deftest in-the-import-s-container-what-nobody-says-is-untracked-is-left-and-named
+  ;; as `import-argv` runs it: guarded, beside the credentials, on a machine that registers no project yet
+  (with-parent
+    (fn [parent]
+      (let [parent (str (fs/canonicalize parent)) src (str parent "/src") to (str parent "/code") wt (str parent "/wts")
+            env    {"GIT_CONFIG_GLOBAL" "/dev/null" "GIT_CONFIG_SYSTEM" "/dev/null" "JJ_CONFIG" "/dev/null" "JJ_USER" "x" "JJ_EMAIL" "x@x"}
+            sh!    (fn [s] (let [r (babashka.process/sh {:dir parent :extra-env env} "sh" "-ec" s)]
+                             (is (= 0 (:exit r)) (:err r)) (str/trim (:out r))))
+            moves  {(str src "/p") (str to "/p") (str src "/p-worktrees") wt (str src "/kin") (str to "/kin")}
+            tracks ["-a.git" "q.git" "b.git" "m.git" "test/f.git" "z.git"]
+            wcs    [(str to "/p") (str wt "/g1") (str wt "/j1")]
+            run!   (fn [projects]
+                     (fs/delete-tree to) (fs/delete-tree wt)
+                     (sh! "mkdir code; cp -Rp gone/p code/p; cp -Rp gone/kin code/kin; cp -Rp gone/p-worktrees wts")
+                     (let [form `(do (require '~'tasks.nido-clutch '~'nido.platform.secrets)
+                                     ;; nido-keep is the image's own
+                                     (with-redefs [nido.platform.secrets/read-secret (constantly nil)]
+                                       (prn (#'nc/relocate-checkouts! ~moves {:worktrees [~(str src "/p-worktrees/g1/wip") ~(str src "/p-worktrees/j1/wip") ~(str src "/p/wip")]
+                                                                              :projects (constantly ~projects)}))))
+                           r (babashka.process/sh {:dir (str (core/nido-source-dir))
+                                                   :extra-env (merge env {"NIDO_RUNTIME" "1" "NIDO_SECRETS" "/nido/secrets" "NIDO_HOME" (str (fs/create-dirs (fs/path parent "machine")))})}
+                                                  "bb" "--config" "bb.edn" "-e" (pr-str form))]
+                       (is (= 0 (:exit r)) (:err r))
+                       (edn/read-string (last (str/split-lines (:out r))))))
+            url    (fn [f] (second (re-find #"url = (.*)" (slurp (str f "/config")))))
+            works? (fn [] (is (= ["" "" ""] [(sh! (str "git -C '" to "/p' status --porcelain")) (sh! (str "git -C '" wt "/g1' status --porcelain"))
+                                             (sh! (str "cd '" wt "/j1' && jj diff --summary 2>&1"))])
+                              "each working copy finds its repository, and holds no change"))]
+        (sh! (str "mkdir -p src/kin src/p-worktrees; cd src; git init -q p; cd p; printf 'own.git\nwip\n' > .gitignore
+              bare() { mkdir -p $1/objects $1/refs; echo k | tee $1/objects/k > $1/refs/k; echo 'ref: refs/heads/main' > $1/HEAD; printf '[remote \"o\"]\n\turl = %s\n' '" src "/kin' > $1/config; }
+              for b in ./-a.git q.git b.git m.git test/f.git z.git; do bare $b; done
+              git add -A .; git -c user.name=x -c user.email=x@x commit -qm one; git worktree add -q ../p-worktrees/g1 -b g1
+              jj --quiet git init --colocate .; jj --quiet workspace add --name j1 --no-colocate ../p-worktrees/j1
+              for w in ../p ../p-worktrees/g1 ../p-worktrees/j1; do (cd $w; bare own.git; mkdir wip; ln -s '" src "/kin' wip/s); done; cd ../..; mv src gone"))
+        (testing "a registered project's worktrees and workspaces answer"
+          (let [did (run! {"p" {:directory (str to "/p")}})]
+            (is (= (set (for [w wcs t tracks] [(str w "/" t "/config") (str "tracked by " w)])) (set (:left did))) "what is tracked is left and named")
+            (doseq [w wcs]
+              (is (= #{(str src "/kin")} (set (map #(url (str w "/" %)) tracks))))
+              (is (= [(str to "/kin") (str to "/kin")] [(url (str w "/own.git")) (str (fs/read-link (fs/path w "wip" "s")))]) (str w ": what is not, follows")))
+            (is (= {} (:kept did)))
+            (works?)))
+        (testing "where nobody answers for a working copy, only what it is found by itself is rewritten in it"
+          (let [did (run! {}) far (rest wcs)]
+            (is (= (set (concat (for [t tracks] [(str to "/p/" t "/config") (str "tracked by " to "/p")])
+                                (for [w far t (cons "own.git" tracks)] [(str w "/" t "/config") (str "in " w ", which did not say whether it tracks it")])))
+                   (set (:left did))))
+            (is (= (into {} (for [w far] [w [(str w "/wip/s")]])) (:kept did)))
+            (doseq [w far t (cons "own.git" tracks)] (is (= (str src "/kin") (url (str w "/" t)))))
+            (works?)))))))
+
+(deftest a-pointer-that-cannot-be-written-is-whole-and-ends-the-import
+  (doseq [[what cut] {"a file" {#'fs/write-bytes (let [write fs/write-bytes]
+                                                   (fn [f bs & _] (write f (byte-array (take 5 bs))) (throw (java.io.IOException. "No space left on device"))))}
+                      "a link" {#'fs/create-sym-link (fn [& _] (throw (java.io.IOException. "No space left on device")))}}]
+    (with-parent
+      (fn [parent]
+        (let [parent (str (fs/canonicalize parent)) to (str parent "/code") m (str (fs/create-dirs (fs/path parent "machine"))) out (str parent "/export")
+              [f holds] (case what "a file" [(str to "/w/s1/.git") #(slurp %)] "a link" [(str to "/w/lite") #(str (fs/read-link %))])
+              was  (case what "a file" "gitdir: /src/p/.git/worktrees/s1\n" "a link" "/src/p")]
+          (fs/create-dirs (fs/path to "p")) (fs/create-dirs (fs/parent f))
+          (if (= what "a file") (spit f was) (fs/create-sym-link f was))
+          (put-file! out "manifest.edn" (pr-str {:clutch "b" :band [12800 16799] :source {:user-home "/u" :machine "/u/m" :home "/u/m/homes/b"}
+                                                 :projects {"p" {:directory "/src/p" :worktrees "/src/w"}}}))
+          (put-file! out "home" "projects.edn" (pr-str {"p" {:directory "/src/p"}}))
+          (with-redefs [nc/machine (constantly m) clutch/machine-dir (constantly m) clutch/current (constantly [:legacy m])
+                        nc/run-child! (fn [_ _ _] "")
+                        nc/exit! (fn [c] (throw (ex-info "exited" {:code c})))]
+            (let [said (with-out-str
+                         (with-redefs-fn cut
+                           #(try (nc/import-cmd ":from" out ":claim" "c1" ":projects" (pr-str {"p" (str to "/p")}) ":copied" (pr-str {"/src/w" (str to "/w")}))
+                                 (catch clojure.lang.ExceptionInfo e (when-not (:code (ex-data e)) (throw e))))))]
+              (is (str/includes? said (str "import REFUSED · " f " could not be written")) (str what ": " said))
+              (is (str/includes? said "No space left on device"))
+              (is (= was (holds f)) (str what " is what it was"))
+              (is (= [(str f)] (map str (fs/list-dir (fs/parent f) (fn [_] true)))) "and nothing is left beside it")
+              (is (not (fs/exists? (fs/path m "homes" "b" "import-moved.edn"))) "not marked done")
+              (is (not (fs/exists? (fs/path m "clutches.edn"))) "nor registered"))))))))
+
+(deftest nothing-outside-what-the-import-copied-is-written
+  (with-parent
+    (fn [parent]
+      (let [parent (str (fs/canonicalize parent)) to (str parent "/code") out (str parent "/out") moves {"/src/p" (str to "/p") "/src/r" (str to "/r")}
+            objects "/src/p/.git/objects\n" conf "[core]\n\thooksPath = /src/p/hooks\n"
+            link! (fn [f t] (fs/create-dirs (fs/parent f)) (fs/create-sym-link f t) (str f))]
+        (doseq [r ["a" "b" "c" "h"]] (put-file! to "r" r ".git" "HEAD" "ref: refs/heads/main\n") (fs/create-dirs (fs/path to "r" r ".git" "objects")))
+        (fs/create-dirs (fs/path to "p"))
+        (put-file! out "alternates" objects) (put-file! out "info" "alternates" objects) (put-file! out "config" conf) (put-file! out "hard" conf)
+        (let [a (link! (fs/path to "r/a/.git/objects/info/alternates") (str out "/alternates"))
+              _ (link! (fs/path to "r/b/.git/objects/info") (str out "/info"))
+              c (link! (fs/path to "r/c/.git/config") (str out "/config"))
+              h (fs/path to "r/h/.git/config")
+              _ (fs/create-link h (fs/path out "hard"))
+              _ (fs/set-posix-file-permissions h "rw-r-----")
+              did (#'nc/relocate-checkouts! moves)]
+          (is (= [objects objects conf conf] (map #(slurp (str out "/" %)) ["alternates" "info/alternates" "config" "hard"])))
+          (is (= #{a c} (set (map first (:left did)))) "a repository's file that is a link is named, where what it leads to names what was moved")
+          (is (= (str/replace conf "/src/p" (str to "/p")) (slurp (str h))))
+          (is (= "rw-r-----" (fs/posix->str (fs/posix-file-permissions h)))))))))
 
 (deftest a-conversation-rsync-could-not-read-is-named-and-no-success
   ;; the copy's own shell, over an rsync that says what GNU rsync 3 says
