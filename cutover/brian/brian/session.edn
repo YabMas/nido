@@ -109,9 +109,16 @@
  ;; holds, one of :cap and the rest of :each, and asks the machine for that much before the run starts.
  ;;
  ;; Private-dep credentials: the CI image fetches brian-study/babel during deps resolution;
- ;; build_brian_ci prefers a token file (DOCKER_GIT_TOKEN_FILE). The session has the clutch's
- ;; GitHub token by env (NIDO_GITHUB_TOKEN, handed by name, never written in an argv); it is
- ;; written to a 0600 temp file for the build and removed on exit.
+ ;; build_brian_ci prefers a token file (DOCKER_GIT_TOKEN_FILE). Every command here is run by a login
+ ;; shell, and the session image's profile writes that file from the clutch's GitHub token
+ ;; (NIDO_GITHUB_TOKEN): session.Dockerfile.
+ ;;
+ ;; :unit-tests and :integration-tests are what a person or an agent runs while working, one test or
+ ;; all (`nido run unit-tests -- --focus some.ns-test`): on the worktree as it is, uncommitted edits
+ ;; included, which brian's scripts list with git, so its workspace needs the git worktree jj gives one
+ ;; since 0.47. :memory is the most the containers of one run use together, measured on the devbox on
+ ;; 2026-12-26: 7.9 GB, and 4.6 GB beside 0.7 GB of Postgres; the run waits until the machine has it. A
+ ;; :cmd of plain words, so that the commit gate knows the bare command by it and names the verb.
  ;;
  ;; :db/get-dump and :db/restore-into-template are not declared: a staging dump needs staging
  ;; credentials no container of the clutch but the core holds. A staging restore is the :refresh
@@ -122,12 +129,14 @@
              :checkout :committed
              :keep ["e2e-results" "integ-results" "lti-results"]
              :cwd "{{session.checkout}}"
-             :cmd "export CI_SUFFIX=$(printf %s '{{session.worktree}}' | sha256sum | cut -c1-8); GIT_TOKEN_FILE=$(mktemp); trap 'rm -f \"$GIT_TOKEN_FILE\"' EXIT; if [ -n \"$NIDO_GITHUB_TOKEN\" ]; then printf %s \"$NIDO_GITHUB_TOKEN\" > \"$GIT_TOKEN_FILE\"; export DOCKER_GIT_TOKEN_FILE=\"$GIT_TOKEN_FILE\"; fi; export BRIAN_CI_LAB_BAND=1; export BRIAN_CI_RUNS_DIR=\"$(realpath -m '{{session.checkout}}/../../../ci-runs')\"; bb ci --all-failures --max-parallel \"$NIDO_AT_ONCE\""}
+             :cmd "export CI_SUFFIX=$(printf %s '{{session.worktree}}' | sha256sum | cut -c1-8); export BRIAN_CI_LAB_BAND=1; export BRIAN_CI_RUNS_DIR=\"$(realpath -m '{{session.checkout}}/../../../ci-runs')\"; bb ci --all-failures --max-parallel \"$NIDO_AT_ONCE\""}
   :ci-light {:timeout-ms 3600000 :ci-gate true :cap "20g"
              :checkout :committed
              :keep ["e2e-results" "integ-results" "lti-results"]
              :cwd "{{session.checkout}}"
-             :cmd "export CI_SUFFIX=$(printf %s '{{session.worktree}}' | sha256sum | cut -c1-8); GIT_TOKEN_FILE=$(mktemp); trap 'rm -f \"$GIT_TOKEN_FILE\"' EXIT; if [ -n \"$NIDO_GITHUB_TOKEN\" ]; then printf %s \"$NIDO_GITHUB_TOKEN\" > \"$GIT_TOKEN_FILE\"; export DOCKER_GIT_TOKEN_FILE=\"$GIT_TOKEN_FILE\"; fi; bash ci/checks.sh"}}
+             :cmd "export CI_SUFFIX=$(printf %s '{{session.worktree}}' | sha256sum | cut -c1-8); bash ci/checks.sh"}
+  :unit-tests        {:cwd "{{session.worktree}}" :cmd "bb ci:unit" :memory "8g" :ci-gate true}
+  :integration-tests {:cwd "{{session.worktree}}" :cmd "bb ci:integration" :memory "6g" :ci-gate true}}
 
  :services
  [{:name    :pg
@@ -219,7 +228,12 @@
   {:name    :repl
    :scope   :session
    :port    7888
-   :command "clojure -J-Xmx2g -Sdeps '{:aliases {:nido/repl {:main-opts [\"-m\" \"nrepl.cmdline\" \"--middleware\" \"[refactor-nrepl.middleware/wrap-refactor,cider.nrepl/cider-middleware]\" \"--bind\" \"0.0.0.0\" \"--port\" \"7888\"]}}}' -M:dev:test:cider/nrepl:nido/repl"
+   ;; `clojure -X:deps prep` first: brian's http-kit is a git library whose Java sources are compiled on
+   ;; the machine that uses it, once for each :sha, and no classpath is made before. Here and not in :setup,
+   ;; so that a REPL started on another :sha of it, after a rebase, compiles that one too. One at a
+   ;; time on the cache volume its sessions share: a library counts as prepared from the moment its
+   ;; directory of classes is there, so a second REPL would start on the half another had compiled.
+   :command ["sh" "-c" "mkdir -p \"$GITLIBS\" && flock \"$GITLIBS/nido-prep.lock\" clojure -X:deps prep && exec clojure -J-Xmx2g -Sdeps '{:aliases {:nido/repl {:main-opts [\"-m\" \"nrepl.cmdline\" \"--middleware\" \"[refactor-nrepl.middleware/wrap-refactor,cider.nrepl/cider-middleware]\" \"--bind\" \"0.0.0.0\" \"--port\" \"7888\"]}}}' -M:dev:test:cider/nrepl:nido/repl"]
    ;; 30 minutes: the first session on a clutch's fresh cache volume — the first after cutover,
    ;; which carries no Maven or git cache — resolves every jar and clones brian's private git deps
    ;; before the REPL listens; measured 2026-12-19 at over 15 minutes on both machines (a slow
@@ -227,7 +241,9 @@
    :ready-timeout-ms 1800000}
 
   ;; brian's HTTP server, started on the REPL (the same start form as on the host, with the port
-  ;; fixed: each session has a container, and so a port space, of its own).
+  ;; fixed: each session has a container, and so a port space, of its own). A worktree from before
+  ;; brian left Mount (its #7664, 2026-12-24) has no start-system! and starts through mount.core; that
+  ;; arm goes once no such worktree is left.
   {:name    :app
    :scope   :session
    :port    8000
@@ -235,7 +251,7 @@
    :health  {:http "/"}
    :ready-timeout-ms 600000
    :eval    {:repl :repl
-             :form "(do (when-let [n (find-ns 'development)] (let [live? (fn [x] (identical? x (find-ns (ns-name x))))] (doseq [[a x] (ns-aliases n)] (when-not (live? x) (ns-unalias n a))) (doseq [[s v] (ns-refers n)] (when-not (live? (.ns ^clojure.lang.Var v)) (ns-unmap n s))))) (require 'development :reload) (require '[mount.core :as mount]) (mount/with-args {:firebase-optional? true :datastar/port 8000}) (mount/start) (when-let [f (or (ns-resolve 'fixtures 'upsert-baseline-db-fixtures) (ns-resolve 'brian.fixtures 'upsert-baseline-db-fixtures))] (f)) (when-let [f (ns-resolve 'development 'start-watcher!)] (f)) (when-let [f (ns-resolve 'development 'start-po-watcher!)] (f)) :started)"}}]
+             :form "(do (when-let [n (find-ns 'development)] (let [live? (fn [x] (identical? x (find-ns (ns-name x))))] (doseq [[a x] (ns-aliases n)] (when-not (live? x) (ns-unalias n a))) (doseq [[s v] (ns-refers n)] (when-not (live? (.ns ^clojure.lang.Var v)) (ns-unmap n s))))) (require 'development :reload) (if-let [start (ns-resolve 'development 'start-system!)] (start) (do ((requiring-resolve 'mount.core/with-args) {:firebase-optional? true :datastar/port 8000}) ((requiring-resolve 'mount.core/start)))) (when-let [f (or (ns-resolve 'fixtures 'upsert-baseline-db-fixtures) (ns-resolve 'brian.fixtures 'upsert-baseline-db-fixtures))] (f)) (when-let [f (ns-resolve 'development 'start-watcher!)] (f)) (when-let [f (ns-resolve 'development 'start-po-watcher!)] (f)) :started)"}}]
 
  ;; A value is written as the type it has here: a template renders to a string, so a number brian
  ;; reads as one is written as one (each service listens on its own container's fixed port).
@@ -259,6 +275,8 @@
                      :username "{{services.pg.user}}" :password "{{services.pg.password}}"
                      :minimumIdle 1 :maximumPoolSize 10}
    :postgres/locks-config {:minimumIdle 1}
+   ;; Read by worktrees from before brian's main of 2026-12-26 (its #8002) alone, and ignored by newer
+   ;; ones: it goes with the last such worktree, and :flyway/migrate? below with it.
    :pg2/config {:host "{{services.pg.host}}" :port 5432 :database "{{services.pg.db}}"
                 :user "{{services.pg.user}}" :password "{{services.pg.password}}" :pool-min-size 1}
    :com.fulcrologic.rad.database-adapters.sql/databases

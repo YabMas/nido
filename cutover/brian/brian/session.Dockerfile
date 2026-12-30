@@ -4,7 +4,7 @@ ARG BASE
 FROM ${BASE}
 ARG TARGETARCH
 ARG NODE_VERSION=24.14.0
-ARG CLJFMT_VERSION=0.16.1
+ARG CLJFMT_VERSION=0.16.4
 USER root
 # Every download is asked for again while its server answers 503 or not at all: curl by its flags, eight
 # times over about four minutes; apt by the release's own configuration.
@@ -21,8 +21,8 @@ RUN TARGETARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
  && node --version
 # cljfmt, for `jj fix`
 RUN TARGETARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
- && case "$TARGETARCH" in arm64) a=aarch64;; *) a=amd64;; esac \
- && curl --retry 8 --retry-connrefused --connect-timeout 30 -fsSL "https://github.com/weavejester/cljfmt/releases/download/${CLJFMT_VERSION}/cljfmt-${CLJFMT_VERSION}-linux-$a-static.tar.gz" \
+ && case "$TARGETARCH" in arm64) a=aarch64;; *) a=amd64-static;; esac \
+ && curl --retry 8 --retry-connrefused --connect-timeout 30 -fsSL "https://github.com/weavejester/cljfmt/releases/download/${CLJFMT_VERSION}/cljfmt-${CLJFMT_VERSION}-linux-$a.tar.gz" \
     | tar -xz -C /usr/local/bin cljfmt || echo "cljfmt ${CLJFMT_VERSION} has no linux-$a build: jj fix will not format"
 # PostgreSQL 18's client from PGDG: a staging
 # dump (pg_dump 17+, archive 1.16) is restored into the template by `nido service:refresh :project
@@ -60,3 +60,12 @@ RUN npm install -g @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} \
 # given a way to read brian's private dependencies (brian-study/*) — a credential helper, or
 # mirrors — it is configured there, not in this image.
 ENV GITLIBS=/nido/cache/gitlibs GIT_CONFIG_GLOBAL=/nido/cache/gitconfig
+# brian's scripts take the token its CI images are built with from a file (DOCKER_GIT_TOKEN_FILE). A login
+# shell, which runs every project command, has it: written once in the container's own memory, for its
+# user alone, from the token the container was started with. Without one there is no file and no variable.
+RUN printf '%s\n' \
+ 'if [ -n "$NIDO_GITHUB_TOKEN" ] && [ -z "$DOCKER_GIT_TOKEN_FILE" ]; then' \
+ '  DOCKER_GIT_TOKEN_FILE="/dev/shm/git-token-$(id -u)"' \
+ '  [ -s "$DOCKER_GIT_TOKEN_FILE" ] || (umask 077; printf %s "$NIDO_GITHUB_TOKEN" > "$DOCKER_GIT_TOKEN_FILE.$$" && mv "$DOCKER_GIT_TOKEN_FILE.$$" "$DOCKER_GIT_TOKEN_FILE")' \
+ '  export DOCKER_GIT_TOKEN_FILE' \
+ 'fi' > /etc/profile.d/brian-git-token.sh

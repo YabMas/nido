@@ -405,7 +405,12 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    person's agent files onto the claude volume, the home streamed onto the machine volume and
    registered, its paths relocated, the runtime's declarations installed, its credentials stored —
    every repository copied read once — and only then the clutch up, its history mounted read-only, its
-   intake halted. The import ends well only once the clutch's core answers that it serves:
+   intake halted. The import ends well only once the clutch's core answers that it serves.
+
+   For brian, first compare `cutover/brian/` once more with brian's `main` of the day and with the `session.edn`
+   its live home holds (`projects/brian/session.edn` there): what changed in either since 2026-12-30, when they
+   were last compared. The import takes the declarations from the image, so a difference that matters is
+   committed to nido, and the image built again (step 2), before this:
 
    ```sh
    # cutover 7 · import · mothership
@@ -586,7 +591,10 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
     Tell a conversation that was mid-investigation on its own data so when you resume it. A session's first boot fetches its
     dependencies into the clutch's empty cache volume, and one whose services are not healthy in
     time says `could not be brought up`: it is still owed, and running this step again brings it up
-    on the cache the first run filled.
+    on the cache the first run filled. A brian `:repl` that was killed while it compiled a git library
+    leaves that library half prepared, and every later start takes it as whole: classes of it are not found.
+    Remove its class directory (the `:ensure` of `:deps/prep-lib` in its `deps.edn`, under
+    `/nido/cache/gitlibs/libs/<library>/<sha>/`) and bring the session `down` and `up`: it is compiled again.
 
     **What does not come over working, per project** (known, each a follow-up outside this
     cutover):
