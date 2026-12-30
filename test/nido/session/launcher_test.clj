@@ -36,10 +36,17 @@
     (is (some? briefing) "brian briefing resource should be present")
     (is (str/includes? briefing "datastar-dev")
         "briefing should mention the datastar-dev subagent")
-    (is (str/includes? briefing "statechart-dev")
-        "briefing should mention the statechart-dev subagent")
     (is (str/includes? briefing "test-dev")
         "briefing should mention the test-dev subagent")))
+
+(deftest every-agent-brians-briefing-names-is-one-a-session-gets
+  (let [named (set (re-seq #"(?<=`)(?:lane-[a-z0-9-]+|[a-z0-9-]+-(?:dev|guide))(?=`)"
+                           (launcher/read-project-briefing "brian")))
+        ;; By name: the links lead into brian's checkout, which a test run need not have.
+        held  (set (map #(str/replace (fs/file-name %) #"\.md$" "") (fs/list-dir ".claude/agents")))]
+    (is (contains? named "datastar-dev"))
+    (is (contains? named "lane-db-deploy"))
+    (is (empty? (remove held named)) "an agent .claude/agents does not hold")))
 
 (deftest read-project-briefing-returns-nil-for-unknown-projects
   (is (nil? (launcher/read-project-briefing "no-such-project-xyz"))

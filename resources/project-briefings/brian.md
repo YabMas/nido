@@ -4,17 +4,12 @@
 
 - `src/main/brian/ui/*.clj`, `hc/compile`, `data-signals`, `@get`/`@post`,
   `patch-elements!`, chassis HTML → `datastar-dev`
-- `rt/process-event!`, statechart working memory reads, chart-state
-  response selection, statechart EDN → `statechart-dev`
 - `deftest`, fixtures, test refactors → `test-dev`
-
-If a handler matches both Datastar and statechart bullets (e.g. calls
-`rt/process-event!` and emits `patch-elements!`), `statechart-dev` leads.
 
 If a task spans domains, delegate to the primary owner. The primary
 owner decides if peer handoff is needed (typically: a contract change
-between the domains, like statechart ops producing signals the Datastar
-side must consume). Sequential work where each agent owns a complete
+between the domains, like a query returning a new shape the Datastar
+side must render). Sequential work where each agent owns a complete
 slice does not require coordination.
 
 When you don't know existing patterns or the file you're about to edit,
@@ -114,7 +109,6 @@ decides who reviews the layer once it is cut:
 | `lane-authz` | routes, middleware, `authz/check` call sites |
 | `lane-datastar` | `hc/compile`, signals, `patch-elements!`, chassis HTML |
 | `lane-missionary` | `m/sp`, `m/ap`, supervision, backpressure |
-| `lane-statechart` | charts, `rt/process-event!`, working memory |
 
 A data-definition layer of migrations usually goes to `lane-db-deploy`; a UI
 level composed from the domain usually goes to `lane-datastar`. Name the lane in
