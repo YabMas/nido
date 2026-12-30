@@ -925,10 +925,10 @@
   (with-home [tmp "r1"]
     (let [log (str (fs/path tmp "l.log"))
           bin (script tmp (str "cat >/dev/null; printf 'exec\\nrg x in /w\\n succeeded in 1ms:\\n\\n"
-                               "codex\\nThe premises hold.\\n'; sleep 3; printf 'tokens used\\n9\\n'"))
+                               "codex\\nThe premises hold.\\n'; sleep 6; printf 'tokens used\\n9\\n'"))
           r   (agent/launch! {:agent :codex :tools :read-only :cwd (str tmp) :first-message "p"
-                              :bin bin :budget "60s" :idle "1s" :out-file log :owner owner})]
-      (is (not= {:ended :clock :clock :heartbeat} (:outcome r)) "3s of silence past a 1s idle, not stopped")
+                              :bin bin :budget "60s" :idle "4s" :out-file log :owner owner})]
+      (is (not= {:ended :clock :clock :heartbeat} (:outcome r)) "6s of silence past a 4s idle, not stopped")
       (is (str/includes? (slurp log) "tokens used") "ran to its end"))))
 
 (deftest a-codex-silent-in-a-command-is-still-stalled

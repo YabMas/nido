@@ -873,14 +873,14 @@
             submitted (atom [])
             runner {:submit (fn [c] (swap! submitted conj c) (deliver (promise) {:events [{:at 1000}] :position 1}))}
             ;; as the core starts one: under its Attempt's own recorder, in its operator's Enclosure
-            start (fn [dir]
+            start (fn [dir call-ms]
                     (binding [launch/*recorder* (#'turn/recorder runner "ws" "j" (swap! n inc) 0 nil)
                               launch/*enclosure* (enclosure/make {:kind :operator :id "operator:x"} :operator {})]
                       (with-redefs [launch/inherited-enclosure   (constantly nil)
                                     container/delegated?         (constantly false)
                                     container/clutch-name        (constantly "a")
                                     container/runtime            (constantly (str bin))
-                                    container/call-ms            1500
+                                    container/call-ms            call-ms
                                     enclosure/wrap (fn [enc argv opts]
                                                      (if (= :job (:class enc))
                                                        (#'container/wrap enc argv opts)
@@ -889,29 +889,29 @@
             ran   (fn [] (first (filter #(str/starts-with? % "run ") (str/split-lines (slurp log)))))]
         (testing "the image its session's container runs"
           (stub! "echo nido-a-p-s1" row)
-          (is (:started (start "/nido/code/w/s1/src")) (slurp log))
+          (is (:started (start "/nido/code/w/s1/src" 20000)) (slurp log))
           (is (str/includes? (str (ran)) (str " " img " ")))
           (is (= :record-attempt (get-in (first @submitted) [:command :command])) "its record was committed"))
         (testing "a session that went after the listing: they are listed again"
           (stub! "echo nido-a-p-s1" (str "if [ -e " root "/looked ]; then " row "; else touch " root
                                          "/looked; echo 'Error: No such container: nido-a-p-s0' >&2; exit 1; fi"))
-          (is (:started (start "/nido/code/w/s1")))
+          (is (:started (start "/nido/code/w/s1" 20000)))
           (is (str/includes? (str (ran)) (str " " img " "))))
         (testing "a docker that could not be asked: nothing starts, and why is said"
-          (doseq [[what ps inspect why]
-                  [["refused the listing" "echo 'permission denied' >&2; exit 1" row #"docker ps exited 1: permission denied"]
-                   ["refused the look" "echo nido-a-p-s1" "echo 'cannot connect' >&2; exit 1" #"docker inspect exited 1: cannot connect"]
-                   ["never found them" "echo nido-a-p-s1" "echo 'No such container: x' >&2; exit 1" #"docker inspect exited 1: No such container"]
-                   ["did not answer" "exec sleep 20" row #"docker ps did not answer within its deadline"]]]
+          (doseq [[what ps inspect why call-ms]
+                  [["refused the listing" "echo 'permission denied' >&2; exit 1" row #"docker ps exited 1: permission denied" 20000]
+                   ["refused the look" "echo nido-a-p-s1" "echo 'cannot connect' >&2; exit 1" #"docker inspect exited 1: cannot connect" 20000]
+                   ["never found them" "echo nido-a-p-s1" "echo 'No such container: x' >&2; exit 1" #"docker inspect exited 1: No such container" 20000]
+                   ["did not answer" "exec sleep 20" row #"docker ps did not answer within its deadline" 1500]]]
             (stub! ps inspect)
-            (let [st (start "/nido/code/w/s1")]
+            (let [st (start "/nido/code/w/s1" call-ms)]
               (is (= [false :enclosure-failed] ((juxt :started :refused) st)) what)
               (is (re-find #"the image its session runs could not be read" (str (:because st))) what)
               (is (re-find why (str (:because st))) what)
               (is (not (contains? st :may-run)) what)
               (is (nil? (ran)) what)))
           (fs/delete bin)
-          (let [st (start "/nido/code/w/s1")]
+          (let [st (start "/nido/code/w/s1" 20000)]
             (is (= [false :enclosure-failed] ((juxt :started :refused) st)) "one that is not there")
             (is (re-find #"docker ps could not be started" (str (:because st))))))
         (testing "asked, and no session's container has this worktree: the clutch's own image is looked to"
