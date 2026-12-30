@@ -653,7 +653,7 @@ case "$r" in *CAP=12884901888*) ok "CI gate: a classic build's step is capped at
 step "round 10: a CI runs one suite in a container of its own (brian's pid_namespace_test_runner)"
 s1 mkdir -p /nido/code/.ci-tmp/demo-worktrees_-s1/pn >/dev/null
 relid=$(docker image inspect -f '{{.Id}}' $REL)
-pn() { docker exec -i $P-s1 docker run --rm -i --init --pull never --name ci-pn-$C --network none --user 501:20 -e HOME=/tmp \
+pn() { docker exec -i $P-s1 docker run --rm -i --init --pull never --name ci-pn-$C --network none --user $UIDGID -e HOME=/tmp \
   -v /nido/code/demo-worktrees/s1:/nido/code/demo-worktrees/s1:ro -v /nido/code/.ci-tmp/demo-worktrees_-s1/pn:/nido/code/.ci-tmp/demo-worktrees_-s1/pn \
   -w /nido/code/demo-worktrees/s1 --entrypoint sh $relid -c "$1" 2>&1; }
 r=$(pn 'ls -d /proc/[0-9]* | wc -l; touch x 2>&1; echo r > /nido/code/.ci-tmp/demo-worktrees_-s1/pn/rec && echo recorded' </dev/null || true)
