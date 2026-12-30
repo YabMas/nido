@@ -317,7 +317,7 @@
         (is (= [["land:record INCOMPLETE · the landing is recorded; the workstream stays open" ""
                  "How to complete it:" "  run this again"]]
                (get-in (chat-change/bar d) [:publishing :outcome :blocks])))
-        (is (str/includes? (second (first @notes)) "the workstream stays open"))
+        (is (str/includes? (str (first (said-in notes "ui-i"))) "the workstream stays open"))
         (is (str/includes? (:detail (first (chat-change/outcome-refs d))) "the workstream stays open")))))
   (forget! "ui-i"))
 
