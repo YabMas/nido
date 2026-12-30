@@ -204,20 +204,20 @@
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:vector :map]]}
   to-end
-  "Of `recorded` — every process recorded under a home that still runs, as the export's scan
+  "Of `recorded` — every recorded pid a process holds, as the export's scan
    answers them ({:dir :file :pid}, relative to the home) — those the retire ends: every one but an
-   Attempt's (`attempt-record?`), each once by pid, as {:pid :files :postmaster?}. Whatever a record
+   Attempt's (`attempt-record?`), whatever else names its pid, each once by pid, as {:pid :files :postmaster?}.
+   A record its process is younger than (:younger?) makes that process neither an Attempt nor a postmaster. Whatever a record
    under the home names: a session's REPL, its fronts, a private cluster, the shared, template and
    test clusters, a preview, a service a session started and the wrapper it runs under. A postmaster
    is one a cluster's postmaster.pid names. Postmasters last. Pure."
   [recorded]
-  (->> recorded
-       (remove #(attempt-record? (:file %)))
-       (group-by :pid)
+  (->> (group-by :pid recorded)
+       (remove (fn [[_ rs]] (some #(and (attempt-record? (:file %)) (not (:younger? %))) rs)))
        (map (fn [[pid rs]]
               {:pid pid
                :files (vec (sort (distinct (map :file rs))))
-               :postmaster? (boolean (some #(= "postmaster.pid" (str (fs/file-name (:file %)))) rs))}))
+               :postmaster? (boolean (some #(and (= "postmaster.pid" (str (fs/file-name (:file %)))) (not (:younger? %))) rs))}))
        (sort-by (juxt :postmaster? :pid))
        vec))
 

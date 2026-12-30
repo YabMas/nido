@@ -2,6 +2,8 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [nido.platform.launch :as launch]
+            [tasks.nido-clutch :as clutch-task]
             [tasks.nido-retire :as retire]))
 
 (deftest a-clutch-s-services-are-named-as-its-host-s-supervisor-knows-them
@@ -330,6 +332,44 @@
           (is (= [] @sent))
           (is (.isAlive other))))
       (finally (run! #(.destroy %) [other unsure repl]) (fs/delete-tree home) (fs/delete-tree away)))))
+
+(deftest a-recorded-pid-whose-process-is-younger-than-its-record-is-judged-never-passed-over
+  (let [home (str (fs/create-temp-dir)) away (str (fs/create-temp-dir))
+        [repl turn preview other] (map #(spawn! [] %) [home home away away])
+        rec! (fn [rel text]
+               (let [f (fs/path home rel)]
+                 (fs/create-dirs (fs/parent f))
+                 (spit (str f) text)
+                 (fs/set-last-modified-time f (- (System/currentTimeMillis) 3600000))))]
+    (try
+      (rec! "state/p--s1/repl.pid" (str (.pid repl)))
+      (rec! "launch/jobs/j1/attempt-1/pid" (str (.pid turn)))
+      (rec! "state/p--s2/preview.edn" (pr-str {:pid (.pid preview)}))
+      (rec! "state/p--s3/repl.pid" (str (.pid other)))
+      (is (= {(.pid repl) :doubt (.pid turn) :doubt}
+             (into {} (map (juxt :pid :standing)) (retire/host-processes home)))
+          "each that runs in the home is named in doubt, an Attempt's too; what names nothing of the clutch is another's")
+      (is (= [] (retire/host-turns home)) "the Attempt is not awaited for a process it never was")
+      (is (= [] (#'clutch-task/running-in home [home])) "an export is not refused for a pid the host gave out again")
+      (finally (run! #(.destroy %) [repl turn preview other]) (fs/delete-tree home) (fs/delete-tree away)))))
+
+(deftest a-process-the-host-was-not-asked-of-in-time-is-not-gone
+  (let [home (str (fs/create-temp-dir)) p (spawn! [] home) sh launch/sh!]
+    (try
+      (fs/create-dirs (fs/path home "state/p--s1"))
+      (spit (str (fs/path home "state/p--s1/repl.pid")) (str (.pid p)))
+      (with-redefs [launch/sh! (fn [opts & argv]
+                                 (if (= "kill" (first (flatten argv))) {:exit 124 :out "" :err "kill did not end" :timed-out true} (apply sh opts argv)))]
+        (is (= [(.pid p)] (map :pid (retire/host-processes home)))))
+      (finally (.destroy p) (fs/delete-tree home)))))
+
+(deftest what-an-older-record-says-of-a-pid-ends-no-attempt-and-makes-no-postmaster
+  (let [attempt {:file "launch/jobs/j1/attempt-1/pid" :pid 4}]
+    (is (= [] (retire/to-end [attempt {:file "state/sessions.edn" :pid 4} {:file "state/p--s/repl.pid" :pid 4 :younger? true}]))
+        "an Attempt still awaited, whatever else names its pid")
+    (is (= [4] (map :pid (retire/to-end [(assoc attempt :younger? true)]))) "one its record cannot name is judged like any other")
+    (is (= [false] (map :postmaster? (retire/to-end [{:file "state/p--s/repl.pid" :pid 5}
+                                                     {:file "shared/p/pg-data/postmaster.pid" :pid 5 :younger? true}]))))))
 
 (deftest a-unit-a-login-would-start-again-is-not-retired
   (let [retire (fn [answers]

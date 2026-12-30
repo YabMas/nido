@@ -270,9 +270,9 @@
     {:signature [:=> [:catn [:carried [:map-of :string [:sequential :keyword]]] [:decl [:maybe :string]] [:projects [:sequential :string]]] [:maybe :string]]
      :delegates [retired-kinds-in]})
   (Operation recorded-processes
-    "Every process a record under a home names that may still run — any file recording a pid, a
-     process of that pid alive and started no later than the file was written — as {:dir :file :pid}
-     and what its entry says of it: when it was written, the directories and the instance it names."
+    "Every pid a record under a home names — any file recording one — that a process holds now, as
+     {:dir :file :pid}, whether that process is younger than the record, and what its entry says of
+     it: when it was written, the directories and the instance it names."
     {:signature [:=> [:catn [:home :string] [:paths [:sequential :any]]] [:vector :map]]
      :delegates [process/process-alive?]})
   (Operation copied-from

@@ -399,25 +399,32 @@
       (when (and (re-find #"\.(edn|lock)$" n) (< (fs/size f) 65536))
         (pid-entries (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))))))
 
-(defn- recorded-process-runs?
-  "Whether `pid`, which file `f` records, still names the process it was recorded for: alive, and
-   started no later than `f` was last written — a process started after its record cannot be the
-   one recorded, so a pid the host has since reused for another is not read as the recorded one
-   still running."
-  [pid f]
-  (and (process/process-alive? pid)
-       (let [started (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .info .startInstant (.orElse nil))]
-         (or (nil? started)
-             (<= (.toEpochMilli ^java.time.Instant started)
-                 (+ 2000 (.toMillis (fs/last-modified-time f))))))))
+(defn- lives?
+  "Whether a process runs under `pid` that this user may signal, as whatever the clutch started is: one the
+   host was not asked of in time is taken to be."
+  [pid]
+  (or (process/process-alive? pid)
+      (and (boolean (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
+           (not= 1 (:exit (launch/sh! {:timeout-ms 5000} "kill" "-0" (str pid)))))))
+
+(defn- held-against
+  "Entry `e` of file `f`, whose pid a process holds now: :younger? where that process started after `f` was
+   last written, and so cannot be the one recorded. Of an entry that does not say when it was written, that
+   write is then the latest it can have been, its :at."
+  [e f]
+  (let [started (some-> (java.lang.ProcessHandle/of (:pid e)) (.orElse nil) .info .startInstant (.orElse nil))
+        written (.toMillis (fs/last-modified-time f))]
+    (if (and started (> (.toEpochMilli ^java.time.Instant started) (+ 2000 written)))
+      (merge {:at written} e {:younger? true})
+      e)))
 
 (defn ^{:malli/schema [:=> [:cat :string [:sequential :any]] [:vector :map]]}
   recorded-processes
-  "Every process recorded under `paths` (of home `home`) that may still run, as {:dir :file :pid},
+  "Every pid recorded under `paths` (of home `home`) that a process holds now, as {:dir :file :pid},
    :dir and :file relative to `home`, with what its entry says of it (`pid-entries`' :at, :dirs,
    :instance-id, :project-name): each pid a file records, whatever its format (`recorded-pids`),
-   whose process started no later than the file was written (`recorded-process-runs?`). That does not
-   show it is the one recorded — a file of many entries is written again for any of them — so what
+   :younger? where its process started after the file was written (`held-against`). One that did not is not
+   shown to be the one recorded — a file of many entries is written again for any of them — so what
    ends a process on its word asks more (`tasks.nido-retire/standing-of`). Each path is
    walked to the depth a turn's pid lies at under core/turns/, without following links (a session
    home's `worktree` link leads out of the home), and not into a repository's working copy (one
@@ -437,8 +444,8 @@
                             :visit-file (fn [f _]
                                           (when (fs/regular-file? f {:nofollow-links true})
                                             (doseq [e (distinct (recorded-pids f))
-                                                    :when (recorded-process-runs? (:pid e) f)]
-                                              (swap! found conj (assoc e :dir (rel (fs/parent f)) :file (rel f)))))
+                                                    :when (lives? (:pid e))]
+                                              (swap! found conj (assoc (held-against e f) :dir (rel (fs/parent f)) :file (rel f)))))
                                           :continue)
                             :visit-file-failed (fn [_ _] :continue)}))
     (vec (distinct @found))))
@@ -446,8 +453,8 @@
 (defn- running-in
   "What runs out of `paths` under `home`, each named by its directory relative to `home`: every
    directory holding a record of a process that still runs — any file recording a pid, whatever
-   its format (`recorded-pids`), whose process is the recorded one (`recorded-process-runs?`). Read
-   from the processes alone — never
+   its format (`recorded-pids`), whose process is no younger than the record: a pid the host gave out
+   again is no reason to refuse. Read from the processes alone — never
    from the session registry, a project's key or the projects registered, which a failed start, an
    unregistered project or a stale record leaves saying nothing of a process still running out of
    the files. Each path is walked to the depth a turn's pid lies at under core/turns/, without
@@ -455,7 +462,7 @@
    repository's working copy (one holding `.jj` or `.git`), which split and adopt remove rather than
    move and nido keeps no record in."
   [home paths]
-  (vec (distinct (map :dir (recorded-processes home paths)))))
+  (vec (distinct (map :dir (remove :younger? (recorded-processes home paths))))))
 
 (defn- running-sessions
   "The session registry entries of sessions up or booting, for `projects` (every project when nil):

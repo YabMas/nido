@@ -24,9 +24,9 @@
      only with its session, is none."
     {:signature [:=> [:catn [:home :string]] [:vector :map]]})
   (Operation to-end
-    "Of the processes recorded under a home that still run, those the retire ends: all but the
-     awaited Attempts' — a session's service among them — each once by pid, a postmaster marked as
-     one. Pure."
+    "Of the recorded pids a process holds, those the retire ends: all but the
+     awaited Attempts', whatever else names their pid — a session's service among them — each once by pid,
+     a postmaster marked as one. Pure."
     {:signature [:=> [:catn [:recorded [:sequential :map]]] [:vector :map]]})
   (Operation standing-of
     "Whether a running process is the one records name by its pid: recorded, where it started no
