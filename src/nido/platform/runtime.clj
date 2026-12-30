@@ -2200,12 +2200,22 @@
                        (log (str "putting the dashboard back on " old-tag ": " why))
                        (let [put (try (put-back! call n) (settle-aside! :dashboard) nil
                                       (catch Exception e (str "putting back the dashboard: " (ex-message e))))
-                             again (when-not put
-                                     (let [a (asked-of #(dashboard-serves (System/currentTimeMillis)) "it serves")]
-                                       (if (map? a) (str "could not be asked: " (:unread a)) a)))]
-                         (if (or put again)
-                           {:unrestored old-tag :why (str why "; " (or put (str "the previous dashboard " again)))}
-                           {:restored old-tag :why why})))]
+                             ;; one that threw may have put it back all the same: what holds the name
+                             ;; is looked at, since the new one could answer under it
+                             back? (or (nil? put)
+                                       (asked-of #(let [id (get dash-i "Id")]
+                                                    (boolean (and id (= id (get (inspect call n) "Id")))))
+                                                 "it is back"))
+                             a     (cond (map? back?) back?
+                                         back? (asked-of #(dashboard-serves (System/currentTimeMillis)) "it serves")
+                                         :else "does not serve: it is not back under its name")
+                             again (if (map? a) (str "could not be asked: " (:unread a)) a)
+                             why   (cond-> why put (str "; " put))]
+                         (if again
+                           {:unrestored old-tag :why (str why "; the previous dashboard " again)}
+                           (do (when put (try (settle-aside! :dashboard)
+                                              (catch Exception e (log (str "that it is back was not recorded: " (ex-message e))))))
+                               {:restored old-tag :why why}))))]
         (log (str "moving the dashboard of clutch " clutch " alone from " old-tag " to " new-tag
                   " · the core and intake keep running " core-tag))
         (let [why (try (drop-stale-prev! call :dashboard n)

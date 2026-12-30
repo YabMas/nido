@@ -1817,6 +1817,32 @@
         (is (= "one" (:unrestored r)) (pr-str r))
         (is (re-find #"the previous dashboard could not be asked: .*no name" (:why r)))
         (fs/delete-if-exists *aside*)))
+    (testing "a put-back that threw is no word on whether the previous one serves: that is asked"
+      (doseq [[what {:keys [fails after? serves unread?]} answer said]
+              [["started, the answer lost" {:fails "start" :after? true} :restored #"putting back the dashboard: "]
+               ["started, the answer lost, and it does not serve" {:fails "start" :after? true :serves "gives no answer"}
+                :unrestored #"the previous dashboard gives no answer"]
+               ["the new one could not be removed, and answers now" {:fails "rm"} :unrestored #"the previous dashboard does not serve: it is not back"]
+               ["what holds the name could not be read" {:fails "rm" :unread? true} :unrestored #"the previous dashboard could not be asked: .*it is back"]]]
+        (testing what
+          (let [{:keys [ctrs call]} (fake-runtime "nido:one") asked (atom 0) threw? (atom false)
+                call' (fn [argv o]
+                        (let [verb (second argv) prev? (contains? @ctrs "nido-b-dashboard-prev")]
+                          (cond
+                            (and unread? @threw? (= "inspect" verb)) {:exit 1 :err "cannot connect"}
+                            (and (= fails verb) (= "nido-b-dashboard" (last argv)) (or prev? (= "start" verb)))
+                            (do (when after? (call argv o)) (reset! threw? true) {:exit 1 :err "lost connection"})
+                            (= "inspect" verb)
+                            (update (call argv o) :out
+                                    #(some-> % (str/replace-first "{" (str "{\"Id\":" (pr-str (get-in @ctrs [(last argv) :image])) ","))))
+                            :else (call argv o))))
+                r (runtime/upgrade-dashboard! call' {:clutch "b" :image "nido:two" :log (fn [_])
+                                                     :dashboard-serves (fn [_] (if (= 1 (swap! asked inc)) "no answer" serves))})]
+            (is (= "one" (get r answer)) (pr-str r))
+            (is (= 1 (count (select-keys r [:restored :unrestored]))))
+            (is (re-find said (str (:why r))) (pr-str r))
+            (is (= (= :unrestored answer) (fs/exists? *aside*)) "set aside until it is seen to serve again")
+            (fs/delete-if-exists *aside*)))))
     (testing "an upgrade cut off is put back before a move: nothing is stopped"
       (let [{:keys [call log]} (fake-runtime "nido:one")]
         (spit *aside* (pr-str {:old "nido:one" :new "nido:two" :roles [:core]}))
