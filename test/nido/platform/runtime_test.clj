@@ -746,6 +746,58 @@
       (is (= [:core :intake] (:roles (clojure.edn/read-string (slurp *aside*))))
           "what is still to be put back stays recorded, and the core, which nobody has seen serve"))))
 
+(deftest a-put-back-that-threw-is-no-word-on-whether-the-previous-release-serves
+  (let [run (fn [{:keys [role fails after? unread? others folds]}]
+              (with-aside
+                (let [{:keys [ctrs call]} (fake-runtime "nido:one")
+                      n (str "nido-b-" (name role)) asked (atom 0) threw? (atom false)
+                      _ (swap! ctrs vary-meta assoc :folds folds)
+                      call' (fn [argv o]
+                              (let [verb (second argv)]
+                                (cond
+                                  (and unread? @threw? (= "inspect" verb)) {:exit 1 :err "cannot connect"}
+                                  (and (= [fails n] [verb (last argv)]) (not @threw?))
+                                  (do (when after? (call argv o)) (reset! threw? true) {:exit 1 :err "lost connection"})
+                                  (= "inspect" verb)
+                                  (update (call argv o) :out
+                                          #(some-> % (str/replace-first "{" (str "{\"Id\":" (pr-str (get-in @ctrs [(last argv) :image])) ","))))
+                                  :else (call argv o))))
+                      r (runtime/upgrade! call' {:clutch "b" :image "nido:two" :serving? (constantly true) :log (fn [_])
+                                                 :others-serve (fn [_] (if (= 1 (swap! asked inc)) "no answer" others))})]
+                  {:r r :asked @asked :images (update-vals @ctrs :image)
+                   :aside (when (fs/exists? *aside*) (:roles (clojure.edn/read-string (slurp *aside*))))})))
+        lost {:fails "start" :after? true}]
+    (testing "started, the answer lost, and all serve: restored, the fault said, nothing left recorded"
+      (doseq [role [:core :intake :dashboard]]
+        (let [{:keys [r asked images aside]} (run (assoc lost :role role))]
+          (is (= "one" (:restored r)) (pr-str r))
+          (is (str/includes? (str (:why r)) (str "putting back " (name role) ": ")))
+          (is (= [2 nil] [asked aside]))
+          (is (every? #{"nido:one"} (vals images))))))
+    (testing "asked, and it does not serve: that is why, and it stays recorded"
+      (let [{:keys [r asked aside]} (run (assoc lost :role :intake :others "intake is silent"))]
+        (is (= "one" (:unrestored r)))
+        (is (str/includes? (:why r) "the core serves one again, but intake is silent"))
+        (is (= [2 [:intake]] [asked aside]))))
+    (testing "not back, or nobody could look: nothing is asked, since the new one could answer"
+      (doseq [[more said] {{} "intake does not serve: it is not back under its name"
+                           {:unread? true} "intake could not be asked: whether it is back could not be read"}]
+        (let [{:keys [r asked aside]} (run (merge {:role :intake :fails "rm"} more))]
+          (is (= "one" (:unrestored r)))
+          (is (str/includes? (:why r) said) (:why r))
+          (is (= 1 asked))
+          (is (some #{:intake} aside)))))
+    (testing "where the core stays, the same of the two put back"
+      (let [newer {"nido:one" {:job-step [:ended]} (pinned "nido:two") {:job-step [:ended :brand-new]}}]
+        (let [{:keys [r asked aside]} (run (assoc lost :role :intake :folds newer))]
+          (is (= {:mixed "two" :others "one"} (select-keys r [:mixed :others])))
+          (is (str/includes? (:why r) "putting back intake: "))
+          (is (not (str/includes? (:why r) "and on one again")) "neither is named as not serving")
+          (is (= [2 nil] [asked aside])))
+        (let [{:keys [r asked aside]} (run {:role :intake :fails "rm" :folds newer})]
+          (is (str/includes? (:why r) "and on one again, intake does not serve: it is not back"))
+          (is (= [1 [:intake]] [asked aside])))))))
+
 (deftest a-recovery-says-restored-only-once-all-three-serve
   (let [verdict (fn [record checks]
                   (with-aside

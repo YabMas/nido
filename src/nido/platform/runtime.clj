@@ -1558,6 +1558,19 @@
   [f what]
   (try (f) (catch Exception e {:unread (str "whether " what " could not be read: " (or (ex-message e) (class e)))})))
 
+(defn- try-back!
+  "Put container `n`, which `what` names, back (`put-back!`), then `settle!`. Answers {} where neither
+   threw, else {:threw why}, with :lost why it is not known to be back under its name where it is not.
+   One that threw may have put it back all the same: what holds the name is looked at by `id`, the
+   container's before it was set aside, since the new release's could answer under that name."
+  [call what n id settle!]
+  (try (put-back! call n) (settle!) {}
+       (catch Exception e
+         (let [back? (asked-of #(boolean (and id (= id (get (inspect call n) "Id")))) "it is back")]
+           {:threw (str "putting back " what ": " (ex-message e))
+            :lost  (cond (map? back?) (str "could not be asked: " (:unread back?))
+                         (not back?)  "does not serve: it is not back under its name")}))))
+
 (defn- put-right
   "What a person does about containers `ns` an upgrade put back that do not serve. Where the core is one
    of them (`core-down?`) nothing answers a nido core:upgrade, so what is named needs no core."
@@ -2013,30 +2026,43 @@
             old-tag  (or (:release old) (tag-of (:image old)))
             set-aside (atom [])
             stopped-at (atom {})
+            ids      (atom {})
             beyond   (unfoldable folds-old folds-new)
             dataless (atom nil)
             core-log (fn [] (let [t (logs-tail call (:core ns))] (when (seq t) (str " — its log: " t))))
+            ;; what is set aside put back, each tried: :threw and :lost as `try-back!` says them, of all.
+            ;; One whose putting back threw stays recorded until `served!`: it may not have been started
+            put-all! (fn []
+                       (let [did (vec (for [r (reverse @set-aside)]
+                                        (assoc (try-back! call (name r) (get ns r) (get @ids r)
+                                                          ;; the core's once it is seen to serve, or has given way
+                                                          #(when-not (= :core r) (settle-aside! r)))
+                                               :role r)))
+                             threw (filter :threw did)]
+                         {:threw   (not-empty (str/join "; " (map :threw threw)))
+                          :lost    (not-empty (str/join "; " (keep (fn [{:keys [role lost]}] (when lost (str (name role) " " lost))) did)))
+                          :served! (fn []
+                                     (when-let [roles (seq (remove #{:core} (map :role threw)))]
+                                       (try (apply settle-aside! roles)
+                                            (catch Exception e (log (str "that they are back was not recorded: " (ex-message e)))))))}))
             restore! (fn [why]
                        (log (str "putting back " old-tag ": " why))
-                       (let [failed (atom [])]
-                         (doseq [r (reverse @set-aside)]
-                           (try (put-back! call (get ns r))
-                                ;; the core's once it is seen to serve, or has given way
-                                (when-not (= :core r) (settle-aside! r))
-                                (catch Exception e (swap! failed conj (str "putting back " (name r) ": " (ex-message e))))))
+                       (let [{:keys [threw lost served!]} (put-all!)
+                             why (cond-> why threw (str "; " threw))]
                          ;; its core is gone, and what it could not go on from is no other's
                          (when @dataless
                            (try ((:forget! readings))
                                 (catch Exception e (log (str "the board's data it could not go on from was not deleted: " (ex-message e))))))
-                         (when (empty? @failed)
+                         (when-not lost
                            (log (str old-tag "'s containers are back; waiting for the core, intake and the dashboard to serve")))
                          (let [{:keys [unserved went-on]}
-                               (if (seq @failed)
-                                 {:unserved (str (str/join "; " @failed) " — " (put-right ns))}
+                               (if lost
+                                 {:unserved (str lost ", so whether the others serve was not asked — " (put-right ns))}
                                  (serve-again! call ns (assoc opts :clutch clutch) old-tag
                                                (when (and (some #{:core} @set-aside) (not= pinned (:image old)))
                                                  {:settings old :id (:id opts) :old {:image (:image old) :release old-tag}
                                                   :new {:image pinned :release new-tag}})))]
+                           (when-not unserved (served!))
                            (cond
                              went-on  {:mixed new-tag :others old-tag :why (cond-> (str why "; " went-on) unserved (str "; " unserved))}
                              unserved {:unrestored old-tag :why (str why "; " unserved)}
@@ -2044,24 +2070,23 @@
             ;; the core stays: what was set aside besides it is put back on the release it ran
             keep-core! (fn [why]
                          (log (str "keeping the core on " new-tag " and putting intake and the dashboard back: " why))
-                         (let [failed (atom [])]
-                           (doseq [r (reverse @set-aside)]
-                             (try (put-back! call (get ns r))
-                                  (settle-aside! r)
-                                  (catch Exception e (swap! failed conj (str "putting back " (name r) ": " (ex-message e))))))
+                         (let [{:keys [threw lost served!]} (put-all!)]
                            (record-kept-core! call {:image pinned :release new-tag} {:image (:image old) :release old-tag})
                            (apply settle-upgrade! (:roles (read-aside)))
-                           (let [still (if (seq @failed) (str/join "; " @failed)
+                           (let [still (or lost
                                            (try (others-serve (System/currentTimeMillis))
                                                 (catch Exception e (str "whether they serve could not be read: " (or (ex-message e) (class e))))))]
+                             (when-not still (served!))
                              {:mixed new-tag :others old-tag
-                              :why (cond-> why still (str "; and on " old-tag " again, " still))})))
+                              :why (cond-> why threw (str "; " threw) still (str "; and on " old-tag " again, " still))})))
             replace! (fn [r]
                        ;; a -prev an upgrade decided and was cut off before removing: removed; any
                        ;; other is an older upgrade's, never put back over this one
                        (drop-stale-prev! call r (get ns r))
                        (when (inspect call (prev-name (get ns r)))
                          (throw (ex-info (str (prev-name (get ns r)) " is kept from an earlier upgrade; remove it or put it back first") {})))
+                       ;; what it is known by where putting it back throws
+                       (swap! ids assoc r (get (inspect call (get ns r)) "Id"))
                        ;; recorded as set aside before its stop: a failure from here on puts it back
                        (swap! set-aside conj r)
                        ;; each role recorded as what it ran: the dashboard, where a dashboard-only
@@ -2198,22 +2223,13 @@
             since    (atom (System/currentTimeMillis))
             restore! (fn [why]
                        (log (str "putting the dashboard back on " old-tag ": " why))
-                       (let [put (try (put-back! call n) (settle-aside! :dashboard) nil
-                                      (catch Exception e (str "putting back the dashboard: " (ex-message e))))
-                             ;; one that threw may have put it back all the same: what holds the name
-                             ;; is looked at, since the new one could answer under it
-                             back? (or (nil? put)
-                                       (asked-of #(let [id (get dash-i "Id")]
-                                                    (boolean (and id (= id (get (inspect call n) "Id")))))
-                                                 "it is back"))
-                             a     (cond (map? back?) back?
-                                         back? (asked-of #(dashboard-serves (System/currentTimeMillis)) "it serves")
-                                         :else "does not serve: it is not back under its name")
+                       (let [{:keys [threw lost]} (try-back! call "the dashboard" n (get dash-i "Id") #(settle-aside! :dashboard))
+                             a     (or lost (asked-of #(dashboard-serves (System/currentTimeMillis)) "it serves"))
                              again (if (map? a) (str "could not be asked: " (:unread a)) a)
-                             why   (cond-> why put (str "; " put))]
+                             why   (cond-> why threw (str "; " threw))]
                          (if again
                            {:unrestored old-tag :why (str why "; the previous dashboard " again)}
-                           (do (when put (try (settle-aside! :dashboard)
+                           (do (when threw (try (settle-aside! :dashboard)
                                               (catch Exception e (log (str "that it is back was not recorded: " (ex-message e))))))
                                {:restored old-tag :why why}))))]
         (log (str "moving the dashboard of clutch " clutch " alone from " old-tag " to " new-tag
