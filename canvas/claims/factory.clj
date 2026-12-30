@@ -208,7 +208,7 @@
   {:evidence "round" :owner job/core-job :reads [job/JobType job/Job job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim session-row
-  "When a down of a Session is committed [service-launch-unawaited], that down yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying the tokens its chats spent since the down before — those of every session it carried since then, one stopped while another was up among them. Where one of those transcripts could not be read the row carries the tokens of the others and says, as its :unread, why. A session stopped while the Session goes on for another commits no down of the Session, and no row. A service Job opened under the Session is accounted on its own row; what a service in the session's container uses is on none."
+  "When a down of a Session is committed [service-launch-unawaited], that down yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying the tokens its chats spent since the down before — those of every session it carried since then, one stopped while another was up among them. Where one of those transcripts could not be read the row carries the tokens of the others and says, as its :unread, why; a line of one that does not parse, or its last while unfinished, is left out unsaid. A session stopped while the Session goes on for another commits no down of the Session, and no row. A service Job opened under the Session is accounted on its own row; what a service in the session's container uses is on none."
   {:evidence "round" :owner job/core-job :reads [job/session-row job/AccountingRow] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity

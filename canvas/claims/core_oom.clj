@@ -31,7 +31,7 @@
   {:evidence "test" :owner check/check :reads [check/check] :kind "guarantee" :source "judged"})
 
 (Claim fukan-runs-as-a-capped-job
-  "design-check runs every fukan verb as a Job in a :job Enclosure of its own — a container under nido-jobs.slice capped at 8G with no swap and oom_score_adj 900 — wherever it is called from — a Job, a session briefing in the core, a person's shell. A verb that needs more than the cap is ended alone [a-capped-job-dies-alone], and a check so ended is undecidable, never satisfied [a-capped-job-dies-alone-check-undecidable]: bb nido:design:check exits 2, saying nobody could tell, and bb nido:land:check refuses the landing."
+  "In nido's runtime design-check runs every fukan verb as a Job in a :job Enclosure of its own — a container under nido-jobs.slice capped at 8G with no swap and oom_score_adj 900 — wherever it is called from — a Job, a session briefing in the core, a person's shell. From a checkout on a host outside the runtime it runs as processes of that host, under no cap of nido's. A verb that needs more than the cap is ended alone [a-capped-job-dies-alone], and a check so ended is undecidable, never satisfied [a-capped-job-dies-alone-check-undecidable]: bb nido:design:check exits 2, saying nobody could tell, and bb nido:land:check refuses the landing."
   {:evidence "test" :owner check/design-check :reads [check/check check/fukan-argv] :kind "guarantee" :source "judged"})
 
 (Claim placement-is-platforms
