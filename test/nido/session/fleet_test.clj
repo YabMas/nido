@@ -126,6 +126,7 @@
                            nido.session.state/container-alive? (constantly true)
                            sut/session-homes          (constantly {})
                            sut/transcripts-available? (constantly true)
+                           sut/transcripts            (constantly {})
                             sut/codex-last-seen        (constantly {})
                            sut/agent-last-seen        (constantly nil)]
                [(sut/snapshot {"nido-c-brian-a" (* 2 gb)}) (sut/snapshot)])]
@@ -141,6 +142,7 @@
                             nido.session.state/container-alive? (constantly true)
                             sut/session-homes          (constantly {})
                             sut/transcripts-available? (constantly true)
+                            sut/transcripts            (constantly {})
                             sut/codex-last-seen        (constantly {})
                             sut/agent-last-seen        (constantly nil)]
                 (sut/snapshot {"nido-c-brian-a" gb}))]
