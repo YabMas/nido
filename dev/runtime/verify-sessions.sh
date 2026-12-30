@@ -6,6 +6,7 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 . "$_tr/dev/runtime/presence.sh"  # which sessions are up, as the core records it
 . "$_tr/dev/runtime/builder.sh"  # builder_agrees
 . "$_tr/dev/runtime/turn-account.sh"  # the Claude account a turn runs under, made-up accounts and a stand-in
+. "$_tr/dev/runtime/hold.sh"  # hold: a brian that did not come up, repaired in the same run
 # nido's sessions in its runtime, verified on one machine, in a throwaway clutch whose containers,
 # volumes, networks and images are all named nido-<CLUTCH>* (CLUTCH, default build-l; or
 # nido-session-demo*, its session image):
@@ -58,6 +59,8 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # refuses the host's network (cutover H1) and a machine with room for brian's stacks.
 # COSTS_OUT=<file> (with BRIAN) then measures the :session-start cost by COST_SAMPLES fresh brian
 # sessions (default 2), says the two containers' parts of each sample, and writes the table there.
+# D6_HOLD=<dir> (with BRIAN) holds the run where brian does not come up, so that its declaration can be repaired
+# and tried again on the same clutch, for an hour in all (dev/runtime/hold.sh).
 # Run from the checkout: sh dev/runtime/verify-sessions.sh   (KEEP=1 leaves everything up)
 # The GitHub token is the host's `gh auth token`; over ssh, pipe it in on fd 3 instead:
 #   gh auth token | ssh <host> 'cd <copy> && TOKEN_FD3=1 sh -c "exec 3<&0 </dev/null; exec sh dev/runtime/verify-sessions.sh"'
@@ -1239,7 +1242,7 @@ nido session:destroy :project demo s5 > $T/x-s5.out 2>&1 && ok "s5 destroyed" ||
 presence_done
 fi  # BRIAN_ONLY
 
-if [ -n "${BRIAN:-}" ]; then
+brian_steps() {
   # a failed brian start would fire the clutch's built-in recovery (an agent turn): intake halted
   nido halt >/dev/null 2>&1 || true
   CUT=${CUTOVER:-$PWD/cutover/brian/brian}
@@ -1255,7 +1258,8 @@ if [ -n "${BRIAN:-}" ]; then
   # runtime, by the session's own up, through the clutch's GitHub token: nothing of the host's
   # caches is copied in.
   in_cli 'mkdir -p $NIDO_HOME/projects/brian'
-  for f in "$CUT"/*; do in_cli "cat > /nido/machine/homes/$C/projects/brian/$(basename "$f")" < "$f"; done
+  declare_brian() { for f in "$1"/*; do in_cli "cat > /nido/machine/homes/$C/projects/brian/$(basename "$f")" < "$f"; done; }
+  declare_brian "$CUT"
   nido project:add brian /nido/code/brian 2>&1 | grep -v launcher | sed 's/^/  | /' || true
   # as the cutover's import does (runtime:import :declarations): the clutch's projects-entries.edn
   # merged key by key over brian's registry entry (its :test-command, its :mcp-servers), and the
@@ -1268,12 +1272,28 @@ if [ -n "${BRIAN:-}" ]; then
   in_cli 'grep -o ":test-command {:project-command :ci}" $NIDO_HOME/projects.edn' >/dev/null && ok "brian's entry declares its CI as its :test-command" || bad "projects.edn: $(in_cli 'cat $NIDO_HOME/projects.edn' | head -c 400)"
   # its templates seeded from brian's own baseline (the declaration's :refresh), as nido's host
   # :baseline seeded an empty one
-  nido service:refresh :project brian pg > $T/br.out 2>&1 && ok "brian's pg templates seeded by its :refresh steps" \
-    || bad "brian's pg refresh: $(grep -v launcher $T/br.out | tail -8)"
-  nido session:up :project brian b1 :wait true > $T/b1.out 2>&1 && e=0 || e=$?
-  grep '^\[nido\]' $T/b1.out | cut -c1-400 | sed 's/^/  | /'
-  grep -E '^(Message|Data):' $T/b1.out | cut -c1-1500 | sed 's/^/  | /'
-  [ "$e" = 0 ] && ok "brian b1 up in $(( $(date +%s) - t0 ))s" || bad "brian b1 up exited $e"
+  brian_templates() {
+    nido service:refresh :project brian pg > $T/br.out 2>&1 && { ok "brian's pg templates seeded by its :refresh steps"; return 0; }
+    why="brian's pg refresh: $(grep -v launcher $T/br.out | tail -8)"; bad "$why"; return 1; }
+  brian_up() {
+    nido session:up :project brian b1 :wait true > $T/b1.out 2>&1 && e=0 || e=$?
+    grep '^\[nido\]' $T/b1.out | cut -c1-400 | sed 's/^/  | /'
+    grep -E '^(Message|Data):' $T/b1.out | cut -c1-1500 | sed 's/^/  | /'
+    [ "$e" = 0 ] && { ok "brian b1 up in $(( $(date +%s) - t0 ))s"; return 0; }
+    bad "brian b1 up exited $e"
+    why="brian b1 did not come up (exit $e): $(sed -n 's/^Message: *//p' $T/b1.out | head -1)"
+    [ -z "${D6_HOLD:-}" ] || in_cli 'tail -n 60 $NIDO_HOME/state/*/logs/repl.log' 2>&1 | cut -c1-400 | sed 's/^/  | repl.log /'
+    return 1; }
+  seeded=  # templates seeded once are not seeded again: a later try is of the up
+  while :; do
+    HELD=; [ -n "$seeded" ] || { brian_templates && seeded=1; } || hold "$why" "$CUT"
+    case "$HELD" in ''|go-on) HELD=; brian_up || hold "$why" "$CUT";; esac
+    case "$HELD" in again) ;; end) return 0;; *) break;; esac
+    step "brian once more, by the declaration in $D6_HOLD/declaration"
+    t0=$(date +%s); declare_brian "$D6_HOLD/declaration"
+    # a running container is never replaced by an up, on whatever image or declaration
+    nido session:down :project brian b1 2>&1 | grep -v launcher | tail -3 | cut -c1-300 | sed 's/^/  | down: /'
+  done
   # r5-sessions I2: brian's session.Dockerfile picks node's tarball by TARGETARCH
   # brian's node 24 is the first on PATH, nido's own (22) kept under /opt/nido for nido's tools
   r=$(docker exec $P-brian-b1 sh -c 'node --version; npm --version; command -v node; command -v codex; /opt/nido/tools/node/bin/node --version; codex --version' 2>&1 | tr '\n' ' ')
@@ -1547,7 +1567,8 @@ JSON
   [ "${KEEP:-}" = 1 ] && { DONE=1; rm -rf "$T"; echo "KEEP=1: brian b1 and the clutch left up"
     echo "$(uname -n) $(uname -m): $pass passed, $fail failed, $pend pending, the teardown not run"; [ "$fail" = 0 ]; exit; }
   nido session:destroy :project brian b1 > $T/bx.out 2>&1 && ok "brian b1 destroyed" || bad "brian destroy: $(tail -5 $T/bx.out)"
-fi
+}
+[ -z "${BRIAN:-}" ] || brian_steps
 
 step "full teardown"
 boot $R1 nido:runtime:down :clutch $C :volumes true :volumes-spec $VOLS > $T/down.out 2>&1 || true
