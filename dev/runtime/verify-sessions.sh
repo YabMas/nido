@@ -1426,6 +1426,11 @@ JSON
   # …or by a known check saying it never started, wherever in the output (the job may print on
   # after it — the Mac's ends on a dependency checkout): brian's stack-lock test without bwrap
   [ -z "$ran" ] && sed 's/\x1b\[[0-9;]*m//g' $T/ci.out | grep -q '^ci:stack-lock:test: .*never started' && stopped=ci:stack-lock:test
+  # brian's live ownership test (since its #7249) fails for nido's gate alone: its containers carry names, and
+  # mount directories, that are no CI run's. The gate stays as it is; brian's test is to change, and until it has
+  # this ends the job once the stack-lock test passes. It prints no name of its own: read from its report.
+  [ -z "$ran" ] && sed 's/\x1b\[[0-9;]*m//g' $T/ci.out | sed -n '/^Testing tasks.container.ownership-live-test/,$p' \
+    | grep -qE '^([1-9][0-9]* failures|0 failures, [1-9][0-9]* errors)' && stopped=container:ownership:test
   if [ "$e" = 0 ]; then ok "ci/checks.sh passed through the CI gate in $(( $(date +%s) - t0 ))s"
   elif [ -n "$ran" ] && [ -n "$failed" ] && [ -z "$unknown" ]; then
     ok "brian's Checks job ran its $ran checks through the CI gate in $(( $(date +%s) - t0 ))s"
@@ -1434,6 +1439,9 @@ JSON
   elif [ -z "$ran" ] && [ -n "$stopped" ] && grep -qxF "$stopped" $T/ci-known; then
     ok "brian's Checks job ran through the CI gate in $(( $(date +%s) - t0 ))s, up to $stopped"
     pending "brian's check \"$stopped\" stops the job outside nido too (brian's own)"
+  elif [ -z "$ran" ] && [ "$stopped" = container:ownership:test ] && sed -n '/^Testing tasks.container.ownership-live-test/,$p' $T/ci.out | grep -q "nido gate: "; then
+    ok "brian's Checks job ran through the CI gate in $(( $(date +%s) - t0 ))s, up to $stopped"
+    pending "brian's check \"$stopped\" is refused by the CI gate, and stops the job, until brian's test names its containers ci-* and keeps its trees under TMPDIR"
   elif [ -z "$ran" ] && grep -q -E "ERROR: failed to build: .*(container buildx_buildkit_default is not one the gate acts on|passed to CI only where the runtime's builder refuses)" $T/ci.out \
        && [ "$BUILDER" = allowed ]; then
     # the CI gate refuses BuildKit's /grpc and /session on a builder that allows network-host. buildx
