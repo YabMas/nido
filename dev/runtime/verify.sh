@@ -46,7 +46,14 @@ clear_clutch() {
 cleanup() {
   [ "${KEEP:-}" = 1 ] && { echo "KEEP=1: left up"; return; }
   clear_clutch
-  docker image rm $REL nido:$C $P-toolchain:latest >/dev/null 2>&1 || true
+  # each release with its anchor (nido-pin:<id>), and before the toolchain it was built on: the runtime
+  # finds the layers the classic builder made by going down to that base, so once the base is gone (a later
+  # build moves its tag) a release removed takes its last layer alone, and the others stay without a name
+  for t in $REL nido:$C; do
+    id=$(docker image inspect -f '{{.Id}}' $t 2>/dev/null) || continue
+    RELIDS="${RELIDS:-} $id"; docker image rm $t "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true
+  done
+  docker image rm $P-toolchain:latest >/dev/null 2>&1 || true
   # the toolchain's anchor this run's build put on it (the image stays where a tag still names it)
   for id in ${BASEID:-} ${BUILTBASE:-}; do case "$id" in sha256:*) docker image rm "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true;; esac; done
 }
@@ -274,6 +281,8 @@ cleanup; trap - EXIT
 left=$(docker ps -aq --filter name=^/$P- | wc -l | tr -d ' ')
 [ "$left" = 0 ] && ok "no $P- container left" || bad "$left $P- containers left"
 [ -z "$(docker volume ls -q --filter name=^$P-)" ] && ok "no $P- volume left" || bad "volumes left: $(docker volume ls -q --filter name=^$P- | tr '\n' ' ')"
+left=""; for id in ${RELIDS:-}; do docker image inspect $id >/dev/null 2>&1 && left="$left $id"; done
+[ -n "${RELIDS:-}" ] && [ -z "$left" ] && ok "neither release left, nor its anchor" || bad "releases left:$left, of those looked for:${RELIDS:-}"
 rm -f /tmp/$P-*.out
 echo; echo "$(uname -n) $(uname -m): $pass passed, $fail failed, $pend pending"
 [ "$fail" = 0 ]
