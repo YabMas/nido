@@ -2083,6 +2083,21 @@
         "the ACP adapter a chat's agent runs as, through npx and as its script")
     (is (every? #(= :agent-run (:kind %)) (:started-by-services c)))))
 
+;; [bypass-is-closed-unadmitted-reading]: a waiter's pid was looked for among this container's processes
+;; whatever container it waits in, so it hid an agent here that had the same number
+(deftest the-census-leaves-out-only-a-waiter-of-its-own-container
+  (let [procs [{:pid 10 :ppid 1 :command "bb --config x/bb.edn nido:intake:run"}
+               {:pid 70 :ppid 10 :command "claude -p stray"}]
+        w     {:id "w" :state :waiting :holder 70 :arrival 1}
+        seen  (fn [own rec]
+                (with-redefs-fn {#'admission/*own-host* (constantly own)}
+                  #(map :pid (:started-by-services (#'admission/census-of [rec] procs #{} #{} (constantly nil))))))]
+    (is (= [70] (seen "nido-c-intake" (assoc w :host "nido-c-core"))) "one that waits in another container hides nothing here")
+    (is (= [] (seen "nido-c-intake" (assoc w :host "nido-c-intake"))) "one that waits here is no bypass")
+    (is (= [70] (seen "nido-c-intake" w)) "one that names no container is not known to wait here, so it hides nothing")
+    (is (= [] (seen nil w)) "outside the runtime every process shares one table")
+    (is (= [70] (seen nil (assoc w :host "nido-c-core"))) "but no container's")))
+
 (deftest the-census-reads-a-preview-s-container-as-the-one-its-lease-runs-in
   ;; what a preview's wrapper writes in the Job container it is started in: its own process, and the
   ;; Enclosure that carries it

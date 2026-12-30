@@ -457,6 +457,22 @@
         (is (:refused (run! other)) "a start that reaches the core after the removal makes nothing")
         (is (= 1 @runs))))))
 
+(deftest a-start-cut-off-after-its-container-was-made-leaves-it-to-the-removal
+  (let [id "nido-ctr-00000000000000d4" held (atom #{}) asked (atom [])
+        call (fn [argv _]
+               (swap! asked conj (second argv))
+               (case (second argv)
+                 "run" (do (swap! held conj id) {:timed-out true})
+                 "rm"  (do (is (some #{"-f"} argv)) (swap! held disj (last argv)) {:exit 0 :out "" :err ""})
+                 (if (@held (last argv)) {:exit 0 :out "\"/\"\t{}" :err ""} {:exit 1 :out "" :err "No such container"})))]
+    (with-redefs-fn {#'container/delegated? (constantly false)
+                     #'container/job-run (fn [e argv _] {:argv (into ["docker" "run" (:id e)] argv) :env {}})}
+      (fn []
+        (is (re-find #"deadline" (str (:err (container/answer-delegated call {:verb :run :arg {:id id :argv ["x"] :dir "/nido/code/p"}})))))
+        (is (= {:removed true} ((:remove! container/driver) call id)))
+        (is (empty? @held))
+        (is (= ["run" "rm"] (filter #{"run" "rm" "start" "create"} @asked)) "and nothing asked for its start again")))))
+
 (deftest a-given-up-start-whose-container-was-not-ended-is-not-said-to-be
   (let [id "nido-ctr-00000000000000d3"
         call (fn [argv _] (case (second argv)

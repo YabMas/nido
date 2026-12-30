@@ -178,17 +178,19 @@
                "bb" "--config" (str source "/bb.edn") "nido:chat:relay" ":port" (str relay-port)]))))
 
 (defn- standing
-  "The container `n` as the runtime holds it — {:running? :key} — nil where it holds none, or
+  "The container `n` as the runtime holds it — {:running? :key :works-as}, the last the role, session
+   and directory it was started with — nil where it holds none, or
    {:why …} where it did not answer or holds one that is no chat's of `clutch`."
   [call cli clutch n]
   (let [r (call [cli "inspect" "--type" "container" "-f"
-                 "{{json .State.Running}}\t{{json .Config.Labels}}\t{{json .Config.Env}}" n] {:timeout-ms call-ms})]
+                 "{{json .State.Running}}\t{{json .Config.Labels}}\t{{json .Config.WorkingDir}}\t{{json .Config.Env}}" n] {:timeout-ms call-ms})]
     (cond
       (= 0 (:exit r))
-      (let [[run labels env] (map #(try (json/parse-string %) (catch Exception _ nil))
-                                  (str/split (str/trim (str (:out r))) #"\t" 3))]
+      (let [[run labels dir env] (map #(try (json/parse-string %) (catch Exception _ nil))
+                                      (str/split (str/trim (str (:out r))) #"\t" 4))]
         (if (and (= "chat" (get labels "nido.role")) (= clutch (get labels "nido.clutch")))
           {:running? (true? run)
+           :works-as {:role (get labels "nido.chat.role") :session (get labels "nido.session") :dir dir}
            :key (some #(when (str/starts-with? (str %) (str key-var "=")) (subs % (inc (count key-var)))) env)}
           {:why (str "container " n " is no chat's of this clutch")}))
       (re-find #"(?i)no such (container|object)" (str (:err r))) nil
@@ -252,27 +254,33 @@
    call `call`: {:host :port :key :wait :running?} — where its relay is reached, with what key, the
    file that is there while its agent waits for memory, and whether it ran already — or {:refused
    why}. One that runs is answered as it is, whatever release it runs, since a turn may be running
-   in it; `:renew?` ends it first, for an asker that found none. `:end?` ends it and answers {:ended
-   true}. The credentials are the ones a session is handed (`container/session-credentials`), read
-   now, by name."
+   in it. `:renew?`, for an asker that found none, ends it and starts another as this one was started,
+   with the credentials and image of now: one that names another role, session or directory than the
+   one that runs, or that would be refused if none ran, is refused, and the one that runs is left.
+   `:end?` ends it and answers {:ended true}. The credentials are the ones a session is handed
+   (`container/session-credentials`), read now, by name."
   [call {:keys [cli clutch home code] :as s} {:keys [chat role dir session renew? end?] :as req}]
   (let [n   (container-name clutch (str chat))
         at  (fn [k running?] {:host n :port relay-port :key k :wait (wait-file home n) :running? running?})
-        ended (when (or renew? end?) (end! call cli clutch (str chat)))
-        now (when-not (or ended end?) (standing call cli clutch n))]
+        ended (when end? (end! call cli clutch (str chat)))
+        now (when-not end? (standing call cli clutch n))
+        runs? (and (:running? now) (:key now))]
     (cond
       ended {:refused ended}
       end? {:ended true}
       (:why now) {:refused (:why now)}
-      (and (:running? now) (:key now)) (at (:key now) true)
+      (and runs? (not renew?)) (at (:key now) true)
       :else
-      (if-let [why (refusal {:home home :code code
-                             :worktrees (when (string? session) (worktrees-of call cli clutch session))}
-                            {:chat chat :role role :dir dir :session session})]
+      (if-let [why (or (refusal {:home home :code code
+                                 :worktrees (when (string? session) (worktrees-of call cli clutch session))}
+                                {:chat chat :role role :dir dir :session session})
+                       (when (and runs? (not= (:works-as now) {:role (name role) :session session :dir dir}))
+                         (str "chat " chat "'s agent runs with another role, session or directory and is left"))
+                       ;; the one that is renewed, or one of its name that runs no more or never did
+                       (when now (end! call cli clutch (str chat))))]
         {:refused why}
         (do
-          ;; one of its name that runs no more, or never did, and whatever other chat's has ended
-          (when now (end! call cli clutch (str chat)))
+          ;; whatever other chat's has ended
           (sweep! call cli clutch)
           (let [k     (new-key)
                 token (container/asker-args)

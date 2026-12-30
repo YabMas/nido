@@ -21,7 +21,7 @@
     "No program run in a chat's container, a setuid one or one with file capabilities that root in a CI container left on the code volume included, gives a process there a user or a capability that process did not have: the container is made with no-new-privileges."
     {:evidence "test" :reads [platform-chat run-argv] :kind "guarantee" :source "judged"})
   (Claim a-chats-container-is-the-cores-to-word
-    "What a chat's container runs, mounts and is called is the core's alone: a request says which chat, its role, its session and its directory, and is refused where the role is none, the session is not the role's, or the directory, its symlinks resolved, is not the role's own under the clutch's code or home. A chat whose agent runs already is answered with that one, held to the same as it started, whatever else the request says."
+    "What a chat's container runs, mounts and is called is the core's alone: a request says which chat, its role, its session and its directory, and is refused where the role is none, the session is not the role's, or the directory, its symlinks resolved, is not the role's own under the clutch's code or home. A chat whose agent runs already is answered with that one, held to the same as it started, whatever role, session or directory the request names, unless the request asks for its end or for a new one in its place. A new one has the role, session and directory of the one that runs: a request for one that names another of these is refused, and the one that runs is left."
     {:evidence "test" :reads [platform-chat ask! refusal run-argv] :kind "guarantee" :source "judged"})
   (Claim only-the-operators-chat-reaches-every-session
     "Of all that asks the core on the socket every container mounts, only the container the core recorded as the operator's chat runs any session verb on any session of the clutch; every other is held to its own session, those of its workstream's units and their probes, and of any other's to a bring-up; upgrade, stop and prune stay the control socket's, for it too."
@@ -44,7 +44,7 @@
                  [:map {:closed true} [:gone :int] [:why {:optional true} :string]]]})
   (Operation ask!
     "The core's answer to a dashboard asking for a chat's agent: where its relay is reached and with
-     what key — of the one that runs, else of one started now — or why not; or that it has ended."
+     what key — of the one that runs, else of one started now, or in its place where a new one is asked for — or why not; or that it has ended."
     {:signature [:=> [:catn [:call fn?] [:s :map] [:req :map]] :map]
      :delegates [container-name refusal run-argv end! sweep!]})
   (Operation operator?

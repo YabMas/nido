@@ -2560,11 +2560,12 @@
    nido's long-running services in this container started, directly or not, that is of a named
    kind (`named-kind`) and that no admitted start's allocation holds, `{:pid :started :command
    :service :kind}`. A service's own processes, its tool calls, the light verbs it runs and a
-   start still waiting at the gate are none of these; a container's reservation is no allocation, and
+   start still waiting at the gate in this container (`local?`) are none of these; a container's reservation is no allocation, and
    holds nothing of the script that made it [pool-holds-whole-requests, bypass-is-closed-unadmitted-reading]."
   [records procs verbs jobs cgroup-of]
   (let [admitted (filter #(and (= :admitted (:state %)) (nil? (:pool %))) records)
-        waiting  (set (keep #(when (and (= :waiting (:state %)) (nil? (:pool %))) (:holder %)) records))
+        ;; a waiter's pid is its own container's: another's names some other process here, or none
+        waiting  (set (keep #(when (and (= :waiting (:state %)) (nil? (:pool %)) (local? %)) (:holder %)) records))
         held     (-> #{}
                      (into (keep #(some-> (or (:container %) (:awaits %)) :enclosure str)) admitted)
                      (into (comp (remove :pool) (keep #(get-in % [:container :tag]))) records))

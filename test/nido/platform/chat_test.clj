@@ -89,6 +89,8 @@
                                {:exit 0 :out (if (some #{"{{.Config.WorkingDir}}"} more)
                                                (:dir c)
                                                (str (:running? c) "\t" (json/generate-string (:labels c)) "\t"
+                                                    (when (str/includes? (str (first (filter #(str/includes? % "{{") more))) "WorkingDir")
+                                                      (str (json/generate-string (:dir c)) "\t"))
                                                     (json/generate-string (:env c))))}
                                {:exit 1 :err "Error: No such container: x"})
                    "rm" (if (get @held n) (do (swap! held dissoc n) {:exit 0}) {:exit 1 :err "No such container"})
@@ -199,6 +201,27 @@
                     "starting" (chat {:created (str now " CET")})})]
     (is (= {:gone 1} (chat/sweep! (:call r) "docker" "b")))
     (is (= #{"starting"} (set (keys @(:held r)))) "one whose start may still be under way stays")))
+
+(deftest a-new-agent-in-the-place-of-one-that-runs-is-of-the-same-role-session-and-directory
+  (fs/create-dirs (fs/path *root* "home/snapshots/brian/c-2/tree"))
+  (let [explorer {:chat "x" :role :explorer :dir (at "home/snapshots/brian/c-1/tree")}
+        ;; the session's own container, which says where it works
+        r (runtime {"nido-b-brian-feat" {:running? true :dir (at "code/brian-worktrees/feat")
+                                         :labels {"nido.clutch" "b" "nido.role" "session" "nido.session" "brian/feat"}}})
+        first-key (:key (ask r explorer))]
+    (doseq [[what other] {"directory" {:dir (at "home/snapshots/brian/c-2/tree")}
+                          "role" {:role :operator :dir (at "home/operator")}
+                          "session" {:role :ui :session "brian/feat" :dir (at "code/brian-worktrees/feat")}
+                          "a directory that is no role's" {:dir (at "elsewhere")}}]
+      (is (:refused (ask r (merge explorer other {:renew? true}))) what)
+      (is (= first-key (:key (ask r explorer))) (str what ": the one that runs is left")))
+    (let [again (ask r (assoc explorer :renew? true))]
+      (is (false? (:running? again)))
+      (is (string? (:key again)))
+      (is (not= first-key (:key again)) "one of the same is started in its place"))
+    (is (= {:ended true} (ask r (assoc explorer :end? true))))
+    (is (false? (:running? (ask r (merge explorer {:role :operator :dir (at "home/operator")}))))
+        "once it has ended, the chat may be another's")))
 
 (deftest a-start-the-runtime-refuses-is-a-refusal
   (let [r (runtime {})

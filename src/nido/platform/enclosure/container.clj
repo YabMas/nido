@@ -540,6 +540,10 @@
                                                            (str k)))
                                             env)
                                       ["CLAUDE_CODE_OAUTH_TOKEN"]))))]
+    ;; one command, two requests to the runtime: its client asks for the container to be made, and only
+    ;; once that is answered asks, by the id it was answered, for it to be started. A client killed
+    ;; before that answer has asked for no start (seen on the wire, docker 29.4.3), and the daemon
+    ;; starts none it is removing or has removed (moby 29.4.3, containerStart: "marked for removal")
     (-> [(runtime) "run" "-d" "--init" "--name" id
          "--label" (str label "=" id) "--label" (str "nido.clutch=" clutch)]
         (into (when attempt ["--label" (str "nido.attempt=" attempt)]))
@@ -1778,7 +1782,10 @@
 
 (defn- made!
   "The answer of `run`, which starts container `id` for `asker`: refused where its end was asked for
-   before, and where that was asked for meanwhile the container is ended and removed."
+   before, and where that was asked for meanwhile the container is ended and removed. `run` returns
+   once the runtime's client has answered or been killed at its deadline, so once `id` is no longer
+   being made no client is left to ask for its start: a container the runtime makes later from what
+   that client had sent is never started, and one whose start it had sent is there to be removed."
   [call id asker run]
   (swap! delegated-starts assoc-in [:making id] asker)
   (try
