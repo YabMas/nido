@@ -231,11 +231,11 @@ cat > $T/serves-nothing.clj <<'E'
                           "\"prepare\" (let [ps (paths)
                     _ (loop [n 0] (when-not (or (> n 900) (.exists (io/file (:home ps) \"verify-go\"))) (Thread/sleep 1000) (recur (inc n))))]"))
   ;; its engine says what it does into another file, so what the core before it said stands there still
-  "silent"     (edit! "src/nido/core/derivation.clj" "f (io/file home \"core\" \"derivation.edn\")\n            tmp"
-                      "f (io/file home \"core\" \"derivation.silent.edn\")\n            tmp")
+  "silent"     (edit! "src/nido/core/derivation.clj" "f (io/file home \"core\" \"derivation.edn\")\n            text"
+                      "f (io/file home \"core\" \"derivation.silent.edn\")\n            text")
   "no-data"    (edit! core "\"prepare\" (let [ps (paths)]"
                       "\"prepare\" (let [ps (do (println \"stand-in: this release makes no data\") (flush) (System/exit 1))]")
-  "short"      (edit! "src/nido/platform/runtime.clj" "(* 85 60 1000))" "(* 170 1000))"))
+  "short"      (edit! "src/nido/platform/runtime.clj" "(* 95 60 1000))" "(* 170 1000))"))
 E
 # what an image says of its own source is written as it is built (release.Dockerfile): said again of the edited one, or
 # the dashboard's move and the readings' data would go by the first release's
