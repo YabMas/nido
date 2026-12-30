@@ -182,7 +182,7 @@
     "Start a process tied to the calling process's lifetime, with no recorder port asked and in no Enclosure, ended with every process under it when the caller ends; offered to the desk, on a machine that holds no clutch, and to a chat's relay, whose agent is its container's one work. Answers its pid and the streams piped back to the caller, or that the host refused to start it."
     {:signature [:=> [:catn [:argv [:sequential :string]] [:streams Streams]] Tethered]})
   (Operation operator-enclosure
-    "Its clutch's operator Enclosure, as the process's composition root gives it — of class :operator, owned by the :operator Owner its clutch's core store records — for an owned process a person's verb or the dashboard starts past itself; refused, by a throw, where no root gave one."
+    "Its clutch's operator Enclosure where this process runs — in nido's runtime its own container — as the process's composition root gives it: of class :operator, owned by the :operator Owner its clutch's core store records — for an owned process a person's verb or the dashboard starts past itself; refused, by a throw, where no root gave one."
     {:signature [:=> [:catn] enclosure/Enclosure]})
   (Operation launcher
     "This process as a Launcher — its host, pid and when it started — as an Attempt's record binds it, for a Job's opener to record itself before any Attempt of the Job is recorded."

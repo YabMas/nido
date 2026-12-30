@@ -18,7 +18,7 @@
 
 (Kind EnclosureFact
   "One Enclosure as the core records it: its class, its Owner chain, and the Job or Session it is
-   the Enclosure of, or the clutch whose operator Enclosure it is."
+   the Enclosure of, or the clutch it is an operator Enclosure of."
   [:map {:closed true}
    [:class [:enum :job :session :operator]] [:owners [:vector job/Owner]]
    [:of [:or [:map {:closed true} [:job :string] [:type :keyword]]

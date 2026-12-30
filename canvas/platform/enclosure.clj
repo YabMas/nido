@@ -22,8 +22,7 @@
 
 (Kind Enclosure
   "One enclosure: its id (which is also the metrology unit name its usage is recorded under), its
-   Owner, its class — :job for a Job's Attempt, :session for a Session's chat, :operator for its
-   clutch's operator Enclosure — its driver, its caps, and the Capabilities
+   Owner, its class — :job for a Job's Attempt, :session for a Session's chat, :operator for a clutch's operator Enclosure, one for each container of the runtime a service or a verb of it runs in — its driver, its caps, and the Capabilities
    the driver gave it. Its driver
    is :container in nido's runtime, or the key a harness registered its driver under outside it."
   [:map {:closed true}
@@ -164,8 +163,7 @@
 
 (Module enclosure-container
   "The runtime's driver (the `docker` CLI, through nido's gate): in nido's runtime (NIDO_RUNTIME=1)
-   it encloses every :job Enclosure, and an :operator Enclosure is the container the process runs
-   in — read, never started. A :session Enclosure — a Session's `nido work` chat — is the processes that carry
+   it encloses every :job Enclosure, and an :operator Enclosure is the container the process runs in, so one for each of them — read, never started or ended. A :session Enclosure — a Session's `nido work` chat — is the processes that carry
    its id (NIDO_ENCLOSURE) in the container the process that made it runs in, which its id names:
    for `nido work` in `nido shell`, the session's container (`nido.session.container`'s, which
    this driver never starts or stops). Its argv runs where it is started; its members are read, and

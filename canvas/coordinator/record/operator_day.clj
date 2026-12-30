@@ -6,14 +6,13 @@
             [fukan.common.typing.malli]))
 
 (Module record-operator-day
-  "Which UTC days of this clutch's operator Enclosure have an AccountingRow, and committing the
+  "Which UTC days of this clutch's operator have an AccountingRow, and committing the
    row of one that has none.
 
    HIDES that the operator is a stream of the core's — opened here if it never was — and that a
    day's row is one keyed command, so a day committed twice keeps one row."
   (Operation accounted
-    "The UTC days whose operator row the core holds and the conversations the chats run in its
-     operator Enclosure recorded, or why they could not be read."
+    "The UTC days whose operator row the core holds and the conversations its chats recorded on the operator, or why they could not be read."
     {:signature [:=> [:catn] [:or [:map {:closed true} [:days [:set :string]] [:conversations [:set :string]]]
                               [:map {:closed true} [:unreadable :string]]]]
      :delegates [client/state]})

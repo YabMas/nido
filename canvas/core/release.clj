@@ -36,7 +36,7 @@
     "The act a verb setting up the clutch under a nido home makes before its first bounded call:
      where that home's store records no operator yet, open the store — in a JVM, from a nido
      checkout, acting for the clutch an environment names — and record its :operator Owner, so the
-     calls after it run in that operator's Enclosure with it durable. Never creates the home; throws,
+     calls after it run in an Enclosure of that operator's with it durable. Never creates the home; throws,
      saying why, when there is none or the setup fails."
     {:signature [:=> [:catn [:home :string] [:dir :string] [:env [:map-of :string :string]]] :nil]})
   (Operation sessions-lost

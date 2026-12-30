@@ -206,8 +206,7 @@
    the Job under :job with its JobType's name as :type (never :session or :operator); a downed
    Session's row, naming the Session under :session with :type :session — its chat, since each of
    its services is a Job with a row of its own; or an operator day's row, naming its clutch under
-   :operator and the UTC day under :day with :type :operator — the conversations a person ran in
-   its clutch's operator Enclosure that day. Each carries its owner chain and :conversations, each
+   :operator and the UTC day under :day with :type :operator — the conversations the operator's chats of its clutch ran that day. Each carries its owner chain and :conversations, each
    agent conversation it metered with that conversation's Tokens; a Job's and a Session's also
    requests, queue wait (opened to its first Attempt running — pending and starved together) and,
    within it, starved time, held and running milliseconds, Attempts, terminal outcome, and peak
@@ -326,7 +325,6 @@
      committed: what its chat's conversations were metered at."
     {:signature [:=> [:catn [:session :string] [:owners [:vector Owner]] [:measured :map]] AccountingRow]})
   (Operation operator-row
-    "The one AccountingRow of a clutch's operator Enclosure for a finished UTC day, committed by
-     the collector's :operator-days pass: what each conversation run in it that
-     day spent."
+    "The one AccountingRow of a clutch's :operator Owner for a finished UTC day, committed by
+     the collector's :operator-days pass: what each conversation of its chats spent that day."
     {:signature [:=> [:catn [:clutch :string] [:day :string] [:measured :map]] AccountingRow]}))
