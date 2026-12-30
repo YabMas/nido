@@ -6,6 +6,8 @@ ARG TARGETARCH
 ARG NODE_VERSION=24.14.0
 ARG CLJFMT_VERSION=0.16.1
 USER root
+# Every download is asked for again while its server answers 503 or not at all: curl by its flags, eight
+# times over about four minutes; apt by the release's own configuration.
 # JDK 25: brian's code calls JDK 22+ API (InetAddress/ofLiteral); the release runs on 21
 COPY --from=eclipse-temurin:25-jdk-noble /opt/java/openjdk /opt/java/jdk25
 ENV JAVA_HOME=/opt/java/jdk25 PATH=/opt/java/jdk25/bin:$PATH
@@ -14,20 +16,20 @@ ENV JAVA_HOME=/opt/java/jdk25 PATH=/opt/java/jdk25/bin:$PATH
 # dpkg names it — never a default, which would put x86-64 tools on an arm64 runtime.
 RUN TARGETARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
  && case "$TARGETARCH" in arm64) a=arm64;; *) a=x64;; esac \
- && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$a.tar.xz" \
-    | tar -xJ -C /usr/local --strip-components=1 \
+ && curl --retry 8 --retry-connrefused --connect-timeout 30 -fsSL -o /tmp/node.txz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$a.tar.xz" \
+ && tar -xJf /tmp/node.txz -C /usr/local --strip-components=1 && rm -f /tmp/node.txz \
  && node --version
 # cljfmt, for `jj fix`
 RUN TARGETARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
  && case "$TARGETARCH" in arm64) a=aarch64;; *) a=amd64;; esac \
- && curl -fsSL "https://github.com/weavejester/cljfmt/releases/download/${CLJFMT_VERSION}/cljfmt-${CLJFMT_VERSION}-linux-$a-static.tar.gz" \
+ && curl --retry 8 --retry-connrefused --connect-timeout 30 -fsSL "https://github.com/weavejester/cljfmt/releases/download/${CLJFMT_VERSION}/cljfmt-${CLJFMT_VERSION}-linux-$a-static.tar.gz" \
     | tar -xz -C /usr/local/bin cljfmt || echo "cljfmt ${CLJFMT_VERSION} has no linux-$a build: jj fix will not format"
 # PostgreSQL 18's client from PGDG: a staging
 # dump (pg_dump 17+, archive 1.16) is restored into the template by `nido service:refresh :project
 # brian pg :dump <path>`, which the release's Ubuntu client (16) cannot read.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
  && install -d /usr/share/postgresql-common/pgdg \
- && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+ && curl --retry 8 --retry-connrefused --connect-timeout 30 -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
  && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
  && apt-get update && apt-get install -y --no-install-recommends postgresql-client-18 \
  && rm -rf /var/lib/apt/lists/* \

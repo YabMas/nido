@@ -45,7 +45,7 @@ Verbs run in the cli with no session cwd to resolve, so name it: `:project <p> <
 
 nido runs in a container runtime (OrbStack on a Mac, Docker on Linux) from one image,
 `resources/runtime/Dockerfile`: the same toolchain on every machine and architecture (bb, the
-Clojure CLI, jj, git from the git-core PPA, the agents, `clj-nrepl-eval`, the docker CLI with buildx,
+Clojure CLI, jj, git from a snapshot of the git-core PPA, the agents, `clj-nrepl-eval`, the docker CLI with buildx,
 tini), with `NIDO_RUNTIME=1` set. Every file it fetches is of a pinned version and checked against a
 SHA-256 for each architecture before it runs. nido's tools of more than one file (node, the npm
 packages, the Clojure CLI, `clj-nrepl-eval`, Cozo's library) lie under `/opt/nido/tools`, with

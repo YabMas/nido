@@ -90,6 +90,31 @@
     (is (every? #(re-matches #"\d+\.\d+\.\d+" %) (vals asked)))
     (is (every? (fn [[k v]] (or (= "" k) (str/starts-with? (get v "integrity" "") "sha512-"))) (get lock "packages")))))
 
+;; a package server that answered 503 for under a minute ended an image build on 2026-12-30: apt gives up
+;; after seven seconds by itself, and curl did after eighteen
+(deftest a-package-server-out-for-minutes-ends-no-image-build
+  (let [code    #(str/replace (slurp %) #"(?m)^\s*#.*\n" "")
+        runtime (code "resources/runtime/Dockerfile")
+        brian   (code "cutover/brian/brian/session.Dockerfile")
+        before? (fn [a b] (let [i (str/index-of runtime a) j (str/index-of runtime b)] (and i j (< i j))))]
+    (testing "apt's retries stand before its first use, in the base every other image is built on"
+      (is (before? "'Acquire::Retries \"10\";\\n' > /etc/apt/apt.conf.d/" "apt-get "))
+      (is (= [] (remove #(str/includes? % "Error-Mode=any") (re-seq #"apt-get [^&|;\n]*\bupdate\b" runtime)))
+          "an index that could not be fetched ends the build, and is not taken for a version that is gone")
+      (is (= 2 (count (re-seq #"apt-get [^&|;\n]*\bupdate\b" runtime)))))
+    (testing "git comes from a snapshot of its PPA, which keeps the version pinned, under the PPA's own key alone"
+      ;; the PPA drops a version within a day of the next: every image build would fail from then on
+      (is (re-find #"(?m)^ARG GIT_SNAPSHOT=\d{8}T\d{6}Z$" runtime))
+      (is (= ["[signed-by=/etc/apt/keyrings/git-core-ppa.asc] https://snapshot.ppa.launchpadcontent.net/git-core/ppa/ubuntu/${GIT_SNAPSHOT}"]
+             (map second (re-seq #"\"deb (\S+ \S+) noble main\"" runtime))))
+      (is (not (re-find #"add-apt-repository|trusted=yes|allow-unauthenticated|//ppa\." runtime))))
+    (testing "curl's stand before its first use, a refused connection among them, the waits its own doubling ones"
+      (is (before? "retry-connrefused" "curl -fsSL"))
+      (is (not (str/includes? runtime "retry-delay"))))
+    (testing "brian's session image runs under another HOME, so its downloads say it themselves"
+      (is (= 3 (count (re-seq #"\bcurl " brian))
+             (count (re-seq #"\bcurl --retry 8 --retry-connrefused " brian)))))))
+
 (deftest the-toolchains-version-is-of-every-file-it-is-built-from
   (fs/with-temp-dir [d {}]
     (let [version #(#'c/toolchain-version (str (fs/path d "Dockerfile")))]

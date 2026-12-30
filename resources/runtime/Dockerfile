@@ -48,14 +48,31 @@ ARG PARINFERISH_SHA256=bcc130a6fd244609cbf28573c328d4c673b7720d35b0c09824d64508e
 ARG COZO_VERSION=0.7.5
 ARG COZO_SHA256_arm64=49d31e5efe454275654f69e34ee46965f983779cbc436eef0ca11f054b5b520f
 ARG COZO_SHA256_amd64=1632b9f7d96c4ace8d47bfb0178c3ca59148ff55cbc30651c2de47a25b7e349a
-# git from the git-core PPA, pinned: the PPA keeps its newest build alone, so a rebuild after it
-# moves fails here, loudly, until the pin is bumped
+# git from the git-core PPA, pinned: the PPA itself drops a version within about a day of a newer one, so
+# it is taken from Launchpad's snapshot of the PPA at one moment, which goes on holding what the PPA held
+# then (its snapshots of this PPA begin on 2026-11-12). Bump GIT_VERSION and GIT_SNAPSHOT together: a
+# moment at which `apt-cache policy git` names that version. The snapshot's Release file names no
+# Valid-Until, so apt does not refuse it for its age; were one to, check-valid-until=no on its source line
+# would meet that, the signature checked all the same.
 ARG GIT_VERSION=1:2.56.1-0ppa1~ubuntu24.04.1
+ARG GIT_SNAPSHOT=20261229T000000Z
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# A package server that answers 503, or not at all, for a few minutes does not end the build: apt asks
+# for each file ten times more, the waits doubling to 30 s, about three minutes in all (it gives up after
+# seven seconds by itself), here and in every image built on this one. An index that still could not be
+# fetched ends the build there (Error-Mode): apt would go on without it, and then say that the version
+# asked for does not exist.
+RUN printf 'Acquire::Retries "10";\n' > /etc/apt/apt.conf.d/80-nido-retries
+# the key the PPA is signed with, F911 AB18 4317 630C 5997  0973 E363 C90F 8F1B 6217, trusted for that
+# source alone: taken from Launchpad (the PPA's getSigningKeyData), its fingerprint compared with
+# keyserver.ubuntu.com's and with the one the devcontainers git feature names on GitHub
+COPY git-core-ppa.asc /etc/apt/keyrings/git-core-ppa.asc
+RUN apt-get -o APT::Update::Error-Mode=any update && apt-get install -y --no-install-recommends \
       curl ca-certificates python3 perl procps ripgrep jq rlwrap zsh openssh-client xz-utils tini rsync \
-      postgresql-client sqlite3 software-properties-common gpg-agent libnss-wrapper tzdata tzdata-legacy \
- && add-apt-repository -y ppa:git-core/ppa && apt-get update \
+      postgresql-client sqlite3 libnss-wrapper tzdata tzdata-legacy \
+ && echo "deb [signed-by=/etc/apt/keyrings/git-core-ppa.asc] https://snapshot.ppa.launchpadcontent.net/git-core/ppa/ubuntu/${GIT_SNAPSHOT} noble main" \
+      > /etc/apt/sources.list.d/git-core-ppa.list \
+ && apt-get -o APT::Update::Error-Mode=any update \
  && apt-get install -y --no-install-recommends git=${GIT_VERSION} \
  && rm -rf /var/lib/apt/lists/*
 # a clutch runs in its host's zone, given as TZ (nido.platform.runtime/settled-zone). Without the zones'
@@ -66,8 +83,9 @@ RUN test "$(TZ=Europe/Paris date -d '2026-01-15 12:00 UTC' '+%H %Z')" = '13 CET'
  && test -f /usr/share/zoneinfo/US/Pacific
 # every download retried: each build of this image fetches every piece afresh (--no-cache: BuildKit's
 # cache is shared with CI's builds, tasks.nido-container/build-base!), so one dropped transfer would
-# otherwise refuse an upgrade. curl's --retry retries a transient failure — a timeout, a refused
-# connection, an HTTP 408, 429 or 5xx — and restarts the transfer from its start. Every download,
+# otherwise refuse an upgrade. curl's --retry retries a transient failure — a timeout, an HTTP 408, 429
+# or 5xx, and with retry-connrefused a refused connection — and restarts the transfer from its start,
+# eight times, the waits doubling from 1 s: about four minutes in all. Every download,
 # installer scripts included, goes to a file and runs only once the file is whole: an installer
 # piped straight into a shell would run a prefix a dropped transfer cut off.
 # What is nido's own and more than one file lies under /opt/nido/tools, and /usr/local is left to a
@@ -76,7 +94,7 @@ RUN test "$(TZ=Europe/Paris date -d '2026-01-15 12:00 UTC' '+%H %Z')" = '13 CET'
 # so a project's own node is the one its commands find; nido's npm programs name nido's by its path.
 ENV PATH=$PATH:/opt/nido/bin:/opt/nido/tools/node/bin
 RUN mkdir -p /opt/nido/bin /opt/nido/tools/node
-RUN printf 'retry = 6\nretry-delay = 3\nconnect-timeout = 30\n' > /root/.curlrc
+RUN printf 'retry = 8\nretry-connrefused\nconnect-timeout = 30\n' > /root/.curlrc
 RUN case "$TARGETARCH" in arm64) a=arm64; s=${NODE_SHA256_arm64};; *) a=x64; s=${NODE_SHA256_amd64};; esac \
  && curl -fsSL -o /tmp/node.txz https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$a.tar.xz \
  && echo "$s  /tmp/node.txz" | sha256sum -c - \
@@ -134,7 +152,7 @@ RUN cd /opt/nido/tools/npm \
 # clj-nrepl-eval from its source commit, which git checks. Its first form fetches its one library when
 # it starts; here the library lies beside it, checked, and that form is taken out.
 RUN git init -q /opt/nido/tools/clj-nrepl-eval && cd /opt/nido/tools/clj-nrepl-eval \
- && git fetch -q --depth 1 https://github.com/bhauman/clojure-mcp-light.git ${CLJ_NREPL_EVAL_COMMIT} \
+ && t=1 && until git fetch -q --depth 1 https://github.com/bhauman/clojure-mcp-light.git ${CLJ_NREPL_EVAL_COMMIT}; do [ $t -lt 6 ] || exit 1; sleep $((t*10)); t=$((t+1)); done \
  && git checkout -q FETCH_HEAD && test "$(git rev-parse HEAD)" = "${CLJ_NREPL_EVAL_COMMIT}" && rm -rf .git \
  && curl -fsSL -o parinferish.jar https://repo.clojars.org/parinferish/parinferish/${PARINFERISH_VERSION}/parinferish-${PARINFERISH_VERSION}.jar \
  && echo "${PARINFERISH_SHA256}  parinferish.jar" | sha256sum -c - \
