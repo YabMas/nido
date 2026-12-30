@@ -569,3 +569,57 @@
       (finally
         (fs/set-posix-file-permissions top "rwxr-xr-x")
         (fs/delete-tree top)))))
+
+(defn- change-unseen!
+  "Change `from` to `to`, as long, in `m`'s list, leaving its size and modification time as they
+   were: `:replaced` by a rename, as every writer does, or `:in-place`, the inode kept too, as
+   where the filesystem gave a freed one out again."
+  [m how from to]
+  (let [f     (clutch/clutches-file m)
+        mtime (fs/last-modified-time f)
+        text  (slurp f)
+        new   (str/replace text from to)
+        tmp   (str f ".other")]
+    (assert (and (not= text new) (= (count text) (count new))))
+    (if (= :in-place how)
+      (spit f new)
+      (do (spit tmp new)
+          (fs/set-last-modified-time tmp mtime)
+          (fs/move tmp f {:replace-existing true :atomic-move true})))
+    (fs/set-last-modified-time f mtime)
+    (assert (= mtime (fs/last-modified-time f)))))
+
+(deftest a-list-replaced-at-the-same-size-and-time-is-read-as-it-stands
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [9000 9099]} m)
+      (clutch/register! {:name "aa" :band [9100 9199]} m)
+      (is (= ["mothership" "aa"] (map :name (#'clutch/clutches-in m))) "read, so cached")
+      (change-unseen! m :replaced "\"aa\"" "\"bb\"")
+      (is (= ["mothership" "bb"] (map :name (#'clutch/clutches-in m))))
+      (is (= :name-taken (refusal #(clutch/check-registration! {:name "bb" :band [9200 9299]} m)))))))
+
+(deftest a-writer-of-the-list-loses-no-update-it-cannot-tell-by-the-file
+  (doseq [how [:replaced :in-place]
+          [what write! wrote?]
+          [["register!" #(clutch/register! {:name "cc" :band [9200 9299]} %)
+            (fn [r] (some #(= "cc" (:name %)) (:clutches r)))]
+           ["claim-source!" (fn [m] (with-redefs [clutch/current (constantly [:clutch {:name "mothership" :machine m}])]
+                                      (clutch/claim-source! {:slack-channel "C9"})))
+            (fn [r] (= "mothership" (get (:sources r) {:slack-channel "C9"})))]
+           ["add-remote!" #(clutch/add-remote! {:host "devbox" :machine "/nido/machine"} %)
+            (fn [r] (seq (:remotes r)))]
+           ["move-away!" #(clutch/move-away! "dd" nil %)
+            (fn [r] (= ["dd"] (:departed r)))]]]
+    (testing (str what " after a change " (name how))
+      (with-machine
+        (fn [m]
+          (clutch/register! {:name "mothership" :band [9000 9099] :sources #{{:slack-channel "C1"}}} m)
+          (clutch/register! {:name "dd" :band [9100 9199]} m)
+          (#'clutch/clutches-in m)
+          (change-unseen! m how "\"C1\"" "\"C2\"")
+          (write! m)
+          (let [r (edn/read-string (slurp (clutch/clutches-file m)))]
+            (is (wrote? r) "its own update is there")
+            (is (= "mothership" (get (:sources r) {:slack-channel "C2"})) "and the other's")
+            (is (nil? (get (:sources r) {:slack-channel "C1"})) "not written over")))))))

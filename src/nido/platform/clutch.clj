@@ -35,6 +35,7 @@
             [clojure.pprint :as pprint]
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [nido.platform.io :as nio]
             [nido.platform.presence :as presence])
   (:import [java.nio.channels FileChannel]
            [java.nio.file Files StandardCopyOption StandardOpenOption]))
@@ -158,18 +159,26 @@
 
 (def ^:private cache (atom {}))
 
+(def ^:private ^:dynamic *afresh*
+  "Whether `read-registry` reads the file whatever is cached: so for whoever holds the list's lock
+   (`with-machine-lock`), who writes back what it read."
+  false)
+
 (defn- read-registry
   "The parsed registry of machine directory `machine`, or nil when it is known to have no
    clutches.edn (`presence/present?`); throws where that cannot be told, as it does where the file
    does not read — a registry that could not be looked at is never read as none, which would
-   resolve every home to the legacy one. Cached on the file's modification time and size, since a
-   process resolves its home on almost every path it builds."
+   resolve every home to the legacy one. Cached on the file's inode, finest modification time and
+   size (`nio/file-stamp`), since a process resolves its home on almost every path it builds. A
+   filesystem may give a freed inode out again within one tick of its clock, so under the list's
+   lock nothing cached is answered (`*afresh*`)."
   [machine]
   (let [f (io/file (clutches-file machine))]
     (when (presence/present? f)
-      (let [k [(.lastModified f) (.length f)]
-            hit (get @cache (canonical f))]
-        (if (= k (:k hit))
+      (let [k   (nio/file-stamp (str f))
+            hit (when-not *afresh* (get @cache (canonical f)))]
+        ;; no stamp: the file went since it was seen, and nothing cached stands for it
+        (if (and k (= k (:k hit)))
           (:v hit)
           (let [v (parse-registry (edn/read-string (slurp f)) (str f))]
             (swap! cache assoc (canonical f) {:k k :v v})
@@ -472,7 +481,9 @@
 
    A POSIX lock is dropped when its process closes any descriptor of the file, not only the one it
    was taken on. So the channel that reads the mark at the path stays open until `f` has run, and
-   nothing here may open and close the lock file while the lock is held."
+   nothing here may open and close the lock file while the lock is held.
+
+   `f` reads the list from the file, never from the cache."
   [machine f]
   (let [lockf (beside-machine machine ".clutches.lock")
         open  (fn [& opts] (FileChannel/open (.toPath lockf) (into-array StandardOpenOption opts)))]
@@ -487,7 +498,7 @@
                     (when-let [there (try (open StandardOpenOption/READ)
                                           (catch java.nio.file.NoSuchFileException _ nil))]
                       (with-open [^FileChannel there there]
-                        (when (= mark (read-mark there)) [(f)])))))]
+                        (when (= mark (read-mark there)) [(binding [*afresh* true] (f))])))))]
           (if r (first r) (recur)))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :any]}
