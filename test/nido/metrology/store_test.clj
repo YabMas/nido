@@ -441,3 +441,49 @@
     (is (= "/m/homes/mothership/metrology" (sut/agent-store-root cs "/m/homes/brian"))
         "the store holding them is the first clutch's, whichever clutch asks")
     (is (= "/home/u/.nido/metrology" (sut/agent-store-root [] "/home/u/.nido")))))
+
+(deftest a-moved-store-goes-on-where-it-left-off
+  (with-root [parent]
+    (let [now  (System/currentTimeMillis)
+          t0   (* hour (quot (- now (* 40 hour)) hour))
+          left-at (+ t0 (* 30 hour) (* 20 minute))
+          unit "agent/claude/c1"
+          here (str (fs/path parent "here")) there (str (fs/path parent "there")) whole (str (fs/path parent "whole"))
+          pass (fn [root t covered]
+                 (sut/append! root {:kind :fast :at t :covered covered :points (mapv #(pt % :unit/pids t 3) covered)})
+                 (sut/append! root {:kind :agents :at t :covered #{unit}
+                                    :points [(pt unit :agent/output-tokens t (quot (- t t0) 1000)) (pt "agent-pass" :agent/pass t 1)]}))]
+      (forget!)
+      (doseq [t (range t0 left-at (* 5 minute))] (pass here t #{"old" "host-slice"}) (sut/downsample! here t))
+      (sut/keep-agents-unread! here {:paths #{"/f"} :failed nil})
+      (forget!)
+      (let [left (set (sut/left-by-a-move here))
+            all  (set (keys (files here)))
+            kinds (fn [fs] (frequencies (map #(first (str/split % #"/")) fs)))]
+        (testing "what goes is the hour tier, the events, the unread record and what no coarser tier holds"
+          (is (every? all left))
+          (is (= #{"raw" "1m" "fast"} (set (keys (kinds left)))))
+          (is (<= (get (kinds (remove left all)) "1m") 2) "the last hours' minutes alone")
+          (is (<= (get (kinds (remove left all)) "raw") 3))
+          (is (= 1 (get (kinds (remove left all)) "fast"))))
+        (fs/copy-tree here whole)
+        (fs/copy-tree here there)
+        (doseq [f left] (fs/delete (fs/path there f)))
+        (is (= (get-in (sut/latest here now) [unit :agent/output-tokens nil :v])
+               (get-in (sut/latest there now) [unit :agent/output-tokens nil :v])) "its last figure is there")
+        (testing "the collector goes on: the same hours and events as had the whole store moved"
+          (doseq [root [whole there]]
+            (forget!)
+            (doseq [t (range (+ left-at (* 3 hour)) (+ left-at (* 6 hour)) (* 5 minute))]
+              (pass root t #{"new"}) (sut/downsample! root t)))
+          (let [of (fn [root d] (into {} (filter #(str/starts-with? (key %) d) (files root))))]
+            (is (= (of whole "1h/") (of there "1h/")))
+            (is (= (of whole "events/") (of there "events/"))))
+          (is (= #{"old" "host-slice"} (set (map :unit (filter #(= :vanished (:event %)) (sut/events there t0 now)))))
+              "a unit that ended with the move is not read as live for ever"))))
+    (testing "a store with no hour yet, or none at all, leaves nothing"
+      (forget!)
+      (is (= [] (sut/left-by-a-move (str (fs/path parent "none")))))
+      (let [r (str (fs/path parent "young"))]
+        (sut/append! r {:kind :fast :at (System/currentTimeMillis) :covered #{"a"} :points [(pt "a" :unit/pids (System/currentTimeMillis) 1)]})
+        (is (= [] (sut/left-by-a-move r)))))))

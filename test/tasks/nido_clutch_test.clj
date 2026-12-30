@@ -1287,7 +1287,16 @@
         ;; a worktree's own link, which its repository may track
         (put-file! (fs/path dst-u "Code" "nido-worktrees" "s1") ".git" "gitdir: /elsewhere")
         (fs/create-sym-link (fs/path dst-u "Code" "nido-worktrees" "s1" "kin") src-dir)
-        (put-file! h "metrology" "raw" "1.tsv" (str "unit\t" src-dir "\t1\n"))
+        ;; an hour the hour tier holds (from 0), and the one after it that it does not yet
+        (put-file! h "metrology" "1h" "0.tsv" "0\tu\tunit/pids\t1\t1\t1\t1\t1\t0\t\t1\t0\n")
+        (put-file! h "metrology" "1m" "0.tsv" "3540000\tu\tunit/pids\t1\t1\t1\t1\t1\t0\t\t1\t0\n")
+        (put-file! h "metrology" "1m" "3600000.tsv" "3600000\tu\tunit/pids\t1\t1\t1\t1\t1\t0\t\t1\t3600000\n")
+        (put-file! h "metrology" "raw" "3300000.tsv" "3500000\tu\tunit/pids\t1\t0\t\n")
+        (put-file! h "metrology" "raw" "3600000.tsv" (str "3700000\t" src-dir "\tdir/bytes\t1\t0\t\n"))
+        (put-file! h "metrology" "fast" "0.edn" "{:at 1 :covered #{}}")
+        (put-file! h "metrology" "fast" "86400000.edn" "{:at 86400001 :covered #{}}")
+        (put-file! h "metrology" "events" "0.tsv" "1\tu\tappeared\n")
+        (put-file! h "metrology" "agents-unread.edn" "{:paths #{}}")
         (put-file! h "state" "sessions.edn" (pr-str {(str src-u "/Code/nido-worktrees/s1")
                                                      {:project-name "nido" :session-name "s1" :instance-id "nido--s1"
                                                       :project-dir (str src-u "/Code/nido-worktrees/s1")
@@ -1308,6 +1317,7 @@
                       nc/exit!                 (fn [c] (throw (ex-info "exited" {:code c})))]
           (let [said (with-out-str (nc/export-cmd ":to" out))]
             (is (str/includes? said "clutch x is not carried into the runtime") "one listed with no home is named")
+            (is (str/includes? said "export · 3 file(s) of measurements finer than an hour (0.0 GiB) stay in"))
             (is (not (str/includes? said "clutch brian")))))
         (testing "export writes no copy of the home: the import streams it from where it lies"
           (is (not (fs/exists? (fs/path out "home"))))
@@ -1332,7 +1342,17 @@
                 (is (not (fs/exists? (apply fs/path st left))) (str left)))
               (doseq [carried [["launch" "jobs" "old" "attempt-1" "exit"] ["launch" "jobs" "new" "attempt-1" "out"]]]
                 (is (fs/exists? (apply fs/path st carried)) (str carried))))
-            (is (not (fs/exists? (fs/path st "state"))) "the home's state/ is not"))
+            (is (not (fs/exists? (fs/path st "state"))) "the home's state/ is not")
+            (is (= #{"1h/0.tsv" "1m/3600000.tsv" "raw/3600000.tsv" "fast/86400000.edn" "events/0.tsv" "agents-unread.edn"}
+                   (set (for [f (fs/glob (fs/path st "metrology") "**") :when (fs/regular-file? f)]
+                          (str (fs/relativize (fs/path st "metrology") f)))))
+                "of the measurements, the hourly ones and what they do not hold yet")
+            (is (= 9 (count (filter fs/regular-file? (fs/glob (fs/path h "metrology") "**")))) "none is deleted")
+            (is (= 3 (get-in (edn-at out "manifest.edn") [:measurements-left :files])))
+            (is (= (nc/copy-bytes h (nc/stream-filter (nc/export-exclusions h)))
+                   (- (:home-bytes (edn-at out "manifest.edn"))
+                      (reduce + (map #(fs/size (fs/path h %)) (nc/carried-logs h (- (System/currentTimeMillis) 86400000))))))
+                "the preflight's count is the export's"))
           (is (= "tok" (slurp (str (fs/path out "secrets" "nido-notion")))))
           (is (= (slurp (str parent "/k")) (slurp (str (fs/path out "secrets" "nido-ssh-key")))) "byte for byte")
           (is (fs/exists? (fs/path out "sessions.edn")) "the sessions registry is carried beside the home")
@@ -1362,7 +1382,7 @@
           (is (= (str home "/runs/r0") (:legacy ws)) "a legacy path, as the source's rehomer read it")
           (is (= (str (:home brian) "/x") (:other ws)) "another clutch's path is kept as written")
           (is (str/includes? (slurp (str (fs/path home "runs" "r1" "report.json"))) dst-dir))
-          (is (str/includes? (slurp (str (fs/path home "metrology" "raw" "1.tsv"))) src-dir)
+          (is (str/includes? (slurp (str (fs/path home "metrology" "raw" "3600000.tsv"))) src-dir)
               "a measured series keeps the names it was measured under: never read whole to be relocated")
           (is (= (str "binary " src-dir) (slurp (str (fs/path home "core" "images" "ab")))) "an image store is never rewritten")
           (let [reg (edn-at dst-m "clutches.edn")]
@@ -2602,3 +2622,8 @@
           (is (= 23 exit))
           (is (= [(str "NOT COPIED · " unread)] (filter #(str/starts-with? % "NOT COPIED") (str/split-lines err)))))
         (is (= 12 (:exit (run 12 "rsync error: error in rsync protocol data stream"))))))))
+
+(deftest the-import-says-what-measurements-stay-behind
+  (is (nil? (nc/measurements-line {:from-home "/h"})))
+  (is (str/starts-with? (nc/measurements-line {:from-home "/h" :measurements-left {:files 900 :bytes 57982058496}})
+                        "900 file(s) of measurements finer than an hour (54.0 GiB) stay in /h/metrology: ")))

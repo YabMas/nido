@@ -81,7 +81,7 @@ sitting — the devbox's pass in between. In that window:
 **Nothing of the home is staged on the host.** The export (step 4) writes only a small directory —
 the manifest, the sessions registry, the credentials, the filter, the machine's fukan readings log —
 and the import (step 7) streams the home from where it lies straight onto the runtime's machine
-volume. What it leaves behind on the host is of two kinds:
+volume. What it leaves behind on the host is of three kinds:
 
 - **History**, read by the clutch where it lies: every Attempt's logs (its `out` and `err`, under
   `launch/jobs/`; the Attempt's record, and the logs of one that ended within a day, are carried)
@@ -91,6 +91,15 @@ volume. What it leaves behind on the host is of two kinds:
   reads an old Attempt's or run's log there where the runtime's home holds none
   (`nido.platform.launch/history-file`: the turn transcripts the dashboard shows, `nido runs:show`).
   Nothing else of the old home is mounted, and nothing of `~/.claude` or `~/.codex`.
+- **Fine measurements**, not carried and read by nothing after it: of `metrology/`, the raw points,
+  the minute figures and the log of :fast passes (54 GiB of the devbox's `brian`, 2026-12-30), whose
+  units are that host's processes. The hourly figures (400 days) and the lifecycle events are
+  carried, and with them the last hours' finer segments the hourly figures do not hold yet and the
+  newest day of :fast passes, by which a unit that ended with the move is recorded vanished
+  (`nido.metrology.store/left-by-a-move`). The import says how much stayed. So right after the move
+  `nido:metrology:show` over a window of 14 days or less, and `nido:throughput` for a day before the
+  move, find little from before it; the Machine page's day and week read the hourly figures, and
+  Spend reads the core's rows, not these.
 - **Dead data**, read by nothing once the import is done: everything else of the old home — what
   the import copied (its records, the core's log, ledgers) and what it left behind (per-session
   Postgres data under `state/`, the `shared/`, `templates/` and `test-pg/` clusters, the migrated
@@ -204,7 +213,7 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    (cd "$N" && bb nido:runtime:preflight :clutch "$c" :machine "$M" :code "$CODE" :agent "$AGENT" :data-root "$D")
    ```
 
-   One line each — the home as the import streams it (less its history), each `CODE` directory,
+   One line each — the home as the import streams it (less its history and its finer measurements), each `CODE` directory,
    each carried entry of `~/.claude` and `~/.codex`, and on Linux what H2 copies of Docker's current
    data root where it lies on another filesystem than `$D` (H2 copies it there at step 3b): on the
    containerd image store — the devbox's (`docker info` reads `driver-type io.containerd.snapshotter.v1`)
@@ -685,9 +694,9 @@ streams it with — what is machine-local (session homes, the socket, pid/lock f
 cluster data, the desk's record of where the person sits, and the casualties of the host's earlier
 reboots: a session lost in one and never revived is not offered again, so revive those you want
 before step 3), what the runtime retired (a host's
-release directories, per-session state and Postgres clusters, the snapshots cache) and the history it
+release directories, per-session state and Postgres clusters, the snapshots cache), the history it
 leaves on the host (`tasks.nido-clutch/history-patterns`, every pid, lock and socket file by one pattern rather than a
-line each); the sessions registry goes beside it (`sessions.edn`), for the import's casualty record.
+line each) and the measurements finer than an hour; the sessions registry goes beside it (`sessions.edn`), for the import's casualty record.
 A core on its Murmur log is carried whole — `murmur.db`, `control.db` and its blobs — and the
 `core.db` it was migrated from is left behind. Every Attempt's record is carried with its exit, less
 its pid and lock, and with its logs where it ended within the day before the export. It writes the

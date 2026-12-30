@@ -251,13 +251,24 @@
   "The newest bucket each tier has written, per root, once read: {[root tier] bucket-start}."
   (atom {}))
 
+(defn- newest-start
+  "The latest bucket start a row of the segment at `path` holds, or nil: each row's first column
+   alone, so asking costs no parse of a segment that holds a machine's hour."
+  [path]
+  (with-open [r (io/reader path)]
+    (reduce (fn [m ^String l]
+              (let [i (.indexOf l "\t")
+                    t (when (pos? i) (parse-long (subs l 0 i)))]
+                (if (and t (or (nil? m) (> t m))) t m)))
+            nil (line-seq r))))
+
 (defn- written-through
   "The start of the newest bucket tier `tier` holds under `root`, or nil."
   [root tier]
   (let [k [root tier]]
     (if (contains? @watermarks k)
       (get @watermarks k)
-      (let [w (some->> (segments root tier) peek second (#(read-lines % parse-bucket)) (map :t) (filter int?) seq (apply max))]
+      (let [w (some-> (segments root tier) peek second newest-start)]
         (swap! watermarks assoc k w)
         w))))
 
@@ -287,6 +298,30 @@
   "The coarser tier each tier's segments are aggregated into."
   {:raw :1m :1m :1h})
 
+(defn- folded-to
+  "The time up to which every bucket of tier `k` under `root` is written in the tier it feeds, or
+   Long/MIN_VALUE where that tier holds none."
+  [root k]
+  (let [down (feeds k)]
+    (if-let [w (written-through root down)] (+ w (get-in tiers [down :bucket])) Long/MIN_VALUE)))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
+  left-by-a-move
+  "The files of the store at `root`, relative to it, a move of the store to another machine leaves
+   where they are: every segment finer than the hour tier's whose buckets are all written in the
+   tier it feeds — the rule retention removes one by (`expire!`), without the wait — and every
+   record of :fast passes but the newest segment's, which holds the pass the next one is compared
+   with, so a unit that ended with the move is recorded vanished. What no coarser tier holds yet,
+   the hour tier, the lifecycle events and `agents-unread` go with the store, so a store moved
+   without these folds on where it left off, and no series loses an hour."
+  [root]
+  (let [rel #(str (fs/relativize root %))]
+    (vec (concat (for [k (keys feeds)
+                       :let [span (get-in tiers [k :segment]) to (folded-to root k)]
+                       [s p] (segments root k) :when (<= (+ s span) to)]
+                   (rel p))
+                 (map (comp rel second) (butlast (segments root :fast)))))))
+
 (defn- expire!
   "Remove every whole segment of `k` whose span ended `keep` or more before `now` — and, for a tier
    that feeds a coarser one, only once every bucket of its span has been written there: a segment
@@ -294,11 +329,7 @@
    point leaves the store unaggregated."
   [root k span keep now]
   (let [cut (- now keep)
-        cut (if-let [down (feeds k)]
-              (if-let [w (written-through root down)]
-                (min cut (+ w (get-in tiers [down :bucket])))
-                Long/MIN_VALUE)
-              cut)]
+        cut (if (feeds k) (min cut (folded-to root k)) cut)]
     (doseq [[s p] (segments root k) :when (<= (+ s span) cut)]
       (fs/delete-if-exists p))))
 

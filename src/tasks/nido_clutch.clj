@@ -36,6 +36,7 @@
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.lane.restore :as restore]
    [nido.coordinator.source.start-failures :as sf]
+   [nido.metrology.store :as metrology]
    [nido.platform.clutch :as clutch]
    [nido.ui.side-chat :as side-chat]
    [nido.platform.core :as core]
@@ -1370,14 +1371,32 @@
                ["pid" "*.pid" "*.lock" "*.sock" "/launch/jobs/*/attempt-*/lock"]
                history-patterns)))
 
+(defn- gib [n] (format "%.1f GiB" (/ (double n) 1073741824)))
+
+(defn- measurements-left
+  "The files of `home`'s metrology store, relative to it, a move leaves on the host
+   (`nido.metrology.store/left-by-a-move`): their units are that machine's, and they are most of it."
+  [home]
+  (mapv #(str "metrology/" %) (metrology/left-by-a-move (str (fs/path home "metrology")))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
+  measurements-line
+  "What an import says of the measurements the export of manifest `man` left on its host, or nil
+   where it left none. Pure."
+  [{:keys [measurements-left from-home]}]
+  (when-let [{:keys [files bytes]} measurements-left]
+    (str files " file(s) of measurements finer than an hour (" (gib bytes) ") stay in " from-home
+         "/metrology: the hourly figures are carried, with what they do not hold yet; a reading by the"
+         " minute or finer begins at the move")))
+
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
   export-exclusions
   "Every path under `home` export leaves behind, relative to it: `dropped-on-export`, every
    checkout found under it (a jj workspace's or git worktree's root, which its repository on this
-   machine records and none on another would), and every pid, lock and socket file. Read by walking the home
-   without following links."
+   machine records and none on another would), every pid, lock and socket file, and the measurements
+   the hour tier holds already (`measurements-left`). Read by walking the home without following links."
   [home]
-  (let [found (atom (into (set dropped-on-export)
+  (let [found (atom (into (into (set dropped-on-export) (measurements-left home))
                           (when (fs/exists? (fs/path home "core" "murmur.db")) dropped-beside-log)))
         rel   #(str (fs/relativize home %))]
     (fs/walk-file-tree
@@ -1437,8 +1456,6 @@
   [dir]
   (some-> (launch/sh! {:timeout-ms probe-ms} "df" "-Pk" (str dir)) :out str/split-lines last
           (str/split #"\s+") (nth 3 nil) parse-long (* 1024)))
-
-(defn- gib [n] (format "%.1f GiB" (/ (double n) 1073741824)))
 
 (defn- du [dir]
   (some-> (launch/sh! {:timeout-ms copy-ms} "du" "-sh" (str dir)) :out
@@ -1654,6 +1671,8 @@
                                       [svc (whole-credential svc v)])))
               excludes (export-exclusions home)
               filter   (stream-filter excludes)
+              measured (let [fs (keep #(when (str/starts-with? % "metrology/") (fs/path home %)) excludes)]
+                         (when (seq fs) {:files (count fs) :bytes (reduce + (map #(if (fs/exists? %) (fs/size %) 0) fs))}))
               recent   (carried-logs (str home) (- (System/currentTimeMillis) history-recent-ms))
               need     (some-> (copy-bytes (str home) filter)
                                (+ (reduce + 0 (map #(fs/size (fs/path home %)) recent))))
@@ -1689,7 +1708,8 @@
             (doseq [[svc v] creds]
               (fs/create-file (fs/path sd svc) {:posix-file-permissions (fs/str->posix "rw-------")})
               (spit (str (fs/path sd svc)) v)))
-          (println "export ·" (count excludes) "machine-local path(s) left behind ·" (count creds) "credential(s)")
+          (when-let [l (measurements-line {:measurements-left measured :from-home (str home)})] (println "export ·" l))
+          (println "export ·" (- (count excludes) (:files measured 0)) "machine-local path(s) left behind ·" (count creds) "credential(s)")
           ;; written whole beside its name, which an import takes an export by
           (spit (str (fs/path to "manifest.edn.part"))
                 (with-out-str
@@ -1715,6 +1735,7 @@
                     ;; home-filter.txt (what is left behind, and the history left on this host)
                     :from-home   (str home)
                     :history     history-patterns
+                    :measurements-left measured
                     ;; the trees of the home the runtime mounts read-only as that history
                     :history-trees (vec (for [[n rel] launch/history-trees
                                               :when (fs/directory? (fs/path home rel))]
@@ -3302,6 +3323,7 @@
           (println (str "runtime:import · streaming " fh " → " (import-staging nm)
                         " (its history stays there, mounted read-only: "
                         (str/join ", " (vals (history-of man))) ")"))
+          (when-let [l (measurements-line man)] (println "runtime:import ·" l))
           (call (home-in-argv settings fh from (:home-bytes man)))))
         (call (cond->> (import-argv settings from import-args)
                 ;; resumed: the clutch is registered, and the import acts for it

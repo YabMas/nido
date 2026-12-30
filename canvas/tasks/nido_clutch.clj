@@ -5,6 +5,7 @@
    ~/.nido or on a fresh machine, splitting a project group out of a clutch into a new one, and phoning home."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.metrology.store :as metrology]
             [canvas.platform.clutch :as clutch]
             [canvas.platform.runtime :as runtime]
             [canvas.platform.phonehome :as phonehome]
@@ -112,7 +113,7 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [clutch/current secrets/read-secret whole-credential user-home-refusal worktrees-of
                  retired-kinds-in host-export-refusal recorded-processes copied-from
-                 export-exclusions stream-filter carried-logs copy-bytes heartbeat-wait-ms]})
+                 export-exclusions measurements-line stream-filter carried-logs copy-bytes heartbeat-wait-ms]})
   (Operation whole-credential
     "A credential's value as it is carried: byte for byte, an ssh file of nido's given the last
      newline OpenSSH needs where it was kept without. Pure."
@@ -144,8 +145,14 @@
     {:signature [:=> [:catn [:excludes [:sequential :string]]] [:vector :string]]})
   (Operation export-exclusions
     "Every path of a home an export leaves behind: what is machine-local or retired, every checkout
-     found under it, every pid, lock and socket file."
-    {:signature [:=> [:catn [:home :any]] [:vector :string]]})
+     found under it, every pid, lock and socket file, and the measurements the hour tier holds
+     already."
+    {:signature [:=> [:catn [:home :any]] [:vector :string]]
+     :delegates [metrology/left-by-a-move]})
+  (Operation measurements-line
+    "What an import says of the measurements left on the host the clutch left; nil where none were.
+     Pure."
+    {:signature [:=> [:catn [:man :map]] [:maybe :string]]})
   (Operation copy-bytes
     "How many bytes streaming a home with a filter writes, as rsync's dry run counts them."
     {:signature [:=> [:catn [:from :string] [:filter [:sequential :string]]] [:maybe :int]]
@@ -294,7 +301,7 @@
      ~/.codex (agent-carried), never their credential files, and with :claude-json their
      ~/.claude.json, copied onto the claude volume first."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [agent-dirs-in-argv claude-json-in-argv home-in-argv history-of volume-moved-at import-standing
+     :delegates [agent-dirs-in-argv claude-json-in-argv home-in-argv history-of measurements-line volume-moved-at import-standing
                  claim-import! code-plan volumes-hold held-refusal sources-argv]})
   (Operation moved-away-cmd
     "`bb nido:clutch:moved-away :name <c>`: once a clutch runs on another machine, refused while

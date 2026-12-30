@@ -112,7 +112,7 @@
     {:signature [:=> [:catn [:projects :map] [:code [:map-of :string :string]] [:existing [:set :string]]] [:vector :string]]})
   (Operation preflight-cmd
     "`bb nido:runtime:preflight :clutch <c> :code {…} [:data-root <dir>]`: what the move writes into
-     the runtime — the home as the import streams it, less its history, each CODE directory, the
+     the runtime — the home as the import streams it, less its history and its finer measurements, each CODE directory, the
      carried agent files, and off a Mac Docker's current data root where H2 copies it onto another
      filesystem — against what is free where the runtime will write (a Mac: OrbStack's disk;
      elsewhere :data-root, H2's target, never the root being left; none named is a refusal); refused where any of it could not be measured, short, and where

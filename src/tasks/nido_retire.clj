@@ -930,7 +930,7 @@
           recent  (clutch-task/carried-logs (str home) (- (System/currentTimeMillis) (* 24 3600 1000)))
           home-b  (some-> (clutch-task/copy-bytes (str home) filter)
                           (+ (reduce + 0 (map #(fs/size (fs/path home %)) recent))))
-          rows    (concat [[(str "the home " home " (less its history)") home-b]]
+          rows    (concat [[(str "the home " home " (less its history and its finer measurements)") home-b]]
                           (for [[k d] code] [(str "CODE " k " " d) (kib d)])
                           (for [[a dir] [[:claude ".claude"] [:codex ".codex"]]
                                 e (clutch-task/agent-carried a)

@@ -39,6 +39,11 @@
      no pass that began in it still being read within the hold's deadline — and remove expired
      segments, each only once the next tier has aggregated it."
     {:signature [:=> [:catn [:root :string] [:now :int]] :any]})
+  (Operation left-by-a-move
+    "The files of the store a move to another machine leaves behind: every segment finer than an
+     hour whose buckets the next tier already holds, and the records of :fast passes but the
+     newest's. The hour tier, the lifecycle events and what no coarser tier holds yet go with it."
+    {:signature [:=> [:catn [:root :string]] [:vector :string]]})
   (Operation read-window
     "One series — a unit's metric with a label, or none — over a window, from the finest tier that
      still covers it, saying which."
