@@ -3,8 +3,12 @@
 
 Sets a jj repository's old undo files aside: the VIEW files (.jj/repo/op_store/views) of operations older than
 <days> go to <aside dir>. Every operation stays, so no id changes, and so does every view that a workspace's
-working copy, an operation head or a younger operation names. Nothing is deleted. Without --go it only counts;
---back puts every file of <aside dir> back.
+working copy, an operation head or a younger operation names. Nothing is deleted, and nothing may be: jj reads
+the old views again whenever it makes its index anew, and without them does not open the repository.
+
+Without --go it only counts; where the operation log has two heads, jj joins them as it lists the workspaces,
+which writes one operation. --back puts the views back. <aside dir> is given in full; it holds views and nothing
+else, and is not the repository, the home directory, or a directory above or in the repository.
 
 The workspaces inside <repo> are found; one that lies elsewhere is given as an argument. One `jj workspace list`
 names that is on disk and was not read is refused by name: its view could be among those moved. So is one whose
@@ -12,7 +16,7 @@ directory jj does not know, unless gone=<workspace> says there is none any more.
 
 Nothing may work in the repository meanwhile. `jj op abandon` is no substitute: it renumbers the operations it
 keeps, and every workspace then fails to find its own."""
-import os, shutil, subprocess, sys, time
+import os, re, shutil, subprocess, sys, time
 
 
 def field(b, want):
@@ -55,6 +59,9 @@ def move(names, src, dst):
             shutil.copy2(a, b + ".part"); os.replace(b + ".part", b); os.unlink(a)
 
 
+def is_view(e): return re.fullmatch("[0-9a-f]{128}", e.name) and e.is_file(follow_symlinks=False)
+
+
 args = sys.argv[1:]
 flags = {x for x in args if x.startswith("--")}
 if flags - {"--go", "--back"} or len(flags) > 1: sys.exit(__doc__)
@@ -65,8 +72,18 @@ repo, aside, days = os.path.realpath(a[0]), a[1], float(a[2]) if len(a) > 2 else
 store = os.path.join(repo, ".jj/repo")
 ops, views = store + "/op_store/operations", store + "/op_store/views"
 
+real = os.path.realpath(aside)
+above = lambda p: os.path.commonpath([real, p]) == real
+if not os.path.isabs(aside) or above(repo) or above(os.path.realpath(os.path.expanduser("~"))) \
+        or os.path.commonpath([real, repo]) == repo:
+    sys.exit("%r cannot be the aside directory: nothing done" % aside)
+back = []
+for e in os.scandir(aside) if there(aside) else []:
+    if is_view(e): back.append(e.name)
+    elif not re.fullmatch(r"[0-9a-f]{128}\.part", e.name):      # what a move cut off left half written
+        sys.exit("%s holds what is no view, %s: nothing done" % (aside, e.name))
 if "--back" in flags:
-    back = [m for m in os.listdir(aside) if not m.endswith(".part")]
+    if not back: sys.exit("no view in %s: nothing done" % aside)
     move(back, aside, views)
     sys.exit(print("put back", len(back), "views from", aside))
 
@@ -117,7 +134,7 @@ for e in os.scandir(ops):
     if e.stat().st_mtime >= cut: keep.add(view_of(e.name))
 for e in os.scandir(views):
     s = e.stat()
-    if e.name in keep or s.st_mtime >= cut: kept += 1
+    if e.name in keep or s.st_mtime >= cut or not is_view(e): kept += 1
     else: old.append(e.name); size += s.st_size
 print("workspaces", len(trees), "· views kept", kept, "· to set aside", len(old), "·", round(size / 2**30, 2), "GiB")
 if "--go" in flags and old:

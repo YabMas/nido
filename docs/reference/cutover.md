@@ -250,7 +250,7 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
 
    **On the devbox it counts brian's old undo files**, which step 3c sets aside, so before 3c it may refuse
    for space. Go on where that is all it refuses for and 3c would set more than the missing room aside (its first
-   command counts it now, too, and changes nothing); run this block again after 3c, and go on only once it passes.
+   command counts it now, too, and moves nothing); run this block again after 3c, and go on only once it passes.
 
    **jj's own settings of a repository are not carried**: jj keeps them in the person's `~/.config/jj/repos` and
    `~/.config/jj/workspaces`, not in the checkout, and in the runtime it warns once and starts with none. Before the
@@ -357,7 +357,16 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    were as before. What is lost while they are away: `jj undo`, `jj op restore` and `--at-op` to an operation older
    than two days.
 
-   After the retire, with nothing at work in the checkout. The first command counts and changes nothing, the second moves:
+   **And jj needs them all again whenever it makes its index anew**: a damaged index, `jj debug reindex`, perhaps a
+   later jj with another form of index. Without them it then does not open the repository at all (`Failed to read
+   index`, `… of type view not found`). The runtime's copy is made without them, so it depends on `$A`:
+
+   - **keep `$A` for good**, past the look-back, until its files are back in the runtime's copy;
+   - take no release whose image carries another jj before they are, or before making the index anew was tried
+     there with them.
+
+   After the retire, with nothing at work in the checkout. The first command counts and moves nothing (where the
+   operation log has two heads, jj joins them as it lists the workspaces, which writes one operation); the second moves:
 
    ```sh
    A=$HOME/nido-cutover-undo; df -h "$HOME" | tail -1     # where they go: on /, with room for all of them
@@ -366,13 +375,21 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    ```
 
    `/` has 2 TB free. From another filesystem the move is a copy there, some 77 GB, and takes as long as one; cut
-   off, it is run again. It finds the workspaces inside the checkout. One that lies elsewhere (`run-checkouts`,
-   `review-trees`) it cannot find: it compares what it read with `jj workspace list` and refuses, naming each that is
+   off, it is run again. It finds the workspaces inside the checkout. One that lies elsewhere it cannot
+   find (`run-checkouts`, `review-trees`, the sessions' `~/.nido/homes/brian/state/*/checkout`): it compares what it read with `jj workspace list` and refuses, naming each that is
    on disk and was not read. Give those directories behind the `2`, in both commands; for one it says jj does not
    know the directory of, give the directory too, or `gone=<workspace>` where there is none any more.
 
-   To put them back, here or for *The way back*: `python3 "$N/dev/runtime/undo-aside.py" "$HOME/Code/brian" "$A" --back`.
-   Keep `$A` until the look-back. **Do not use `jj op abandon`** for this: it renumbers the operations it keeps, and
+   To put them back into the host's checkout, which empties `$A`: `python3 "$N/dev/runtime/undo-aside.py" "$HOME/Code/brian" "$A" --back`.
+   To give them to the runtime's copy, which opens again with them, and leaves `$A` as it is (some 77 GB on
+   the volume; cut off, it is run again):
+
+   ```sh
+   A=$HOME/nido-cutover-undo; n=brian; I=$(docker inspect -f '{{.Image}}' "nido-$n-core")
+   docker run --rm -u "$(id -u):$(id -g)" -v "$A:/aside:ro" -v "nido-$n-code:/nido/code" --entrypoint find "$I" /aside -type f ! -name '*.part' -exec cp -t /nido/code/brian/.jj/repo/op_store/views {} +
+   ```
+
+   **Never use `jj op abandon`**, neither for this nor as the way out of it: it renumbers the operations it keeps, and
    every workspace then errors, its own operation not found.
 
    Then run step 1b's block again: the sum is now the real one.
@@ -916,6 +933,9 @@ systemctl --user is-active "nido-$c-core.service"
 
 The host's core makes its relations again from its log, in the background, while it serves: for
 brian some minutes, whose effect on the other checks has not been measured.
+
+On the devbox, where step 3c set brian's old undo files aside, put them back:
+`python3 "$HOME/nido-cutover/dev/runtime/undo-aside.py" "$HOME/Code/brian" "$HOME/nido-cutover-undo" --back`.
 
 The retire ended the sessions' services too: bring each up as you need it (`nido session:up`, by the
 wrapper restored next).

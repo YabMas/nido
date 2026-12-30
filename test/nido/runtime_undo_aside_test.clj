@@ -26,7 +26,7 @@
   (let [d    (str (fs/canonicalize (fs/create-temp-dir {:prefix "undo-aside-"})))
         store (fs/path d "r/.jj/repo/op_store")
         held #(set (map (comp str fs/file-name) (fs/list-dir (fs/path store %))))
-        aside (fn [args] (run d (str "python3 " script " r aside 2 " args)))]
+        aside (fn [args] (run d (str "python3 " script " r $PWD/aside 2 " args)))]
     (try
       (spit (str (fs/path d "jj.toml")) "[user]\nname = \"t\"\nemail = \"t@t\"\n")
       (sh d "jj --quiet git init r; cd r; mkdir .worktrees
@@ -63,11 +63,30 @@
             (is (< (count (held "views")) (count views)))
             (is (= views (into (held "views") (map (comp str fs/file-name) (fs/list-dir (fs/path d "aside"))))) "no file is lost")
             (is (= before (facts)))
-            (is (not (zero? (:exit (at-old)))))))
+            (is (not (zero? (:exit (at-old)))))
+            (is (str/includes? (:out (run d "cp -R r again; jj --ignore-working-copy -R again debug reindex")) "not found")
+                "and an index is not made again without them, as cutover.md says")))
+        (testing "nothing is put back from a directory that holds anything but views"
+          (let [some-view (str (first (fs/list-dir (fs/path d "aside"))))
+                left (held "views")]
+            (doseq [[what make] {"a file of another name" "echo x > aside/notes"
+                                 "a directory named as a view" (str "mkdir aside/" (str/join (repeat 128 "a")))
+                                 "a link named as a view" (str "ln -s " some-view " aside/" (str/join (repeat 128 "b")))}]
+              (sh d make)
+              (doseq [args ["--back" "2 outside --go"]
+                      :let [r (run d (str "python3 " script " r $PWD/aside " args))]]
+                (is (= 1 (:exit r)) (str what " " args ": " (:out r)))
+                (is (str/includes? (:out r) "holds what is no view") (:out r))
+                (is (= left (held "views")) what))
+              (sh d "rm -rf aside/notes aside/aaa* aside/bbb*"))
+            (sh d (str "echo cut > aside/" (fs/file-name some-view) ".part"))))
         (testing "put back, the old operation reads again"
-          (is (zero? (:exit (run d (str "python3 " script " r aside --back")))))
+          (is (zero? (:exit (run d (str "python3 " script " r $PWD/aside --back")))))
           (is (every? (held "views") views))
-          (is (= [] (vec (fs/list-dir (fs/path d "aside")))))
+          (is (= [".part"] (map (fn [f] (subs (str (fs/file-name f)) 128)) (fs/list-dir (fs/path d "aside"))))
+              "all but what an earlier move left half written")
+          (is (every? (fn [f] (= 128 (count f))) (held "views")))
+          (is (zero? (:exit (run d "jj --ignore-working-copy -R r debug reindex"))))
           (is (= {:exit 0 :out "c6c5c4c3c2c1"} (update (at-old) :out #(str/join (re-seq #"c\d" %))))))
         (testing "a workspace whose directory jj does not know is refused, unless said to be gone"
           (sh d "rm r/.jj/repo/workspace_store/index; rm -r outside")
@@ -75,4 +94,22 @@
             (is (not (zero? (:exit r))))
             (is (str/includes? (:out r) "outside: jj does not know its directory") (:out r))
             (is (zero? (:exit (aside "gone=outside gone=removed"))) (:out (aside "gone=outside gone=removed"))))))
+      (finally (fs/delete-tree d)))))
+
+(deftest an-aside-directory-that-cannot-be-one-is-refused
+  (let [d (str (fs/canonicalize (fs/create-temp-dir {:prefix "undo-aside-"})))
+        tree #(sh d "find . -name working_copy -prune -o -type f -print | sort")]
+    (try
+      (spit (str (fs/path d "jj.toml")) "[user]\nname = \"t\"\nemail = \"t@t\"\n")
+      (sh d "mkdir -p home/below; jj --quiet git init home/r; find home/r/.jj/repo/op_store -type f -exec touch -t 202001010000 {} +")
+      (let [before (tree)]
+        (doseq [[aside why] {"''" "an unset name" "aside" "a path of no fixed place" "/" "above everything"
+                             "$PWD/home/r" "the repository" "$PWD/home/r/aside" "inside it" "$PWD/home" "the home directory"
+                             "$PWD/home/below/.." "the home directory, by another way" "$PWD" "above it"}
+                flag ["" "--go" "--back"]
+                :let [r (run d (str "HOME=$PWD/home python3 " script " home/r " aside " " (when-not (= "--back" flag) "2 ") flag))]]
+          (is (= 1 (:exit r)) (str why " " flag ": " (:out r)))
+          (is (str/includes? (:out r) "cannot be the aside directory") (str why " " flag ": " (:out r))))
+        (is (= before (tree)))
+        (is (zero? (:exit (run d (str "HOME=$PWD/home python3 " script " home/r $PWD/home/below 2 --go"))))))
       (finally (fs/delete-tree d)))))
