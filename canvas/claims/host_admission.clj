@@ -41,7 +41,7 @@
   {:evidence "round" :owner buffer/queues :reads [buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock-turn
-  "Every deadline the core arms over a turn's start counts from after its admission — from the Attempt it admits, which is recorded and launched only once its admission is held — so a start held in the queue longer than its deadline still runs its full deadline once admitted, and while it waits the core reads its run as waiting for memory (:waiting-memory), not working: a Job whose admission the machine's gate no longer covers before its Attempt is recorded gives that admission back and waits Starved, its budget counting none of the wait. What the run itself is told of that deadline (NIDO_CORE_DEADLINE) is an estimate the core arms nothing on: reckoned just before the Attempt is recorded, it is never later than the deadline that ends the run, and it is reckoned anew at each start, so it counts no wait in the queue either."
+  "Every deadline the core arms over a turn's start counts from after its admission — from the Attempt it admits, which is recorded and launched only once its admission is held — so a start held in the queue longer than its deadline still runs its full deadline once admitted, less, for a turn whose unit's limits give it a budget, the moments of an admission given back because the host's gate did not honour it [budget-counts-admitted-time], and while it waits the core reads its run as waiting for memory (:waiting-memory), not working: a Job whose admission the machine's gate no longer covers before its Attempt is recorded gives that admission back and waits Starved, its budget counting none of the wait. What the run itself is told of that deadline (NIDO_CORE_DEADLINE) is an estimate the core arms nothing on: reckoned just before the Attempt is recorded, it is never later than the deadline that ends the run, and it is reckoned anew at each start, so it counts no wait in the queue either."
   {:evidence "round" :owner turn/core-turn :reads [turn/core-turn] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock-agent
@@ -49,7 +49,7 @@
   {:evidence "round" :owner agent/launch! :reads [agent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock-fukan
-  "The deadline a fukan check arms counts from the check's admission, so a check held in the queue longer than its deadline still runs its full deadline once admitted."
+  "The deadline a fukan check arms counts from the check's admission, so a check held in the queue longer than its deadline still runs its full deadline once admitted, less the moments of an admission given back because the host's gate did not honour it [budget-counts-admitted-time]."
   {:evidence "round" :owner check/check :reads [check/check] :kind "guarantee" :source "judged"})
 
 (Claim core-keeps-no-admission-state

@@ -146,7 +146,8 @@
 (Justification discharge-launchers-take-leases
   "The design check, the design explorer, the cost bench and the session-lifecycle verbs each
    start their heavy processes under a lease of its kind and not before admission, so every one of
-   those launches runs under a lease."
+   those launches runs under a lease, save what is found stopped in a session that runs already,
+   by its heartbeat, and started again there, which the Rely excepts."
   {:owner admission/platform-admission :form "discharge" :target admission/launchers-take-leases
    :premises [a/fukan-and-bringup-take-leases a/fukan-and-bringup-take-leases-explorer
               a/fukan-and-bringup-take-leases-bench a/fukan-and-bringup-take-leases-lifecycle]})
