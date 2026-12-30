@@ -353,15 +353,62 @@
       (is (= [] (#'clutch-task/running-in home [home])) "an export is not refused for a pid the host gave out again")
       (finally (run! #(.destroy %) [repl turn preview other]) (fs/delete-tree home) (fs/delete-tree away)))))
 
-(deftest a-process-the-host-was-not-asked-of-in-time-is-not-gone
+(deftest a-host-that-does-not-list-its-processes-has-not-said-that-none-runs
   (let [home (str (fs/create-temp-dir)) p (spawn! [] home) sh launch/sh!]
     (try
       (fs/create-dirs (fs/path home "state/p--s1"))
       (spit (str (fs/path home "state/p--s1/repl.pid")) (str (.pid p)))
-      (with-redefs [launch/sh! (fn [opts & argv]
-                                 (if (= "kill" (first (flatten argv))) {:exit 124 :out "" :err "kill did not end" :timed-out true} (apply sh opts argv)))]
-        (is (= [(.pid p)] (map :pid (retire/host-processes home)))))
+      (is (= [(.pid p)] (map :pid (retire/host-processes home))))
+      (doseq [answer [{:exit 124 :out "" :err "ps did not end within 60000 ms" :timed-out true}
+                      {:exit 0 :out "" :err ""}
+                      {:exit 1 :out "    1     0\n" :err ""}
+                      ;; one that lists only a part of them
+                      {:exit 0 :out "    1     0\n" :err ""}]]
+        (with-redefs [launch/sh! (fn [opts & argv] (if (= "ps" (first (flatten argv))) answer (apply sh opts argv)))]
+          (doseq [ask [#(retire/host-processes home) #(#'clutch-task/running-in home [home])]]
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"processes could not be listed" (ask)) (pr-str answer)))))
       (finally (.destroy p) (fs/delete-tree home)))))
+
+(deftest a-process-that-ended-before-it-was-judged-is-named-by-nobody
+  (let [home (str (fs/create-temp-dir)) away (str (fs/create-temp-dir))
+        [repl turn stays] (map #(spawn! [] %) [home home home])
+        rec! (fn [rel p] (let [f (fs/path home rel)] (fs/create-dirs (fs/parent f)) (spit (str f) (str (.pid p)))))
+        end! (fn [p] (.destroyForcibly p) (.waitFor p))]
+    (try
+      (rec! "state/p--s1/repl.pid" repl)
+      (rec! "state/p--s2/repl.pid" stays)
+      (rec! "launch/jobs/j1/attempt-1/pid" turn)
+      (let [scan clutch-task/recorded-processes turns retire/host-turns]
+        (with-redefs [clutch-task/recorded-processes (fn [& a] (let [r (apply scan a)] (end! repl) r))
+                      retire/host-turns (fn [h] (let [r (turns h)] (end! turn) r))]
+          (with-redefs-fn {#'retire/running-agents (constantly []) #'retire/port-free? (constantly true)}
+            #(is (= [(str (.pid stays))]
+                    (map (fn [l] (second (re-find #"pid (\d+)" l))) (#'retire/runs-again home [] 1 (constantly false))))
+                 "in the last look"))
+          (is (= [(.pid stays)] (map :pid (retire/host-processes home))) "in the first")))
+      (testing "an agent that ended since the listing holds nothing; one whose directory cannot be read does"
+        (let [listed (fn [pid] (fn [& argv] {:exit 0 :err "" :out (if (some #{"pid=,args="} argv) (str pid " claude\n") "1 0\n")}))
+              asked  (fn [pid] (with-redefs-fn {#'retire/run (listed pid) #'retire/cwd-of (constantly nil)} #(#'retire/running-agents home)))]
+          (is (= [] (asked (.pid repl))))
+          (is (= [(.pid stays)] (map :pid (asked (.pid stays)))))))
+      (finally (run! end! [repl turn stays]) (fs/delete-tree home) (fs/delete-tree away)))))
+
+(deftest finished-attempts-whose-pids-the-host-gave-out-again-cost-one-listing-and-name-no-one
+  (let [home (str (fs/create-temp-dir)) away (str (fs/create-temp-dir)) other (spawn! [] away) sh launch/sh!
+        asked (atom 0) old (- (System/currentTimeMillis) (* 90 86400000))]
+    (try
+      (doseq [[i pid] (map-indexed vector (concat [(.pid other)] (range 5000000 5001500)))]
+        (let [d (fs/path home "launch/jobs" (str "j" i) "attempt-1")]
+          (fs/create-dirs d)
+          (spit (str (fs/path d "pid")) (str pid))
+          (spit (str (fs/path d "exit")) "0")
+          (fs/set-last-modified-time (fs/path d "pid") old)))
+      (with-redefs [launch/sh! (fn [opts & argv] (swap! asked inc) (apply sh opts argv))]
+        (is (= [(.pid other)] (map :pid (clutch-task/recorded-processes home [home]))))
+        (is (= 1 @asked) "one listing, however many records"))
+      (is (= [] (retire/host-processes home)))
+      (is (= [] (#'clutch-task/running-in home [home])))
+      (finally (.destroy other) (fs/delete-tree home) (fs/delete-tree away)))))
 
 (deftest what-an-older-record-says-of-a-pid-ends-no-attempt-and-makes-no-postmaster
   (let [attempt {:file "launch/jobs/j1/attempt-1/pid" :pid 4}]

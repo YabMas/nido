@@ -37,7 +37,7 @@
   (Operation host-processes
     "Every process a record under the home names that still runs, but the Attempts — read by the
      export's own scan — each with whether it is shown to be the one recorded or in doubt
-     (standing-of); one shown to be another's is none."
+     (standing-of); one shown to be another's, or ended before it was judged, is none."
     {:signature [:=> [:catn [:home :string]] [:vector :map]]
      :delegates [to-end standing-of clutch-task/recorded-processes]})
   (Operation end-processes!

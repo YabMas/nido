@@ -258,35 +258,40 @@
 (declare clutch-roots canonical-or-self cwd-of)
 
 (defn- standing
-  "Process `pid`'s :standing (`standing-of`) by `records`, with what it was judged on: :started, :args, :cwd."
+  "Process `pid`'s :standing (`standing-of`) by `records`, with what it was judged on: :started, :args, :cwd —
+   :started read before the others, so what they say of a process that ended meanwhile, or of the one its pid
+   went to, is told by `runs-still?`."
   [home pid records]
-  (let [ps   (run "ps" "-ww" "-o" "args=" "-p" (str pid))
+  (let [started (started-ms pid)
+        ps   (run "ps" "-ww" "-o" "args=" "-p" (str pid))
         args (when (zero? (:exit ps)) (not-empty (str/trim (:out ps))))
-        proc {:started (started-ms pid) :args args :cwd (some-> (cwd-of pid) canonical-or-self)}]
+        proc {:started started :args args :cwd (some-> (cwd-of pid) canonical-or-self)}]
     (assoc proc :standing (standing-of proc
                                        (for [r records]
                                          (update r :dirs #(into (set %) (map canonical-or-self) %)))
                                        (vec (distinct (cons (str home) (clutch-roots home))))))))
-
-(defn ^{:malli/schema [:=> [:cat :string] [:vector :map]]}
-  host-processes
-  "Every process a record under home `home` names that still runs, but the host's Attempts
-   (`to-end`), read by the export's own scan (`tasks.nido-clutch/recorded-processes`), each with its
-   :standing — :recorded, or :doubt where nothing shows it is the one recorded — and the :started,
-   :args and :cwd it was judged on. One shown to be another's (`standing-of`'s :other) is none."
-  [home]
-  (let [recorded (clutch-task/recorded-processes (str home) [(str home)])
-        by       (group-by :pid recorded)]
-    (vec (for [p (to-end recorded)
-               :let [p (merge p (standing home (:pid p) (by (:pid p))))]
-               :when (not= :other (:standing p))]
-           p))))
 
 (defn- runs-still?
   "Whether the process `p` ({:pid}, and the :started it was found with) runs still — it, not another
    the host gave its pid to since."
   [{:keys [pid started]}]
   (and (alive? pid) (or (nil? started) (= started (started-ms pid)))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :map]]}
+  host-processes
+  "Every process a record under home `home` names that still runs, but the host's Attempts
+   (`to-end`), read by the export's own scan (`tasks.nido-clutch/recorded-processes`), each with its
+   :standing — :recorded, or :doubt where nothing shows it is the one recorded — and the :started,
+   :args and :cwd it was judged on. One shown to be another's (`standing-of`'s :other) is none, and
+   neither is one that ended before it was judged (`runs-still?`). Refused where the host does not
+   list its processes."
+  [home]
+  (let [recorded (clutch-task/recorded-processes (str home) [(str home)])
+        by       (group-by :pid recorded)]
+    (vec (for [p (to-end recorded)
+               :let [p (merge p (standing home (:pid p) (by (:pid p))))]
+               :when (and (not= :other (:standing p)) (runs-still? p))]
+           p))))
 
 (defn- await-gone
   "Wait up to `ms` for every process of `ps` to end; answers those that still run."
@@ -366,6 +371,8 @@
 
 (declare running-agents agent-line worktrees-of or-stop)
 
+(def ^:private out-of-hands "retire-host INCOMPLETE · the services are out of the supervisor's hands")
+
 (defn- record-retired!
   "Record under home `home` that its host is retired, as `record`, unless `look`, asked with nothing left to
    do but that write, answers lines saying what of the clutch runs: those then, else nil."
@@ -386,10 +393,10 @@
    Attempts, its dashboard's port `port` and its services `units`."
   [home units port spared?]
   (vec (concat
-        (for [p (host-processes home) :when (not (spared? p))]
+        (for [p (or-stop out-of-hands #(host-processes home)) :when (not (spared? p))]
           (if (= :recorded (:standing p)) (running-line p) (doubt-line p)))
-        (map agent-line (or-stop "retire-host INCOMPLETE · the services are out of the supervisor's hands" #(running-agents home)))
-        (for [t (host-turns home) :when (not (spared? (attempt-process home t)))] (attempt-line t))
+        (map agent-line (or-stop out-of-hands #(running-agents home)))
+        (for [t (host-turns home) :let [p (attempt-process home t)] :when (and (not (spared? p)) (runs-still? p))] (attempt-line t))
         (when-not (port-free? port) [(str "  dashboard port " port ": STILL BOUND — whatever listens there must stop")])
         (for [u units :let [why (unit-back u)] :when why] (str "  STILL LOADED · " u " " why)))))
 
@@ -479,9 +486,10 @@
             ;; once the host's Attempts ended, every claude or codex still running is the person's:
             ;; it would go on writing — a worktree, a conversation — after the import copies them,
             ;; and what it writes then stays on the host
-            agents (when-not dry? (or-stop "retire-host INCOMPLETE · the services are out of the supervisor's hands" #(running-agents home)))
+            agents (when-not dry? (or-stop out-of-hands #(running-agents home)))
             _ (doseq [a agents] (println (agent-line a)))
-            {[& procs] :recorded doubts :doubt} (group-by :standing (host-processes home))
+            {[& procs] :recorded doubts :doubt} (group-by :standing (or-stop (if dry? "retire-host INCOMPLETE · nothing changed" out-of-hands)
+                                                                              #(host-processes home)))
             {spared true doubt false} (group-by left? doubts)
             spared (into (vec spared) (comp (filter left-turn?) (map #(attempt-process home %))) (host-turns home))
             _ (doseq [p procs] (println (str "  " (if (and stop? (not dry?)) "to end" "runs") " · " (describe p))))
@@ -705,7 +713,10 @@
                              {:refused :ps})))
         pp (parents (:out p))
         turns (into {} (map (juxt :pid :turn)) (host-turns home))]
-    (let [as (agents-in (mapv #(assoc % :cwd (some-> (cwd-of (:pid %)) canonical-or-self)) (agent-processes (:out r)))
+    (let [as (agents-in (into [] (comp (map #(assoc % :cwd (some-> (cwd-of (:pid %)) canonical-or-self)))
+                                       ;; one that ended since the listing works nowhere
+                                       (filter #(or (:cwd %) (alive? (:pid %)))))
+                              (agent-processes (:out r)))
                         (clutch-roots home))
           tagged (mapv #(if-let [t (turn-of (:pid %) pp (set (keys turns)))] (assoc % :turn (turns t)) %) as)]
       {:person (filterv (complement :turn) tagged) :core (filterv :turn tagged)})))

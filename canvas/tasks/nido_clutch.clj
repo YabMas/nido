@@ -11,6 +11,7 @@
             [canvas.platform.phonehome :as phonehome]
             [canvas.platform.secrets :as secrets]
             [canvas.platform.project :as project]
+            [canvas.platform.launch :as launch]
             [canvas.platform.process :as process]
             [canvas.core.release :as release]
             [canvas.review.tree :as review-tree]
@@ -279,9 +280,10 @@
   (Operation recorded-processes
     "Every pid a record under a home names — any file recording one — that a process holds now, as
      {:dir :file :pid}, whether that process is younger than the record, and what its entry says of
-     it: when it was written, the directories and the instance it names."
+     it: when it was written, the directories and the instance it names. The records are held against
+     one listing of the host's processes; refused where it gives none."
     {:signature [:=> [:catn [:home :string] [:paths [:sequential :any]]] [:vector :map]]
-     :delegates [process/process-alive?]})
+     :delegates [launch/sh!]})
   (Operation copied-from
     "What home a home is a copy of (a rehearsal's copy-home.sh writes copied-from.edn), or nil."
     {:signature [:=> [:catn [:home :string]] [:maybe :map]]})

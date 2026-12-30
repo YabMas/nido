@@ -400,24 +400,35 @@
       (when (and (re-find #"\.(edn|lock)$" n) (< (fs/size f) 65536))
         (pid-entries (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))))))
 
-(defn- lives?
-  "Whether a process runs under `pid` that this user may signal, as whatever the clutch started is: one the
-   host was not asked of in time is taken to be."
-  [pid]
-  (or (process/process-alive? pid)
-      (and (boolean (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
-           (not= 1 (:exit (launch/sh! {:timeout-ms 5000} "kill" "-0" (str pid)))))))
+(defn- own-processes
+  "The pids of every process of this user's on this machine — every one, where the user is root — from one
+   listing: what a clutch started runs as its person. Refused where the host did not list them, this
+   process itself among them: that nothing runs is then not known."
+  []
+  (let [{:keys [exit out err]} (launch/sh! {:timeout-ms 60000} "ps" "-axo" "pid=,uid=")
+        uids (into {} (keep #(when-let [[_ pid uid] (re-matches #"\s*(\d+)\s+(\d+)\s*" %)] [(parse-long pid) uid]))
+                   (str/split-lines (str out)))
+        me   (get uids (.pid (java.lang.ProcessHandle/current)))]
+    (when-not (and (= 0 exit) me)
+      (throw (ex-info (str "this host's processes could not be listed (ps exited " exit
+                           (when-not (str/blank? err) (str ": " (str/trim err)))
+                           "), so whether one a record names still runs is not known")
+                      {:refused :ps})))
+    (into #{} (keep (fn [[pid uid]] (when (or (= "0" me) (= me uid)) pid))) uids)))
 
 (defn- held-against
-  "Entry `e` of file `f`, whose pid a process holds now: :younger? where that process started after `f` was
-   last written, and so cannot be the one recorded. Of an entry that does not say when it was written, that
-   write is then the latest it can have been, its :at."
-  [e f]
-  (let [started (some-> (java.lang.ProcessHandle/of (:pid e)) (.orElse nil) .info .startInstant (.orElse nil))
-        written (.toMillis (fs/last-modified-time f))]
-    (if (and started (> (.toEpochMilli ^java.time.Instant started) (+ 2000 written)))
-      (merge {:at written} e {:younger? true})
-      e)))
+  "Entry `e`, whose file was last written at :written and whose pid the host listed a process under, or nil
+   where that process has ended since: :younger? where it started after that write, and so cannot be the
+   one recorded. Of an entry that does not say when it was written, that write is then the latest it can
+   have been, its :at."
+  [{:keys [written] :as e}]
+  (when-let [h (.orElse (java.lang.ProcessHandle/of (:pid e)) nil)]
+    (let [started (some-> h .info .startInstant (.orElse nil))
+          e       (dissoc e :written)]
+      (when (.isAlive h)
+        (if (and started (> (.toEpochMilli ^java.time.Instant started) (+ 2000 written)))
+          (merge {:at written} e {:younger? true})
+          e)))))
 
 (defn ^{:malli/schema [:=> [:cat :string [:sequential :any]] [:vector :map]]}
   recorded-processes
@@ -429,7 +440,9 @@
    ends a process on its word asks more (`tasks.nido-retire/standing-of`). Each path is
    walked to the depth a turn's pid lies at under core/turns/, without following links (a session
    home's `worktree` link leads out of the home), and not into a repository's working copy (one
-   holding `.jj` or `.git`), where nido keeps no record."
+   holding `.jj` or `.git`), where nido keeps no record. The records are read first and then held against
+   one listing of the host's processes (`own-processes`, refused where it gives none), so a record is
+   never read of a process the listing is too old to hold."
   [home paths]
   (let [found (atom [])
         rel   #(str (fs/relativize home %))]
@@ -444,12 +457,16 @@
                             ;; links whose target may be gone, which a size read would throw on
                             :visit-file (fn [f _]
                                           (when (fs/regular-file? f {:nofollow-links true})
-                                            (doseq [e (distinct (recorded-pids f))
-                                                    :when (lives? (:pid e))]
-                                              (swap! found conj (assoc (held-against e f) :dir (rel (fs/parent f)) :file (rel f)))))
+                                            (when-let [es (seq (recorded-pids f))]
+                                              (let [written (.toMillis (fs/last-modified-time f))]
+                                                (swap! found into (map #(assoc % :written written :dir (rel (fs/parent f)) :file (rel f)))
+                                                       (distinct es)))))
                                           :continue)
                             :visit-file-failed (fn [_ _] :continue)}))
-    (vec (distinct @found))))
+    (if (empty? @found)
+      []
+      (let [own (own-processes)]
+        (into [] (comp (filter (comp own :pid)) (keep held-against) (distinct)) @found)))))
 
 (defn- running-in
   "What runs out of `paths` under `home`, each named by its directory relative to `home`: every
