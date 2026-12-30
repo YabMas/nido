@@ -15,6 +15,7 @@
             [nido.platform.runtime :as runtime]
             [nido.platform.sealed :as sealed]
             [nido.platform.test-slot :as test-slot]
+            [nido.platform.vcs-guard :as vcs-guard]
             [nido.session.declared :as declared]
             [nido.ui.side-chat :as side-chat]))
 
@@ -45,6 +46,16 @@
   (let [r (launch/call! (into ["git" "-C" (str dir) "-c" "user.name=a" "-c" "user.email=a@x" "-c" "commit.gpgSign=false"] args) {:timeout-ms 30000})]
     (when-not (= 0 (:exit r)) (throw (ex-info (str (:err r)) {:args args})))
     (str/trim (:out r))))
+
+(def ^:private no-maintenance
+  "What every git call in nido's runtime is given (`vcs-guard/program-settings`) that keeps a fetch from
+   starting a detached `git maintenance`, which writes in the store while it is sealed. This process is
+   guarded only where the suite runs in that runtime."
+  (let [pairs (for [{:keys [key value]} vcs-guard/program-settings :when (#{"gc.auto" "maintenance.auto"} key)] [key value])]
+    (assert (= 2 (count pairs)) "the guard names both settings")
+    (vcs-guard/config-env pairs)))
+
+(defn- call! [argv opts] (launch/call! argv (update opts :env merge no-maintenance)))
 
 (defn- repo! [dir text]
   (fs/create-dirs dir)
@@ -81,7 +92,7 @@
     (fn [d]
       (let [real (str d "/real") jobs (str d "/jobs") store (str d "/ctl/origin.git")
             landed (repo! real "landed") planted (repo! jobs "a Job's")
-            fetch! #(runtime/fetch-origin! launch/call!)
+            fetch! #(runtime/fetch-origin! call!)
             alternate (str store "/objects/info/alternates")]
         (git! real "tag" "release/1")
         (with-redefs [runtime/origin-url (constantly real)]
@@ -98,13 +109,13 @@
             (is (= conf (slurp (str store "/config"))))
             (is (not (fs/exists? alternate)))
             (is (not (fs/exists? (str store "/hooks/reference-transaction")))))
-          (is (= landed (runtime/origin-commit launch/call! nil)))
+          (is (= landed (runtime/origin-commit call! nil)))
           (testing "and a fetch still takes what origin gained, moved and dropped"
             (spit (str real "/x") "2") (git! real "add" "x") (git! real "commit" "-q" "-m" "2")
             (git! real "tag" "-d" "release/1") (git! real "tag" "release/2")
             (is (nil? (fetch!)))
-            (is (= (git! real "rev-parse" "HEAD") (runtime/origin-commit launch/call! nil)))
-            (is (= "release/2" (str/trim (:out (launch/call! ["git" (str "--git-dir=" store) "tag"] {:timeout-ms 30000}))))))
+            (is (= (git! real "rev-parse" "HEAD") (runtime/origin-commit call! nil)))
+            (is (= "release/2" (str/trim (:out (call! ["git" (str "--git-dir=" store) "tag"] {:timeout-ms 30000}))))))
           (testing "nor while a fetch runs, when git must write there: what is there it replaces, never writes in place"
             (let [head (slurp (str store "/HEAD")) during (atom 0)]
               (spit (str real "/x") "3") (git! real "commit" "-q" "-am" "3")
@@ -115,15 +126,15 @@
                              (doseq [f ["HEAD" "config" "refs/heads/main" "nido-fetch.succeeded"]]
                                (is (fs/exists? (str store "/" f)))
                                (astray d (str store "/" f) "{:cpu 1}")))
-                           (launch/call! argv opts)))))
+                           (call! argv opts)))))
               (is (= 1 @during))
               (is (= head (slurp (str store "/HEAD"))))
-              (is (= (git! real "rev-parse" "HEAD") (runtime/origin-commit launch/call! nil)))
+              (is (= (git! real "rev-parse" "HEAD") (runtime/origin-commit call! nil)))
               (is (int? (:succeeded (runtime/origin-fetched))))
               (is (nil? (fetch!)) "and the next one runs")))
           (testing "what is exported to be built is sealed too, and can be deleted"
             (let [dest (str d "/ctl/exports/u")]
-              (is (nil? (runtime/export-origin! launch/call! landed dest)))
+              (is (nil? (runtime/export-origin! call! landed dest)))
               (astray d (str dest "/bb.edn") "a Job's")
               (astray d (str dest "/added.clj") "a Job's")
               (is (= "\"landed\"" (slurp (str dest "/bb.edn"))))
@@ -141,14 +152,14 @@
             seen   (atom nil)
             fetch! #(runtime/fetch-origin! (fn [argv opts]
                                              (when (some #{"fetch"} argv) (reset! seen (vec (kept))))
-                                             (launch/call! argv opts)))
-            fetched? #(= [nil landed []] [(fetch!) (runtime/origin-commit launch/call! nil) @seen])
+                                             (call! argv opts)))
+            fetched? #(= [nil landed []] [(fetch!) (runtime/origin-commit call! nil) @seen])
             gone!  #(fs/delete-tree store {:force true})]
         (with-redefs [runtime/origin-url (constantly real)]
           (is (fetched?) (str "made and fetched into at once, what could be written: " @seen))
           (testing "one a kill left before it was sealed"
             (gone!)
-            (launch/call! ["git" "init" "-q" "--bare" store] {:timeout-ms 30000})
+            (call! ["git" "init" "-q" "--bare" store] {:timeout-ms 30000})
             (is (fetched?) (str @seen)))
           (testing "one a kill left half made is made anew"
             (doseq [left [[] ["HEAD"] ["HEAD" "config"]]]
@@ -158,7 +169,7 @@
               (is (fetched?) (str left @seen))))
           (testing "and what a kill left of a making is gone after the next"
             (gone!)
-            (is (thrown? Exception (runtime/fetch-origin! (fn [argv opts] (launch/call! argv opts) (throw (ex-info "killed" {}))))))
+            (is (thrown? Exception (runtime/fetch-origin! (fn [argv opts] (call! argv opts) (throw (ex-info "killed" {}))))))
             (is (not (fs/exists? store)) "none stands under its name before it is whole")
             (fs/create-dirs (str store ".making-x/hooks"))
             (is (fetched?))
