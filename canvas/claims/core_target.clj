@@ -134,7 +134,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-unknown-on-recovery
-  "On recovery a unit turn whose launcher died and that still runs apart from it is taken back and awaited to the outcome it comes to [start-is-recovery-ends-running-turns], and core-reconcile records any other as failed with its actions unknown once its Enclosure is confirmed ended [reap-converges]. Either way the turn holds its unit until its outcome is recorded, and an unknown holds it until it is settled, so nothing else runs on that unit meanwhile; what is safe to repeat and a crash cut short is made again rather than recorded unknown: a session bring-up or stop, and a step of a queued landing, whose next attempt first reads main for a push nobody answered [cut-off-push-read-from-main]."
+  "On recovery a unit turn whose launcher died is taken back where [start-is-recovery-ends-running-turns] says one is, and the outcome it comes to is recorded, and core-reconcile records any other as failed with its actions unknown once its Enclosure is confirmed ended [reap-converges]. Either way the turn holds its unit until its outcome is recorded, and an unknown holds it until it is settled, so nothing else runs on that unit meanwhile; what is safe to repeat and a crash cut short is made again rather than recorded unknown: a session bring-up or stop, and a step of a queued landing, whose next attempt first reads main for a push nobody answered [cut-off-push-read-from-main]."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile canvas.core.reconcile/reap!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-conductor-settles
