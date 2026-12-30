@@ -215,8 +215,8 @@
   (when-not (re-matches #"[A-Za-z0-9_][A-Za-z0-9._@-]*" host)
     (throw (ex-info (str "refusing the host " (pr-str host) ": not a plain ssh host name") {:host host})))
   ;; $1 the host, $2 its home, $3 the copies dir, $4 the target, $5 the clutch, $6 the manifest,
-  ;; $7 the remote backup script, $8 ssh and its options — words without a space: names and paths
-  ;; of nido's own.
+  ;; $7 the remote backup script, $8 ssh and its options, each quoted for a shell. They are run
+  ;; through `nido-ssh`, a program of this copy's own: rsync splits what -e names at its spaces.
   (over-ssh!
    (fn [ssh]
                 ["sh" "-c"
@@ -224,27 +224,30 @@
                            (concat
                             ["set -e"]
                             copies-dir-checks
-                            ["ssh_=\"$8\""
-                             ;; the host by name: inside `cleanup`, $1 is the function's own
+                            [;; the host by name: inside `cleanup`, $1 is the function's own
                              "host=\"$1\""
                              ;; the host's backup directory, named here before anything runs there
                              "rtmp=\"/tmp/nido-mr0.$(od -An -tx1 -N8 /dev/urandom | tr -d ' \\n')\""
                              "case \"$rtmp\" in /tmp/nido-mr0.????????????????) ;; *) echo \"bad backup dir name $rtmp\" >&2; exit 1 ;; esac"
                              "tmp=$(mktemp -d \"$3/.$5.partial.XXXXXX\")"
-                             "cleanup() { $ssh_ -n \"$host\" rm -rf -- \"$rtmp\" || echo \"could not remove $host:$rtmp; remove it by hand\" >&2; [ -z \"$tmp\" ] || rm -rf \"$tmp\"; }"
+                             "bin=$(mktemp -d) || { rm -rf \"$tmp\"; exit 1; }"
+                             "cleanup() { nido-ssh -n \"$host\" rm -rf -- \"$rtmp\" || echo \"could not remove $host:$rtmp; remove it by hand\" >&2; [ -z \"$tmp\" ] || rm -rf \"$tmp\"; rm -rf \"$bin\"; }"
+                             "printf '#!/bin/sh\\nexec %s \"$@\"\\n' \"$8\" > \"$bin/nido-ssh\""
+                             "chmod 700 \"$bin/nido-ssh\""
+                             "PATH=\"$bin:$PATH\""
                              "trap cleanup EXIT"
                              "trap 'exit 1' INT TERM HUP"
                              "chmod 700 \"$tmp\""
                              "mkdir \"$tmp/core\""
-                             "printf '%s\\n' \"$7\" | $ssh_ \"$host\" sh -s -- \"$2\" \"$rtmp\" >/dev/null"
-                             "rsync -a -e \"$ssh_\" \"$host:$rtmp/murmur.db\" \"$host:$rtmp/control.db\" \"$tmp/core/\""
+                             "printf '%s\\n' \"$7\" | nido-ssh \"$host\" sh -s -- \"$2\" \"$rtmp\" >/dev/null"
+                             "rsync -a -e nido-ssh \"$host:$rtmp/murmur.db\" \"$host:$rtmp/control.db\" \"$tmp/core/\""
                              ;; after the backup: a blob is written before the transaction naming it commits
-                             "rsync -a -e \"$ssh_\" \"$host:$2/core/blobs\" \"$tmp/core/\""
+                             "rsync -a -e nido-ssh \"$host:$2/core/blobs\" \"$tmp/core/\""
                              ;; absent (test answers 1) is fine; a connection that fails (255) is not
-                             "if $ssh_ -n \"$host\" test -e \"$2/core/accounting.edn\"; then"
-                             "  rsync -a -e \"$ssh_\" \"$host:$2/core/accounting.edn\" \"$tmp/core/\""
+                             "if nido-ssh -n \"$host\" test -e \"$2/core/accounting.edn\"; then"
+                             "  rsync -a -e nido-ssh \"$host:$2/core/accounting.edn\" \"$tmp/core/\""
                              "else rc=$?; [ \"$rc\" -eq 1 ] || { echo \"could not ask $host whether accounting.edn exists ($rc)\" >&2; exit 1; }; fi"
-                             "rsync -a -e \"$ssh_\" \"$host:$2/projects.edn\" \"$tmp/\""
+                             "rsync -a -e nido-ssh \"$host:$2/projects.edn\" \"$tmp/\""
                              "printf '%s\\n' \"$6\" > \"$tmp/copy.edn\""
                              "chmod -R go-rwx \"$tmp\""
                              "if [ -e \"$4\" ]; then echo \"$4 appeared meanwhile; not replaced\" >&2; exit 1; fi"
@@ -252,7 +255,7 @@
                              "tmp="
                              "echo copied \"$5\" from \"$host\" to \"$4\""]))
                  "sh" host home (copies-dir) d clutch (manifest clutch host home) remote-backup
-                 (str/join " " (drop-last 2 (ssh host "")))])))
+                 (str/join " " (map #(str "'" (str/replace % "'" "'\\''") "'") (drop-last 2 (ssh host ""))))])))
 
 (defn- volume-script
   "The POSIX shell script that writes, as one tar on stdout, what a copy holds of the clutch home

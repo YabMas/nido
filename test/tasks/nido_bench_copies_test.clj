@@ -9,6 +9,7 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.launch :as launch]
+   [nido.platform.phonehome :as phonehome]
    [tasks.nido-bench-readings :as readings]
    [tasks.nido-bench-surfaces :as surfaces]))
 
@@ -92,6 +93,39 @@
       (testing "a clutch with no home on this machine is refused by name"
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no clutch near has its home on this machine"
                               (copy! bin (fs/path d "none") [] machine ":clutch" "near"))))
+      (finally (fs/delete-tree d)))))
+
+(deftest a-copy-over-ssh-hands-ssh-and-rsync-s-ssh-each-option-whole
+  (let [d       (str (fs/canonicalize (fs/create-temp-dir {:prefix "bench-ssh-"})))
+        bin     (str (fs/create-dirs (fs/path d "bin")))
+        machine (str (fs/path d "machine"))
+        given   {:config "/a dir/it's \"the\" $config" :pub "/a dir/key.pub" :known ["/ctl/known" "/d/known"]}
+        options (rest (drop-last 2 (phonehome/ssh-argv "faraway" "" given)))]
+    (home! machine "far")
+    (try
+      ;; each argument on a line of its own, then the command run here
+      (program! bin "ssh"
+                (str "{ echo ==; printf '%s\\n' \"$@\"; } >> " d "/ssh.log")
+                "while :; do case \"$1\" in -n) shift;; -*) shift 2;; *) break;; esac; done"
+                "shift; exec sh -c \"$*\"")
+      ;; -a -e <program> <host:path>… <dir>, the program split at its spaces as rsync does
+      (program! bin "rsync"
+                (str "printf '%s\\n' \"$3\" >> " d "/rsync.log")
+                "e=$3; shift 3; for to in \"$@\"; do :; done"
+                "while [ $# -gt 1 ]; do p=${1#*:}"
+                "  $e \"${1%%:*}\" tar -cf - -C \"${p%/*}\" \"${p##*/}\" | tar -xf - -C \"$to\" || exit 1; shift; done")
+      (let [r (with-redefs [phonehome/with-ssh! (fn [f] (f (fn [host command] (phonehome/ssh-argv host command given))
+                                                          (fn [opts argv] (launch/sh! opts argv))))]
+                (copy! bin (fs/path d "copies") [{:host "faraway" :machine machine}] machine ":clutch" "far" ":host" "faraway"))
+            calls (rest (str/split (slurp (str d "/ssh.log")) #"(?m)^==\n"))]
+        (is (zero? (:exit r)) (:err r))
+        (is (= ["murmur.db" "control.db"] (rows (fs/path d "copies" "far"))))
+        (is (= "content" (slurp (str (fs/path d "copies" "far" "core" "blobs" "ab" "blob")))))
+        (is (= 3 (count (str/split-lines (slurp (str d "/rsync.log"))))))
+        (is (= 7 (count calls)) "the backup, four files fetched, one asked for, the removal")
+        (doseq [c calls]
+          (is (= (concat options ["faraway"])
+                 (take (inc (count options)) (remove #{"-n"} (str/split-lines c)))))))
       (finally (fs/delete-tree d)))))
 
 (deftest the-surface-bench-clones-the-home-on-this-platform
