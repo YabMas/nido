@@ -77,7 +77,7 @@
   "No heavy start gets around the gate."
   {:owner HeavyStart :reads [HeavyStart] :source "judged" :stakeholder Person :priority "must"
    :characteristic "reliability"
-   :fit "Over a week the census counts no unadmitted process of a named kind, and every operation that reaches the process-starting primitive is declared a launcher or a tool call."})
+   :fit "Over a week the census counts no unadmitted process of a named kind, and every operation that reaches the process-starting primitive is declared a launcher or a tool call, the two starts [what-is-no-heavy-start] names excepted."})
 
 (Requirement waiting-is-ordered
   "Waiting starts are admitted in a known order."
@@ -89,7 +89,7 @@
   "Waiting for admission is never charged as work or shown as working."
   {:owner HeavyStart :reads [HeavyStart] :source "judged" :stakeholder Person :priority "must"
    :characteristic "functional-suitability"
-   :fit "A start held longer than its deadline still runs its full deadline once admitted, and while it waits its run reads as waiting for memory, never working."})
+   :fit "A start held longer than its deadline still runs its full deadline once admitted, less the moments of an admission that had to be given back because the gate did not honour it, and while it waits its run reads as waiting for memory, never working."})
 
 (Requirement restarts-lose-no-decision
   "Restarting or killing any nido process loses no admission of work that started, and admits
@@ -134,6 +134,12 @@
   "A kind's measured peak in the cost table predicts its next peak."
   {:owner Host :reads [Host] :source "judged" :criticality "medium"
    :watch "Allocations whose memory exceeded their kind's request, from the throughput reading."})
+
+(Assumption what-is-no-heavy-start
+  "Two starts are no heavy start, and wait for nothing: the start again of what is found stopped in
+   a session that runs already, and an image build a person starts by hand."
+  {:owner HeavyStart :reads [HeavyStart] :source "judged" :criticality "medium"
+   :watch "A kernel OOM kill while a person's image build ran, or just after a running session's stopped services were started again."})
 
 ;; ── relies: what platform-admission needs of its neighbours ──────────────────
 
@@ -233,12 +239,14 @@
   "Every launcher reaches the one host-wide gate, at the process's entry or from inside an
    allocation — the fukan and session launchers each under a lease of its kind, the core
    for every Job it dispatches — every launch path is declared, and what runs around the gate is
-   counted, so no heavy start gets around it."
+   counted; what is found stopped in a session that runs already is started again under no lease,
+   and is no heavy start; so no heavy start gets around it."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim no-start-around-the-gate})
    :premises [admission/bypass-is-closed admission/admission-is-host-wide admission/admission-at-process-entry
               admission/nested-work-runs-on-its-allocation admission/bypass-is-closed-unadmitted-reading
-              admission/launchers-take-leases admission/core-dispatches-only-admitted-jobs admission/launch-paths-are-declared]})
+              admission/launchers-take-leases admission/core-dispatches-only-admitted-jobs admission/launch-paths-are-declared
+              what-is-no-heavy-start]})
 
 (Justification fulfil-waiting-is-ordered
   "Waiters go nested first, then by class, then by arrival — each of the core's Jobs in the class
@@ -252,8 +260,9 @@
 (Justification fulfil-waiting-is-not-work
   "A wrapper makes its admission visible the moment it happens, and the deadlines the core, launch!
    and a fukan check arm over a start count from its admission, with a waiting turn read as
-   waiting for memory, so a deadline counts from admission and not from the wait, and waiting
-   never reads as working."
+   waiting for memory, so a deadline counts from admission and not from the wait — less only the
+   moments of an admission given back, which the requirement excepts — and waiting never reads as
+   working."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim waiting-is-not-work})
    :premises [admission/waiting-spends-no-wall-clock admission/deadlines-count-from-admission]})
