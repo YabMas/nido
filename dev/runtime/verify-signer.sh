@@ -16,7 +16,8 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 #   a CI Job has neither; a stopped signer fails a commit of each kind by name and leaves nothing
 #   unsigned behind; an emptied agent holds its key again within seconds; the signer is replaced from
 #   the host with the gates; a down keeps the key, one with :volumes true removes it and says so, and
-#   a lost key is never replaced unsaid.
+#   a lost key is never replaced unsaid; and beside it no clutch $C-x is brought up or given a key,
+#   whose names would be $C's as well, and nothing of $C-x is made.
 # The cutover's block 7b (docs/reference/cutover.md) is run as written.
 # Run from the checkout: sh dev/runtime/verify-signer.sh   (REL=<image> reuses a built release;
 # PORT, default 18941; KEEP=1 leaves everything up)
@@ -64,6 +65,10 @@ clear_all() {
   # the volume Docker made for what the service's image declares and nobody mounts: a down leaves it
   for v in ${SVCVOL:-}; do docker volume rm $v >/dev/null 2>&1 || true; done
   docker network rm $P $P-api $P-ci >/dev/null 2>&1 || true
+  # what a clutch $C-x would leave, were it not refused
+  for r in signer gate ci-gate core intake dashboard cli; do docker rm -f $P-x-$r >/dev/null 2>&1 || true; done
+  for v in machine code claude cache ctl secrets signer signer-key; do docker volume rm -f $P-x-$v >/dev/null 2>&1 || true; done
+  docker network rm $P-x $P-x-api $P-x-ci >/dev/null 2>&1 || true
 }
 drop_image() { # an image and the anchor nido pinned it by
   id=$(docker image inspect -f '{{.Id}}' "$1" 2>/dev/null) || return 0
@@ -117,6 +122,17 @@ i=0; until nido core:status 2>&1 | grep -q 'serving:  yes'; do i=$((i+1)); [ $i 
 st=$(nido core:status 2>&1 | grep '^signer:' || true)
 case "$st" in *"$P-signer signs with SHA256:"*) ok "nido core:status: $st";; *) bad "core:status: $st";; esac
 set +e  # from here every check reports, and the run goes on to the teardown
+
+step "no clutch $C-x beside clutch $C: its names would be $C's as well"
+of_x() { docker ps -a --format 'container {{.Names}}' --filter name=^/$P-x; docker network ls --format 'network {{.Name}}' --filter name=^$P-x; docker volume ls --format 'volume {{.Name}}' --filter name=^$P-x; }
+for v in "up :port $((PORT+1)) :zone Europe/Paris :volumes $(echo "$VOLS" | sed "s/=$P-/=$P-x-/g")" "signer:key"; do
+  r=$(boot nido:runtime:${v%% *} :clutch $C-x :user $UIDGID $(echo "$v" | cut -s -d' ' -f2-) 2>&1); e=$?
+  case "$e:$r" in 0:*) bad "nido:runtime:${v%% *} of $C-x was not refused: $r";;
+    *"clutch $C-x cannot stand beside clutch $C:"*) ok "nido:runtime:${v%% *} of $C-x is refused, naming both";; *) bad "nido:runtime:${v%% *} of $C-x: $(echo "$r" | tail -5)";; esac
+  l=$(of_x) && [ -z "$l" ] && ok "and made no container, network, volume or key of $C-x" || bad "of $C-x: $l"
+done
+r=$(up 2>&1); e=$?
+[ $e = 0 ] && [ "$(echo "$r" | grep -c "^  $P-[a-z-]*: running")" = 7 ] && ok "$C itself is brought up again, all seven left running" || bad "up of $C again exited $e: $r"
 
 step "a project under jj, a declared service, a session"
 printf 'nido test <nido@localhost>' | nido runtime:secret:put nido-committer 2>&1 | grep -v launcher | sed 's/^/  | /'
