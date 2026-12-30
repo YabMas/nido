@@ -457,6 +457,39 @@
         (is (:refused (run! other)) "a start that reaches the core after the removal makes nothing")
         (is (= 1 @runs))))))
 
+(deftest a-removal-waits-for-every-start-that-names-its-container
+  ;; An asker says which container it starts, so two starts may name one: the second ends first, and
+  ;; its end says nothing of the first.
+  (doseq [[second-by id] {"nido-session-b-p-s" "nido-ctr-00000000000000e1" "nido-session-b-p-other" "nido-ctr-00000000000000e2"}]
+    (let [by "nido-session-b-p-s" made (promise) making (promise) runs (atom 0) held (atom #{})
+          call (fn [argv _]
+                 (let [id (last argv)]
+                   (case (second argv)
+                     "run"  (if (= 1 (swap! runs inc))
+                              (do (deliver making true) (deref made 5000 nil) (swap! held conj (nth argv 2)) {:exit 0 :out ""})
+                              {:exit 125 :err "it did not start"})
+                     "stop" (if (@held id) {:exit 0} {:exit 1 :err "No such container"})
+                     "rm"   (do (swap! held disj id) {:exit 0})
+                     (cond (not (@held id)) {:exit 1 :err "Error: No such container"}
+                           (some #(re-find #"WorkingDir" %) argv) {:exit 0 :out "\"/\"\t{}"}
+                           :else {:exit 0 :out "false"}))))
+          ask  (fn [by verb arg] (container/answer-delegated call {:verb verb :arg arg} {:asker by}))]
+      (with-redefs [container/delegated? (constantly false)
+                    container/opener-of (constantly ::container/gone)
+                    container/job-run (fn [enc argv _] {:argv (into ["docker" "run" (:id enc)] argv) :env {}})]
+        (testing (str "the second asked by " second-by)
+          (let [first-start (future (ask by :run {:id id :argv ["true"]}))]
+            (deref making 5000 nil)
+            (is (= 125 (:exit (ask second-by :run {:id id :argv ["true"]}))))
+            (let [removal (future (ask by :remove! id))]
+              (is (= :waits (deref removal 300 :waits)) "the first is still under way")
+              ;; what another asks of that container takes nothing of the first asker's back
+              (when (not= by second-by) (ask second-by :remove! id))
+              (deliver made true)
+              (is (= -1 (:exit (deref first-start 5000 nil))) "the first is given up, not left running")
+              (is (= {:removed true} (deref removal 5000 nil)))
+              (is (= #{} @held)))))))))
+
 (deftest a-start-cut-off-after-its-container-was-made-leaves-it-to-the-removal
   (let [id "nido-ctr-00000000000000d4" held (atom #{}) asked (atom [])
         call (fn [argv _]

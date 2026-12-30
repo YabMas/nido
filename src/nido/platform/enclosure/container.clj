@@ -1750,9 +1750,9 @@
 ;; ── a start asked for, and given up ──────────────────────────────────────────
 
 (defonce ^:private delegated-starts
-  ;; {:making {id asker} — the containers being made for other processes now, asker ::core for one on
-  ;;  the core's control socket —
-  ;;  :given-up {id [asker at]} — those whose end was asked for while the runtime held none of them}
+  ;; {:making {start [id asker]} — the starts under way for other processes, each its own entry though
+  ;;  several may name one container; asker ::core for one on the core's control socket —
+  ;;  :given-up {[id asker] at} — the containers whose end each asked for while the runtime held none}
   (atom {:making {} :given-up {}}))
 
 (def ^:private given-up-ms
@@ -1765,9 +1765,10 @@
   60000)
 
 (defn- given-up? [id asker]
-  (when-let [[by] (get-in @delegated-starts [:given-up id])] (or (= ::core by) (= asker by))))
-(defn- being-made? [id] (contains? (:making @delegated-starts) id))
-(defn- making? [id asker] (if (= ::core asker) (being-made? id) (= [id asker] (find (:making @delegated-starts) id))))
+  (let [m (:given-up @delegated-starts)] (or (contains? m [id ::core]) (contains? m [id asker]))))
+(defn- being-made? [id] (boolean (some #(= id (first %)) (vals (:making @delegated-starts)))))
+(defn- making? [id asker]
+  (if (= ::core asker) (being-made? id) (boolean (some #{[id asker]} (vals (:making @delegated-starts))))))
 
 (defn- give-up!
   "Keep that `asker` asked for the end of container `id`, which the runtime does not hold yet; given
@@ -1775,9 +1776,7 @@
   [id asker]
   (let [now (System/currentTimeMillis)]
     (swap! delegated-starts update :given-up
-           (fn [m]
-             (let [m (into {} (remove (fn [[_ [_ at]]] (< at (- now given-up-ms)))) m)]
-               (assoc m id [(if (= ::core (first (get m id))) ::core asker) now]))))
+           (fn [m] (assoc (into {} (remove (fn [[_ at]] (< at (- now given-up-ms)))) m) [id asker] now)))
     nil))
 
 (defn- made!
@@ -1787,18 +1786,19 @@
    being made no client is left to ask for its start: a container the runtime makes later from what
    that client had sent is never started, and one whose start it had sent is there to be removed."
   [call id asker run]
-  (swap! delegated-starts assoc-in [:making id] asker)
-  (try
-    (if (given-up? id asker)
-      {:refused (str "the start of container " id " was given up before it was made")}
-      (let [answer (run)]
-        (if (given-up? id asker)
-          (let [{:keys [ended why]} (end! call id)]
-            (when ended (remove-container! call id))
-            {:exit -1 :err (str "the start of container " id " was given up; "
-                                (if ended "it was ended" (str "whether it was ended is not known: " why)))})
-          answer)))
-    (finally (swap! delegated-starts update :making dissoc id))))
+  (let [start (Object.)]
+    (swap! delegated-starts assoc-in [:making start] [id asker])
+    (try
+      (if (given-up? id asker)
+        {:refused (str "the start of container " id " was given up before it was made")}
+        (let [answer (run)]
+          (if (given-up? id asker)
+            (let [{:keys [ended why]} (end! call id)]
+              (when ended (remove-container! call id))
+              {:exit -1 :err (str "the start of container " id " was given up; "
+                                  (if ended "it was ended" (str "whether it was ended is not known: " why)))})
+            answer)))
+      (finally (swap! delegated-starts update :making dissoc start)))))
 
 (defn- await-made
   "Wait, for `*end-waits-ms*`, until container `id` is no longer being made for `asker` — for ::core,
