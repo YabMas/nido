@@ -643,6 +643,32 @@
             (is (= {n whose} @held)))
           (finally (fs/delete-tree state)))))))
 
+(deftest a-projects-services-outlive-a-session-that-goes-down-or-is-destroyed
+  (let [root (str (fs/create-temp-dir))
+        state (str (fs/path root "state" "p--s1"))
+        ctx  {:clutch "b" :project "p" :session "s1" :worktree root :state-dir state :log (fn [_])}
+        decl {:services [{:name :pg :scope :project :image "pg:1" :port 5432
+                          :session {:provision [["createdb" "{{session.id}}"]] :release ["dropdb" "{{session.id}}"]}}]}
+        pg   {:id "id-pg" :clutch "b" :role "service" :of "p/pg"}]
+    (fs/create-dirs state)
+    (try
+      (with-redefs [nido.platform.runtime/image-id (fn [_ i] i)
+                    core/nido-root (constantly root) core/nido-home (constantly root)]
+        (doseq [[what act kept] [["down" #(csession/down! % ctx) {:id "id-s1" :clutch "b" :role "session" :of "p/s1" :stopped? true}]
+                                 ["an up that fails" #(csession/stop-failed! % ctx) {:id "id-s1" :clutch "b" :role "session" :of "p/s1" :stopped? true}]
+                                 ["destroy" #(csession/destroy! % ctx decl) nil]]
+                :let [calls (atom [])
+                      held  (atom {"nido-b-p-s1" {:id "id-s1" :clutch "b" :role "session" :of "p/s1"}
+                                   "nido-b-p-pg" pg})]]
+          (testing what
+            (act (containers/runtime held calls))
+            (is (= kept (get @held "nido-b-p-s1")) "the session's own container goes")
+            (is (= pg (get @held "nido-b-p-pg")) "its project's service is there, and not stopped")
+            (when (= "destroy" what)
+              (is (some #(and (some #{"dropdb"} %) (some #{"nido-b-p-pg" "id-pg"} %)) @calls)
+                  "though the session's copy is released in it")))))
+      (finally (fs/delete-tree root)))))
+
 (deftest a-sessions-own-container-is-stopped-and-removed-by-its-id
   (let [state (str (fs/create-temp-dir)) calls (atom [])
         held  (atom {"nido-b-p-s1" {:id "i1" :clutch "b" :role "session" :of "p/s1"}})
