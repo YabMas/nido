@@ -122,9 +122,12 @@
    a conversation's transcript by the directory it ran in, so one is resumed only there: one kept
    with the directory it was started in, from that directory. One kept with none was written
    before directories were kept, when every chat ran in its session's worktree: a chat that still
-   does resumes it, and a chat given its own `:dir` — the operator, once a session's — does not."
+   does resumes it, and a chat given its own `:dir` — the operator, once a session's — does not.
+   One whose agent was refused before it answered anything (`end-refused!`) is resumed nowhere: the
+   agent may have kept nothing of it, and then every load of it fails."
   [chat kept cwd]
-  (when (if (contains? kept :cwd) (= (:cwd kept) (str cwd)) (not (:dir chat)))
+  (when (and (not (:unanswered? kept))
+             (if (contains? kept :cwd) (= (:cwd kept) (str cwd)) (not (:dir chat))))
     (:acp-session-id kept)))
 
 (defn- write-acp-id!
@@ -302,15 +305,25 @@
 
 (defn- start-lock [k] (get (swap! start-locks update k #(or % (Object.))) k))
 
+(defn- error-of
+  "What the agent answered a request that failed with `e`: its ACP error, or nil."
+  [e]
+  (:error (ex-data (or (when (instance? java.util.concurrent.ExecutionException e) (ex-cause e)) e))))
+
+(defn- refused?
+  "Whether failure `e` is the agent saying that it is not signed in: ACP's error -32000."
+  [e]
+  (= -32000 (:code (error-of e))))
+
 (defn- words-of
   "What the transcript says of failure `e`: its message, or that of the failure a future wrapped.
-   Where the agent answered that it is not signed in (ACP's error -32000), whether the clutch lists
+   Where the agent answered that it is not signed in (`refused?`), whether the clutch lists
    a Claude account decides the words, and one whose list cannot be read is not said to have none."
   [e]
   (let [e (or (when (instance? java.util.concurrent.ExecutionException e) (ex-cause e)) e)
-        {:keys [code message]} (:error (ex-data e))]
+        {:keys [message]} (error-of e)]
     (cond
-      (not= -32000 code) (or (ex-message e) (str e))
+      (not (refused? e)) (or (ex-message e) (str e))
       (= [] (try (accounts/listing (System/currentTimeMillis)) (catch Exception _ nil)))
       (str "This clutch has no Claude account, so no agent can answer here. To store one, on the machine the clutch runs on, run "
            (runtime/typed-nido (str (System/getenv "NIDO_CLUTCH")) "-i")
@@ -513,9 +526,10 @@
                                  (write-acp-id! chat id cwd)
                                  (when (:acp-session-id kept)
                                    (fold! k {:local :note
-                                             :text (str "This conversation was moved from where its agent kept it, "
-                                                        "so the agent cannot resume it here: this is a fresh "
-                                                        "conversation, and the agent remembers nothing said before.")})
+                                             :text (str (if (:unanswered? kept)
+                                                          "Claude's sign-in was refused before it answered anything here"
+                                                          "This conversation was moved from where its agent kept it, so the agent cannot resume it here")
+                                                        ": this is a fresh conversation, and the agent remembers nothing said before.")})
                                    (keep-history! chat))
                                  id))]
                   ;; a Session's chat's conversation is recorded on the Session, any other's on the
@@ -524,9 +538,29 @@
                        (catch Throwable e (acp/close! conn) (throw e)))
                   (acp/set-mode! conn acp-id "bypassPermissions")
                   ;; A process that exited while it started is no longer the chat's: it is not held.
-                  (hold! k owner conn acp-id nil)
+                  (hold! k owner conn acp-id {:unanswered? (not known)})
                   [conn acp-id owner]))))))
        (catch Throwable e (failed! k e)))))))
+
+(defn- end-refused!
+  "End `chat`'s agent, the process `owner`, which answered its prompt that it is not signed in. What it
+   signs in with is fixed when its container starts, so the next send starts another, which goes on
+   with the conversation — or, where no agent has answered in it, begins a fresh one and says so
+   (`resumable-id`). Called within the turn, which keeps every other start and end out. Answers
+   whom the rest of the turn speaks for, so that the ended process no longer does."
+  [chat owner]
+  (let [k (chat-key chat) after (Object.)]
+    (locking (start-lock k)
+      (let [[before] (swap-vals! chats (fn [m] (if (identical? owner (get-in m [k :owner]))
+                                                 (update m k #(-> % (dissoc :conn :acp-id) (assoc :owner after)))
+                                                 m)))
+            {:keys [conn unanswered?] :as s} (get before k)]
+        (if (identical? owner (:owner s))
+          (do (when unanswered? (spit (id-file chat) (pr-str (assoc (read-kept chat) :unanswered? true))))
+              (try (acp/close! conn) (catch Throwable _ nil))
+              (end-agent! chat)
+              after)
+          owner)))))
 
 (defn- turn-over!
   "The turn an earlier dashboard began for `chat`, held by `owner`, has ended, and its agent with
@@ -688,16 +722,19 @@
                                     (fold! k {:local :error :text (words-of e)}))
                                   nil))]
                   (binding [*owner* owner]
-                    (try
-                      (if (and (seq images) (not (acp/accepts-images? conn)))
-                        (fold! k {:local :error :text "This agent does not accept images; nothing was sent."})
-                        (do (turn-given! chat)
-                            @(acp/prompt! conn acp-id (transcript/prompt-blocks text refs images))
-                            (fold! k {:local :turn-ended})))
-                      (catch Throwable e
-                        (fold! k {:local :error :text (words-of e)})))
-                    (change! k #(assoc % :last-used (System/currentTimeMillis))))
-                  owner)
+                    (let [why (try
+                                (if (and (seq images) (not (acp/accepts-images? conn)))
+                                  (fold! k {:local :error :text "This agent does not accept images; nothing was sent."})
+                                  (do (turn-given! chat)
+                                      @(acp/prompt! conn acp-id (transcript/prompt-blocks text refs images))
+                                      (fold! k {:local :turn-ended})))
+                                nil
+                                (catch Throwable e
+                                  (fold! k {:local :error :text (words-of e)})
+                                  e))]
+                      (change! k (fn [s] (-> (assoc s :last-used (System/currentTimeMillis))
+                                             (update :unanswered? #(and % (empty? (replied-tail (:transcript s))))))))
+                      (if (refused? why) (end-refused! chat owner) owner))))
                 (finally
                   (binding [*owner* ::any]
                     (change! k #(cond-> (update % :held dissoc turn)

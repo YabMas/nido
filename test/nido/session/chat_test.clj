@@ -145,6 +145,98 @@
       (is (= "ACP session/prompt: overloaded"
              (said (fails "ACP session/prompt: overloaded" {:code -32603 :message "overloaded"}) (constantly [])))))))
 
+(defn- refusing
+  "`redefs` whose prompts the agent refuses with ACP error `code` while `refused?` holds true."
+  [redefs refused? code]
+  (let [prompt! (get redefs #'acp/prompt!)]
+    (assoc redefs
+           #'accounts/listing (constantly [{:account "work" :current? true :in-use? true}])
+           #'acp/prompt! (fn [& args]
+                           (if @refused?
+                             (future (throw (ex-info "ACP session/prompt: no" {:error {:code code :message "no"}})))
+                             (apply prompt! args))))))
+
+(deftest a-chat-whose-sign-in-is-refused-goes-on-with-a-new-agent
+  ;; What an agent signs in with is fixed when its container starts, so one refused stays refused.
+  (let [{:keys [calls handler redefs]} (fake-acp "done")
+        refused? (atom false)
+        other (assoc c :session "other")
+        c     (assoc c :history-file (str (fs/path *home* "history.edn")))
+        ends  (fn [] (map :chat (filter :end? (asked))))
+        done  (fn [what] (count (filter #(= what (first %)) @calls)))
+        said  (fn [] (map (juxt :kind :text) (:items (chat/transcript c))))
+        ;; the connection's reader tells of the end of its process, as the client's does
+        redefs (assoc (refusing redefs refused? -32000)
+                      #'acp/close! (fn [_] (swap! calls conj [:close]) (@handler {:method "_nido/exited"})))]
+    (with-redefs-fn redefs
+      (fn []
+        (chat/send! other "hi" [] [])
+        (is (await-idle other))
+        (chat/send! c "one" [] [])
+        (is (await-idle c))
+        (is (= [2 0 []] [(done :connect) (done :close) (ends)]))
+        (reset! refused? true)
+        (chat/send! c "two" [] [])
+        (is (await-idle c))
+        (testing "its agent is ended, and no other chat's"
+          (is (= ["nido/catalog-design/catalog"] (ends)))
+          (is (= 1 (done :close)))
+          (is (:conn (#'chat/state (#'chat/chat-key other)))))
+        (testing "the refusal is the one error, and nothing starts by itself, looked at or not"
+          (is (= [:error "Claude did not accept this chat's sign-in: no"] (last (said))))
+          (is (= 1 (count (filter #(= :error (first %)) (said)))))
+          ((chat/subscribe! c (fn [_])))
+          (Thread/sleep 200)
+          (is (= [2 2] [(done :connect) (done :prompt)]) "the two agents and the two prompts from before it")
+          (is (chat/started? c)))
+        (reset! refused? false)
+        (chat/send! c "three" [] [])
+        (is (await-idle c))
+        (testing "the next message is read by a new agent, in the same conversation"
+          (is (= 3 (done :connect)))
+          (is (= [:load "acp-1"] (last (filter #(= :load (first %)) @calls))))
+          (is (= [[:user "three"] [:agent "done"]] (take-last 2 (said))))
+          (is (not-any? #(= :note (first %)) (said))))))))
+
+(deftest a-chat-refused-before-any-answer-starts-over-and-says-so
+  ;; Claude Code may have kept nothing of a conversation whose first message it refused, and the
+  ;; adapter answers a load of such a one that it does not exist, each time.
+  (let [{:keys [calls redefs]} (fake-acp "done")
+        refused? (atom true)
+        notes (fn [] (filter #(= :note (:kind %)) (:items (chat/transcript c))))]
+    (with-redefs-fn (refusing redefs refused? -32000)
+      (fn []
+        (chat/send! c "one" [] [])
+        (is (await-idle c))
+        (is (chat/started? c))
+        (reset! refused? false)
+        (chat/send! c "two" [] [])
+        (is (await-idle c))
+        (is (not-any? #(= :load (first %)) @calls))
+        (is (= 2 (count (filter #(= :new (first %)) @calls))))
+        (is (= 1 (count (notes))))
+        (is (re-find #"fresh conversation" (str (:text (first (notes))))))
+        (is (not (re-find #"moved" (str (:text (first (notes)))))))
+        (is (= [:agent "done"] ((juxt :kind :text) (peek (:items (chat/transcript c))))))
+        (testing "and goes on in that one"
+          (reset! refused? true)
+          (chat/send! c "three" [] [])
+          (is (await-idle c))
+          (reset! refused? false)
+          (chat/send! c "four" [] [])
+          (is (await-idle c))
+          (is (= 1 (count (filter #(= :load (first %)) @calls)))))))))
+
+(deftest a-prompt-that-fails-for-any-other-reason-keeps-its-agent
+  (let [{:keys [calls redefs]} (fake-acp "done")]
+    (with-redefs-fn (refusing redefs (atom true) -32603)
+      (fn []
+        (chat/send! c "one" [] [])
+        (is (await-idle c))
+        (is (:conn (#'chat/state (#'chat/chat-key c))))
+        (is (not-any? #(= :close (first %)) @calls))
+        (is (not-any? :end? (asked)))))))
+
 (deftest a-send-while-a-turn-runs-is-refused
   (let [{:keys [redefs]} (fake-acp "x")
         prompted (promise)
