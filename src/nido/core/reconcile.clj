@@ -284,7 +284,8 @@
   "What Session `sk` of `states` — the one a unit's session runs on — still holds of that session:
    :unresolved when no Session is named for it — an :up from before Sessions were recorded on it,
    or one that never came up — since an unknown Session is never read as holding nothing; :clear
-   when it is no Session this store holds, or a down of it is committed since its last Job or chat
+   when it is no Session this store holds, or one no service Job and no chat Enclosure was ever
+   opened on, or a down of it is committed since its last Job or chat
    Enclosure was opened, each of its Jobs has ended and no Enclosure of them or of its chat is
    `still-live`; :owes-down when no such down is committed; else :running, its Enclosures not yet
    confirmed ended [owner-ends-state-ends] [reap-converges]."
@@ -293,8 +294,9 @@
     (cond
       (nil? sk) :unresolved
       (not (:session-stream st)) :clear
-      ;; a Session that only records which sessions it carries — a runtime that runs no service —
-      ;; started nothing a down would end
+      ;; a Session that only records which sessions it carries holds nothing for the reaper to end
+      ;; first: what runs of the session is its own container's, and the removal, the session verb's
+      ;; destroy, commits the down itself and stops that container before it takes anything
       (and (empty? (:jobs st)) (empty? (:chat-enclosures st))) :clear
       :else
       (let [down   (:down-at st)
