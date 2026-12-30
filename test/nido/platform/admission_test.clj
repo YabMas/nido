@@ -2452,6 +2452,8 @@
   (let [job "nido-ctr-0123456789abcdef"]
     (with-redefs-fn {#'admission/foreign? (constantly false)
                      #'container/delegated? (constantly false)
+                     ;; its cgroup is not looked at: in a container of nido's that would ask the runtime
+                     #'container/populated? (constantly nil)
                      #'nido.platform.enclosure/members (fn [_ _] {:members [1]})
                      #'nido.platform.enclosure/sample (fn [_ _] {:usage {:mem-bytes {:value (* 1 GiB)}}})
                      #'container/runtime? (constantly true)
