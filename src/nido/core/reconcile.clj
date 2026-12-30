@@ -451,7 +451,7 @@
    and ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed —
    :resource-exhausted where what its run directory kept shows the host refused it, and carrying
    the usage kept there where no pass sampled its Enclosure — committed only once the reading has
-   answered and that Attempt's Enclosure, if live, is confirmed ended — and
+   answered and that Attempt's Enclosure, listed live or not, is confirmed ended by `end!` — and
    every live Enclosure an Attempt's record names whose Job has ended, through the driver. A
    reading answered Unavailable, or an end not confirmed, is made again within the pass, never read
    as an empty Enclosure or an ended one, and the pass returns only once each has answered. An
@@ -507,17 +507,18 @@
     (when-let [reading (until-answered (saying-why live "the reading of the live Enclosures")
                                        #(not (:unavailable %)) retry-ms stop?)]
       ;; A Job whose Launcher is gone is failed only once the reading has answered and its
-      ;; Enclosure, if live, is confirmed ended [reap-converges]: never committed terminal while
-      ;; its processes may still run. Each answered before the Enclosures are ended by owner.
+      ;; Enclosure is confirmed ended [reap-converges]: never committed terminal while its processes
+      ;; may still run. Ended whether listed or not: the listing is older than the word that the
+      ;; Launcher is gone, and misses one started between the two; ending one that is gone answers
+      ;; it ended. Each answered before the Enclosures are ended by owner.
       ;; Its meter is what this pass sampled before ending it, else — its process gone before
       ;; any pass sampled it — the usage its launcher kept [every-attempt-is-metered].
       (doseq [[enc envelope kept-usage] (launcher-gone sts alive? kept (now) adopt)
-              :when (or (not (contains? (:live reading) enc))
-                        (until-answered #(do (when-not (contains? @retained enc)
-                                               (some->> (try (:usage (sample enc)) (catch Throwable _ nil))
-                                                        not-empty (retain! enc)))
-                                             (end! enc))
-                                        #(true? (:ended %)) retry-ms stop?))]
+              :when (until-answered #(do (when (and (contains? (:live reading) enc) (not (contains? @retained enc)))
+                                           (some->> (try (:usage (sample enc)) (catch Throwable _ nil))
+                                                    not-empty (retain! enc)))
+                                         (end! enc))
+                                    #(true? (:ended %)) retry-ms stop?)]
         (await! (submit (metered-command envelope
                                          (fn [id] (when-not (contains? @retained id) {:usage kept-usage}))
                                          enc))))

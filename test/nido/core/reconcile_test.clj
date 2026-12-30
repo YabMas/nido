@@ -52,6 +52,25 @@
         (is (= {:cpu-usec {:value 42 :partial false}} (get-in command [:measured :usage]))
             "its Enclosure's meter rides on the outcome")))))
 
+(deftest an-enclosure-started-after-the-listing-is-ended-before-its-job-is-failed
+  ;; The listing answers, the container starts, and only then does its Launcher die: the pass reads
+  ;; the Launcher gone and holds a listing that never named the container.
+  (let [log     (atom [])
+        running (atom #{})
+        ends    (atom [{:ended false :why "the runtime did not answer"} {:ended true}])]
+    (reconcile/reap! {:states   (constantly {"p/ws" (launched)})
+                      :submit   (fn [{:keys [command]}] (swap! log conj [(:outcome command) @running]) nil)
+                      :alive?   (constantly false)
+                      :live     (fn [] (let [r {:live @running}] (swap! running conj "e1") r))
+                      :end!     (fn [id] (let [r (first @ends)]
+                                           (swap! ends rest)
+                                           (when (:ended r) (swap! running disj id))
+                                           r))
+                      :exited   (constantly {:exited #{}})
+                      :retry-ms 1})
+    (is (= [[:failed #{}]] @log) "nothing of it runs by the time its Job is failed")
+    (is (empty? @ends) "an end that is not confirmed is made again")))
+
 (deftest a-pass-that-waits-on-a-reading-says-what-it-waits-on
   ;; A core whose runtime refuses it makes its first pass for ever, before it serves: without this
   ;; its log is empty.
