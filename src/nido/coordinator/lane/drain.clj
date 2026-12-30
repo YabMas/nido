@@ -632,21 +632,25 @@
         (when (zero? (:exit r))
           {:dir d :done! #(sh repo ["git" "worktree" "remove" "--force" d])})))))
 
+(defn- canvas-forms
+  "The top-level forms canvas source `text` holds. Read as forms, since fukan is not asked here.
+   Throws when the text does not read."
+  [text]
+  (e/parse-string-all text {:all true :read-cond :allow :features #{:clj} :auto-resolve name
+                            :readers (constantly identity)}))
+
 (defn- generics-in
-  "The Generics canvas source `text` writes, at any depth, as {[owner name] statement}: `owner` the id of
+  "The Generics the canvas source whose top-level forms are `tops` writes, at any depth, as {[owner name] statement}: `owner` the id of
    the element that holds it — the :owner it states, or the element whose form it is written in — and
    `statement` its form without its name, each symbol of either as its full id through the file's
-   requires, so neither where it is written nor by what alias changes it. Read as forms, since fukan
-   is not asked here. Throws when the text does not read."
-  [text]
-  (let [tops     (e/parse-string-all text {:all true :read-cond :allow :features #{:clj} :auto-resolve name
-                                           :readers (constantly identity)})
-        element? #(and (seq? %) (symbol? (first %)) (re-find #"^[A-Z]" (name (first %))) (symbol? (second %)))
+   requires, so neither where it is written nor by what alias changes it."
+  [tops]
+  (let [element? #(and (seq? %) (symbol? (first %)) (re-find #"^[A-Z]" (name (first %))) (symbol? (second %)))
         ns-form  (first (filter #(and (seq? %) (= 'ns (first %))) tops))
         libs     (for [clause ns-form :when (and (seq? clause) (= :require (first clause)))
                        [lib & {:as opts}] (filter vector? (rest clause))]
                    [(str lib) opts])
-        aliases  (into {} (for [[lib opts] libs, a (keep opts [:as :as-alias])] [(str a) lib]))
+        aliases  (into {} (for [[lib opts] libs, a (keep #(get opts %) [:as :as-alias])] [(str a) lib]))
         full     (merge (into {} (for [[lib {:keys [refer]}] libs :when (sequential? refer), n refer] [n (symbol lib (name n))]))
                         (into {} (for [x (filter element? (tree-seq coll? seq tops))]
                                    [(second x) (symbol (str (second ns-form)) (name (second x)))])))
@@ -665,15 +669,15 @@
 (defn- canvas-generics
   "The Generics the project's whole canvas writes at `rev` (`generics-in`), or nil when a file of it
    holds text that is no Clojure, as it will at every reading. Throws when the revision or a file of
-   it could not be fetched, which says nothing of what it writes."
+   it could not be fetched, or its forms could not be made out: neither says what it writes."
   [project rev]
   (let [{:keys [dir done!]} (or (materialize-canvas! project rev)
                                 (refuse! (str "The canvas at " rev " could not be read") :unread {:commit rev}))]
     (try
       (let [texts (vec (for [spec (spec-dirs project), path (sort (fs/glob (fs/path dir spec) "**.clj"))]
                          (slurp (str path))))]
-        (try (into {} (map generics-in) texts)
-             (catch Exception _ nil)))
+        (when-let [files (try (mapv canvas-forms texts) (catch Exception _ nil))]
+          (into {} (map generics-in) files)))
       (finally (done!)))))
 
 (def ClaimLanding

@@ -2432,7 +2432,7 @@
                          (git "rev-parse" "HEAD"))
                 land   (fn [] (git "update-ref" "refs/remotes/origin/main" "HEAD")
                          (when jj? (if (fs/exists? (fs/path dir ".jj")) (run "jj" "git" "import") (run "jj" "git" "init" "--colocate"))))
-                pure   #(str "(ns canvas.a (:require [canvas.strata :as strata]))\n(Module other \"o\")\n(Generic pure \"" % "\" {:owner strata/rule :select '[(plays ?r ?n)]})\n")
+                pure   #(str "(ns canvas.a (:require [canvas.strata :as strata] [canvas.typed] canvas.plain))\n(Module other \"o\")\n(Generic pure \"" % "\" {:owner strata/rule :select '[(plays ?r ?n)]})\n")
                 press  (fn [d n] (work/resolve-gate! p d :approve-claim (str n)))]
             (try
               (git "init" "-q")
@@ -2451,7 +2451,9 @@
                     (land)
                     (testing "a reading that failed is not a claim that is missing, and is not kept"
                       (doseq [[v fail why] [[#'lane/materialize-canvas! (fn [& _] (throw (ex-info "jj timed out" {}))) "jj timed out"]
-                                            [#'lane/commit-facts        (fn [& _] (throw (ex-info "it was torn" {}))) "it was torn"]]]
+                                            [#'lane/commit-facts        (fn [& _] (throw (ex-info "it was torn" {}))) "it was torn"]
+                                            ;; a fault of the reading's own, over a canvas that is good Clojure
+                                            [#'lane/generics-in         (fn [& _] (throw (ex-info "it was misread" {}))) "it was misread"]]]
                         (with-redefs-fn {v fail}
                           #(do (is (= {:standing :unread :why why} (lane/claim-landing p d n)))
                                (is (re-find (re-pattern (str "main could not be read to find it \\(" why "\\)")) (str (:because (press d n))))
@@ -2523,7 +2525,7 @@
                          (git (at "other") "commit" "-qm" message)
                          (git (at "other") "push" "-q" "origin" "HEAD:main")
                          (git (at "other") "rev-parse" "HEAD"))
-                pure   "(ns canvas.a (:require [canvas.strata :as strata]))\n(Generic pure \"A rule is pure.\" {:owner strata/rule :select '[(plays ?r ?n)]})\n"
+                pure   "(ns canvas.a (:require [canvas.strata :as strata] [canvas.typed] canvas.plain))\n(Generic pure \"A rule is pure.\" {:owner strata/rule :select '[(plays ?r ?n)]})\n"
                 notes  (atom [])
                 core   {:note-claim! (fn [_ ws-id note] (swap! notes conj (assoc note :ws ws-id)) {:events []})}
                 look   (fn [tip now] (reset! notes []) (lane/look-for-claims! p core tip now) @notes)
