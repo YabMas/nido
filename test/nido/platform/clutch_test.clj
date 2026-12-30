@@ -163,6 +163,25 @@
         (is (= :bad-clutch (refusal #(clutch/register! {:name "d" :band [9300 9299]} m))))
         (is (some? (clutch/register! {:name "d" :band [9300 9300]} m)) "a one-port band holds that port")))))
 
+(deftest no-clutch-is-registered-whose-name-extends-anothers-or-is-extended-by-it
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "a" :band [9000 9099]} m)
+      (clutch/register! {:name "q-r" :band [9100 9199]} m)
+      (doseq [[n other] {"a-b" "a" "q" "q-r"}
+              [what f] {"asked" #(clutch/check-registration! {:name n :band [9200 9299]} m)
+                        "registered" #(clutch/register! {:name n :band [9200 9299]} m)
+                        "brought up" #(clutch/ensure-registered! {:name n :band [9200 9299]} m)}]
+        (testing (str n " " what)
+          (let [e (try (f) nil (catch clojure.lang.ExceptionInfo e e))]
+            (is (= :name-taken (:refused (ex-data e))))
+            (is (str/includes? (str (some-> e ex-message)) (str "clutch " n " cannot stand beside clutch " other)) "names both"))))
+      (is (some? (clutch/register! {:name "ab" :band [9200 9299]} m)) "a name that only begins with another's letters is no such pair")
+      (testing "a pair that is registered already is refused nothing of its own"
+        (let [f (clutch/clutches-file m)]
+          (spit f (pr-str (update (edn/read-string (slurp f)) :clutches conj {:name "a-b" :band [9300 9399]}))))
+        (is (= ["a" "a-b"] (map #(:name (clutch/ensure-registered! {:name % :band [9400 9499]} m)) ["a" "a-b"])))))))
+
 (deftest register-hands-over-the-current-clutchs-sources
   (with-machine
     (fn [m]

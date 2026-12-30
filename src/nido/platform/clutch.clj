@@ -546,6 +546,19 @@
     (when (and (= :clutch tag) (= (canonical machine) (canonical (:machine v))))
       (:name v))))
 
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:maybe :string]]}
+  name-refusal
+  "Why no clutch named `name` stands beside those named `others`, naming both, or nil: one's name is the
+   other's followed by -…, so what is named as the longer one's (nido-a-b-secrets, clutch a-b's) is named
+   as the shorter one's too, whose containers could take it, before the longer one is there or after.
+   `name` itself among `others` is no other. Pure."
+  [name others]
+  (when-let [o (some #(when (or (str/starts-with? (str %) (str name "-")) (str/starts-with? (str name) (str % "-"))) %) others)]
+    (let [[short long] (sort-by count [(str name) (str o)])]
+      (str "clutch " name " cannot stand beside clutch " o ": what is named nido-" long "-… is named as clutch " short
+           "'s as well, whose containers could take it. Neither of two clutches may have the other's name followed by -…;"
+           " give " name " another name"))))
+
 (defn- registration-refusal!
   "Throw the refusal register! would give clutch request `c` in machine directory `machine` as its
    list stands now, or answer that list. The one statement of what register! refuses."
@@ -563,6 +576,8 @@
                                 (home-of machine name)) {:name name}))
     (when (some #(= name (:name %)) (:clutches r))
       (refuse! :name-taken (str "a clutch named " name " is already registered in " (clutches-file machine)) {:name name}))
+    (when-let [why (name-refusal name (map :name (:clutches r)))]
+      (refuse! :name-taken why {:name name}))
     (when-let [o (some #(when (overlaps? band (:band %)) %) (:clutches r))]
       (refuse! :band-overlap (str "band " band " shares a port with " (:name o) "'s " (:band o)) {:band band :with o}))
     (doseq [s sources]
@@ -584,7 +599,8 @@
   "Add clutch {:name :band [lo hi] :sources #{source …}} to a machine directory's clutches.edn —
    the current one unless given another, as a verb gives the machine directory it made for its
    child — and answer it as `clutches` does. Refuses (ex-data :refused) :bad-clutch for a malformed
-   request, :name-taken, :band-overlap for a band sharing a port with another clutch's there, and
+   request, :name-taken for a name listed there or one that and a listed one extend each other
+   (`name-refusal`), :band-overlap for a band sharing a port with another clutch's there, and
    :source-owned for a source owned there by a clutch other than the one this process acts for.
    With :remote-mothership {:host :home}, a machine directory that names no mothership yet records
    that one, on another machine, rather than making this clutch its mothership.

@@ -856,6 +856,40 @@
     (is (= "r1" (:release (runtime/pinned-settings call (assoc settings :image (pinned "nido:one") :release "r1")))))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no image nido:none" (runtime/pinned-settings call (assoc settings :image "nido:none"))))))
 
+(deftest no-clutch-is-made-beside-one-whose-name-extends-its-own-or-is-extended-by-it
+  ;; a container of the shorter one could make or mount a volume named as the longer one's, before that
+  ;; one is there and until a gate has read of it
+  (let [{:keys [ctrs call log]} (fake-runtime "nido:one")
+        s     (runtime/pinned-settings call settings)
+        nets  (atom [])
+        call' (fn [argv o] (let [res (call argv o)]
+                             (if (= ["network" "ls"] (take 2 (rest argv)))
+                               (if-let [ns @nets] {:exit 0 :out (str/join "\n" (map #(str/join "\t" %) ns))} {:exit 1 :err "no answer"})
+                               res)))
+        refused (fn [f held]
+                  (reset! ctrs {}) (reset! nets held) (reset! log [])
+                  (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-message e))))
+        made  #(filter (fn [[_ a b]] (or (#{"run" "start"} a) (= "create" b))) @log)]
+    (doseq [[what f] {"a bring-up" #(runtime/up! call' s)
+                      "an import's first step" #(runtime/settled-zone call' s)
+                      "its signing key" #(runtime/ensure-signer! call' s)}]
+      (testing what
+        (doseq [[held other] {[["nido-b-c" "b-c"]] "b-c", [["nido-b-c-api" "b-c"] ["nido-z" "z"]] "b-c"}]
+          (is (str/includes? (str (refused f held)) (str "clutch b cannot stand beside clutch " other)))
+          (is (empty? (made)) "nothing was made"))
+        (testing "nor where the runtime does not say which clutches it has"
+          (is (string? (refused f nil)))
+          (is (empty? (made))))
+        (testing "a pair that stands is told so, and what runs is left"
+          (is (re-find #"Both are on this runtime already" (str (refused f [["nido-b" "b"] ["nido-b-c" "b-c"]]))))
+          (is (not-any? #(#{"rm" "stop"} (second %)) @log)))
+        (testing "its own networks, a clutch of another name, and a network that only carries a label stop nothing"
+          (is (nil? (refused f [["nido-b" "b"] ["nido-b-api" "b"] ["nido-bc" "bc"] ["theirs" "b-c"]]))))))
+    (testing "the longer one beside the shorter"
+      (is (str/includes? (str (refused #(runtime/up! call' (assoc s :clutch "b-c")) [["nido-b" "b"]]))
+                         "clutch b-c cannot stand beside clutch b:"))
+      (is (empty? (made))))))
+
 (deftest intake-leaves-the-core-to-an-upgrade-that-runs
   (with-aside
     (let [{:keys [ctrs call]} (fake-runtime "nido:one")]

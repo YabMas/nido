@@ -4,6 +4,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
+            [canvas.platform.clutch :as clutch]
             [canvas.platform.occupancy :as occupancy]
             [canvas.platform.secrets :as secrets]
             [canvas.platform.vcs-guard :as vcs-guard]
@@ -61,9 +62,10 @@
      :delegates [vcs-guard/signer-volumes]})
   (Operation ensure-signer!
     "Have a clutch's signer sign: its volumes and its key made where missing, its container started
-     or started again; answers what was done and the key's public half, or throws naming the signer."
+     or started again; answers what was done and the key's public half, or throws naming the signer —
+     or, before anything is made, a clutch on the runtime whose name and this one's extend each other."
     {:signature [:=> [:catn [:call fn?] [:settings :map] [:opts [:? [:maybe :map]]]] :map]
-     :delegates [signer-argv signer-key-argv inspect]})
+     :delegates [signer-argv signer-key-argv inspect names clutch/name-refusal]})
   (Operation names
     "The names of a clutch's containers and networks."
     {:signature [:=> [:catn [:clutch :string]] [:map-of :keyword :string]]})
@@ -292,8 +294,9 @@
     {:signature [:=> [:catn [:call fn?] [:name :string]] [:maybe :map]]})
   (Operation settled-zone
     "A clutch's settings with the zone it runs in: the one its containers carry, else the one the
-     settings name; refused, before anything is made, where that is none or no zone the image knows."
-    {:signature [:=> [:catn [:call fn?] [:settings :map]] :map] :delegates [inspect settings-of]})
+     settings name; refused, before anything is made, where that is none or no zone the image knows, and
+     where the clutch's name and that of one on the runtime extend each other."
+    {:signature [:=> [:catn [:call fn?] [:settings :map]] :map] :delegates [inspect settings-of names clutch/name-refusal]})
   (Operation up!
     "Bring a clutch up, idempotently, its signer first, and say what was done to each container: a missing dashboard
      is started on the release a dashboard-only upgrade moved it onto, where one is recorded."

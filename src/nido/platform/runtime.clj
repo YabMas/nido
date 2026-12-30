@@ -80,6 +80,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.platform.chat :as chat]
+            [nido.platform.clutch :as clutches]
             [nido.platform.config :as config]
             [nido.platform.core :as core]
             [nido.platform.docker-gate :as gate]
@@ -935,6 +936,25 @@
             (> (System/currentTimeMillis) end) false
             :else (do (Thread/sleep 500) (recur))))))
 
+(defn- must-stand-alone!
+  "Throw, naming both, where a clutch on the runtime and clutch `clutch` have names of which one extends
+   the other (`clutches/name-refusal`), and where the runtime does not say which clutches it has. They are
+   read off the networks as a gate reads them: labelled with a clutch and named as one of its own, a
+   clutch taken down with its volumes kept among them. Asked before anything of the clutch is made, by
+   each way in from the runtime's host. Two that stand already are both refused here, and nothing of
+   theirs is touched: what runs goes on."
+  [call clutch]
+  (let [out    (:out (must! call [(cli) "network" "ls" "--filter" "label=nido.clutch" "--format" "{{.Name}}\t{{.Label \"nido.clutch\"}}"]))
+        others (distinct (for [l (str/split-lines (str out))
+                               :let [[n c] (str/split (str/trim l) #"\t")]
+                               :when (and (seq c) (some #{n} (vals (select-keys (names c) [:network :api-network :ci-network]))))]
+                           c))]
+    (when-let [why (clutches/name-refusal clutch others)]
+      (throw (ex-info (str why (when (some #{clutch} others)
+                                 (str ". Both are on this runtime already: what of them runs goes on, but neither is brought up"
+                                      " again until one of the two is taken down with its volumes")))
+                      {:refused :clutch-name})))))
+
 (defn ^{:malli/schema [:=> [:cat fn? :map [:? [:maybe :map]]] :map]}
   ensure-signer!
   "Have clutch `settings`' signer sign, through the runtime's own socket: its volumes made where
@@ -945,6 +965,7 @@
    :made? (whether this made the key)}; throws, naming the signer, where it does not come to sign."
   [call {:keys [clutch] :as settings} & [{:keys [new?]}]]
   (pinned! settings)
+  (must-stand-alone! call clutch)
   (let [n (:signer (names clutch))
         {:keys [socket key]} (vcs-guard/signer-volumes clutch)
         as (get-in (inspect call n) ["Config" "User"])]
@@ -1209,7 +1230,8 @@
    were brought up with, read off their labels: another that `settings` asks for is kept as
    :zone-asked and not applied, since those containers would go on in theirs. One that has none takes
    the one `settings` names. Throws where that is none, or is no zone, before anything is made: a clutch
-   would otherwise run in UTC and nothing would say so."
+   would otherwise run in UTC and nothing would say so. As early it throws where the clutch may not stand
+   beside another on the runtime (`must-stand-alone!`)."
   [call {:keys [clutch zone] :as settings}]
   (let [ns    (names clutch)
         asked (not-empty (some-> zone str str/trim))
@@ -1217,13 +1239,15 @@
         held  (some #(:zone (settings-of (inspect call %)))
                     (mapcat (fn [r] [(get ns r) (prev-name (get ns r))]) roles))
         refuse! (fn [why] (throw (ex-info (str why ". Name the zone clutch " clutch " runs in, the host's as your shell reads it:\n  "
-                                               zone-arg) {:refused :zone})))]
-    (cond
-      (and held asked (not= held asked)) (assoc settings :zone held :zone-asked asked)
-      held                (assoc settings :zone held)
-      (nil? asked)        (refuse! "no zone is named, and the clutch has no container to read one off")
-      (zone-named? asked) (assoc settings :zone asked)
-      :else               (refuse! (str (pr-str asked) " is no zone this image knows")))))
+                                               zone-arg) {:refused :zone})))
+        settled (cond
+                  (and held asked (not= held asked)) (assoc settings :zone held :zone-asked asked)
+                  held                (assoc settings :zone held)
+                  (nil? asked)        (refuse! "no zone is named, and the clutch has no container to read one off")
+                  (zone-named? asked) (assoc settings :zone asked)
+                  :else               (refuse! (str (pr-str asked) " is no zone this image knows")))]
+    (must-stand-alone! call clutch)
+    settled))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map] [:sequential :map]]}
   up!

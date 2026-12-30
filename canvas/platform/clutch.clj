@@ -68,6 +68,10 @@
      short left, and last the lock file — holding the list's lock, for a verb removing the machine
      directory it made for a child."
     {:signature [:=> [:catn [:machine :string]] :any]})
+  (Operation name-refusal
+    "Why no clutch of a name stands beside those of the names given: one's name is the other's followed
+     by -…, so what the runtime holds under the longer one's is the shorter one's by its name too. Pure."
+    {:signature [:=> [:catn [:name :string] [:others [:sequential :string]]] [:maybe :string]]})
   (Operation check-registration!
     "Refuse a clutch request as register! would, against a machine directory's list as it stands,
      changing nothing — for a verb that must know its clutch will be taken before it does anything
@@ -85,7 +89,7 @@
     "Add a clutch to a machine directory's clutches.edn — the current one unless given another,
      as a verb gives the machine directory it made for its child, with a band reserve-band!
      answered — refusing a name already listed
-     there, a band sharing a port with another clutch's there, or a Slack source owned there by a
+     there or one name-refusal refuses beside a listed one, a band sharing a port with another clutch's there, or a Slack source owned there by a
      clutch other than the current one; every other source it is given — one no clutch owns there,
      or one the current clutch owns — becomes the registered clutch's in the same write, as its one
      owner. The first clutch a machine directory registers is named its
