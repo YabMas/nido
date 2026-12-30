@@ -34,10 +34,10 @@
     :bench
     "read off time -l by hand: a dashboard started as a preview over a home of its own that holds no project, after 25 rounds of its catalog, its frame and four pages asked for at once; peak resident 178520064"}}
   {:kind :session-start,
-   :peak-bytes 3040337920,
+   :peak-bytes 4728713216,
    :measured
-   {:at "2026-12-19T09:46:04.401822048Z",
+   {:at "2026-12-30T19:04:25.686262895Z",
     :host "devbox",
     :samples 2,
     :bench
-    "bb nido:bench:costs — nido session:up of a fresh brian session in nido's runtime (its worktree, its container from the project's session image, its copy of each service), the session container's memory peak at the end of its bring-up; peaks 2653052928, 3040337920"}}]}
+    "bb nido:bench:costs — nido session:up of a fresh brian session in nido's runtime (its worktree, its container from the project's session image, its copy of each service), the memory peaks of its container and of the verb container that brought it up, added; peaks 4459827200, 4728713216"}}]}
