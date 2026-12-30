@@ -240,3 +240,44 @@
         own   (adm "a" u 1000)
         whole (#'sut/reading (assoc base :admissions [own]))]
     (is (= whole (#'sut/reading (assoc base :admissions [own (assoc (adm "c" u 2000) :kind :container :pool "containers")]))))))
+
+(defn- hourly
+  "Hour buckets of a counter: [start first last] each."
+  [& bs]
+  (vec (for [[t a b] bs] {:t t :min a :max b :sum b :count 2 :last b :first a :first-t t})))
+
+(deftest a-day-read-from-hourly-figures-says-no-more-than-they-do
+  (let [unit (scope 1) t1 (+ from h)
+        of   (fn [slice]
+               (-> (reading {:from from :to to :now (+ to h) :admissions [(adm "a" unit (+ t1 s))]
+                             :events (life unit (+ t1 (* 2 s)) (+ t1 (* 60 s)))
+                             :series {[unit :unit/oom-kills nil] (hourly [t1 0 0])
+                                      ["nido-jobs.slice" :unit/oom-kills nil] slice}})
+                   :by first (select-keys [:ended :unknown])))]
+    (is (= {:ended 1 :unknown 0} (of (hourly [(- t1 h) 0 3] [t1 3 3] [(+ t1 h) 4 4]))))
+    (is (= {:ended 0 :unknown 1} (of (hourly [(- t1 h) 0 3] [t1 3 4] [(+ t1 h) 4 4])))
+        "a kill in the hour it ended in may have been its own"))
+  (is (= {"nido-core.service" 2}
+         (:service-oom-kills (reading {:from from :to to :now to :admissions [] :events []
+                                       :series {["nido-core.service" :unit/oom-kills nil] (hourly [from 1 2] [(+ from h) 2 3])}})))
+      "a kill within the day's first hour is counted"))
+
+(deftest a-day-before-a-move-is-read-from-the-hours-that-came-with-the-store
+  (let [d    (str (fs/create-temp-dir)) root (str (fs/path d "metrology")) unit "nido-core.service"
+        now  (System/currentTimeMillis)
+        day  (.minusDays (java.time.LocalDate/now) 2)
+        [f]  (#'sut/day-bounds (str day))]
+    (try
+      (doseq [t (range f (+ f (* 30 h)) (* 10 60 s))]
+        (store/append! root {:kind :fast :at t :covered #{unit}
+                             :points [{:unit unit :metric :unit/oom-kills :t t :v (if (< t (+ f (* 5 h))) 0 1)}
+                                      {:unit "host" :metric :host/psi-cpu-some-us :t t :v (* 1000 (- t f))}]})
+        (store/downsample! root t))
+      (doseq [x (store/left-by-a-move root)] (fs/delete (fs/path root x)))
+      (with-redefs [nido.platform.core/nido-home (constantly d)]
+        (with-redefs-fn {#'admission/*log-root* (constantly (fs/file d "log"))}
+          #(let [r (sut/day (str day))]
+             (is (= {unit 1} (:service-oom-kills r)))
+             (is (= 23.0 (get-in r [:pressure :cpu-some :covered-h])) "saying how much of the day it covers")
+             (is (< 99 (get-in r [:pressure :cpu-some :pct]) 101)))))
+      (finally (fs/delete-tree d)))))

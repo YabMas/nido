@@ -1109,3 +1109,19 @@
     (is (= #{"workstream:nido/ws-1" "workstream:nido/ws-2"} (set (keys (by :by-owner))))))
   (is (= {:unreadable "the core's AccountingRows: down"}
          (get-in (sut/model (assoc input :rows {:unreadable "the core's AccountingRows: down"})) [:jobs :by-owner]))))
+
+(deftest the-history-of-a-store-moved-without-its-finer-segments-is-the-whole-store-s
+  (let [d (str (fs/create-temp-dir)) whole (str (fs/path d "whole")) there (str (fs/path d "there"))
+        minute 60000 hour (* 60 minute) now (System/currentTimeMillis)
+        pass (fn [root t] (store/append! root {:kind :fast :at t :covered #{"a"}
+                                               :points [{:unit "a" :metric :unit/cpu-usec :t t :v (- t (- now (* 30 hour)))}]})
+               (store/downsample! root t))]
+    (try
+      (doseq [t (range (- now (* 30 hour)) (- now (* 2 hour)) (* 5 minute))] (pass whole t))
+      (fs/copy-tree whole there)
+      (doseq [f (store/left-by-a-move there)] (fs/delete (fs/path there f)))
+      (doseq [root [whole there] t (range (- now hour) now (* 5 minute))] (pass root t))
+      (let [of (fn [root] (#'sut/read-history root now (atom [])))]
+        (is (seq (of there)))
+        (is (= (of whole) (of there)) "no reading lost, none twice, over the seam"))
+      (finally (fs/delete-tree d)))))

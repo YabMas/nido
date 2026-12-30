@@ -80,7 +80,17 @@
     :unknown
     (let [s (series/window-stats xs)] {:p50 (:p50 s) :p95 (:p95 s) :n (:n s)})))
 
-(defn- before [points t] (filter #(<= (:t %) t) points))
+(defn- readings
+  "Counter `points` with each bucket as the two readings it says it had, its first and its last, so a
+   rise inside one — an hour, where that is the finest tier the store holds — is seen."
+  [points]
+  (mapcat (fn [x] (if (contains? x :first) [{:t (:t x) :v (:first x)} {:t (:t x) :v (:last x)}] [x])) points))
+
+(defn- from-reading
+  "Of `points`, in time order, those at `t` and after it, led by the newest before it where none is at it."
+  [points t]
+  (let [[b a] (split-with #(< (:t %) t) points)]
+    (if (= t (:t (first a))) a (concat (take-last 1 b) a))))
 
 (defn- outcome
   "What became of an allocation: {:outcome … :end ms}, its end where its scope was seen to vanish."
@@ -111,8 +121,7 @@
 
       :else
       (let [last-read (:t (last kills))
-            moved     (increase (concat (take-last 1 (before slice last-read))
-                                        (filter #(< last-read (:t %) (+ vanish 1)) slice)))]
+            moved     (increase (filter #(<= (:t %) vanish) (from-reading (readings slice) last-read)))]
         (cond
           (empty? slice)  {:outcome :unknown :why :no-slice-counter :end vanish}
           (pos? (or moved 0)) {:outcome :unknown :why :slice-killed :end vanish}
@@ -267,7 +276,7 @@
                              :when (and (= :unit/oom-kills m) (nil? l) (service-unit? clutches u))
                              :let [in (filter #(and (<= from (:t %)) (< (:t %) to)) pts)]
                              :when (seq in)]
-                         [u (long (increase in))]))
+                         [u (long (increase (readings in)))]))
         psi      (fn [m]
                    (let [pts (filter #(and (<= from (:t %)) (< (:t %) to)) (get series ["host" m nil]))
                          span (when (>= (count pts) 2) (- (:t (last pts)) (:t (first pts))))]

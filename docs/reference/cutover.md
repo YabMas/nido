@@ -96,10 +96,10 @@ volume. What it leaves behind on the host is of three kinds:
   units are that host's processes. The hourly figures (400 days) and the lifecycle events are
   carried, and with them the last hours' finer segments the hourly figures do not hold yet and the
   newest day of :fast passes, by which a unit that ended with the move is recorded vanished
-  (`nido.metrology.store/left-by-a-move`). The import says how much stayed. So right after the move
-  `nido:metrology:show` over a window of 14 days or less, and `nido:throughput` for a day before the
-  move, find little from before it; the Machine page's day and week read the hourly figures, and
-  Spend reads the core's rows, not these.
+  (`nido.metrology.store/left-by-a-move`). The import says how much stayed. A reading that reaches
+  back before the move is then of the hourly figures: `nido:metrology:show` names that tier,
+  `nido:throughput` does not and counts what an hour leaves open as unknown. The Machine page's day
+  and week read them anyway, and Spend reads the core's rows.
 - **Dead data**, read by nothing once the import is done: everything else of the old home — what
   the import copied (its records, the core's log, ledgers) and what it left behind (per-session
   Postgres data under `state/`, the `shared/`, `templates/` and `test-pg/` clusters, the migrated

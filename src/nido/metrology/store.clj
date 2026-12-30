@@ -446,21 +446,52 @@
 
 ;; ── reading ──────────────────────────────────────────────────────────────────
 
+(def ^:private by-fineness [:raw :1m :1h])
+
+(defn- first-start
+  "The time of the first row of the segment at `path`, or nil: a tier's rows are appended in time order."
+  [path]
+  (with-open [r (io/reader path)]
+    (some-> (.readLine ^java.io.BufferedReader r) (str/split #"\t" 2) first parse-long)))
+
+(defn- held-from
+  "From when tier `tier` of the store at `root` holds what was measured, read at `now`: from where its
+   retention begins, or from its oldest segment where that is later — a store begun since, or one
+   moved without its finer segments (`left-by-a-move`), holds nothing of what lies between; nil where
+   it holds none."
+  [root tier now]
+  (when-let [[s p] (first (segments root tier))]
+    (let [cut (- now (get-in tiers [tier :keep]))]
+      (if (<= s cut) cut (max cut (or (when-not (= :raw tier) (first-start p)) s))))))
+
 (defn- tier-for
-  "The finest tier whose retention still covers a window beginning at `from`, read at `now`."
-  [from now]
-  (some (fn [t] (when (>= from (- now (get-in tiers [t :keep]))) t)) [:raw :1m :1h]))
+  "The tier a window beginning at `from` is read from at `now`: the finest that holds it from there
+   (`held-from`), or whose retention covers it where no coarser tier holds anything of before what it
+   holds — of before the store's first measurement there is nothing to read, and the finest says the most
+   of the rest."
+  [root from now]
+  (let [held (into {} (map (fn [t] [t (held-from root t now)])) by-fineness)]
+    (some (fn [t]
+            (when (and (>= from (- now (get-in tiers [t :keep])))
+                       (or (some->> (held t) (>= from))
+                           (not-any? (fn [c]
+                                       ;; a bucket begins before the first point it holds
+                                       (when-let [h (held c)]
+                                         (or (nil? (held t)) (< h (floor-to (held t) (get-in tiers [c :bucket]))))))
+                                     (rest (drop-while #(not= t %) by-fineness)))))
+              t))
+          by-fineness)))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :keyword :int :int [:? [:maybe :string]]] :map]}
   read-window
   "One series — `unit`'s `metric` with `label`, none when it is nil — over [from, to), from the
-   finest tier whose retention covers the window, saying which: {:tier :raw :points [{:t :v}…]} or
+   finest tier that holds the window's beginning (`tier-for`), saying which: {:tier :raw :points [{:t :v}…]} or
    {:tier :1m|:1h :points [{:t :min :max :sum :count :last :first :first-t}…]} — bucket aggregates, never presented
    as raw points. A labelled series is never folded into another: each JVM, each database, is read
    on its own."
   ([root unit metric from to] (read-window root unit metric from to nil))
   ([root unit metric from to label]
-   (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
+   (let [tier (or (tier-for root from (System/currentTimeMillis)) :1h)
          this? #(and (= unit (:unit %)) (= metric (:metric %)) (= label (:label %)) (whole-row? %))
          pts (if (= :raw tier)
                (->> (raw-points root from to) (filter this?) (map #(select-keys % [:t :v :partial])))
@@ -471,11 +502,11 @@
 (defn ^{:malli/schema [:=> [:cat :string [:set :keyword] :int :int] :map]}
   read-series
   "Every series of the `metrics` over [from, to), whatever its unit and label, read in one pass of
-   the finest tier whose retention covers the window, as `read-window` reads one:
+   the finest tier that holds the window's beginning, as `read-window` reads one:
    {:tier :series {[unit metric label] [point-or-bucket …]}}, each series in time order — for a
    reader that wants a metric of every unit and would otherwise read the window once per unit."
   [root metrics from to]
-  (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
+  (let [tier (or (tier-for root from (System/currentTimeMillis)) :1h)
         xs (filter #(metrics (:metric %))
                    (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to)))]
     {:tier tier
@@ -499,7 +530,7 @@
   "The units the store holds points of in [from, to), from the tier `read-window` would read it
    from."
   [root from to]
-  (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
+  (let [tier (or (tier-for root from (System/currentTimeMillis)) :1h)
         xs (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to))]
     (vec (sort (distinct (keep :unit xs))))))
 
@@ -510,21 +541,24 @@
    carry none — a raw point where the raw tier holds the metric,
    else the newest 1-minute bucket, else the newest hour bucket, a bucket's :t its start and :v its
    last. Every unit any tier retains is in it, whatever pass kind wrote it and however long ago.
-   Each coarse tier is read only over the span the finer one no longer keeps, with an overlap of one
-   of its segments."
+   Each coarse tier is read only over the span the finer one does not hold (`held-from`), with an
+   overlap of one of its segments."
   [root now]
   (let [newest (fn [m {:keys [unit metric label t] :as x}]
                  (let [k [unit metric label]
                        o (get-in m k)]
                    (if (or (nil? o) (>= t (:t o))) (assoc-in m k (dissoc x :unit :metric :label)) m)))
-        from (fn [tier] (- now (get-in tiers [tier :keep])))
+        [r m h] (map #(held-from root % now) by-fineness)
+        end (inc now)
+        ;; up to where the finer tier holds, or all of it
+        upto (fn [finer tier] (if finer (min end (+ finer (get-in tiers [tier :segment]))) end))
         bucket-pt (fn [tier b] (cond-> {:unit (:unit b) :metric (:metric b) :label (:label b) :t (:t b) :v (:last b) :tier tier}
                                  (:partial b) (assoc :partial true)))
-        raw (reduce newest {} (map #(assoc % :tier :raw) (filter whole-row? (raw-points root (from :raw) (inc now)))))
+        raw (reduce newest {} (map #(assoc % :tier :raw) (filter whole-row? (when r (raw-points root r end)))))
         m1 (reduce newest {} (map #(bucket-pt :1m %)
-                                  (filter whole-row? (tier-buckets root :1m (from :1m) (+ (from :raw) (get-in tiers [:1m :segment]))))))
+                                  (filter whole-row? (when m (tier-buckets root :1m m (upto r :1m))))))
         h1 (reduce newest {} (map #(bucket-pt :1h %)
-                                  (filter whole-row? (tier-buckets root :1h (from :1h) (+ (from :1m) (get-in tiers [:1h :segment]))))))]
+                                  (filter whole-row? (when h (tier-buckets root :1h h (upto m :1h))))))]
     (merge-with (partial merge-with merge) h1 m1 raw)))
 
 (defn- shaped
@@ -540,20 +574,21 @@
 
 (defn- last-before
   "For every series any tier holds a point or bucket of before `from`, its newest — the latest
-   :t, a finer tier's on a tie — with :tier on it. Each tier is read from where its retention
-   begins at `now`; a coarser one only up to one of its segments past where the finer one's
-   retention begins, since within the finer one's span the finer is the newer."
+   :t, a finer tier's on a tie — with :tier on it. Each tier is read from where it holds anything at
+   `now` (`held-from`), a coarser one only the buckets that begin before the finer one does: past
+   there the finer holds every point, and says of each whether it lies before `from`, which a bucket
+   that `from` falls in does not."
   [root from now prefix]
-  (let [order [:raw :1m :1h]
+  (let [order by-fineness
         rank (zipmap order (range))
-        start (fn [tier] (- now (get-in tiers [tier :keep])))
-        upto (fn [tier] (if-let [finer (first (filter #(= tier (feeds %)) order))]
-                          (min from (+ (start finer) (get-in tiers [tier :segment])))
+        start (into {} (map (fn [t] [t (held-from root t now)])) order)
+        upto (fn [tier] (if-let [finer (some start (filter #(= tier (feeds %)) order))]
+                          (min from finer)
                           from))
         newer? (fn [a b] (or (> (:t a) (:t b)) (and (= (:t a) (:t b)) (< (rank (:tier a)) (rank (:tier b))))))]
     (reduce (fn [m tier]
               (let [lo (start tier) hi (upto tier)]
-                (if (< lo hi)
+                (if (and lo (< lo hi))
                   (reduce (fn [m x]
                             (let [k [(:unit x) (:metric x) (:label x)]
                                   x (assoc (shaped x) :tier tier)
@@ -566,7 +601,7 @@
 (defn ^{:malli/schema [:=> [:cat :string :int :int [:? [:maybe [:map [:tier {:optional true} [:enum :raw :1m :1h]]]]]]
                        [:map [:tier [:enum :raw :1m :1h]] [:series :map] [:before :map]]]}
   read-span
-  "Every series over [from, to) from one tier — the finest whose retention covers `from`, unless
+  "Every series over [from, to) from one tier — the finest that holds `from` (`tier-for`), unless
    `(:tier opts)` asks for another — each of its segments read once for all series:
    {:tier t :series {[unit metric label] [point-or-bucket …]} :before {[unit metric label] x}}.
    A series' points are raw {:t :v [:partial]} or bucket aggregates {:t :min :max :sum :count :last
@@ -582,7 +617,7 @@
   ([root from to] (read-span root from to nil))
   ([root from to opts]
    (let [now (System/currentTimeMillis)
-         tier (or (:tier opts) (tier-for from now) :1h)
+         tier (or (:tier opts) (tier-for root from now) :1h)
          series (reduce (fn [m x] (update m [(:unit x) (:metric x) (:label x)] (fnil conj []) (shaped x)))
                         {} (tier-xs root tier from to true (:unit-prefix opts)))]
      {:tier tier

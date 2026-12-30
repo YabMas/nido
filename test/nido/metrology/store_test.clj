@@ -447,12 +447,16 @@
     (let [now  (System/currentTimeMillis)
           t0   (* hour (quot (- now (* 40 hour)) hour))
           left-at (+ t0 (* 30 hour) (* 20 minute))
+          idle-at (+ t0 (* 9 hour) (* 25 minute))      ; a conversation nobody spoke in since
           unit "agent/claude/c1"
           here (str (fs/path parent "here")) there (str (fs/path parent "there")) whole (str (fs/path parent "whole"))
           pass (fn [root t covered]
                  (sut/append! root {:kind :fast :at t :covered covered :points (mapv #(pt % :unit/pids t 3) covered)})
                  (sut/append! root {:kind :agents :at t :covered #{unit}
-                                    :points [(pt unit :agent/output-tokens t (quot (- t t0) 1000)) (pt "agent-pass" :agent/pass t 1)]}))]
+                                    :points (cond-> [(pt unit :agent/output-tokens t (quot (- t t0) 1000)) (pt "agent-pass" :agent/pass t 1)]
+                                              (< t idle-at) (conj (assoc (pt "agent/claude/idle" :agent/output-tokens t (quot (- t t0) 100)) :label "opus")))}))
+          newest (fn [root] (into {} (for [[u ms] (sut/latest root now) [m ls] ms [l x] ls] [[u m l] (:v x)])))
+          value  (fn [x] (if (contains? x :count) (:last x) (:v x)))]
       (forget!)
       (doseq [t (range t0 left-at (* 5 minute))] (pass here t #{"old" "host-slice"}) (sut/downsample! here t))
       (sut/keep-agents-unread! here {:paths #{"/f"} :failed nil})
@@ -469,8 +473,22 @@
         (fs/copy-tree here whole)
         (fs/copy-tree here there)
         (doseq [f left] (fs/delete (fs/path there f)))
-        (is (= (get-in (sut/latest here now) [unit :agent/output-tokens nil :v])
-               (get-in (sut/latest there now) [unit :agent/output-tokens nil :v])) "its last figure is there")
+        (testing "the newest value of every series is there, an idle one's from the hour it was last read in"
+          (is (= (newest whole) (newest there)))
+          (is (contains? (newest there) ["agent/claude/idle" :agent/output-tokens "opus"])))
+        (testing "a span or window over the seam reads what the whole store has of it, none lost or counted twice"
+          (let [from (+ t0 (* 5 hour))]
+            (is (= :1h (:tier (sut/read-span there from now))) "the finest that holds its beginning")
+            (is (= :raw (:tier (sut/read-span whole from now))))
+            (is (= (:series (sut/read-span whole from now {:tier :1h})) (:series (sut/read-span there from now))))
+            (is (= (update-vals (:before (sut/read-span whole from now)) value) (update-vals (:before (sut/read-span there from now)) value)))
+            (let [w (sut/read-window there unit :agent/output-tokens from now)]
+              (is (= [:1h 25] [(:tier w) (count (:points w))]))
+              (is (= (get-in (sut/read-span whole from now {:tier :1h}) [:series [unit :agent/output-tokens nil]]) (:points w))))
+            (is (= :1h (:tier (sut/read-series there #{:agent/output-tokens} from now)))))
+          (let [tail (+ t0 (* 30 hour))]
+            (is (= :1m (:tier (sut/read-span there tail now))) "and the finer one from where it holds")
+            (is (= (:series (sut/read-span whole tail now {:tier :1m})) (:series (sut/read-span there tail now))))))
         (testing "the collector goes on: the same hours and events as had the whole store moved"
           (doseq [root [whole there]]
             (forget!)
@@ -479,6 +497,11 @@
           (let [of (fn [root d] (into {} (filter #(str/starts-with? (key %) d) (files root))))]
             (is (= (of whole "1h/") (of there "1h/")))
             (is (= (of whole "events/") (of there "events/"))))
+          (testing "a conversation resumed after it knows what it had spent"
+            (let [from (+ left-at (* 3 hour)) ks [["agent/claude/idle" :agent/output-tokens "opus"] [unit :agent/output-tokens nil]]
+                  before (fn [root] (update-vals (select-keys (:before (sut/read-span root from now)) ks) value))]
+              (is (= 2 (count (before there))))
+              (is (= (before whole) (before there)))))
           (is (= #{"old" "host-slice"} (set (map :unit (filter #(= :vanished (:event %)) (sut/events there t0 now)))))
               "a unit that ended with the move is not read as live for ever"))))
     (testing "a store with no hour yet, or none at all, leaves nothing"
@@ -486,4 +509,8 @@
       (is (= [] (sut/left-by-a-move (str (fs/path parent "none")))))
       (let [r (str (fs/path parent "young"))]
         (sut/append! r {:kind :fast :at (System/currentTimeMillis) :covered #{"a"} :points [(pt "a" :unit/pids (System/currentTimeMillis) 1)]})
-        (is (= [] (sut/left-by-a-move r)))))))
+        (is (= [] (sut/left-by-a-move r)))
+        (dotimes [_ 3] (sut/downsample! r (+ (System/currentTimeMillis) (* 5 minute))))
+        (is (fs/exists? (fs/path r "1m")))
+        (is (= :raw (:tier (sut/read-window r "a" :unit/pids (- (System/currentTimeMillis) (* 5 hour)) (System/currentTimeMillis))))
+            "a window from before a new store's first point is read from the finest: no other holds more")))))

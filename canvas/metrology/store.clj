@@ -46,15 +46,15 @@
     {:signature [:=> [:catn [:root :string]] [:vector :string]]})
   (Operation read-window
     "One series — a unit's metric with a label, or none — over a window, from the finest tier that
-     still covers it, saying which."
+     holds its beginning, by what is on disk and not by retention alone, saying which."
     {:signature [:=> [:catn [:root :string] [:unit :string] [:metric :keyword] [:from :int] [:to :int]
                       [:label [:? [:maybe :string]]]] :map]})
   (Operation read-series
     "Every series of a set of metrics over a window, whatever its unit and label, read in one pass
-     of the finest tier that still covers it, saying which."
+     of the finest tier that holds its beginning, saying which."
     {:signature [:=> [:catn [:root :string] [:metrics [:set :keyword]] [:from :int] [:to :int]] :map]})
   (Operation read-span
-    "Every series over a window from one tier — the finest that still covers it, unless a coarser
+    "Every series over a window from one tier — the finest that holds its beginning, unless a coarser
      one is asked for — each segment of it read once for all series: the points or bucket
      aggregates of each series keyed by unit, metric and label, saying which tier — and, for each
      series it holds a point of before the window, its last point or bucket before it, from
