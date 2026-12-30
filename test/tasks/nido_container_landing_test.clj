@@ -49,6 +49,24 @@
   (is (= "a / b · exit 1" (#'c/build-refusal {:exit 1} ["#7 [2/3] RUN x" "#7 0.1 a" "#7 0.2 b" "#7 ERROR: process x"]))
       "a step that says no error is quoted by its last lines"))
 
+;; 2026-12-30: Launchpad answered 503 for git's packages, and the refusal quoted apt's package names
+(deftest a-failed-image-build-is-told-by-its-errors-not-by-a-name-with-error-in-it
+  (let [why (#'c/build-refusal {:exit 1} (str/split-lines (slurp "test/fixtures/image-build/apt-503.log")))
+        of  (fn [& said] (#'c/build-refusal {:exit 1} (concat (map #(str "#7 0.1 " %) said) ["#7 0.2 the end" "#7 ERROR: process x"])))]
+    (is (str/includes? why "503  Service Unavailable"))
+    (is (str/starts-with? why "E: Failed to fetch https://ppa.launchpadcontent.net/"))
+    (is (not (str/includes? why "liberror-perl")))
+    (testing "a tool's own word for an error, wherever it stands in its line"
+      (doseq [l ["npm error code 1" "curl: (22) The requested URL returned error: 503" "ERROR: no matching distribution"
+                 "keep.c:12:3: error: expected ';'" "TypeError: x is not a function" "Execution error (FileNotFoundException) at a/b."
+                 "java.net.ConnectException: Connection refused" "Errors were encountered while processing:" "E: Version '1' for 'git' was not found"]]
+        (is (= (str l " · exit 1") (of l)))))
+    (testing "and none inside a longer word, a package's name or a path"
+      (doseq [l ["git git-man liberror-perl" "Setting up libgpg-error0:amd64 (1.47) ..." "Get:3 libgpg-error-l10n all 1.47"
+                 "gcc -Wall -Werror -o /nido-keep" "COPY src/error.clj" "unpacking node_modules/error/index.js" "wrote /tmp/error: 3 files"
+                 "added error-stack-parser@2.1.4" "FILE: x"]]
+        (is (= (str l " / the end · exit 1") (of l)))))))
+
 (deftest npm-is-tried-again-twice-at-most
   ;; an install that failed, and one that npm calls good and that lacks a native package: npm leaves
   ;; an optional one out where its download fails, and exits 0

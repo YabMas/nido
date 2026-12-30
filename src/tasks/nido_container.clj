@@ -664,6 +664,12 @@
     (prn r)
     (when-not (every? #{:replaced :current} (vals r)) (System/exit 1))))
 
+(def ^:private says-an-error
+  "What a tool writes on the line that says what went wrong: the word error, standing by itself; an
+   exception's name before its message; or apt's `E: `. Never error inside a longer word, a package's name
+   or a path, which a download's own progress is full of (liberror-perl, libgpg-error0)."
+  #"(?i:(?<![\w/.@-])errors?(?![\w/@-]|\.\w))|\w(?:Error|Exception): |^E: ")
+
 (defn- build-refusal
   "Why the image build whose run ended as `r`, having printed `lines` (its errors among them), made no
    image: what kept it from running; else what the BuildKit step that failed printed as its error, its
@@ -673,7 +679,7 @@
   (or (:message r)
       (when-let [n (some #(second (re-find #"^#(\d+) ERROR:" %)) lines)]
         (let [said (keep #(second (re-find (re-pattern (str "^#" n " [\\d.]+ +(.*\\S)")) %)) lines)
-              ls   (or (seq (take 6 (filter #(re-find #"(?i)error" %) said))) (seq (take-last 6 said)))]
+              ls   (or (seq (take 6 (filter #(re-find says-an-error %) said))) (seq (take-last 6 said)))]
           (when ls
             (str (str/join " / " (map #(let [l (str/trim %)] (subs l 0 (min 300 (count l)))) ls)) " · exit " (:exit r)))))
       (str "exit " (:exit r) (when-let [ls (seq (take-last 4 (remove str/blank? lines)))]

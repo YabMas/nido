@@ -1,0 +1,23 @@
+#12 88.92 The following additional packages will be installed:
+#12 88.93   git-man liberror-perl
+#12 88.93 Suggested packages:
+#12 88.93   gettext-base git-doc git-email git-gui gitk gitweb git-cvs git-svn
+#12 88.93 Recommended packages:
+#12 88.93   patch less
+#12 88.95 The following NEW packages will be installed:
+#12 88.95   git git-man liberror-perl
+#12 89.19 0 upgraded, 3 newly installed, 0 to remove and 12 not upgraded.
+#12 89.19 Need to get 10.2 MB of archives.
+#12 89.19 After this operation, 42.3 MB of additional disk space will be used.
+#12 89.19 Get:1 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 liberror-perl all 0.17029-2ubuntu0.1 [24.1 kB]
+#12 115.5 Ign:2 https://ppa.launchpadcontent.net/git-core/ppa/ubuntu noble/main amd64 git-man all 1:2.56.1-0ppa1~ubuntu24.04.1
+#12 120.8 Ign:3 https://ppa.launchpadcontent.net/git-core/ppa/ubuntu noble/main amd64 git amd64 1:2.56.1-0ppa1~ubuntu24.04.1
+#12 126.0 Err:2 https://ppa.launchpadcontent.net/git-core/ppa/ubuntu noble/main amd64 git-man all 1:2.56.1-0ppa1~ubuntu24.04.1
+#12 126.0   503  Service Unavailable [IP: 185.125.189.186 443]
+#12 131.3 Err:3 https://ppa.launchpadcontent.net/git-core/ppa/ubuntu noble/main amd64 git amd64 1:2.56.1-0ppa1~ubuntu24.04.1
+#12 131.3   503  Service Unavailable [IP: 185.125.189.186 443]
+#12 131.3 Fetched 24.1 kB in 42s (568 B/s)
+#12 131.3 E: Failed to fetch https://ppa.launchpadcontent.net/git-core/ppa/ubuntu/pool/main/g/git/git-man_2.56.1-0ppa1%7eubuntu24.04.1_all.deb  503  Service Unavailable [IP: 185.125.189.186 443]
+#12 131.3 E: Failed to fetch https://ppa.launchpadcontent.net/git-core/ppa/ubuntu/pool/main/g/git/git_2.56.1-0ppa1%7eubuntu24.04.1_amd64.deb  503  Service Unavailable [IP: 185.125.189.186 443]
+#12 131.3 E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?
+#12 ERROR: process "/bin/sh -c apt-get update && apt-get install -y --no-install-recommends       curl ca-certificates python3 perl procps ripgrep jq rlwrap zsh openssh-client xz-utils tini rsync       postgresql-client sqlite3 software-properties-common gpg-agent libnss-wrapper tzdata tzdata-legacy  && add-apt-repository -y ppa:git-core/ppa && apt-get update  && apt-get install -y --no-install-recommends git=${GIT_VERSION}  && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100
