@@ -2002,19 +2002,55 @@
         (sort-by (comp - count key) moves)))
 
 (def ^:private repository-files
-  "The files by which a repository or a workspace names another directory by its path: a jj
-   workspace's .jj/repo and a jj store's git_target, a git worktree's .git file, and in a git
-   directory a worktree's gitdir, the objects it borrows (alternates) and its configuration, whose
-   remotes may be paths."
-  #"(/\.jj/repo|/\.jj/repo/(store/git_target|config\.toml)|/\.git|(/\.git|/\.jj/repo/store/git)(/modules/.+)?/(worktrees/[^/]+/(gitdir|config\.worktree)|config|config\.worktree|objects/info/alternates))$")
+  "Every file by which a repository or a workspace names another directory by its path, as
+   gitrepository-layout(5) and jj's store lay them out. jj's: a workspace's .jj/repo and its settings,
+   and of a store its git_target, its settings and the index of where its workspaces lie. git's: a
+   worktree's or a submodule's .git file, and in a git directory — the group, which is one only where
+   what holds it is (`git-directory?`) — its configuration (remotes, core.worktree, core.hooksPath, what
+   it includes), the directory it shares (commondir), the worktree it is of (gitdir), the objects it
+   borrows, and the remotes git kept as files."
+  #"/(?:\.git|\.jj/repo|\.jj/workspace-config\.toml|\.jj/repo/(?:store/git_target|config\.toml|workspace_store/index)|(config|config\.worktree|commondir|gitdir|objects/info/(?:http-)?alternates|(?:branches|remotes)/[^/]+))$")
+
+(defn- git-directory?
+  "Whether `d` is a git directory a pointer in it may be rewritten in: a .git or a jj store's own; or, by
+   what git asks of one, a submodule's or a worktree's in such a one, one a .git file names (`named`), or
+   one in no working copy (`inside?`), a bare one's — in a working copy it may be a fixture it tracks."
+  [d named inside?]
+  (let [d (str d) under? (fn [p] (or (= d p) (str/starts-with? d (str p "/"))))]
+    (or (boolean (re-find #"/(\.git|\.jj/repo/store/git)$" d))
+        (and (or (not inside?) (re-find #"/(\.git|\.jj/repo/store/git)/" d) (some under? named))
+             (fs/regular-file? (fs/path d "HEAD"))
+             (or (fs/directory? (fs/path d "objects")) (fs/regular-file? (fs/path d "commondir")))))))
 
 (defn- own-of-a-repository?
   "Whether the file `f`, one of `repository-files` by its path, is a repository's own and not a file one
    tracks. Neither VCS tracks anything below a directory named .git; git tracks one named .jj like any
    other (a fixture), so that one is a workspace's only with the state jj keeps of its working copy."
   [f]
-  (let [[_ dir] (re-find #"^(.*/\.jj)/repo(?:/|$)" (str f))]
+  (let [[_ dir] (re-find #"^(.*/\.jj)/(?:repo(?:/|$)|workspace-config)" (str f))]
     (or (nil? dir) (fs/exists? (fs/path dir "working_copy" "tree_state")))))
+
+(defn- workspaces-moved
+  "jj's index of a store's workspaces, `s` — its bytes as characters: protobuf, one {1: name, 2: path}
+   for each — with each path as `move` answers it. Throws where it is not that."
+  [s move]
+  (let [utf8   #(String. (.getBytes ^String % "ISO-8859-1") "UTF-8")
+        bytes* #(String. (.getBytes ^String % "UTF-8") "ISO-8859-1")
+        fields (fn [s] (loop [i 0 out []]
+                         (if (= i (count s))
+                           out
+                           (let [[n j] (loop [j (inc i) shift 0 n 0]
+                                         (let [b (int (nth s j)) n (+ n (bit-shift-left (bit-and b 0x7f) shift))]
+                                           (if (< b 0x80) [n (inc j)] (recur (inc j) (+ shift 7) n))))]
+                             (when-not (= 2 (bit-and 7 (int (nth s i)))) (throw (ex-info "not an index of workspaces" {})))
+                             (recur (+ j n) (conj out [(int (nth s i)) (subs s j (+ j n))]))))))
+        field  (fn [[tag v]] (str (char tag)
+                                  (loop [n (count v) out ""] (if (< n 0x80) (str out (char n)) (recur (quot n 0x80) (str out (char (+ 0x80 (rem n 0x80)))))))
+                                  v))]
+    (apply str (for [[tag v] (fields s)]
+                 (field [tag (if (= 0x0a tag)
+                               (apply str (for [[t p] (fields v)] (field [t (if (= 0x12 t) (bytes* (move (utf8 p))) p)])))
+                               v)])))))
 
 (defn- untracked?
   "Whether the repository of working copy `wc` says it does not track the link `f` in it: git's index
@@ -2045,7 +2081,7 @@
    would then hold it, but one that is a session's worktree: it lies where one of `sessions` lay, or
    directly in one of `worktrees` (each named by the source's path), and is `untracked?`. Links are not followed. A git directory's objects and a jj one's operations hold neither and
    are not read. Answers {:files :links :kept}: how many of each it rewrote, and {working copy → the
-   links in it left leading to where a moved directory was}. Asks git and jj, by bounded calls."
+   links in it left leading to where a moved directory was, and an index of workspaces that does not read}. Asks git and jj, by bounded calls."
   [moves & [{:keys [lay sessions worktrees]}]]
   (let [r     (clutch/relocator moves)
         files (atom 0) links (atom 0) kept (atom (sorted-map))
@@ -2055,6 +2091,8 @@
         keep!  (fn [wc f] (swap! kept update wc (fnil conj []) (str f)))
         link-to! (fn [f t] (fs/delete f) (fs/create-sym-link f t) (swap! links inc))
         inside (atom ())               ; the working copies the walk is in, the innermost first
+        named  (atom #{})              ; the git directories the .git files met so far name
+        git?   (fn [d] (git-directory? d @named (seq @inside)))
         came  (sort-by (juxt (comp - count second) (comp - count first))
                        (for [[from to] moves :when (and (not= from to) (string? to) (not= "/" to) (fs/directory? to))] [from to]))
         there (fn [p] (some (fn [[from to]] (when (or (= p to) (str/starts-with? p (str to "/"))) (str (get lay to from) (subs p (count to))))) came))
@@ -2075,30 +2113,45 @@
                     (cond (nil? wc) (link-to! f t)
                           (or (sessions (str f)) (worktrees (str (fs/parent f)))) (swap! asked conj [wc f t])
                           :else (keep! wc f)))))
+        named! (fn [d]
+                 (let [f (fs/path d ".git")]
+                   (when (fs/regular-file? f {:nofollow-links true})
+                     (when-let [t (second (re-find #"^gitdir: ([^\n]+)" (slurp (str f))))]
+                       (swap! named conj (norm d (or (here d t) t)))))))
+        ;; jj writes it relative to the store, and may have written a path whole
+        index! (fn [f]
+                 (let [s  (slurp (str f) :encoding "ISO-8859-1")
+                       s' (try (workspaces-moved s #(or (here (fs/parent (fs/parent f)) %) %))
+                               (catch Exception _ (keep! (str (first @inside)) f) s))]
+                   (when (not= s s') (spit (str f) s' :encoding "ISO-8859-1") (swap! files inc))))
+        text! (fn [f]
+                (let [s  (slurp (str f))
+                      ;; a file that is one path, which jj writes relative and git can
+                      [_ pre t] (when (#{"repo" "git_target" ".git" "gitdir" "commondir"} (str (fs/file-name f)))
+                                  (re-find #"^(gitdir: )?([^/\s][^\n]*)\n?$" s))
+                      t' (when t (here (fs/parent f) t))
+                      s' (if t' (str pre t' (when (str/ends-with? s "\n") "\n")) (r s))]
+                  (when (not= s s') (spit (str f) s') (swap! files inc))))
         file! (fn [f]
-                (when (and (re-find repository-files (str f)) (own-of-a-repository? f))
-                  (let [s  (slurp (str f))
-                        ;; a file that is one path, which jj writes relative and git can
-                        [_ pre t] (when (#{"repo" "git_target" ".git" "gitdir"} (str (fs/file-name f)))
-                                    (re-find #"^(gitdir: )?([^/\s][^\n]*)\n?$" s))
-                        t' (when t (here (fs/parent f) t))
-                        s' (if t' (str pre t' (when (str/ends-with? s "\n") "\n")) (r s))]
-                    (when (not= s s') (spit (str f) s') (swap! files inc)))))]
+                (when-let [[_ in-git] (re-find repository-files (str f))]
+                  (when (and (own-of-a-repository? f)
+                             (or (nil? in-git) (git? (subs (str f) 0 (- (count (str f)) (count in-git) 1)))))
+                    (if (= "index" (str (fs/file-name f))) (index! f) (text! f)))))]
     (doseq [d roots]
       (fs/walk-file-tree
        d {:pre-visit-dir (fn [d _]
-                           (cond (re-find #"(/\.git|/\.jj/repo/store/git)(/modules/.+)?/objects$" (str d))
-                                 (let [f (fs/path d "info" "alternates")] (when (fs/regular-file? f) (file! f)) :skip-subtree)
+                           (cond (and (= "objects" (str (fs/file-name d))) (git? (fs/parent d)))
+                                 (do (doseq [f ["alternates" "http-alternates"] :let [f (fs/path d "info" f)] :when (fs/regular-file? f)] (file! f))
+                                     :skip-subtree)
                                  (re-find #"/\.jj/repo/(op_store|index|store/extra)$" (str d)) :skip-subtree
                                  :else (do (when (some #(fs/exists? (fs/path d %) {:nofollow-links true}) [".git" ".jj"])
-                                             (swap! inside conj (str d)))
+                                             (swap! inside conj (str d))
+                                             (named! d))
                                            :continue)))
           :post-visit-dir (fn [d _] (when (= (str d) (first @inside)) (swap! inside rest)) :continue)
           :visit-file (fn [f ^java.nio.file.attribute.BasicFileAttributes at]
                         (cond (.isSymbolicLink at) (link! f)
-                              (and (.isRegularFile at)
-                                   (#{"repo" "git_target" ".git" "gitdir" "config" "config.worktree" "config.toml"} (str (fs/file-name f))))
-                              (file! f))
+                              (.isRegularFile at) (file! f))
                         :continue)
           :visit-file-failed (fn [_ _] :continue)}))
     ;; asked once every pointer is rewritten: a worktree's repository answers only then

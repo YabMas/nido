@@ -2195,6 +2195,61 @@
                  [(sh! (str "git -C '" to "/p' remote get-url up")) (sh! (str "git -C '" to "/p' remote get-url app"))]))
           (is (= {:files 0 :links 0 :kept {}} (#'nc/relocate-checkouts! moves)) "once"))))))
 
+(deftest every-file-by-which-a-repository-names-another-directory-follows
+  ;; gitrepository-layout(5)'s and jj's store's, each on its own: what one of them still named would
+  ;; go on leaning on the source
+  (with-parent
+    (fn [parent]
+      (let [parent (str (fs/canonicalize parent)) to (str parent "/code") path "/src/p/x"
+            bare!  (fn [d] (put-file! to d "HEAD" "ref: refs/heads/main\n") (fs/create-dirs (fs/path to d "objects" "info")))
+            of-git (fn [d] (for [f ["config" "config.worktree" "objects/info/alternates" "objects/info/http-alternates" "remotes/o" "branches/o"]] (str d "/" f)))
+            of-wt  (fn [d] (for [f ["commondir" "gitdir" "config.worktree"]] (str d "/" f)))
+            gits   ["p/.git" "p/.git/modules/lib/a" "p/.git/worktrees/w/modules/lib/a" "p/.jj/repo/store/git" "bare.git" "named/.bare"]
+            follow (concat ["p/lib/a/.git" "w/.git" "w/.jj/repo" "p/.jj/workspace-config.toml" "p/.jj/repo/config.toml" "p/.jj/repo/store/git_target"]
+                           (mapcat of-git gits)
+                           (mapcat #(of-wt (str % "/worktrees/w")) gits))
+            ;; the person's programs, what a configuration includes, where something once came from; and what a repository may track
+            left   ["p/.git/hooks/post-commit" "p/.git/more" "p/.git/logs/HEAD" "p/.git/FETCH_HEAD" "p/config" "p/commondir"
+                    "p/test/bare.git/config" "p/test/bare.git/worktrees/w/commondir"]
+            text   (fn [f p] (cond (re-find #"/\.git$" f) (str "gitdir: " p "\n")
+                                   (re-find #"/config(\.worktree)?$" f) (str "[core]\n\tworktree = " p "\n\thooksPath = \"" p "\"\n[includeIf \"gitdir:" p "/\"]\n\tpath = " p "\n[remote \"o\"]\n\turl = file://" p "\n")
+                                   :else (str p "\n")))]
+        (doseq [d (conj gits "p/test/bare.git")]
+          (bare! d)
+          (put-file! to d "worktrees" "w" "HEAD" "x"))
+        (put-file! to "named" ".git" "gitdir: ./.bare\n")
+        (doseq [d ["p" "w"]] (put-file! to d ".jj" "working_copy" "tree_state" ""))
+        (doseq [f (concat follow left)] (put-file! to f (text f path)))
+        (#'nc/relocate-checkouts! (into {} (for [d ["p" "w" "bare.git" "named"]] [(str "/src/" d) (str to "/" d)])))
+        (doseq [f follow] (is (= (text f (str to "/p/x")) (slurp (str to "/" f))) f))
+        (doseq [f left] (is (= (text f path) (slurp (str to "/" f))) (str f " is left")))))))
+
+(deftest a-store-finds-its-workspaces-and-a-bare-repository-its-worktrees-where-they-came-to-lie
+  ;; as git and jj write them, carried to where they no longer lie beside each other as they did
+  (with-parent
+    (fn [parent]
+      (let [parent (str (fs/canonicalize parent)) src (str parent "/src") to (str parent "/code")
+            sh! (fn [s] (let [r (babashka.process/sh {:dir parent :extra-env {"GIT_CONFIG_GLOBAL" "/dev/null" "GIT_CONFIG_SYSTEM" "/dev/null"
+                                                                              "XDG_CONFIG_HOME" (str parent "/xdg")
+                                                                              "JJ_CONFIG" "/dev/null" "JJ_USER" "x" "JJ_EMAIL" "x@x"}} "sh" "-ec" s)]
+                          (is (= 0 (:exit r)) (:err r)) (str/trim (:out r))))
+            far (apply str (repeat 150 "f"))]
+        (sh! (str "mkdir -p src/deep code; cd src; git init -q s; git -C s -c user.name=x -c user.email=x@x commit -q --allow-empty -m one
+              git clone -q --bare s bare.git; git -C bare.git worktree add -q ../deep/bw -b bw
+              mkdir named; git clone -q --bare s named/.bare; echo 'gitdir: ./.bare' > named/.git; git -C named worktree add -q ../deep/nw -b nw
+              jj --quiet git init j; cd j; jj --quiet workspace add ../deep/é; jj --quiet workspace add ../deep/" far "; cd ../..
+              cp -Rp src/bare.git src/named src/j code; cp -Rp src/deep wts; mv src gone"))
+        (let [moves (into {(str src "/deep") (str parent "/wts")} (for [d ["bare.git" "named" "j"]] [(str src "/" d) (str to "/" d)]))]
+          (#'nc/relocate-checkouts! moves)
+          (doseq [[r w] [["bare.git" "bw"] ["named" "nw"]]]
+            (is (str/includes? (sh! (str "git -C code/" r " worktree list --porcelain")) (str "worktree " parent "/wts/" w "\n")) r)
+            (is (= w (sh! (str "git -C wts/" w " branch --show-current")))))
+          (doseq [w ["é" far]]
+            (is (= (str parent "/wts/" w) (sh! (str "cd code/j; jj --ignore-working-copy workspace root --name " w)))))
+          (is (= {:files 0 :links 0 :kept {}} (#'nc/relocate-checkouts! moves)) "once")
+          (put-file! to "j" ".jj" "repo" "workspace_store" "index" "no index")
+          (is (= {(str to "/j") [(str to "/j/.jj/repo/workspace_store/index")]} (:kept (#'nc/relocate-checkouts! moves))) "one that does not read is left, and named"))))))
+
 (deftest a-relative-link-is-read-from-where-it-lay-at-the-source
   ;; carried by way of a transfer directory, whose path is among the moves too and may be the longer
   (with-parent
