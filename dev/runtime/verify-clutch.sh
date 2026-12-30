@@ -1240,7 +1240,8 @@ dcid0=$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | t
 origin_main $LANDED
 r=$(land "{:commit \"$LANDED\" :surface-only? true :dir \"/etc\"}"); echo "  | $r"
 lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1)
-wd=$(docker inspect -f '{{.Config.WorkingDir}}' $P-upgrade 2>/dev/null || echo gone)
+# (a missed inspect prints an empty line: kept out, or it would stand before the word)
+wd=$(docker inspect -f '{{.Config.WorkingDir}}' $P-upgrade 2>/dev/null) || wd=gone
 case "$r" in *":started"*) ok "the core started it for a Job's token (the one move of a release core.sock is asked)";; *) bad "land-upgrade from a Job: $r";; esac
 [ "$wd" = /opt/nido/src ] || [ "$wd" = gone ] && ok "the upgrader works in its own release's source, not the /etc the asker named ($wd)" || bad "the upgrader works in $wd"
 v=$(verdict $lid); echo "  | $v"

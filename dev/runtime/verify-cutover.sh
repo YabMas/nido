@@ -94,25 +94,34 @@ step() { STEP="$*"; echo; echo "== $*"
 cli() { docker exec -i $P-cli nido "$@" 2>&1 | grep -v "nido launcher"; }
 probe() { docker exec $P-cli bb --config /opt/nido/src/bb.edn /opt/nido/src/dev/runtime/probe.clj "$@" 2>&1 | grep -v "nido launcher"; }
 . dev/runtime/cutover-block.sh  # cutover_block
+# -e as it stands: on until the import is in, off from there (GOON), where every check reports
+strict() { [ -n "${GOON:-}" ] || set -e; }
 # run block <id> in this shell (its names set here), its output kept in $T/<id>.out
 run_block() {
   b=$(cutover_block "$1"); echo "$1" >> "$T/blocks.run"
   [ -n "$b" ] || { bad "docs/reference/cutover.md has no block # cutover $1"; return 1; }
   echo "  \$ $(printf %s "$b" | head -c 400)" | sed 's/^/  /'
-  set +e; eval "$b" > "$T/step.out" 2>&1; e=$?; set -e
+  set +e; eval "$b" > "$T/step.out" 2>&1; e=$?; strict
   sed 's/^/  | /' "$T/step.out" | grep -v -e "nido launcher" -e Downloading | tail -${TAIL:-25}
   return $e
 }
 
 # What is this run's, by exact name or by a label of exactly $C — never by a prefix, which another
 # rehearsal's (C=$C-2) shares. The gates and the signer carry no clutch label; the volumes carry none.
+# An inspect of a name the runtime does not hold prints an EMPTY LINE and exits 1 (Docker 29): that it is
+# there is told by the exit, and that it is not by the runtime's own words, never by what was printed.
+gone() { # <container|volume> <name>: the runtime said it holds none; one that could not be asked is not gone
+  _g=$(docker "$1" inspect "$2" 2>&1 >/dev/null) && return 1; printf %s "$_g" | grep -qi "no such $1"
+}
+none_left() { _l=$(docker ps -aq --filter "label=nido.clutch=$n") && [ -z "$_l" ]; }  # the runtime listed, and none
 own_containers() { # their ids
   docker ps -aq --no-trunc --filter "label=nido.clutch=$C"
-  for r in gate ci-gate signer; do for x in "$P-$r" "$P-$r-prev"; do docker container inspect -f '{{.Id}}' "$x" 2>/dev/null || true; done; done
+  for r in gate ci-gate signer; do for x in "$P-$r" "$P-$r-prev"; do
+    _i=$(docker container inspect -f '{{.Id}}' "$x" 2>/dev/null) && echo "$_i" || true; done; done
 }
-own_volumes() { # the names of those that are there
+own_volumes() { # the names of those that are there; one that could not be read counts as there
   for v in machine code claude cache ctl secrets signer signer-key; do echo "$P-$v"; done | cat - "$T.volumes" 2>/dev/null \
-    | sort -u | while read -r v; do docker volume inspect "$v" >/dev/null 2>&1 && echo "$v" || true; done
+    | sort -u | while read -r v; do gone volume "$v" || echo "$v"; done
 }
 clear_clutch() {
   for i in $(own_containers | sort -u); do docker rm -f "$i" >/dev/null 2>&1 || true; done
@@ -428,7 +437,7 @@ e=0; TAIL=6 run_block "7 · import · $c" || e=$?
 [ $e != 0 ] && grep -q "nothing was copied" $T/step.out && ! grep -q "runtime:import · copying" $T/step.out \
   && ok "a CODE that copies a directory where its paths would not follow is refused, nothing copied: $(grep -o 'REFUSED.*' $T/step.out | head -c 200)" || bad "a CODE astray: exit $e · $(tail -1 $T/step.out)"
 CODE=$RCODE_KEPT
-docker volume inspect "$P-code" >/dev/null 2>&1 && bad "the refused imports made the code volume" || ok "and no code volume was made"
+gone volume "$P-code" && ok "and no code volume was made" || bad "the refused imports made the code volume, or it could not be asked for"
 
 step "7 · import · $c"
 t0=$(date +%s)
@@ -461,6 +470,7 @@ for try in 1 2 3; do
 done
 [ $cuts = 0 ] || { [ $e = 0 ] && ok "cut off $cuts time(s) and run again, the import ended well"; }
 if [ $e = 0 ]; then ok "imported in $(( $(date +%s) - t0 ))s"; else bad "import failed"; exit 1; fi
+GOON=1; set +e  # from here every check reports, and the run goes on to the teardown
 grep -q "^serving:  *yes" $T/step.out && ok "the block ends with the core serving, which the import waited for" || bad "the block says: $(grep '^serving' $T/step.out)"
 # every repository the copied directories hold is read: counted here, on the side they came from, as the
 # import counts them there — a store of jj's, or a .git no jj store stands beside
@@ -474,7 +484,8 @@ cp $T/step.out $T/import.out
 # may be moved by the next build, and the housekeeping keeps what a container's image id names
 RID=$R
 own_containers | sort -u | while read -r id; do
-  docker inspect -f '{{.Name}} {{.Config.Image}} {{.Image}}' "$id"
+  i=$(docker inspect --type container -f '{{.Name}} {{.Config.Image}} {{.Image}}' "$id" 2>/dev/null) && echo "$i" && continue
+  gone container "$id" || echo "$id unread"   # one that ended since the listing is no container of the clutch's now
 done > $T/images.out
 sed 's/^/  | /' $T/images.out
 off=$(awk -v r="$RID" '$2 != r || $3 != r { print $1 " (" $2 ")" }' $T/images.out | tr '\n' ' ')
@@ -498,7 +509,7 @@ if TAIL=6 run_block "7b · signing key"; then
   grep -q "^ssh-ed25519 " $T/step.out && ok "the clutch's public signing key is printed, and its signer signs" || bad "no public key printed"
 else bad "the signing key step exited non-zero"; fi
 mh=/nido/machine/homes/$n
-docker container inspect "$P-importing" >/dev/null 2>&1 && bad "the import left its claim $P-importing" || ok "the claim an import cut off left was taken over, and let go"
+gone container "$P-importing" && ok "the claim an import cut off left was taken over, and let go" || bad "the import left its claim $P-importing, or it could not be asked for"
 for d in $(cut -d' ' -f2 $T/projects); do docker exec $P-cli find /nido/code -name node_modules -prune -o -type l \( -lname "$d" -o -lname "$d/*" \) -print; done > $T/old-links 2>/dev/null || true
 # one inside a working copy is left and named, unless it is a session's worktree nothing tracks
 docker exec -i $P-cli sh -c 'while read -r l; do d=${l%/*}; while [ "$d" != /nido/code ] && [ ! -e "$d/.git" ] && [ ! -e "$d/.jj" ]; do d=${d%/*}; done; [ "$d" != /nido/code ] || echo "$l"; done' < $T/old-links > $T/astray-links || echo "the links could not be looked at" > $T/astray-links
@@ -570,6 +581,7 @@ while read -r w; do grep -q "${w#*/}" $T/listed || { missing=$((missing+1)); ech
 
 step "the carried command Jobs: the never-started one runs in its relocated directory; the host-ended one keeps its exit"
 NEWD=$(docker exec $P-cli sh -c "bb -e '(print (:directory (get (clojure.edn/read-string (slurp \"$mh/projects.edn\")) \"$FIRST_P\")))'" 2>/dev/null)
+[ -n "$NEWD" ] || { NEWD="(unread)"; bad "projects.edn in the runtime names no directory of $FIRST_P"; }
 i=0; while :; do
   pj=$(probe job "${PEND%/*}" "${PEND##*/}"); ej=$(probe job "${ENDED%/*}" "${ENDED##*/}")
   case "$pj$ej" in *":status :completed"*":status :completed"*) break;; esac
@@ -598,6 +610,7 @@ if [ "$c" = brian ]; then
   else bad_auth "$(cat $T/step.out)" "brian's :refresh failed: $(grep -m1 -E "$AUTH_REFUSED|failed" $T/step.out | head -c 200)"; fi
 fi
 step "10 · pin"
+got=   # the commit the pin sits on, once read
 [ -n "$PIN" ] || bad "no PIN to pin (no ~/Code/fukan-pin here: pass FUKAN_PIN=<the Mac pin's commit>)"
 if run_block "10 · pin"; then
   got=$(docker exec $P-cli jj -R /nido/code/fukan-pin log -r @- --no-graph -T commit_id 2>/dev/null)
@@ -608,7 +621,7 @@ else bad "the fukan pin failed: $(grep -e REFUSED $T/step.out | head -2)"; fi
 # run again, it stays on the commit (and makes no second workspace)
 if run_block "10 · pin"; then
   again=$(docker exec $P-cli jj -R /nido/code/fukan-pin log -r @- --no-graph -T commit_id 2>/dev/null)
-  [ "$again" = "$got" ] && ok "step 10 run again keeps the pin on $again" || bad "step 10 run again moved the pin to $again"
+  [ -n "$again" ] && [ "$again" = "$got" ] && ok "step 10 run again keeps the pin on $again" || bad "step 10 run again moved the pin from '$got' to '$again'"
 else bad "step 10 run again failed: $(tail -2 $T/step.out)"; fi
 # a PIN no repository holds is refused, never pinned at what the copy carried
 PIN_KEPT=$PIN; PIN=fedcba9876543210fedcba9876543210fedcba98   # no repository's (all-zero would be jj's root commit)
@@ -616,7 +629,7 @@ e=0; run_block "10 · pin" > /dev/null 2>&1 || e=$?; PIN=$PIN_KEPT
 if [ $e = 0 ]; then bad "a PIN origin does not hold was pinned"
 else grep -q "fukan pin REFUSED" $T/step.out && ok "a commit neither the copy nor origin holds is refused: $(grep -o 'fukan pin REFUSED[^"]*' $T/step.out | head -1 | head -c 120)" || bad "an unknown PIN failed without naming why: $(tail -2 $T/step.out)"
   now=$(docker exec $P-cli jj -R /nido/code/fukan-pin log -r @- --no-graph -T commit_id 2>/dev/null)
-  [ "$now" = "$got" ] && ok "and the pin did not move" || bad "the refused PIN moved the pin to $now"; fi
+  [ -n "$now" ] && [ "$now" = "$got" ] && ok "and the pin did not move" || bad "the refused PIN moved the pin from '$got' to '$now'"; fi
 if [ "$c" = brian ]; then
   step "brian's design check through the clutch's fukan (decision 9)"
   t0=$(date +%s)
@@ -630,7 +643,7 @@ if [ "$c" = brian ]; then
   # brian has no canvas, so its check reads nothing: the readings that matter are the fabric's — a
   # liveness reading, as converging a design runs it, here over one source file and an empty
   # ledger, run as a Job of the clutch through whatever :fukan alias resolves for brian
-  docker exec $P-cli sh -c 'echo > /nido/code/.rehearsal-ledger.edn'
+  docker exec $P-cli sh -c 'echo > /nido/code/.rehearsal-ledger.edn' || bad "the empty ledger the reading is given could not be written"
   t0=$(date +%s)
   # the first reading on an empty cache volume fetches fukan and brian's classpath, and can end
   # unanswered (timed out, or the fetch's output where the reading was due): read again once, on the
@@ -790,7 +803,7 @@ step "history:drop · the clutch stops reading its history (decision 6)"
 dropb=$(awk '/^```sh$/ { inb = 1; b = ""; next } inb && /^```/ { inb = 0; if (b ~ /nido:runtime:history:drop/) { print b; exit } ; next } inb { b = b $0 "\n" }' docs/reference/cutover.md | sed 's/ *#.*$//')
 [ -n "$dropb" ] || bad "docs/reference/cutover.md has no history:drop block"
 echo "  \$ $dropb" | head -2
-set +e; eval "$(printf '%s' "$dropb" | sed 's/:clutch "\$n"/:clutch "$n" :names [runs]/')" > $T/drop.out 2>&1; e=$?; set -e
+set +e; eval "$(printf '%s' "$dropb" | sed 's/:clutch "\$n"/:clutch "$n" :names [runs]/')" > $T/drop.out 2>&1; e=$?; strict
 sed 's/^/  | /' $T/drop.out | tail -8
 [ $e = 0 ] && grep -q "no longer reads runs" $T/drop.out && ok "dropped runs" || bad "history:drop :names [runs] failed (exit $e)"
 hl=$(docker exec $P-cli sh -c 'ls /nido/history' 2>&1 | tr '\n' ' ')
@@ -799,7 +812,7 @@ lb=$(docker inspect -f '{{index .Config.Labels "nido.history"}}' $P-core 2>&1 ||
 case "$lb" in *runs=*) bad "the core's label still names runs";; *jobs=*) ok "the core's label names runs no more, so an upgrade does not bring it back";; *) bad "the core's label after the drop: '$lb'";; esac
 i=0; until cli core:status 2>/dev/null | grep -q "serving:  yes"; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 3; done
 cli core:status | grep -q "serving:  yes" && ok "the core serves again on what it reads" || bad "the core does not serve after the drop"
-set +e; eval "$dropb" > $T/drop.out 2>&1; e=$?; set -e
+set +e; eval "$dropb" > $T/drop.out 2>&1; e=$?; strict
 sed 's/^/  | /' $T/drop.out | tail -4
 w=$(docker exec $P-cli sh -c 'test -e /nido/history && echo there || echo gone' 2>&1 || true)
 [ $e = 0 ] && grep -q "runtime:history:drop ok" $T/drop.out && [ "$w" = gone ] && ok "all of it dropped: nothing of the old home is mounted" || bad "after dropping all of it (exit $e) /nido/history reads: $w"
@@ -837,8 +850,8 @@ docker exec $P-cli sh -c "set -e; export GIT_AUTHOR_NAME=r GIT_AUTHOR_EMAIL=r@r 
 own_volumes | sort > $T/vols.before
 sed 's/^/  | volume /' $T/vols.before
 e=0; run_block "back · down" || e=$?
-[ $e = 0 ] && [ -z "$(docker ps -aq --filter label=nido.clutch=$n)" ] && ok "the way back took the clutch down" || bad "the way back's down exited $e, or left containers"
-own_volumes | sort | cmp -s - $T/vols.before && ok "and removed none of its volumes" || bad "volumes changed: $(own_volumes | sort | comm -3 - $T/vols.before | tr '\n' ' ')"
+[ $e = 0 ] && none_left && ok "the way back took the clutch down" || bad "the way back's down exited $e, or left containers (or they could not be listed)"
+[ -s $T/vols.before ] && docker info > /dev/null 2>&1 && own_volumes | sort | cmp -s - $T/vols.before && ok "and removed none of its volumes" || bad "volumes changed: $(own_volumes | sort | comm -3 - $T/vols.before | tr '\n' ' ')"
 grep -q '^sha256:' "$X-back/image" 2>/dev/null && ok "it noted the release image it ran: $(cut -c1-19 "$X-back/image")" || bad "no image noted in $X-back/image"
 
 step "the way back · the code and the records out"
@@ -858,6 +871,7 @@ else bad "the two of one bundle's name: $(cat $T/twin)"; fi
 # no reading of the cutover's own. That is told by what jj says of it, and any other cause fails.
 grep -v -E "$MID_WRITE" $T/not-taken > $T/not-taken.other || true
 if [ $e != 1 ]; then bad "the code out exited $e, one repository not taken"
+elif [ ! -s $T/not-taken ] && [ "${read_:-0}" = 0 ]; then bad "no checkout on the code volume was read"
 elif [ ! -s $T/not-taken ]; then ok "every other checkout on the code volume was read"
 elif [ -s $T/not-taken.other ]; then
   bad "$(wc -l < $T/not-taken.other | tr -d ' ') checkout(s) not taken for a cause that is not the live copy's: $(sed 's/^[^:]*: //' $T/not-taken.other | sort | uniq -c | sort -rn | head -3 | tr -s ' ' | tr '\n' ';')"
@@ -886,16 +900,16 @@ grep ": left" $T/step.out | sed 's/^/  | /' || true
 # clutch alone (NIDO_RUNTIME_VOLUMES), so here the removal takes every one
 own_volumes | sort > $T/vols.after
 sed 's/^/  | left: /' $T/vols.after
-[ ! -s $T/vols.after ] && ok "no volume of the clutch is left, of the $(wc -l < $T/vols.before | tr -d ' ') it had" \
-  || bad "volumes left: $(tr '\n' ' ' < $T/vols.after)"
+[ -s $T/vols.before ] && [ ! -s $T/vols.after ] && ok "no volume of the clutch is left, of the $(wc -l < $T/vols.before | tr -d ' ') it had" \
+  || bad "volumes left, of the $(wc -l < $T/vols.before | tr -d ' ') it had: $(tr '\n' ' ' < $T/vols.after)"
 mv "$X.kept" "$X"
-e=0; TAIL=6 run_block "7 · import · $c" || e=$?   # run_block sets -e again before it returns
+e=0; TAIL=6 run_block "7 · import · $c" || e=$?
 [ $e != 0 ] && grep -q "records its home as moved in, but the runtime's machine volume holds no home" $T/step.out \
   && grep -q "then step 3 again" $T/step.out \
   && ok "step 7 on the old export is refused, naming a retire and a fresh export as the way out" \
   || bad "step 7 on the old export after the way back: exit $e · $(grep -v 'nido launcher' $T/step.out | tail -2 | tr '\n' ' ')"
-[ -z "$(docker ps -aq --filter label=nido.clutch=$n)" ] && ok "and nothing of the clutch was brought up again" \
-  || bad "the refused import left containers: $(docker ps -a --filter label=nido.clutch=$n --format '{{.Names}}' | tr '\n' ' ')"
+none_left && ok "and nothing of the clutch was brought up again" \
+  || bad "the refused import left containers, or they could not be listed: $(docker ps -a --filter label=nido.clutch=$n --format '{{.Names}}' | tr '\n' ' ')"
 
 # every `# cutover` block of the recipe this run did not run, with why
 echo
