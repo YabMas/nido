@@ -65,6 +65,8 @@ P=nido-$C
 UIDGID="$(id -u):$(id -g)"
 PORT=${PORT:-18931}
 R1=nido:${C}1
+R0=nido:${C}r0  # the release as nido built it, which R1 is made from and then takes the name of: kept under
+                # a name, so the teardown finds it, a later run's too (REUSE=1 on what KEEP=1 left)
 R2=nido:${C}r2  # the parts restart's and explorer's: what the core then runs, under another name
 R4=nido:${C}r4  # the part needswork's: the same, its claude one that runs what a turn is told here
 R3=nido:${C}r3  # the part unanswered's: the same, its docker one that can fail to answer a start
@@ -108,7 +110,7 @@ cleanup() {
   # the anchors nido pinned them by
   clear_clutch
   for d in "$HIST" "$HIST.away"; do rmdir "$d" 2>/dev/null || true; done
-  for r in $R1 $R2 $R3 $R4 $(for c in ${BASEC:-} ${LANDED:-}; do echo nido:$(echo $c | cut -c1-12); done); do
+  for r in $R0 $R1 $R2 $R3 $R4 $(for c in ${BASEC:-} ${LANDED:-}; do echo nido:$(echo $c | cut -c1-12); done); do
     id=$(docker image inspect -f '{{.Id}}' $r 2>/dev/null) || continue
     docker image rm $r "nido-pin:${id#sha256:}" >/dev/null 2>&1 || true
   done
@@ -121,6 +123,7 @@ if [ "${REUSE:-}" != 1 ]; then
 step "images ($(uname -m)): this checkout's release, its origin the scratch one"
 t0=$(date +%s)
 bb nido:runtime:image:build :commit ${C}1 > $T/img.out 2>&1 || { image_failed "nido:runtime:image:build" $T/img.out; exit 1; }
+docker tag $R1 $R0
 printf 'FROM %s\nRUN echo %s > /opt/nido/src/resources/runtime/release.origin\n' $R1 $ORIGIN \
   | image_build --label nido.build=$P -t $R1 - || { image_failed $R1; exit 1; }
 ok "$R1 built in $(( $(date +%s) - t0 ))s"
