@@ -1189,10 +1189,11 @@
     (msg/key-match? msg "o")
     (with-environment state
       (fn [s p ws-id sn]
-        (if-let [url (:url (dev/session-dev-state p ws-id sn))]
-          (do (open-browser! url)
-              [(assoc s :status (str "opening " sn " in browser…")) nil])
-          [(assoc s :status "(no app URL yet — start it first)") nil])))
+        (let [{:keys [state url]} (dev/session-dev-state p ws-id sn)]
+          (when url (open-browser! url))
+          [(assoc s :status (cond url                (str "opening " sn " in browser…")
+                                  (= :running state) (str "(" sn " has no app to open)")
+                                  :else              "(no app URL yet — start it first)")) nil])))
     (msg/key-match? msg "u")
     (with-environment state
       (fn [s _ ws-id sn] (dev-start! (:project s) ws-id sn)
@@ -1522,19 +1523,20 @@
 
 (defn- session-info-body
   "The inline session-info block for the selected detail row. `data` is the
-   lifecycle session map (`:worktree :container`). `container` nil means the
-   session is down, so it falls back to `—` and the app URL is omitted. The
+   lifecycle session map (`:worktree :container`) with `:url`, its app's address;
+   what is nil — the container of a session that is down, the address of one with
+   no app — falls back to `—`. The
    session name + status already show on the list row above, so this block leads
    straight with the machine facts and links."
   [project session data]
-  (let [{:keys [worktree container]} data
+  (let [{:keys [worktree container url]} data
         dash      "—"
         home      (state/session-home-dir project session)
         entries   (session-link-entries project session)
         link-rows (render-link-rows entries)]
     (str/join "\n"
               (concat
-               [(info-row "app"          (if container (lifecycle/app-url project session) dash))
+               [(info-row "app"          (or url dash))
                 (info-row "container"    (or container dash))
                 (info-row "session home" home)
                 (info-row "worktree"     (or worktree dash))]
@@ -1555,7 +1557,7 @@
                   "○")
           head  (info-row "status" (str glyph "  " (clojure.core/name (or (:state st) :down))))]
       (str head "\n" (when-let [w (:warning st)] (str (info-row "warning" w) "\n"))
-           (session-info-body project sname (session-facts project sname))))
+           (session-info-body project sname (assoc (session-facts project sname) :url (:url st)))))
     (style/render subtle-style "no runnable version yet")))
 
 (defn- text-viewport

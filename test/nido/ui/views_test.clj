@@ -535,6 +535,16 @@
     (is (str/includes? html "nido-t-p-s1") "the container it runs in")
     (is (str/includes? html "restart"))))
 
+(deftest a-running-session-without-an-app-offers-none-to-open
+  (let [pane (fn [state]
+               (views/workstream-pane (assoc sample-ws :environment {:name "me"}) {"me" state}))
+        with (pane {:state :running :url "http://me.brian.localhost"})
+        without (pane {:state :running :url nil})]
+    (is (re-find #"<a[^>]*href=\"http://me.brian.localhost\"[^>]*>Open app" with))
+    (is (not (str/includes? without "Open app")))
+    (doseq [html [with without] verb ["stop" "restart"]]
+      (is (str/includes? html (str "/workstreams/brian/ws-1/sessions/me/dev/" verb))))))
+
 (deftest pane-renders-single-environment-block
   (let [ws  {:project "brian" :ws-id "ws-1" :origin :notion :stage :in-progress
              :label "BR-1 · x" :environment {:name "impl-br-1" :weight :heavy}

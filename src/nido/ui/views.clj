@@ -1870,7 +1870,8 @@
 
 (defn- session-dev-cell
   "DEV ENVIRONMENT controls (start/stop/restart/Open-app) for the workstream's
-   environment block, driven by the session's derived dev-resource state. Actions
+   environment block, driven by the session's derived dev-resource state: Open-app
+   only where that names a url, since a session may run with no app. Actions
    POST to the per-session lifecycle route; the session name is URL-encoded so a
    slash-namespaced name (feat/foo) stays a single path segment."
   [project ws-id session {:keys [state url error-msg warning]}]
@@ -1879,7 +1880,7 @@
     (case state
       :running
       [:div.actions
-       (c/link-button {:emphasis :primary :href url :target "_blank"} "Open app ↗")
+       (when url (c/link-button {:emphasis :primary :href url :target "_blank"} "Open app ↗"))
        (c/button {"data-on:click" (act "stop")} "stop")
        (c/button {"data-on:click" (act "restart")} "restart")]
       (:starting :stopping :restarting) [:span.meta "working…"]

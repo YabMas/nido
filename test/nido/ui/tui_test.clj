@@ -306,7 +306,15 @@
       (let [st (assoc (board-state :all) :screen :workstream :project "brian" :ws-id "w1")
             [s' _] (#'tui/update-workstream st (msg/key-press "o"))]
         (is (= :not-called @opened) "o does not open the browser when the env is down")
-        (is (str/includes? (:status s') "no app URL"))))))
+        (is (str/includes? (:status s') "no app URL"))))
+    (testing "a running session that has no app is not told to start"
+      (with-redefs [nido.coordinator.work/environment (fn [_ _] {:name "impl-br-1"})
+                    nido.ui.dev/session-dev-state (fn [& _] {:state :running :url nil})
+                    nido.ui.tui/open-browser! (fn [url] (reset! opened url))]
+        (let [st (assoc (board-state :all) :screen :workstream :project "brian" :ws-id "w1")
+              [s' _] (#'tui/update-workstream st (msg/key-press "o"))]
+          (is (= :not-called @opened))
+          (is (= "(impl-br-1 has no app to open)" (:status s'))))))))
 
 (deftest workstream-d-stops-and-r-restarts-the-environment
   (let [calls (atom [])]
@@ -347,17 +355,20 @@
 
 (deftest environment-block-renders-resolved-session-facts
   (with-redefs [nido.coordinator.work/environment (fn [_ _] {:name "impl-br-1" :weight :heavy})
-                nido.ui.dev/session-dev-state (fn [& _] {:state :running :url "http://localhost:3100"})
+                nido.ui.dev/session-dev-state (fn [& _] {:state :running :url "http://impl-br-1.brian.localhost"})
                 nido.session.lifecycle/list-all-data
                 (fn [_] {:sessions [{:name "impl-br-1" :container "nido-t-brian-impl-br-1"
                                      :worktree "/wt/impl-br-1"}]})
                 nido.session.state/session-home-dir (fn [_ _] "/home/brian/impl-br-1")
-                nido.ui.tui/session-link-entries (fn [_ _] [])
-                nido.session.lifecycle/app-url (fn [p s] (str "http://" s "." p ".localhost"))]
+                nido.ui.tui/session-link-entries (fn [_ _] [])]
     (let [block (#'tui/environment-block "brian" "w")]
       (is (str/includes? block "running") "live dev-state status shown")
       (is (str/includes? block "http://impl-br-1.brian.localhost") "app URL shown")
-      (is (str/includes? block "nido-t-brian-impl-br-1") "its container shown"))))
+      (is (str/includes? block "nido-t-brian-impl-br-1") "its container shown"))
+    (with-redefs [nido.ui.dev/session-dev-state (fn [& _] {:state :running :url nil})]
+      (let [block (#'tui/environment-block "brian" "w")]
+        (is (str/includes? block "running"))
+        (is (not (str/includes? block "http://")) "no address for a session that has no app")))))
 
 (deftest environment-block-empty-state-when-no-env
   (with-redefs [nido.coordinator.work/environment (fn [_ _] nil)]
@@ -371,10 +382,10 @@
                 nido.ui.tui/session-link-entries
                 (fn [_ _] [{:type :notion :url "https://notion.so/BR-1" :title "BR-1"}])
                 nido.session.links/group-by-type (fn [es] {:notion es})
-                nido.session.links/display-labels (fn [_ _] "Notion")
-                nido.session.lifecycle/app-url (fn [p s] (str "http://" s "." p ".localhost"))]
+                nido.session.links/display-labels (fn [_ _] "Notion")]
     (let [body (#'tui/session-info-body "brian" "impl-br-1"
-                                        {:worktree "/wt/impl-br-1" :container "nido-t-brian-impl-br-1"})]
+                                        {:worktree "/wt/impl-br-1" :container "nido-t-brian-impl-br-1"
+                                         :url "http://impl-br-1.brian.localhost"})]
       (is (str/includes? body "http://impl-br-1.brian.localhost") "app URL listed")
       (is (str/includes? body "nido-t-brian-impl-br-1") "container listed")
       (is (str/includes? body "worktree") "worktree listed")
