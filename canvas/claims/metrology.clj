@@ -67,7 +67,7 @@
   {:evidence "round" :owner store/metrology-store :reads [store/append! store/downsample! store/metrology-store] :kind "guarantee" :source "judged"})
 
 (Claim a-window-says-its-tier
-  "read-window answers one series — a unit, a metric and a label, or none — from the finest tier that holds the window's beginning, by what its segments on disk hold and not by its retention alone, and says which tier; where the window begins before anything the store holds, from the finest whose retention covers it and before whose first measurement no coarser tier holds any."
+  "read-window answers one series — a unit, a metric and a label, or none — from the finest tier that holds the window's beginning, and says which tier. What a tier holds is what its segments on disk hold, from the oldest of them on, whatever its retention says; one that begins after the window does answers where no coarser tier holds a bucket of the window from before that. The series is answered as that one tier holds it: what is missing from it there is not filled from another."
   {:evidence "round" :owner store/read-window :reads [store/read-window] :kind "guarantee" :source "judged"})
 
 (Claim a-window-says-its-tier-coarse-stats

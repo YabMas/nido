@@ -448,39 +448,44 @@
 
 (def ^:private by-fineness [:raw :1m :1h])
 
-(defn- first-start
-  "The time of the first row of the segment at `path`, or nil: a tier's rows are appended in time order."
-  [path]
-  (with-open [r (io/reader path)]
-    (some-> (.readLine ^java.io.BufferedReader r) (str/split #"\t" 2) first parse-long)))
-
 (defn- held-from
-  "From when tier `tier` of the store at `root` holds what was measured, read at `now`: from where its
-   retention begins, or from its oldest segment where that is later — a store begun since, or one
-   moved without its finer segments (`left-by-a-move`), holds nothing of what lies between; nil where
-   it holds none."
-  [root tier now]
-  (when-let [[s p] (first (segments root tier))]
-    (let [cut (- now (get-in tiers [tier :keep]))]
-      (if (<= s cut) cut (max cut (or (when-not (= :raw tier) (first-start p)) s))))))
+  "From when tier `tier` of the store at `root` holds what was measured: the start of its oldest segment
+   on disk, nil where it has none. Segments go whole and oldest first, by retention (`expire!`) or left
+   behind by a move (`left-by-a-move`), so from there on a tier holds all it was ever given."
+  [root tier]
+  (ffirst (segments root tier)))
+
+(defn- holds-any?
+  "Whether coarse tier `tier` holds a bucket starting in [from, to). Its rows are in time order, so of a
+   segment only what lies before the first at `from` or later is read."
+  [root tier from to]
+  (boolean
+   (some (fn [[_ p]]
+           ;; the collector may have removed it since it was listed
+           (when (presence/present? p)
+             (with-open [r (io/reader p)]
+               (some->> (line-seq r)
+                        (some (fn [^String l] (let [i (.indexOf l "\t")
+                                                    t (when (pos? i) (parse-long (subs l 0 i)))]
+                                                (when (and t (<= from t)) t))))
+                        (> to)))))
+         ;; one that starts in the window answers by its first row
+         (sort-by (fn [[start]] (< start from)) (overlapping root tier (get-in tiers [tier :segment]) from to)))))
 
 (defn- tier-for
-  "The tier a window beginning at `from` is read from at `now`: the finest that holds it from there
-   (`held-from`), or whose retention covers it where no coarser tier holds anything of before what it
-   holds — of before the store's first measurement there is nothing to read, and the finest says the most
-   of the rest."
-  [root from now]
-  (let [held (into {} (map (fn [t] [t (held-from root t now)])) by-fineness)]
-    (some (fn [t]
-            (when (and (>= from (- now (get-in tiers [t :keep])))
-                       (or (some->> (held t) (>= from))
-                           (not-any? (fn [c]
-                                       ;; a bucket begins before the first point it holds
-                                       (when-let [h (held c)]
-                                         (or (nil? (held t)) (< h (floor-to (held t) (get-in tiers [c :bucket]))))))
-                                     (rest (drop-while #(not= t %) by-fineness)))))
-              t))
-          by-fineness)))
+  "The tier [from, to) is read from: the finest that holds its beginning (`held-from`), or that begins
+   later where no coarser one holds a bucket of the window from before then. Retention is not asked:
+   it says when a segment may go, not what is there."
+  [root from to]
+  (some (fn [t]
+          (let [held (held-from root t)]
+            (when (or (and held (<= held from))
+                      (not-any? (fn [c]
+                                  (let [until (if held (min to (floor-to held (get-in tiers [c :bucket]))) to)]
+                                    (and (< from until) (holds-any? root c from until))))
+                                (rest (drop-while #(not= t %) by-fineness))))
+              t)))
+        by-fineness))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :keyword :int :int [:? [:maybe :string]]] :map]}
   read-window
@@ -491,7 +496,7 @@
    on its own."
   ([root unit metric from to] (read-window root unit metric from to nil))
   ([root unit metric from to label]
-   (let [tier (or (tier-for root from (System/currentTimeMillis)) :1h)
+   (let [tier (tier-for root from to)
          this? #(and (= unit (:unit %)) (= metric (:metric %)) (= label (:label %)) (whole-row? %))
          pts (if (= :raw tier)
                (->> (raw-points root from to) (filter this?) (map #(select-keys % [:t :v :partial])))
@@ -506,7 +511,7 @@
    {:tier :series {[unit metric label] [point-or-bucket …]}}, each series in time order — for a
    reader that wants a metric of every unit and would otherwise read the window once per unit."
   [root metrics from to]
-  (let [tier (or (tier-for root from (System/currentTimeMillis)) :1h)
+  (let [tier (tier-for root from to)
         xs (filter #(metrics (:metric %))
                    (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to)))]
     {:tier tier
@@ -530,7 +535,7 @@
   "The units the store holds points of in [from, to), from the tier `read-window` would read it
    from."
   [root from to]
-  (let [tier (or (tier-for root from (System/currentTimeMillis)) :1h)
+  (let [tier (tier-for root from to)
         xs (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to))]
     (vec (sort (distinct (keep :unit xs))))))
 
@@ -548,7 +553,7 @@
                  (let [k [unit metric label]
                        o (get-in m k)]
                    (if (or (nil? o) (>= t (:t o))) (assoc-in m k (dissoc x :unit :metric :label)) m)))
-        [r m h] (map #(held-from root % now) by-fineness)
+        [r m h] (map #(held-from root %) by-fineness)
         end (inc now)
         ;; up to where the finer tier holds, or all of it
         upto (fn [finer tier] (if finer (min end (+ finer (get-in tiers [tier :segment]))) end))
@@ -574,15 +579,15 @@
 
 (defn- last-before
   "For every series any tier holds a point or bucket of before `from`, its newest — the latest
-   :t, a finer tier's on a tie — with :tier on it. Each tier is read from where it holds anything at
-   `now` (`held-from`), a coarser one only the buckets that begin before the finer one does: past
-   there the finer holds every point, and says of each whether it lies before `from`, which a bucket
-   that `from` falls in does not."
-  [root from now prefix]
+   :t, a finer tier's on a tie — with :tier on it. Each tier is read from where it holds anything
+   (`held-from`), a coarser one only the buckets that begin before the finer one does: past there the
+   finer holds every point, and says of each whether it lies before `from`, which a bucket that
+   `from` falls in does not."
+  [root from prefix]
   (let [order by-fineness
         rank (zipmap order (range))
-        start (into {} (map (fn [t] [t (held-from root t now)])) order)
-        upto (fn [tier] (if-let [finer (some start (filter #(= tier (feeds %)) order))]
+        start (into {} (map (fn [t] [t (held-from root t)])) order)
+        upto (fn [tier] (if-let [finer (some start (reverse (take-while #(not= tier %) order)))]
                           (min from finer)
                           from))
         newer? (fn [a b] (or (> (:t a) (:t b)) (and (= (:t a) (:t b)) (< (rank (:tier a)) (rank (:tier b))))))]
@@ -616,13 +621,12 @@
    is a unit name, a metric and a label."
   ([root from to] (read-span root from to nil))
   ([root from to opts]
-   (let [now (System/currentTimeMillis)
-         tier (or (:tier opts) (tier-for root from now) :1h)
+   (let [tier (or (:tier opts) (tier-for root from to))
          series (reduce (fn [m x] (update m [(:unit x) (:metric x) (:label x)] (fnil conj []) (shaped x)))
                         {} (tier-xs root tier from to true (:unit-prefix opts)))]
      {:tier tier
       :series (update-vals series #(vec (sort-by :t %)))
-      :before (last-before root from now (:unit-prefix opts))})))
+      :before (last-before root from (:unit-prefix opts))})))
 
 ;; ── which store holds the agent conversations ────────────────────────────────
 

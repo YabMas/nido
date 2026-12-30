@@ -26,6 +26,17 @@
 
 (defn- pt [unit metric t v] {:unit unit :metric metric :t t :v v})
 
+(defn- aged!
+  "What retention does to the store by today: the fine segments past it that are folded are gone."
+  [root]
+  (doseq [k [:raw :1m] :let [{:keys [segment keep]} (sut/tiers k)]]
+    (#'sut/expire! root k segment keep (System/currentTimeMillis))))
+
+(defn- minutes
+  "The 1-minute buckets of \"u\"'s `metric` in [from, to)."
+  [root metric from to]
+  (get-in (sut/read-span root from to {:tier :1m}) [:series ["u" metric nil]]))
+
 (deftest a-pass-is-appended-and-read-back-raw
   (with-root [root]
     (let [now (System/currentTimeMillis)
@@ -104,7 +115,7 @@
 (deftest closed-buckets-are-aggregated-per-tier
   (with-root [root]
     (forget!)
-    ;; Three days back: the 1-minute tier still covers it, raw no longer would be read for it.
+    ;; Three days back: retention takes the raw points once they are folded, not the minutes.
     (let [base (* hour (quot (- (System/currentTimeMillis) (* 3 day)) hour))
           m :unit/mem-bytes]
       (sut/append! root {:kind :fast :at base :covered #{"u"}
@@ -112,9 +123,10 @@
                                   (pt "u" m (+ base hour 5000) 99)]})
       (sut/downsample! root (+ base (* 3 minute)))
       (is (= [{:t base :min 10 :max 20 :sum 30 :count 2 :last 20 :first 10 :first-t base}]
-             (:points (sut/read-window root "u" m base (+ base hour))))
+             (minutes root m base (+ base hour)))
           "only the minute that closed two minutes before now: min, max, sum, count, last, and its first reading and when")
       (sut/downsample! root (+ base (* 2 hour)))
+      (aged! root)
       (let [w (sut/read-window root "u" m base (+ base (* 2 hour)))]
         (is (= :1m (:tier w)) "a window three days back is read from the 1-minute tier, and says so")
         (is (= [{:t base :min 10 :max 20 :sum 30 :count 2 :last 20 :first 10 :first-t base}
@@ -134,7 +146,7 @@
     (forget!)
     (let [base (* hour (quot (- (System/currentTimeMillis) (* 3 day)) hour))
           m :jvm/threads
-          read-1m #(:points (sut/read-window root "u" m base (+ base hour)))]
+          read-1m #(minutes root m base (+ base hour))]
       (sut/append! root {:kind :fast :at base :covered #{"u"} :points [(pt "u" :unit/pids base 1)]})
       (sut/holding-open root (+ base 5000)
                         (fn []
@@ -164,7 +176,7 @@
     (forget!)
     (let [base (* hour (quot (- (System/currentTimeMillis) (* 3 day)) hour))
           late (+ base sut/hold-deadline minute)
-          read-1m #(:points (sut/read-window root "u" %1 base (+ base hour)))
+          read-1m #(minutes root % base (+ base hour))
           r (sut/holding-open root (+ base 5000)
                               (fn []
                                 ;; A :fast pass well past the deadline: the tiers go on closing.
@@ -189,6 +201,7 @@
                          :points [(assoc (pt "u" m base 10) :partial true) (pt "u" m (+ base 30000) 20)
                                   (pt "u" :unit/pids base 3)]})
       (sut/downsample! root (+ base (* 2 hour)))
+      (aged! root)
       (forget!)
       (is (= [true] (map :partial (:points (sut/read-window root "u" m (- base hour) (+ base minute))))))
       (is (= :1h (:tier (sut/read-window root "u" m (- base hour) (+ base minute)))))
@@ -220,13 +233,66 @@
                           (fs/list-dir (str root "/raw"))))
           "and once aggregated, retention removes it"))))
 
+(defn- holding!
+  "A store that holds one reading of \"u\" every `width` from `from` back to where each tier begins."
+  [root now begins]
+  (doseq [[tier from] begins
+          :let [w (or (get-in sut/tiers [tier :bucket]) (* 5 minute)) seg (get-in sut/tiers [tier :segment])]
+          [s ts] (group-by #(* seg (quot % seg)) (range (* w (quot (- now from) w)) now w))]
+    (fs/create-dirs (fs/path root (name tier)))
+    (spit (str (fs/path root (name tier) (str s ".tsv")))
+          (str/join (for [t ts] (if (= :raw tier) (str t "\tu\tunit/pids\t1\t0\t\n")
+                                    (str t "\tu\tunit/pids\t1\t1\t1\t1\t1\t0\t\t1\t" t "\n")))))))
+
 (deftest a-window-reads-the-finest-tier-that-covers-it
   (with-root [root]
     (let [now (System/currentTimeMillis)]
+      (holding! root now {:raw (* 48 hour) :1m (* 14 day) :1h (* 20 day)})
       (is (= :raw (:tier (sut/read-window root "u" :unit/pids (- now (* 47 hour)) now))))
       (is (= :1m (:tier (sut/read-window root "u" :unit/pids (- now (* 49 hour)) now))))
       (is (= :1m (:tier (sut/read-window root "u" :unit/pids (- now (* 13 day)) now))))
       (is (= :1h (:tier (sut/read-window root "u" :unit/pids (- now (* 15 day)) now)))))))
+
+(deftest a-tier-holds-what-is-on-disk-whatever-its-retention-says
+  (testing "a point no coarser tier has yet, past its retention, is read and is a baseline"
+    (with-root [root]
+      (forget!)
+      (let [now (System/currentTimeMillis) t (- now (* 49 hour)) k ["u" :unit/pids nil]]
+        (doseq [[at v] [[t 7] [(- now hour) 9]]]
+          (sut/append! root {:kind :jvm :at at :covered #{"u"} :points [(pt "u" :unit/pids at v)]}))
+        (is (= {:tier :raw :points [{:t t :v 7} {:t (- now hour) :v 9}]}
+               (select-keys (sut/read-window root "u" :unit/pids t now) [:tier :points])))
+        (is (= {k {:t t :v 7 :tier :raw}} (:before (sut/read-span root (+ t minute) now))))
+        (sut/downsample! root now)
+        (is (= 7 ((some-fn :v :last) (get (:before (sut/read-span root (- now (* 2 hour)) now)) k)))))))
+  (testing "a collector down for 60 hours and back for five minutes: every window answers"
+    (with-root [root]
+      (forget!)
+      (let [now (System/currentTimeMillis) back (- now (* 5 minute)) down (- now (* 60 hour))
+            pass (fn [t] (sut/append! root {:kind :fast :at t :covered #{"u"} :points [(pt "u" :unit/pids t 1)]}))]
+        (doseq [t (range (- down (* 3 hour)) down (* 5 minute))] (pass t) (sut/downsample! root t))
+        (doseq [runs [0 1 100]]
+          (when (zero? runs) (doseq [t (range back now minute)] (pass t)))
+          (dotimes [_ runs] (sut/downsample! root now))
+          (doseq [span [(* 6 minute) (* 20 minute) hour (* 12 hour) (* 47 hour) (* 49 hour) (* 59 hour)]
+                  :let [w (sut/read-window root "u" :unit/pids (- now span) now)]]
+            (is (= [:raw 5] [(:tier w) (count (:points w))]) (str span " ms back, after " runs " runs")))
+          (is (seq (:points (sut/read-window root "u" :unit/pids (- now (* 62 hour)) now))))
+          (is (= (quot (- down (* 5 minute)) minute)
+                 (quot (:t (get (:before (sut/read-span root (- now hour) now)) ["u" :unit/pids nil])) minute))
+              "the last reading before it went down"))))))
+
+(deftest a-segment-lost-from-a-tier-is-not-filled-from-another
+  (with-root [root]
+    (let [now (* hour (quot (System/currentTimeMillis) hour))
+          ago #(- now (* % hour))]
+      (holding! root now {:raw (* 10 hour) :1m (* 10 hour)})
+      (doseq [[s p] (@#'sut/segments root :raw) :when (<= (ago 6) s (dec (ago 4)))] (fs/delete p))
+      (let [w (sut/read-window root "u" :unit/pids (ago 8) now)]
+        (is (= [:raw (* 6 12)] [(:tier w) (count (:points w))]) "the finest that holds its beginning, its hole in it"))
+      (is (= :raw (:tier (sut/read-window root "u" :unit/pids (ago 5) now))) "also where the window begins in the hole")
+      (doseq [[s p] (@#'sut/segments root :raw) :when (< s (ago 4))] (fs/delete p))
+      (is (= :1m (:tier (sut/read-window root "u" :unit/pids (ago 5) now))) "once nothing older is held, the coarser covers more"))))
 
 (deftest retention-removes-whole-expired-segments
   (with-root [root]
@@ -261,6 +327,7 @@
                          :points [(lab (pt "u" m base 50) "101") (lab (pt "u" m base 2) "102")
                                   (lab (pt "u" m (+ base 30000) 60) "101") (lab (pt "u" m (+ base 30000) 3) "102")]})
       (sut/downsample! root (+ base (* 2 hour)))
+      (aged! root)
       (forget!)
       (let [w (sut/read-window root "u" m base (+ base hour) "101")]
         (is (= :1m (:tier w)))
@@ -318,6 +385,7 @@
              (set (#'sut/raw-points root (- base 1000) (+ base 1000))))
           "every raw point reads back with its unit, metric and label — none where it had none")
       (sut/downsample! root (+ base (* 2 hour)))
+      (aged! root)
       (forget!)
       (doseq [[i l] (map-indexed vector labels)]
         (let [w (sut/read-window root u m base (+ base hour) l)]
@@ -388,8 +456,10 @@
       (let [r (sut/read-span root base (+ base hour) {:tier :1h})]
         (is (= :1h (:tier r)))
         (is (= {["u" :unit/pids nil] [{:t base :min 2 :max 4 :sum 6 :count 2 :last 4 :first 2 :first-t base}]} (:series r))))
+      (is (= :raw (:tier (sut/read-span root base (+ base hour)))) "unasked, the finest tier that holds the window")
+      (aged! root)
       (is (= :1m (:tier (sut/read-span root base (+ base hour))))
-          "unasked, the finest tier whose retention covers the window"))))
+          "and the next once retention took that"))))
 
 (deftest an-agents-pass-is-appended-and-records-no-lifecycle
   (with-root [root]

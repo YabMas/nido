@@ -46,7 +46,7 @@
     {:signature [:=> [:catn [:root :string]] [:vector :string]]})
   (Operation read-window
     "One series — a unit's metric with a label, or none — over a window, from the finest tier that
-     holds its beginning, by what is on disk and not by retention alone, saying which."
+     holds its beginning, by what is on disk and not by retention, saying which."
     {:signature [:=> [:catn [:root :string] [:unit :string] [:metric :keyword] [:from :int] [:to :int]
                       [:label [:? [:maybe :string]]]] :map]})
   (Operation read-series

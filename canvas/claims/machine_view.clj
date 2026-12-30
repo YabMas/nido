@@ -103,7 +103,7 @@
 
 
 (Claim read-span-one-pass
-  "read-span reads a window from one tier in one pass that serves every series together, never a pass per series, and answers each series' points or bucket aggregates keyed by unit, metric and label, with the tier it read. Each series' newest point before the window comes from a look-back that likewise serves every series together, and may read the segment the window starts in again. Like every store read it names no owner."
+  "read-span reads a window from one tier in one pass that serves every series together, never a pass per series, and answers each series' points or bucket aggregates keyed by unit, metric and label, with the tier it read. Each series' newest point before the window comes from a look-back that likewise serves every series together, and may read the segment the window starts in again; it reads a coarser tier only where it begins before the finer one's oldest segment on disk, since segments leave a tier oldest first and the finer holds all that came after. Like every store read it names no owner."
   {:evidence "round" :owner store/metrology-store :reads [store/read-span store/metrology-store] :kind "guarantee" :source "judged"})
 
 (Claim increase-handles-resets

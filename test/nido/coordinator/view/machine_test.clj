@@ -1112,7 +1112,10 @@
 
 (deftest the-history-of-a-store-moved-without-its-finer-segments-is-the-whole-store-s
   (let [d (str (fs/create-temp-dir)) whole (str (fs/path d "whole")) there (str (fs/path d "there"))
-        minute 60000 hour (* 60 minute) now (System/currentTimeMillis)
+        minute 60000 hour (* 60 minute)
+        ;; At half past. Between seven and ten past, the hour the history reads by the minute is still the
+        ;; one the store left folded, in the first hours after a move: it is missing from it until then.
+        now (- (* hour (quot (System/currentTimeMillis) hour)) (* 30 minute))
         pass (fn [root t] (store/append! root {:kind :fast :at t :covered #{"a"}
                                                :points [{:unit "a" :metric :unit/cpu-usec :t t :v (- t (- now (* 30 hour)))}]})
                (store/downsample! root t))]
