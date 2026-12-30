@@ -57,7 +57,9 @@
             [clojure.string :as str]
             [nido.acp.client :as acp]
             [nido.acp.transcript :as transcript]
+            [nido.platform.claude-accounts :as accounts]
             [nido.platform.core :as core]
+            [nido.platform.runtime :as runtime]
             [nido.session.lifecycle :as lifecycle]
             [nido.session.service-job :as service-job]))
 
@@ -300,12 +302,27 @@
 
 (defn- start-lock [k] (get (swap! start-locks update k #(or % (Object.))) k))
 
+(defn- words-of
+  "What the transcript says of failure `e`: its message, or that of the failure a future wrapped.
+   Where the agent answered that it is not signed in (ACP's error -32000), whether the clutch lists
+   a Claude account decides the words, and one whose list cannot be read is not said to have none."
+  [e]
+  (let [e (or (when (instance? java.util.concurrent.ExecutionException e) (ex-cause e)) e)
+        {:keys [code message]} (:error (ex-data e))]
+    (cond
+      (not= -32000 code) (or (ex-message e) (str e))
+      (= [] (try (accounts/listing (System/currentTimeMillis)) (catch Exception _ nil)))
+      (str "This clutch has no Claude account, so no agent can answer here. To store one, on the machine the clutch runs on, run "
+           (runtime/typed-nido (str (System/getenv "NIDO_CLUTCH")) "-i")
+           " container:token:add <account> and paste the token `claude setup-token` prints.")
+      :else (str "Claude did not accept this chat's sign-in: " message))))
+
 (defn- failed!
   "Put the failure `e` of a start in the chat's transcript and throw it on, marked as told. Called
    only under the chat's start lock, by the start that failed, so it lands on the conversation
    whose process failed: no other start can come between the failure and its telling."
   [k e]
-  (let [text (or (ex-message e) (str e))]
+  (let [text (words-of e)]
     (fold! k {:local :error :text text})
     (throw (ex-info text {::told true} e))))
 
@@ -668,7 +685,7 @@
                                   started)
                                 (catch Throwable e
                                   (when-let [e (untold e)]
-                                    (fold! k {:local :error :text (or (ex-message e) (str e))}))
+                                    (fold! k {:local :error :text (words-of e)}))
                                   nil))]
                   (binding [*owner* owner]
                     (try
@@ -678,7 +695,7 @@
                             @(acp/prompt! conn acp-id (transcript/prompt-blocks text refs images))
                             (fold! k {:local :turn-ended})))
                       (catch Throwable e
-                        (fold! k {:local :error :text (or (ex-message e) (str e))})))
+                        (fold! k {:local :error :text (words-of e)})))
                     (change! k #(assoc % :last-used (System/currentTimeMillis))))
                   owner)
                 (finally

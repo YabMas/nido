@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [nido.acp.client :as acp]
+            [nido.platform.claude-accounts :as accounts]
             [nido.platform.core :as core]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
@@ -121,6 +122,28 @@
         (is (= "{:acp-session-id \"acp-1\", :cwd \"/wt\"}"
                (slurp (str (fs/path *home* "chats" "nido" "catalog-design" "catalog.edn"))))
             "only the session id is written down, with the directory it was started in")))))
+
+(deftest a-refused-prompt-says-why-in-its-own-words
+  (let [fails (fn [message error]
+                (fn [& _] (future (throw (ex-info message {:method "session/prompt" :error error})))))
+        said  (fn [prompt! listing]
+                (reset! @#'chat/chats {})
+                (with-redefs-fn (assoc (:redefs (fake-acp "x")) #'acp/prompt! prompt! #'accounts/listing listing)
+                  (fn [] (chat/send! c "hi" [] []) (await-idle c)
+                    (:text (last (filter #(= :error (:kind %)) (:items (chat/transcript c))))))))
+        unsigned (fails "ACP session/prompt: Authentication required" {:code -32000 :message "Authentication required"})
+        refused  "Claude did not accept this chat's sign-in: Authentication required"]
+    (testing "a clutch that lists no account names the command that stores one"
+      (let [text (str (said unsigned (constantly [])))]
+        (is (str/starts-with? text "This clutch has no Claude account, so no agent can answer here."))
+        (is (re-find #"run docker exec -i nido-\S*-cli nido container:token:add <account>" text))))
+    (testing "one that lists any, spent or not, or whose list cannot be read, is not said to have none"
+      (is (= refused (said unsigned (constantly [{:account "work" :current? true :in-use? true}]))))
+      (is (= refused (said unsigned (constantly [{:account "work" :current? true :in-use? false :spent {:until nil :why "x"}}]))))
+      (is (= refused (said unsigned (fn [_] (throw (ex-info "unreadable" {})))))))
+    (testing "any other failure is its message alone"
+      (is (= "ACP session/prompt: overloaded"
+             (said (fails "ACP session/prompt: overloaded" {:code -32603 :message "overloaded"}) (constantly [])))))))
 
 (deftest a-send-while-a-turn-runs-is-refused
   (let [{:keys [redefs]} (fake-acp "x")

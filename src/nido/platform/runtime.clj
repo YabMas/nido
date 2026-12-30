@@ -125,6 +125,14 @@
      :gate (n "gate") :core (n "core") :intake (n "intake") :dashboard (n "dashboard") :cli (n "cli")
      :upgrade (n "upgrade") :ci-network (n "ci") :ci-gate (n "ci-gate") :signer (n "signer")}))
 
+(defn ^{:malli/schema [:=> [:cat :string [:? :string]] :string]}
+  typed-nido
+  "What a command of clutch `clutch`'s nido begins with, typed on the machine the clutch runs on:
+   whole, whatever clutch the `nido` of the person's shell drives there, if it has one. `flags` are
+   docker exec's own: \"-i\" for a command that reads what is typed. Pure."
+  ([clutch] (str "docker exec " (:cli (names clutch)) " nido"))
+  ([clutch flags] (str "docker exec " flags " " (:cli (names clutch)) " nido")))
+
 (defn ^{:malli/schema [:=> [:cat :string] :string]}
   tag-of
   "The release name an image runs as: its tag (`nido:<tag>` → <tag>), the image itself where it

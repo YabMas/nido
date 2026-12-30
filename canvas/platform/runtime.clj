@@ -67,6 +67,9 @@
   (Operation names
     "The names of a clutch's containers and networks."
     {:signature [:=> [:catn [:clutch :string]] [:map-of :keyword :string]]})
+  (Operation typed-nido
+    "What a command of a clutch's nido begins with, typed on the machine the clutch runs on."
+    {:signature [:=> [:catn [:clutch :string] [:flags [:? :string]]] :string]})
   (Operation tag-of
     "The release name an image runs as: its tag."
     {:signature [:=> [:catn [:image :string]] :string]})

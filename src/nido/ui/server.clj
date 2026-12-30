@@ -273,10 +273,9 @@
     screen))
 
 (defn- typed-nido
-  "What a command of nido's for this clutch begins with, typed on the machine the clutch runs on:
-   whole, whatever clutch the `nido` of the person's shell drives there, if it has one."
+  "What a command of this clutch's nido begins with (`runtime/typed-nido`)."
   []
-  (str "docker exec " (:cli (runtime/names (str (System/getenv "NIDO_CLUTCH")))) " nido"))
+  (runtime/typed-nido (str (System/getenv "NIDO_CLUTCH"))))
 
 (defn- key-command
   "The command that hands a browser this clutch's dashboard key."
