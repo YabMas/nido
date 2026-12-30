@@ -698,7 +698,7 @@ changes nothing at the source. Import streams the home onto the machine volume
 renames on that volume, and rewrites every path it names under the source's home or a project's
 checkout or worktrees — in files (but the metrology series, which keep the names they were measured
 under), in every file by which the checkouts' repositories and workspaces name another directory (`tasks.nido-clutch/repository-files`
-lists them; hooks, files a git config includes and a bare repository inside a working copy are left), the links outside a working copy and a session's own inside one, however deep, in the Murmur log's rows and control's columns (`nido.core.store/relocate!`, which keeps each relocated key
+lists them; hooks, files a git config includes, a remote's `host:path` and a file the repository around it tracks are left, the last named: `import · LEFT AS IT IS`), the links outside a working copy and a session's own inside one, however deep, in the Murmur log's rows and control's columns (`nido.core.store/relocate!`, which keeps each relocated key
 canonical), and in the Job specs kept as blobs, which are content-addressed and so relocated as they
 are read (`core/relocated.edn`) — to the runtime's (`/nido/code/<name>` as `:code` names them). It
 renames each conversation directory on the claude volume (`.claude/projects/<the directory it ran

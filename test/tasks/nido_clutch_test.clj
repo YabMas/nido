@@ -2209,20 +2209,175 @@
                            (mapcat of-git gits)
                            (mapcat #(of-wt (str % "/worktrees/w")) gits))
             ;; the person's programs, what a configuration includes, where something once came from; and what a repository may track
-            left   ["p/.git/hooks/post-commit" "p/.git/more" "p/.git/logs/HEAD" "p/.git/FETCH_HEAD" "p/config" "p/commondir"
-                    "p/test/bare.git/config" "p/test/bare.git/worktrees/w/commondir"]
+            left   ["p/.git/hooks/post-commit" "p/.git/more" "p/.git/logs/HEAD" "p/.git/FETCH_HEAD" "p/config" "p/commondir"]
+            tracked ["p/test/bare.git/config" "p/test/bare.git/worktrees/w/commondir" "p/test/f/.jj/repo" "p/test/f/.jj/workspace-config.toml"]
             text   (fn [f p] (cond (re-find #"/\.git$" f) (str "gitdir: " p "\n")
-                                   (re-find #"/config(\.worktree)?$" f) (str "[core]\n\tworktree = " p "\n\thooksPath = \"" p "\"\n[includeIf \"gitdir:" p "/\"]\n\tpath = " p "\n[remote \"o\"]\n\turl = file://" p "\n")
+                                   (re-find #"/config(\.worktree)?$" f) (str "[core]\n" (when-not (= "p/.git/config" f) (str "\tworktree = " p "\n")) "\thooksPath = \"" p "\"\n[includeIf \"gitdir:" p "/\"]\n\tpath = " p "\n[remote \"o\"]\n\turl = file://" p "\n")
                                    :else (str p "\n")))]
         (doseq [d (conj gits "p/test/bare.git")]
           (bare! d)
           (put-file! to d "worktrees" "w" "HEAD" "x"))
         (put-file! to "named" ".git" "gitdir: ./.bare\n")
         (doseq [d ["p" "w"]] (put-file! to d ".jj" "working_copy" "tree_state" ""))
-        (doseq [f (concat follow left)] (put-file! to f (text f path)))
+        (put-file! to "p/test/f/.jj/working_copy/tree_state" "")
+        (doseq [f (concat follow left tracked)] (put-file! to f (text f path)))
+        ;; p's own git, which answers what it tracks
+        (fs/create-dirs (fs/path to "p" ".git" "refs"))
+        (doseq [f (cons "p/test/f/.jj/working_copy/tree_state" tracked)]
+          (let [r (babashka.process/sh {:dir (str to "/p")} "git" "update-index" "--add" "--cacheinfo" (str "100644,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391," (subs f 2)))]
+            (is (= 0 (:exit r)) (:err r))))
         (#'nc/relocate-checkouts! (into {} (for [d ["p" "w" "bare.git" "named"]] [(str "/src/" d) (str to "/" d)])))
         (doseq [f follow] (is (= (text f (str to "/p/x")) (slurp (str to "/" f))) f))
-        (doseq [f left] (is (= (text f path) (slurp (str to "/" f))) (str f " is left")))))))
+        (doseq [f (concat left tracked)] (is (= (text f path) (slurp (str to "/" f))) (str f " is left")))))))
+
+(deftest what-a-repository-names-another-directory-by-is-read-as-git-and-jj-read-it
+  ;; q comes to lie apart from p, under another name; nothing of /src/else is carried
+  (with-parent
+    (fn [parent]
+      (let [to    (str (fs/canonicalize parent) "/code")
+            byte* (fn [s] (.getBytes ^String s "ISO-8859-1"))
+            raw   (fn [s] (String. (.getBytes ^String s "UTF-8") "ISO-8859-1"))
+            P (str to "/p") Q (str to "/far/w") A (str to "/my app") E (str to "/é")
+            conf  (fn [v] (str "[remote \"o\"]\n\turl = " v "\n"))
+            cases (concat
+                   ;; [file, what it says, what it then says]
+                   (for [[v v'] [["/src/p/../q" Q] ["/src/p/../q/" (str Q "/")] ["/src/p/./x//y" (str P "/x/y")] ["/src//p" P] ["/src/p/" (str P "/")]
+                                 ["/src/p/../else" "/src/p/../else"] ["/src/else/../p" P] ["/src/my app/../q" Q] ["/src/p/../my app/x" (str A "/x")]
+                                 ["\"/src/p/../my app\"" (str "\"" A "\"")] ["file:///src/p/../q" (str "file://" Q)] ["file://localhost/src/p" (str "file://localhost" P)]
+                                 ["file:///src/p/../my%20app" (str "file://" (str/replace A " " "%20"))] ["file:///src/my%20app" (str "file://" (str/replace A " " "%20"))]
+                                 ["/src/é/x" (str E "/x")] ["/src/p-old" "/src/p-old"] ["/src/p\r" (str P "\r")] ["/src/p/../q\r" (str Q "\r")]
+                                 ["/src/p/../q # kept" (str Q " # kept")] ["../q" "../q"] ["~/src/p" "~/src/p"]
+                                 ["!sh -c 'cd /src/p/../q && /src/p/run'" (str "!sh -c 'cd " Q " && " P "/run'")]
+                                 ["/src/my app/../q # see https://h/x" (str Q " # see https://h/x")]
+                                 ["gcrypt::/src/p" (str "gcrypt::" P)]
+                                 ;; an address on another machine
+                                 ["host:/src/p" "host:/src/p"] ["me@host.net:/src/p/../q" "me@host.net:/src/p/../q"] ["[::1]:/src/p" "[::1]:/src/p"]
+                                 ["ssh://host/src/p" "ssh://host/src/p"] ["https://host/src/p" "https://host/src/p"] ["\"host:/src/p\"" "\"host:/src/p\""]]]
+                     ["p/.git/config" (conf v) (conf v')])
+                   [["p/.git/config" "[credential]\n\thelper = /src/p/bin/x --at https://h/src/p --in /src/p/../q\n"
+                     (str "[credential]\n\thelper = " P "/bin/x --at https://h/src/p --in " Q "\n")]
+                    ["p/.git/config" "[url \"host:/src/p\"]\n\tinsteadOf = /src/p\n[includeIf \"gitdir:/src/p/../q/\"]\n\tpath = /src/q/inc\n[includeIf \"gitdir/i:/src/p/\"]\n\tpath=/src/p/inc"
+                     (str "[url \"host:/src/p\"]\n\tinsteadOf = " P "\n[includeIf \"gitdir:" Q "/\"]\n\tpath = " Q "/inc\n[includeIf \"gitdir/i:" P "/\"]\n\tpath=" P "/inc")]
+                    ["p/.git/remotes/o" "URL: /src/p/../q\nURL:/src/p\nURL: host:/src/p\nPull: refs/heads/main" (str "URL: " Q "\nURL:" P "\nURL: host:/src/p\nPull: refs/heads/main")]
+                    ["p/.git/branches/o" "/src/p#main\n" (str P "#main\n")] ["p/.git/branches/o" "/src/p/../q" Q] ["p/.git/branches/o" "host:/src/p#main" "host:/src/p#main"]
+                    ["p/.git/objects/info/alternates" "# /src/p\n/src/p/../q/.git/objects\n\"/src/my app/.git/objects\"\n/src/else/objects\n../../../q/.git/objects\n../../x"
+                     (str "# /src/p\n" Q "/.git/objects\n\"" A "/.git/objects\"\n/src/else/objects\n../../../far/w/.git/objects\n../../x")]
+                    ["p/.jj/repo/config.toml" "a = [\"/src/p\", \"host:/src/p\", '/src/p/../q']\n" (str "a = [\"" P "\", \"host:/src/p\", '" Q "']\n")]
+                    ;; bytes that are no UTF-8 are kept, and what is named beside them follows
+                    ["p/.git/config" (str "# caf" (char 0xe9) "\n" (conf "/src/p/../q") (raw (conf "/src/é"))) (str "# caf" (char 0xe9) "\n" (conf Q) (raw (conf E))) :bytes]
+                    ["w/.git" (str "gitdir: /src/p/" (char 0xe9) "\n") (str "gitdir: " P "/" (char 0xe9) "\n") :bytes]]
+                   (for [[v v'] [["/src/p/.git/worktrees/w" (str P "/.git/worktrees/w")] ["/src/p/../q/.git" (str Q "/.git")] ["../q/.git" "../far/w/.git"] ["../p/.git" "../p/.git"]
+                                 ["/src/p/.git/" (str P "/.git/")] ["/src/my app/.git" (str A "/.git")] ["/src/p, old/.git" "/src/p, old/.git"] ["/src/p old" "/src/p old"]
+                                 ["/src/else/../p/.git" (str P "/.git")] ["/src/else/.git" "/src/else/.git"] ["./.bare" "./.bare"]]
+                         end   ["\n" "" "\r\n"]
+                         [f pre] [["w/.git" "gitdir: "] ["w/gitdir" ""]] :when (or (seq pre) (str/starts-with? v "/"))]
+                     (let [f (if (seq pre) f "p/.git/worktrees/w/gitdir")] [f (str pre v end) (str pre v' end)]))
+                   [["w/.git" "/src/p/.git\n" "/src/p/.git\n"]])]
+        (doseq [d ["far" "my app" "é" "w"]] (fs/create-dirs (fs/path to d)))
+        (put-file! to "p/.git/worktrees/w/HEAD" "x")
+        (put-file! to "p/.git/worktrees/w/commondir" "../..\n")
+        (put-file! to "p/.jj/working_copy/tree_state" "")
+        (fs/create-dirs (fs/path to "far" "w"))
+        (doseq [[f before after how] cases
+                :let [p (fs/path to f) enc (if how byte* #(.getBytes ^String % "UTF-8"))
+                      moves {"/src/p" P "/src/q" Q "/src/my app" A "/src/é" E "/src/w" (str to "/w")}]]
+          (fs/create-dirs (fs/parent p))
+          (fs/write-bytes p (enc before))
+          (dotimes [n 2]
+            (#'nc/relocate-checkouts! moves)
+            (is (= (String. ^bytes (enc after) "ISO-8859-1") (String. ^bytes (fs/read-all-bytes p) "ISO-8859-1")) (str f " said " (pr-str before) (when (= 1 n) ", moved twice"))))
+          (fs/delete p))))))
+
+(deftest a-repository-finds-its-parts-in-whatever-order-they-are-come-upon
+  ;; in p, a working copy: a bare repository p does not track, named by a worktree's .git file; one that
+  ;; shares its objects; one more that shares that one's; and one p tracks. Each by a name before and
+  ;; after each other's, and once more with the borrower in another carried directory
+  (with-parent
+    (fn [parent]
+      (let [parent (str (fs/canonicalize parent))
+            sh! (fn [s] (let [r (babashka.process/sh {:dir parent :extra-env {"GIT_CONFIG_GLOBAL" "/dev/null" "GIT_CONFIG_SYSTEM" "/dev/null"}} "sh" "-ec" s)]
+                          (is (= 0 (:exit r)) (:err r)) (str/trim (:out r))))]
+        (sh! "git init -q seed; git -C seed -c user.name=x -c user.email=x@x commit -q --allow-empty -m one")
+        (doseq [[[bare wt lend more track] apart?] (for [o [["a" "b" "c" "d" "e"] ["e" "d" "c" "b" "a"]] apart? [false true]] [o apart?])
+                :let [n (str bare wt lend more track (when apart? "-apart")) src (str parent "/" n "/src") to (str parent "/" n "/to")
+                      more* (if apart? (str "../o/" more) more)]]
+          (sh! (str "mkdir -p " n "/src/p " n "/src/o " n "/to; cd " n "/src/p; git init -q .
+                git clone -q --bare ../../../seed " track "; cd " track "; git config remote.origin.url '" src "/p/up'; cd ..; git add -Af .; git -c user.name=x -c user.email=x@x commit -qm t
+                git clone -q --bare ../../../seed " bare "; git -C " bare " config remote.origin.url '" src "/p/up'; git -C " bare " worktree add -q '" src "/p/" wt "' -b w
+                git clone -q --bare -s '" src "/p/" bare "' " lend "; git -C " lend " config remote.origin.url '" src "/p/up'
+                git clone -q --bare -s '" src "/p/" lend "' " more* "; git -C " more* " config remote.origin.url '" src "/p/up'
+                cd ../..; cp -Rp src/p to/p2; cp -Rp src/o to/o2; mv src gone"))
+          (let [moves {(str src "/p") (str to "/p2") (str src "/o") (str to "/o2")}
+                at    (fn [x] (if (and apart? (= x more)) (str to "/o2/" x) (str to "/p2/" x)))
+                url   (fn [x] (sh! (str "git --git-dir='" (at x) "' config remote.origin.url")))
+                did   (#'nc/relocate-checkouts! moves)]
+            (is (= (repeat 3 (str to "/p2/up")) (map url [bare lend more])) n)
+            (is (= (str src "/p/up") (url track)) (str n ": what p tracks is as it was"))
+            (is (= [(str to "/p2/" track "/config")] (map first (:left did))) (str n ": and named"))
+            (is (= "" (sh! (str "git -C '" to "/p2' status --porcelain -uno"))) n)
+            (is (= ["w" "one" "one"] [(sh! (str "git -C '" (at wt) "' branch --show-current")) (sh! (str "git --git-dir='" (at more) "' log -1 --format=%s w"))
+                                      (sh! (str "git -C '" (at bare) "' log -1 --format=%s w"))]) n)
+            (is (= {:files 0 :links 0} (select-keys (#'nc/relocate-checkouts! moves) [:files :links])) (str n ": once"))))))))
+
+(deftest every-layout-git-makes-of-a-repository-works-where-its-parts-come-to-lie-apart
+  ;; as git makes them: judged by git, and by nothing that names the old place any more
+  (with-parent
+    (fn [parent]
+      (let [parent (str (fs/canonicalize parent)) src (str parent "/src") to (str parent "/code")
+            sh! (fn [s] (let [r (babashka.process/sh {:dir parent :extra-env {"GIT_CONFIG_GLOBAL" "/dev/null" "GIT_CONFIG_SYSTEM" "/dev/null"}} "sh" "-ec" s)]
+                          (is (= 0 (:exit r)) (:err r)) (str/trim (:out r))))]
+        (sh! (str "S='" src "'; c() { git -c user.name=x -c user.email=x@x -c protocol.file.allow=always \"$@\"; }; mkdir -p src/sep src/wts code real; ln -s ../real code/via
+              git init -q src/lib; c -C src/lib commit -q --allow-empty -m lib; git init -q src/p; cd src/p; c commit -q --allow-empty -m p
+              c submodule --quiet add ../lib sub; c commit -qm sub; git worktree add -q \"$S/wts/abs\" -b abs; c -C ../wts/abs submodule --quiet update --init
+              git init -q --separate-git-dir=\"$S/sep/d\" ../wts/sep; c -C ../wts/sep commit -q --allow-empty -m sep
+              git init -q --separate-git-dir=\"$S/p/hid\" ../wts/hid; c -C ../wts/hid commit -q --allow-empty -m hid; echo /hid >> .git/info/exclude
+              mkdir ../wts/link; ln -s \"$S/lib/.git\" ../wts/link/.git
+              cd ../..; cp -Rp src/p code/p; cp -Rp src/lib code/far; cp -Rp src/wts real/w; cp -Rp src/sep code/s; mv src gone"))
+        ;; the worktrees lie one deeper than they did, and by way of a link
+        (let [did (#'nc/relocate-checkouts! {(str src "/p") (str to "/p") (str src "/lib") (str to "/far") (str src "/wts") (str to "/via/w") (str src "/sep") (str to "/s")})]
+          (is (= {} (:kept did)))
+          (is (nil? (:left did)))
+          (is (= ["sub" "lib" "lib" "sub" "lib" "sep" "hid" "lib"]
+                 (map #(sh! (str "git -C '" to "/" % "' log -1 --format=%s")) ["p" "p/sub" "far" "via/w/abs" "via/w/abs/sub" "via/w/sep" "via/w/hid" "via/w/link"])))
+          (is (= ["" ""] (map #(sh! (str "git -C '" to "/" % "' status --porcelain")) ["p" "via/w/abs"])))
+          (is (= [] (for [f (concat (fs/glob to "**" {:hidden true}) (fs/glob (str parent "/real") "**" {:hidden true}))
+                          :when (if (fs/sym-link? f)
+                                  (str/includes? (str (fs/read-link f)) src)
+                                  (and (fs/regular-file? f) (not= ".gitmodules" (fs/file-name f)) (not (re-find #"/(logs|objects)/" (str f)))
+                                       (str/includes? (slurp (str f)) src)))]
+                      (str f)))))))))
+
+(deftest a-repository-kept-in-the-home-is-read-as-git-reads-it-too
+  (with-parent
+    (fn [parent]
+      (let [home (str (fs/canonicalize parent) "/home") moves {"/src/home" home "/src/p" "/code/p"}
+            conf (str home "/work/r/.git/config")]
+        (put-file! conf "[remote \"o\"]\n\turl = host:/src/p\n\tpushurl = /src/p\n")
+        (put-file! home "work" "note" "in /src/p")
+        (is (= 1 (#'nc/relocate-files! home moves)))
+        (is (= 1 (:files (#'nc/relocate-checkouts! moves))))
+        (is (= "[remote \"o\"]\n\turl = host:/src/p\n\tpushurl = /code/p\n" (slurp conf)))))))
+
+(deftest what-cannot-be-written-is-given-leave-and-what-cannot-be-read-is-named
+  (with-parent
+    (fn [parent]
+      (let [to (str (fs/canonicalize parent) "/code") moves {"/src/p" (str to "/p") "/src/w" (str to "/w")}
+            mode (fn [f] (fs/posix->str (fs/posix-file-permissions (fs/path to f))))]
+        (put-file! to "p" ".git" "HEAD" "x")
+        (put-file! to "w" "ro" ".git" "gitdir: /src/p/.git\n")
+        (fs/create-dirs (fs/path to "w" "links"))
+        (fs/create-sym-link (fs/path to "w" "links" "lite") "/src/p")
+        (put-file! to "w" "shut" "x" "")
+        (doseq [[f m] [["w/ro/.git" "r--r--r--"] ["w/ro" "r-xr-xr-x"] ["w/links" "r-xr-xr-x"] ["w/shut" "---------"]]] (fs/set-posix-file-permissions (fs/path to f) m))
+        (try
+          (let [did (#'nc/relocate-checkouts! moves)]
+            (is (= {:files 1 :links 1} (select-keys did [:files :links])))
+            (is (= (str "gitdir: " to "/p/.git\n") (slurp (str to "/w/ro/.git"))))
+            (is (= (str to "/p") (str (fs/read-link (fs/path to "w" "links" "lite")))))
+            (is (= ["r--r--r--" "r-xr-xr-x" "r-xr-xr-x"] (map mode ["w/ro/.git" "w/ro" "w/links"])) "as they were")
+            (when-not (= "root" (System/getProperty "user.name"))
+              (is (= [(str to "/w/shut")] (map first (:left did))))))
+          (finally (doseq [f ["w/ro" "w/links" "w/shut"]] (fs/set-posix-file-permissions (fs/path to f) "rwxr-xr-x"))))))))
 
 (deftest a-store-finds-its-workspaces-and-a-bare-repository-its-worktrees-where-they-came-to-lie
   ;; as git and jj write them, carried to where they no longer lie beside each other as they did
@@ -2248,7 +2403,7 @@
             (is (= (str parent "/wts/" w) (sh! (str "cd code/j; jj --ignore-working-copy workspace root --name " w)))))
           (is (= {:files 0 :links 0 :kept {}} (#'nc/relocate-checkouts! moves)) "once")
           (put-file! to "j" ".jj" "repo" "workspace_store" "index" "no index")
-          (is (= {(str to "/j") [(str to "/j/.jj/repo/workspace_store/index")]} (:kept (#'nc/relocate-checkouts! moves))) "one that does not read is left, and named"))))))
+          (is (= [(str to "/j/.jj/repo/workspace_store/index")] (map first (:left (#'nc/relocate-checkouts! moves)))) "one that does not read is left, and named"))))))
 
 (deftest a-relative-link-is-read-from-where-it-lay-at-the-source
   ;; carried by way of a transfer directory, whose path is among the moves too and may be the longer

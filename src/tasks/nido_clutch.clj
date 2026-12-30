@@ -1781,13 +1781,15 @@
 (defn- relocate-files!
   "Rewrite, in place, every text file under `home` that names a path `moves` relocates, through
    platform-clutch's relocator: a regular file, not under `kept-binary`'s image stores or
-   `kept-as-measured`'s series, not the core store, holding no NUL in its first 8 KiB. Its
+   `kept-as-measured`'s series, not the core store, not in a .git, whose files `relocate-checkouts!` reads as
+   git does, holding no NUL in its first 8 KiB. Its
    modification time is kept. Answers how many it rewrote."
   [home moves]
   (let [r     (clutch/relocator moves)
         n     (atom 0)
         skip? (fn [f] (let [rel (str (fs/relativize home f))]
                         (or (some #(str/starts-with? rel (str % "/")) (into kept-as-measured (disj kept-binary "core")))
+                            (re-find #"(^|/)\.git(/|$)" rel)
                             (re-find #"^core/(core\.db|murmur\.db|control\.db|blobs/)" rel))))]
     (fs/walk-file-tree
      home {:visit-file
@@ -2011,32 +2013,53 @@
    borrows, and the remotes git kept as files."
   #"/(?:\.git|\.jj/repo|\.jj/workspace-config\.toml|\.jj/repo/(?:store/git_target|config\.toml|workspace_store/index)|(config|config\.worktree|commondir|gitdir|objects/info/(?:http-)?alternates|(?:branches|remotes)/[^/]+))$")
 
+(defn- in-dot-git?
+  "Whether `p` is named .git or lies below what is: where no VCS tracks anything."
+  [p]
+  (boolean (re-find #"/\.git(/|$)" (str p))))
+
 (defn- git-directory?
-  "Whether `d` is a git directory a pointer in it may be rewritten in: a .git or a jj store's own; or, by
-   what git asks of one, a submodule's or a worktree's in such a one, one a .git file names (`named`), or
-   one in no working copy (`inside?`), a bare one's — in a working copy it may be a fixture it tracks."
-  [d named inside?]
-  (let [d (str d) under? (fn [p] (or (= d p) (str/starts-with? d (str p "/"))))]
-    (or (boolean (re-find #"/(\.git|\.jj/repo/store/git)$" d))
-        (and (or (not inside?) (re-find #"/(\.git|\.jj/repo/store/git)/" d) (some under? named))
-             (fs/regular-file? (fs/path d "HEAD"))
-             (or (fs/directory? (fs/path d "objects")) (fs/regular-file? (fs/path d "commondir")))))))
+  "Whether `d` is a git directory: a .git or a jj store's own, or one by what git asks of one — a
+   submodule's, a worktree's, a bare repository."
+  [d]
+  (or (boolean (re-find #"/(\.git|\.jj/repo/store/git)$" (str d)))
+      (and (fs/regular-file? (fs/path d "HEAD"))
+           (or (fs/directory? (fs/path d "objects")) (fs/regular-file? (fs/path d "commondir"))))))
 
 (defn- own-of-a-repository?
-  "Whether the file `f`, one of `repository-files` by its path, is a repository's own and not a file one
-   tracks. Neither VCS tracks anything below a directory named .git; git tracks one named .jj like any
-   other (a fixture), so that one is a workspace's only with the state jj keeps of its working copy."
+  "Whether `f`, where it lies below a directory named .jj, is a workspace's own: jj keeps the state of
+   its working copy there. Without it the directory is none jj reads (a fixture)."
   [f]
-  (let [[_ dir] (re-find #"^(.*/\.jj)/(?:repo(?:/|$)|workspace-config)" (str f))]
+  (let [[_ dir] (re-find #"^(.*/\.jj)/" (str f))]
     (or (nil? dir) (fs/exists? (fs/path dir "working_copy" "tree_state")))))
+
+(defn- latin1 "The bytes of `s` in UTF-8, a character for each." [s] (String. (.getBytes (str s) "UTF-8") "ISO-8859-1"))
+
+(defn- utf8
+  "The text whose bytes `s` holds, a character for each; nil where they are no UTF-8."
+  [s]
+  (let [t (String. (.getBytes ^String s "ISO-8859-1") "UTF-8")] (when (= s (latin1 t)) t)))
+
+(defn- normal-path
+  "The path `t`, as something in the directory `dir` writes it, whole and by its words alone: no `.`, `..`
+   or empty name left in it, a link in it not followed."
+  [dir t]
+  (str "/" (str/join "/" (reduce (fn [out n] (case n ("" ".") out ".." (if (seq out) (pop out) out) (conj out n)))
+                                 [] (str/split (if (str/starts-with? t "/") t (str dir "/" t)) #"/")))))
+
+(defn- path-from
+  "The relative path that leads from the directory `dir` to `to`, both whole."
+  [dir to]
+  (let [[a b] (map #(remove str/blank? (str/split % #"/")) [dir to])
+        n (count (take-while true? (map = a b)))
+        p (str/join "/" (concat (repeat (- (count a) n) "..") (drop n b)))]
+    (if (= "" p) "." p)))
 
 (defn- workspaces-moved
   "jj's index of a store's workspaces, `s` — its bytes as characters: protobuf, one {1: name, 2: path}
    for each — with each path as `move` answers it. Throws where it is not that."
   [s move]
-  (let [utf8   #(String. (.getBytes ^String % "ISO-8859-1") "UTF-8")
-        bytes* #(String. (.getBytes ^String % "UTF-8") "ISO-8859-1")
-        fields (fn [s] (loop [i 0 out []]
+  (let [fields (fn [s] (loop [i 0 out []]
                          (if (= i (count s))
                            out
                            (let [[n j] (loop [j (inc i) shift 0 n 0]
@@ -2049,114 +2072,210 @@
                                   v))]
     (apply str (for [[tag v] (fields s)]
                  (field [tag (if (= 0x0a tag)
-                               (apply str (for [[t p] (fields v)] (field [t (if (= 0x12 t) (bytes* (move (utf8 p))) p)])))
+                               (apply str (for [[t p] (fields v)] (field [t (if (= 0x12 t) (latin1 (move (or (utf8 p) (throw (ex-info "not an index of workspaces" {}))))) p)])))
                                v)])))))
 
-(defn- untracked?
-  "Whether the repository of working copy `wc` says it does not track the link `f` in it: git's index
-   where `wc` holds a .git, jj's working-copy commit where it holds a .jj, both where it holds both.
-   False where one does not answer."
+(def ^:private config-paths
+  "What a line of a repository's settings holds that is not read as text is: an address on another
+   machine as a remote is written, `host:/x` or `user@host:/x`, which is no path here; or, its groups,
+   what a file URL puts before its path, and a path not written straight, with `.`, `..` or an empty name
+   in it — as `git clone ../q` records one."
+  (let [bent "(?:/(?=/)|/\\.\\.?(?=[/\\s\"']|$))"]
+    (re-pattern (str "(?<![^\\s\"'=])(?!(?:gitdir|file|URL|Push|Pull):)(?:[^\\s\"'=/:@]+@)?(?:\\[[^\\]\\s]*\\]|[^\\s\"'=/:\\[\\]$!]+):/[^\\s\"']*"
+                     "|(?<![^\\s\"'=!(\\[,:])(file:(?://(?:localhost)?)?)?(/(?!/)(?=[^\\s\"']*?" bent ")[^\\s\"']*)"))))
+
+(defn- settings-line
+  "The line `l` of a repository's settings with each path it names as it is here: one that is the
+   whole value of a setting that is a path, no command, and not written straight, spaces and all, by `move` (path → where it is here, or nil); any other
+   by `relocate`, clutch's relocator, but what `config-paths` says is not read as text."
+  [relocate move l]
+  (let [moved (fn [url p]
+                (if (and url (str/includes? p "%"))
+                  (try (some->> (move (.getPath (java.net.URI. (str "file://" p)))) (#(.toASCIIString (java.net.URI. nil nil % nil))))
+                       (catch Exception _ nil))
+                  (move p)))
+        [_ pre url p post] (re-find #"(?i)^(\s*(?:(?:url|pushurl|path|worktree|hookspath|directory|\w*insteadof|\w*file)\s*=\s*|url:\s*)?\"?)(file://(?:localhost)?)?(/(?!/)[^#;]*?)(\"?\s*(?:[#;].*)?)$" l)]
+    (if-let [p' (when (and p (re-find #"//|/\.\.?(/|$)" p)) (moved url p))]
+      (str pre url p' post)
+      (let [m (re-matcher config-paths l)]
+        (loop [i 0 out ""]
+          (if (.find m)
+            (recur (.end m) (str out (relocate (subs l i (.start m)))
+                                 (if-let [p (.group m 2)]
+                                   (str (.group m 1) (or (moved (.group m 1) p) p))
+                                   (.group m))))
+            (str out (relocate (subs l i)))))))))
+
+(defn- pointer-text
+  "What `s`, the text of `f`, one of `repository-files` but jj's index, says once each path in it is as
+   `here` (path as `f`'s directory writes it → where it is here, or nil) and `relocate` answer it. A file
+   that is one path is read whole; a list of alternates by its lines, each as the objects directory
+   writes it; the rest is settings."
+  [f s relocate here]
+  (let [n (str (fs/file-name f))
+        parent (str (fs/file-name (fs/parent f)))
+        lines (fn [g] (str/join "\n" (map g (str/split s #"\n" -1))))
+        line (fn [l]
+               ;; the one relative path of git's settings that git writes itself: a submodule's
+               (let [[_ pre p post] (when (#{"config" "config.worktree"} n) (re-find #"(?i)^(\s*worktree\s*=\s*\"?)([^\s\"/~][^\"#;]*?)(\"?\s*)$" l))]
+                 (if-let [p' (when p (here (fs/parent f) p))]
+                   (str pre p' post)
+                   (settings-line relocate (fn [p] (here nil p)) l))))]
+    (cond
+      (#{".git" "repo" "git_target" "gitdir" "commondir"} n)
+      (let [[_ pre p post] (re-find (if (= ".git" n) #"(?s)\A(gitdir: )(.+?)([\r\n]*)\z" #"(?s)\A()(.+?)([\r\n]*)\z") s)]
+        (if-let [p' (when p (here (fs/parent f) p))] (str pre p' post) s))
+
+      (= "alternates" n)
+      (lines (fn [l] (let [[_ q p post] (re-find #"^(\"?)([^\"#].*?)(\"?\r?)$" l)]
+                       (cond (nil? p) l
+                             (and (seq q) (str/includes? p "\\")) (relocate l)
+                             :else (if-let [p' (here (fs/parent (fs/parent f)) p)] (str q p' post) l)))))
+
+      ;; git reads what follows a # there as the branch
+      (= "branches" parent)
+      (let [[u frag] (str/split s #"(?=#)" 2)] (str (line u) frag))
+
+      :else (lines line))))
+
+(defn- tracked
+  "What the repository of working copy `wc` says of the path `f` in it, asking git's index where `wc`
+   holds a .git, jj's working-copy commit where it holds a .jj, both where it holds both: :yes where one
+   tracks it, :no where none does, nil where one does not answer."
   [wc f]
   (let [rel  (str (fs/relativize wc f))
         asks (cond-> []
                (fs/exists? (fs/path wc ".git"))
                (conj ["git" "-c" "safe.directory=*" "-c" "core.fsmonitor=false" "--literal-pathspecs" "ls-files" "--" rel])
                (fs/exists? (fs/path wc ".jj"))
-               (conj ["jj" "--ignore-working-copy" "file" "list" (str "root-file:" (pr-str rel))]))]
-    (boolean (and (seq asks)
-                  (every? (fn [argv]
-                            (try (let [{:keys [exit out]} (apply launch/sh! {:dir (str wc) :timeout-ms vcs-write-ms} argv)]
-                                   (and (= 0 exit) (str/blank? out)))
-                                 (catch Exception _ false)))
-                          asks)))))
+               (conj ["jj" "--ignore-working-copy" "file" "list" (str "root-file:" (pr-str rel))]))
+        said (for [argv asks]
+               (try (let [{:keys [exit out]} (apply launch/sh! {:dir (str wc) :timeout-ms vcs-write-ms} argv)]
+                      (when (= 0 exit) (if (str/blank? out) :no :yes)))
+                    (catch Exception _ nil)))]
+    (cond (some #{:yes} said) :yes
+          (and (seq said) (every? #{:no} said)) :no)))
+
+(defn- writing!
+  "Call `f`, which writes the file or in the directory `p`: where that is refused, once more with its owner
+   given leave to write it, which is taken back after."
+  [p f]
+  (try (f)
+       (catch java.io.IOException e
+         (let [was (try (fs/posix->str (fs/posix-file-permissions p)) (catch Exception _ (throw e)))]
+           (when (= \w (nth was 1)) (throw e))
+           (fs/set-posix-file-permissions p (str (subs was 0 1) "w" (subs was 2)))
+           (try (f) (finally (fs/set-posix-file-permissions p was)))))))
 
 (defn- relocate-checkouts!
   "In every directory `moves` ({old directory → new}) carried here, however deep, rewrite what names a
-   moved directory by its path: `repository-files`, through platform-clutch's relocator, so a worktree
-   carried in still finds its repository here; and every symbolic link outside a working copy, so a
-   session whose worktree is a link to the checkout still reaches it. A path written relative to where
+   moved directory by its path: `repository-files`, so a worktree carried in still finds its repository
+   here; and every symbolic link outside a working copy, so a session whose worktree is a link to the
+   checkout still reaches it. One walk collects them all and changes nothing; what is rewritten is
+   decided from each alone, so in no order that matters. A path written relative to where
    its file or link lay follows too, read from the source's own path of the directory it is in: `lay`
    ({directory here → there}, `code-plan`'s) where that is not the one it was copied from. Inside a working copy — below a carried directory that holds a .git
    or a .jj — no link is touched, since it may be one the repository tracks, and a session's change
    would then hold it, but one that is a session's worktree: it lies where one of `sessions` lay, or
-   directly in one of `worktrees` (each named by the source's path), and is `untracked?`. Links are not followed. A git directory's objects and a jj one's operations hold neither and
+   directly in one of `worktrees` (each named by the source's path), and its repository says it does not
+   track it, and but a .git and what lies in one, which none tracks. A repository's file in one is rewritten but where a repository around it says it does. Links
+   are not followed. A git directory's objects and a jj one's operations hold neither and
    are not read. Answers {:files :links :kept}: how many of each it rewrote, and {working copy → the
-   links in it left leading to where a moved directory was, and an index of workspaces that does not read}. Asks git and jj, by bounded calls."
+   links in it left leading to where a moved directory was}; and, where there are any, :left, [file or
+   directory, why] for each that could not be read or written, or is tracked. Asks git and jj, by bounded calls."
   [moves & [{:keys [lay sessions worktrees]}]]
-  (let [r     (clutch/relocator moves)
-        files (atom 0) links (atom 0) kept (atom (sorted-map))
-        asked  (atom [])               ; the sessions' links in a working copy: [it, link, target here]
+  (let [files (atom 0) links (atom 0) kept (atom (sorted-map)) left (atom [])
         at     (fn [ds] (into #{} (keep #(when % (or (moved-to moves %) %))) ds))
         [sessions worktrees] (map at [sessions worktrees])
-        keep!  (fn [wc f] (swap! kept update wc (fnil conj []) (str f)))
-        link-to! (fn [f t] (fs/delete f) (fs/create-sym-link f t) (swap! links inc))
-        inside (atom ())               ; the working copies the walk is in, the innermost first
-        named  (atom #{})              ; the git directories the .git files met so far name
-        git?   (fn [d] (git-directory? d @named (seq @inside)))
+        leave! (fn [f why] (swap! left conj [(str f) why]))
+        trying (fn [f g] (try (g) (catch Exception e (leave! f (str (.getSimpleName (class e)) " " (ex-message e))))))
         came  (sort-by (juxt (comp - count second) (comp - count first))
                        (for [[from to] moves :when (and (not= from to) (string? to) (not= "/" to) (fs/directory? to))] [from to]))
-        there (fn [p] (some (fn [[from to]] (when (or (= p to) (str/starts-with? p (str to "/"))) (str (get lay to from) (subs p (count to))))) came))
         roots (distinct (map second came))
         roots (remove (fn [d] (some #(str/starts-with? d (str % "/")) roots)) roots)
-        norm  #(str (.normalize (fs/path %1 %2)))
-        ;; the path `t`, as something in the directory `dir` writes it, written for here; nil where it holds
-        here  (fn [dir t]
-                (let [dir (str dir)
-                      t'  (if (str/starts-with? t "/")
-                            (moved-to moves t)
-                            (let [to (moved-to moves (norm (there dir) t))]
-                              (when (and to (not= to (norm dir t))) (str (fs/relativize dir to)))))]
-                  (when (not= t t') t')))
-        link! (fn [f]
-                (when-let [t (here (fs/parent f) (str (fs/read-link f)))]
-                  (let [wc (first @inside)]
-                    (cond (nil? wc) (link-to! f t)
-                          (or (sessions (str f)) (worktrees (str (fs/parent f)))) (swap! asked conj [wc f t])
-                          :else (keep! wc f)))))
-        named! (fn [d]
-                 (let [f (fs/path d ".git")]
-                   (when (fs/regular-file? f {:nofollow-links true})
-                     (when-let [t (second (re-find #"^gitdir: ([^\n]+)" (slurp (str f))))]
-                       (swap! named conj (norm d (or (here d t) t)))))))
-        ;; jj writes it relative to the store, and may have written a path whole
-        index! (fn [f]
-                 (let [s  (slurp (str f) :encoding "ISO-8859-1")
-                       s' (try (workspaces-moved s #(or (here (fs/parent (fs/parent f)) %) %))
-                               (catch Exception _ (keep! (str (first @inside)) f) s))]
-                   (when (not= s s') (spit (str f) s' :encoding "ISO-8859-1") (swap! files inc))))
-        text! (fn [f]
-                (let [s  (slurp (str f))
-                      ;; a file that is one path, which jj writes relative and git can
-                      [_ pre t] (when (#{"repo" "git_target" ".git" "gitdir" "commondir"} (str (fs/file-name f)))
-                                  (re-find #"^(gitdir: )?([^/\s][^\n]*)\n?$" s))
-                      t' (when t (here (fs/parent f) t))
-                      s' (if t' (str pre t' (when (str/ends-with? s "\n") "\n")) (r s))]
-                  (when (not= s s') (spit (str f) s') (swap! files inc))))
-        file! (fn [f]
-                (when-let [[_ in-git] (re-find repository-files (str f))]
-                  (when (and (own-of-a-repository? f)
-                             (or (nil? in-git) (git? (subs (str f) 0 (- (count (str f)) (count in-git) 1)))))
-                    (if (= "index" (str (fs/file-name f))) (index! f) (text! f)))))]
-    (doseq [d roots]
-      (fs/walk-file-tree
-       d {:pre-visit-dir (fn [d _]
-                           (cond (and (= "objects" (str (fs/file-name d))) (git? (fs/parent d)))
-                                 (do (doseq [f ["alternates" "http-alternates"] :let [f (fs/path d "info" f)] :when (fs/regular-file? f)] (file! f))
-                                     :skip-subtree)
-                                 (re-find #"/\.jj/repo/(op_store|index|store/extra)$" (str d)) :skip-subtree
-                                 :else (do (when (some #(fs/exists? (fs/path d %) {:nofollow-links true}) [".git" ".jj"])
-                                             (swap! inside conj (str d))
-                                             (named! d))
-                                           :continue)))
-          :post-visit-dir (fn [d _] (when (= (str d) (first @inside)) (swap! inside rest)) :continue)
-          :visit-file (fn [f ^java.nio.file.attribute.BasicFileAttributes at]
-                        (cond (.isSymbolicLink at) (link! f)
-                              (.isRegularFile at) (file! f))
-                        :continue)
-          :visit-file-failed (fn [_ _] :continue)}))
-    ;; asked once every pointer is rewritten: a worktree's repository answers only then
-    (doseq [[wc f t] @asked] (if (untracked? wc f) (link-to! f t) (keep! wc f)))
-    {:files @files :links @links :kept @kept}))
+        ;; the moves as `enc` writes a path: {:relocate, :here (the path `t`, as something in the
+        ;; directory `dir` writes it, written for here; nil where it holds)}
+        reading (fn [enc]
+                  (let [moves (into {} (for [[a b] moves] [(enc a) (if (string? b) (enc b) b)]))
+                        ;; a relative path leads from where a directory really is, not from a link to it
+                        real  (into {} (for [[_ to] came] [(enc to) (enc (fs/canonicalize to))]))
+                        there (into {} (for [[from to] (reverse came)] [(enc to) (enc (get lay to from))]))]
+                    {:relocate (clutch/relocator moves)
+                     :here (fn [dir t]
+                             (let [dir  (some-> dir str enc)
+                                   t'   (if (str/starts-with? t "/")
+                                          (moved-to moves (normal-path nil t))
+                                          (when-let [d (and dir (moved-to there dir))]
+                                            (let [dir (moved-to real dir)
+                                                  to  (moved-to moves (normal-path d t))
+                                                  to  (when to (or (moved-to real to) to))]
+                                              (when (and to (not= to (normal-path dir t))) (path-from dir to)))))
+                                   t'   (when t' (cond-> t' (and (str/ends-with? t "/") (not (str/ends-with? t' "/"))) (str "/")))]
+                               (when (not= t t') t')))}))
+        text  (reading str)
+        raw   (delay (reading latin1))
+        here  (:here text)
+        ;; collected, by the walk alone
+        inside  (atom ())              ; the working copies the walk is in, the innermost first
+        found   (atom [])              ; [kind, path, the working copies it is in, the innermost first]
+        found!  (fn [kind f] (swap! found conj [kind f @inside]))
+        pointer (fn [f] (re-find repository-files (str f)))
+        _ (doseq [d roots]
+            (fs/walk-file-tree
+             d {:pre-visit-dir (fn [d _]
+                                 (cond (and (= "objects" (str (fs/file-name d)))
+                                            (or (empty? @inside) (re-find #"/(\.git|\.jj/repo/store/git)(/|$)" (str (fs/parent d))))
+                                            (own-of-a-repository? d)
+                                            (git-directory? (fs/parent d)))
+                                       (do (doseq [f ["alternates" "http-alternates"] :let [f (fs/path d "info" f)] :when (fs/regular-file? f)] (found! :file f))
+                                           (trying d #(doseq [f (fs/list-dir d) :when (fs/sym-link? f)] (found! :link f)))
+                                           :skip-subtree)
+                                       (re-find #"/\.jj/repo/(op_store|index|store/extra)$" (str d)) :skip-subtree
+                                       :else (do (when (some #(fs/exists? (fs/path d %) {:nofollow-links true}) [".git" ".jj"])
+                                                   (swap! inside conj (str d)))
+                                                 :continue)))
+                :post-visit-dir (fn [d e]
+                                  (when e (leave! d (str "could not be read whole: " (.getSimpleName (class e)))))
+                                  (when (= (str d) (first @inside)) (swap! inside rest)) :continue)
+                :visit-file (fn [f ^java.nio.file.attribute.BasicFileAttributes at]
+                              (cond (.isSymbolicLink at) (found! :link f)
+                                    (and (.isRegularFile at) (pointer f)) (found! :file f))
+                              :continue)
+                :visit-file-failed (fn [f e] (leave! f (str "could not be read: " (.getSimpleName (class e)))) :continue)}))
+        git?  (memoize git-directory?)
+        ;; the file `f` of a repository's own, in the working copies `wcs`: rewritten, or left where one
+        ;; of them tracks it
+        file! (fn [f wcs]
+                (let [[_ in-git] (pointer f)
+                      gd (when in-git (subs (str f) 0 (- (count (str f)) (count in-git) 1)))]
+                  (when (and (own-of-a-repository? f) (or (nil? gd) (git? gd)))
+                    (trying f
+                     (fn [] (let [s  (String. ^bytes (fs/read-all-bytes f) "ISO-8859-1")
+                            s' (if (= "index" (str (fs/file-name f)))
+                                 (workspaces-moved s (fn [p] (or (here (fs/parent (fs/parent f)) p) p)))
+                                 (if-let [t (utf8 s)]
+                                   (latin1 (pointer-text f t (:relocate text) here))
+                                   ;; one that is no UTF-8 whole: matched by its bytes, which are all kept
+                                   (pointer-text f s (:relocate @raw) (:here @raw))))]
+                        (when (not= s s')
+                          (if-let [wc (when-not (in-dot-git? f) (some (fn [wc] (when (= :yes (tracked wc f)) wc)) wcs))]
+                            (leave! f (str "tracked by " wc))
+                            (do (writing! f (fn [] (fs/write-bytes f (.getBytes ^String s' "ISO-8859-1"))))
+                                (swap! files inc))))))))))
+        link-to! (fn [f t]
+                   (trying f #(do (writing! (fs/parent f) (fn [] (fs/delete f) (fs/create-sym-link f t)))
+                                  (swap! links inc))))
+        {fs* :file ls :link} (group-by first @found)
+        ;; a VCS is asked once what no VCS tracks is rewritten: a worktree's repository answers only then
+        [own others] ((juxt filter remove) (fn [[_ f wcs]] (or (empty? wcs) (in-dot-git? f))) fs*)]
+    (doseq [[_ f wcs] (concat own others)] (file! f wcs))
+    (doseq [[_ f [wc]] ls
+            :let [t (here (fs/parent f) (str (fs/read-link f)))] :when t]
+      (if (or (nil? wc) (in-dot-git? f)
+              (and (or (sessions (str f)) (worktrees (str (fs/parent f)))) (= :no (tracked wc f))))
+        (link-to! f t)
+        (swap! kept update wc (fnil conj []) (str f))))
+    (cond-> {:files @files :links @links :kept @kept} (seq @left) (assoc :left @left))))
 
 (defn- dirs-to-checkouts
   "Every directory below `d`, down to a working copy's root (its .jj or .git), into which it does
@@ -2478,14 +2597,16 @@
             (binding [launch/*recorder* (store-recorder home)]
             (when-not resume?
               (let [ss (fs/path from "sessions.edn")
-                    {:keys [files links kept]}
+                    {:keys [files links kept left]}
                     (relocate-checkouts! moves {:lay (strs (:lay opts))
                                                 :sessions (when (fs/exists? ss) (keep :project-dir (filter map? (vals (edn/read-string (slurp (str ss)))))))
                                                 :worktrees (keep :worktrees (vals (:projects man)))})]
                 (println "import · relocated" files "checkout pointer(s) and" links "link(s)")
                 (doseq [[wc ls] kept]
                   (println "import ·" (count ls) "link(s) inside" wc "left as they are, tracked there or not known to be a session's, though they lead to where a moved directory was:"
-                           (str/join " " (map #(str (fs/relativize wc %)) (take 3 ls))) (if (< 3 (count ls)) "…" ""))))
+                           (str/join " " (map #(str (fs/relativize wc %)) ls))))
+                (doseq [[f why] left]
+                  (println "import · LEFT AS IT IS, and it may still name where a moved directory was:" f "—" why)))
               (println "import · renamed" (rekey-rebases! home moves (keep :worktrees (vals (:projects man)))) "rebase record(s) for the working copies' paths here")
               ;; `core.db` alone is no store a core of this release opens
               (when (fs/exists? (fs/path home "core" "murmur.db"))
