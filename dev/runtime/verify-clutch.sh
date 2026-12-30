@@ -203,7 +203,10 @@ PIN1=$(pin $R1); PIN2=$(pin $R2); PINX=$(pin $RX); PINXD=$(pin $RXD)
 # --- what both parts use
 A=/nido/ctl/upgrades/aside.edn   # on the control volume, which every role but the Jobs' mounts
 # an upgrade builds its runtime image and release with no cached layer (round 6, decision 2): minutes
-no_upgrader() { i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 2; done; }
+# one that has ended is still there by its name for a moment, until the runtime has removed it: who looks for the
+# next upgrader by that name would find this one
+no_upgrader() { i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 2; done
+  i=0; while docker inspect $P-upgrade >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 0.5; done; }
 settled() { docker exec $P-core sh -c "test ! -f $A" 2>/dev/null; }   # a core that cannot be asked has settled nothing
 # releases made of the first by editing its source, each its own way
 # mute: takes connections on its command socket and answers none, its store never opened; mute-reads:
