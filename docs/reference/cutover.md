@@ -248,6 +248,15 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    runs when the wait ends the retire stops INCOMPLETE and is run again — wait it out with a longer
    `:wait`, or end it (`kill -TERM <pid>`), knowing one ended is recorded failed.
 
+   **On the devbox it counts brian's old undo files**, which step 3c sets aside, so before 3c it may refuse
+   for space. Go on where that is all it refuses for and 3c would set more than the missing room aside (its first
+   command counts it now, too, and changes nothing); run this block again after 3c, and go on only once it passes.
+
+   **jj's own settings of a repository are not carried**: jj keeps them in the person's `~/.config/jj/repos` and
+   `~/.config/jj/workspaces`, not in the checkout, and in the runtime it warns once and starts with none. Before the
+   day, in each checkout `CODE` names, read `jj config list --repo` and `jj config list --workspace`: what is needed
+   there must be set again in the runtime.
+
 2. **The release image** of that commit:
 
    ```sh
@@ -340,6 +349,34 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    docker rm -f brian-document-service && docker buildx rm brian-dev-builder                   # the devbox's host-era two
    ```
 
+3c. **The devbox's brian: its old undo files set aside — only with the person's yes, given on the day's list.**
+   jj keeps a file of every bookmark and head for each operation it ever ran; in brian's checkout these views are
+   most of what the import would copy. The script moves those of operations older than two days out of the
+   repository. Every operation stays, and every view a workspace, a head or a younger operation names; nothing is
+   deleted. On a copy of the devbox's: 87.1 GB became 10.1, 53,177 files, and all 110 workspaces and 8,081 bookmarks
+   were as before. What is lost while they are away: `jj undo`, `jj op restore` and `--at-op` to an operation older
+   than two days.
+
+   After the retire, with nothing at work in the checkout. The first command counts and changes nothing, the second moves:
+
+   ```sh
+   A=$HOME/nido-cutover-undo; df -h "$HOME" | tail -1     # where they go: on /, with room for all of them
+   python3 "$N/dev/runtime/undo-aside.py" "$HOME/Code/brian" "$A" 2
+   python3 "$N/dev/runtime/undo-aside.py" "$HOME/Code/brian" "$A" 2 --go
+   ```
+
+   `/` has 2 TB free. From another filesystem the move is a copy there, some 77 GB, and takes as long as one; cut
+   off, it is run again. It finds the workspaces inside the checkout. One that lies elsewhere (`run-checkouts`,
+   `review-trees`) it cannot find: it compares what it read with `jj workspace list` and refuses, naming each that is
+   on disk and was not read. Give those directories behind the `2`, in both commands; for one it says jj does not
+   know the directory of, give the directory too, or `gone=<workspace>` where there is none any more.
+
+   To put them back, here or for *The way back*: `python3 "$N/dev/runtime/undo-aside.py" "$HOME/Code/brian" "$A" --back`.
+   Keep `$A` until the look-back. **Do not use `jj op abandon`** for this: it renumbers the operations it keeps, and
+   every workspace then errors, its own operation not found.
+
+   Then run step 1b's block again: the sum is now the real one.
+
 4. **Export**, in the release image, the old home bound in at its own path:
 
    ```sh
@@ -417,6 +454,14 @@ it goes to `/nido/code/wip`, and what the records name under `/work/wip` with it
    registered, its paths relocated, the runtime's declarations installed, its credentials stored —
    every repository copied read once — and only then the clutch up, its history mounted read-only, its
    intake halted. The import ends well only once the clutch's core answers that it serves.
+
+   **Nobody and nothing works in the checkouts `CODE` names until the import has ended**: no agent, no editor, no
+   `jj` or `git` command of your own, a `jj status` included, which writes too. A repository written while it is
+   copied does not read afterwards, and costs the whole copy again; with brian at work that happened three times in
+   one rehearsal.
+
+   **It is silent for minutes at a time**, longest while it rewrites the paths the home names: that is no hang. In
+   the rehearsals of 2026-12-30 the Mac's took 1548 s in all, and the devbox's about 20 minutes for one pass.
 
    For brian, first compare `cutover/brian/` once more with brian's `main` of the day and with the `session.edn`
    its live home holds (`projects/brian/session.edn` there): what changed in either since 2026-12-30, when they
@@ -1008,6 +1053,18 @@ sudo stat -f -c %T "$(docker info -f '{{.DockerRootDir}}')"  # xfs
 docker run --rm -v nido-reflink-probe:/d --entrypoint sh eclipse-temurin:21-jdk-noble -c \
   'stat -f -c %T /d; head -c 1048576 /dev/urandom > /d/a && cp --reflink=always /d/a /d/b && echo reflink-ok'
 docker volume rm nido-reflink-probe                          # it printed xfs, reflink-ok
+```
+
+**The devbox's `containers.slice`.** Its Docker daemon puts every container that names no other cgroup parent into
+that slice, which has a limit of its own: `MemoryMax` 40G, swap 2G. From the cutover on these stand in it: the
+clutch's core, intake, dashboard, cli, gates and signer; brian's Postgres, capped at 8 GiB, and its
+document-service, at 6 GiB; and image builds, during which the slice rose by up to 7.8 GiB. Beside them stands
+whatever else you start in Docker by hand. Jobs, sessions and the containers of a CI run are not in it (`nido-jobs.slice`,
+`nido-sessions.slice`). At the limit the kernel ends a process in the slice, though the machine has memory left. What
+it holds, and its limit:
+
+```bash
+cat /sys/fs/cgroup/containers.slice/memory.current /sys/fs/cgroup/containers.slice/memory.max
 ```
 
 **H3 — the shell, once the last clutch on the machine is imported, before its sessions are
