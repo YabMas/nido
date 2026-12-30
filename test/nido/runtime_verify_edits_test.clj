@@ -46,7 +46,7 @@
         (is (= (count (re-seq #"\(defn edit! " text)) (count ps)))
         ;; one that makes several releases makes each of the first, and the script asks for all it knows
         (doseq [{:keys [body kinds] :as p} (filter #(first (:kinds %)) ps)]
-          (is (= (set kinds) (set (map second (re-seq #"(?m)(?:^|; )stand_in ([\w-]+) \$" text)))))
+          (is (= (set kinds) (set (map second (re-seq #"\bstand_in ([\w-]+) \$" text)))))
           (doseq [k kinds] (with-sources [body] #(edited % p k))))
         ;; the others each go on from the one before
         (let [chain (remove #(first (:kinds %)) ps)]

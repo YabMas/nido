@@ -65,12 +65,23 @@ if [ -f "$_tr/dev/runtime/tree-id.sh" ]; then . "$_tr/dev/runtime/tree-id.sh"; t
 # Run from the checkout: sh dev/runtime/verify-clutch.sh   (KEEP=1 leaves everything up)
 # PART=A or PART=B runs one half, each on a clutch of its own it brings up and takes down: B is the releases that do
 # not serve, the upgrades cut off by them and the readings' data; A is all the rest. Without PART it is the whole.
+# Names after it, with PART=B, run those of its steps alone, between the same set-up and teardown:
+#   PART=B sh dev/runtime/verify-clutch.sh together silent
+# One of: broken unserved mute mute-reads cut-ends cut-mute by-hand limit readings together maker-killed core-restarted
+# silent no-data. Every step left out is named NOT RUN at the end, and the last line says it was no whole run.
 # FUKAN_SRC names the fukan pin to copy into the code volume (default ~/Code/fukan-pin, else ~/Code/fukan).
 set -eu
 cd "$(dirname "$0")/../.."
 { # read whole before any of it runs
 case "${PART:-}" in ""|A|B) ;; *) echo "PART is A, B or nothing, not $PART"; exit 2;; esac
 part() { [ -z "${PART:-}" ] || [ "$PART" = "$1" ]; }
+ONLY="$*"; NOTRUN=
+[ -z "$ONLY" ] || [ "${PART:-}" = B ] || { echo "steps are named with PART=B alone"; exit 2; }
+for s in $ONLY; do case " broken unserved mute mute-reads cut-ends cut-mute by-hand limit readings together maker-killed core-restarted silent no-data " in
+  *" $s "*) ;; *) echo "PART=B has no step $s"; exit 2;; esac; done
+needs() { [ -z "$ONLY" ] && return 0; for _n in "$@"; do case " $ONLY " in *" $_n "*) return 0;; esac; done; return 1; }   # whether one of these steps is run
+# a step of part B, by its name and its heading: begun, or noted as left out
+asked() { if needs $1; then shift; step "$*"; else NOTRUN="$NOTRUN $1"; _n=$1; shift; echo "  NOT RUN  $_n: $*" >> $T/not-run; return 1; fi; }
 C=${C:-build-b}
 P=nido-$C
 UIDGID="$(id -u):$(id -g)"
@@ -154,7 +165,7 @@ unplant() {
   done
   [ -n "${BASEID:-}" ] && [ -n "${BASETAG:-}" ] && ! docker image inspect $BASETAG >/dev/null 2>&1 && docker tag $BASEID $BASETAG || true
 }
-trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the step: ${STEP:-before the first}"; }; cleanup' EXIT
+trap 'e=$?; [ -n "${DONE:-}" ] || { echo; echo "  FAIL  died (exit $e) at the step: ${STEP:-before the first}${ONLY:+; only these steps were asked for: $ONLY}"; }; cleanup' EXIT
 
 step "images ($(uname -m)): the toolchain, this checkout's release, a second tag of it, a broken one"
 t0=$(date +%s)
@@ -691,7 +702,7 @@ case "$r" in *"br-"*|*docker0*) pending "a build on the host's network still get
 fi
 
 if part B; then
-step "a broken release fails the gate, and the previous core serves again"
+if asked broken "a broken release fails the gate, and the previous core serves again"; then
 g0="$(docker inspect -f '{{.Image}}' $P-gate) $(docker inspect -f '{{.Image}}' $P-ci-gate)"
 t0=$(date +%s)
 nido core:upgrade :image $PINX > $T/broken.out 2>&1 || true
@@ -701,8 +712,9 @@ st=$(status); case "$st" in *"running:  ${C}1"*"serving:  yes"*) ok "${C}1 serve
 [ "$(docker inspect -f '{{.Config.Image}}' $P-core)" = "$PIN1" ] && ok "$P-core is the ${C}1 container" || bad "$P-core runs $(docker inspect -f '{{.Config.Image}}' $P-core)"
 [ "$(docker inspect -f '{{.Image}}' $P-gate) $(docker inspect -f '{{.Image}}' $P-ci-gate)" = "$g0" ] \
   && ok "nor did it touch the gates" || bad "gates after a broken release: $(docker inspect -f '{{.Image}}' $P-gate $P-ci-gate | tr '\n' ' ')"
+fi
 
-step "a broken release, and an intake that does not serve on the release put back: that is not restored"
+if asked unserved "a broken release, and an intake that does not serve on the release put back: that is not restored"; then
 # the core comes back and intake does not: where its heartbeat goes stands a directory nobody may write
 # in (a writable one takes the new file into itself, and intake's log says nothing), so no intake of any release serves until it is taken away. The verdict
 # waits for intake as long as an upgrade gives it, ten minutes.
@@ -724,12 +736,17 @@ docker exec $P-cli sh -c "mv -T $HB $HB.block && chmod 755 $HB.block && rm -r $H
 no_upgrader
 nido core:upgrade :image $PIN1 > $T/wayout.out 2>&1 || true
 grep -q "core upgraded: release ${C}1 is live" $T/wayout.out && ok "the way out it names works: the upgrade run again is live, intake and the dashboard with it" || bad "the way out: $(grep -v launcher $T/wayout.out | tail -3)"
+fi
 
 step "releases whose core serves nothing, each its own way, and one whose upgrader has a short limit"
-stand_in mute $RXM; stand_in mute-reads $RXR; stand_in ends $RXE; stand_in short $RXS
-stand_in silent $RXQ; stand_in no-data $RXU
-PINXQ=$(pin $RXQ); PINXU=$(pin $RXU)
-PINXM=$(pin $RXM); PINXR=$(pin $RXR); PINXE=$(pin $RXE); PINXS=$(pin $RXS)
+# each where a step that runs uses it, else no image at all
+PINXM=none; PINXR=none; PINXE=none; PINXS=none; PINXQ=none; PINXU=none
+if needs mute cut-mute;  then stand_in mute $RXM;       PINXM=$(pin $RXM); fi
+if needs mute-reads;     then stand_in mute-reads $RXR; PINXR=$(pin $RXR); fi
+if needs cut-ends limit; then stand_in ends $RXE;       PINXE=$(pin $RXE); fi
+if needs limit;          then stand_in short $RXS;      PINXS=$(pin $RXS); fi
+if needs silent;         then stand_in silent $RXQ;     PINXQ=$(pin $RXQ); fi
+if needs no-data;        then stand_in no-data $RXU;    PINXU=$(pin $RXU); fi
 
 runs() { docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>/dev/null || echo none; }
 core_of() { docker inspect -f '{{.Config.Image}}' $P-core 2>/dev/null || echo none; }
@@ -775,7 +792,7 @@ cut_with_new_core() { # <image> <file>
 
 for k in "mute $PINXM core.sock" "mute-reads $PINXR read.sock"; do
   set -- $k
-  step "a new core that takes connections on $3 and never answers is given up, and the old release serves again"
+  if asked $1 "a new core that takes connections on $3 and never answers is given up, and the old release serves again"; then
   t0=$(date +%s)
   if until_new_core $2 $T/$1.out; then
     # that it is the case it says it is: asked while the upgrade waits for it
@@ -791,11 +808,12 @@ for k in "mute $PINXM core.sock" "mute-reads $PINXR read.sock"; do
     case "$v" in "core upgrade REFUSED — release $C-$1 did not serve within 180s"*" — restored ${C}1") ok "the verdict says so, after ${took}s";; *) bad "verdict after ${took}s: ${v:-none}: $(grep -v launcher $T/$1.out | tail -2)";; esac
   fi
   back_on $PIN1 ${C}1
+  fi
 done
 
 for k in "ends $PINXE 240" "mute $PINXM 600"; do
   set -- $k
-  step "an upgrader killed with a new core in place that $([ $1 = ends ] && echo 'ends over and over' || echo 'stays up and serves nothing'): that core's own look has the old release put back"
+  if asked cut-$1 "an upgrader killed with a new core in place that $([ $1 = ends ] && echo 'ends over and over' || echo 'stays up and serves nothing'): that core's own look has the old release put back"; then
   if cut_with_new_core $2 $T/cut-$1.out; then
     t0=$(date +%s); said=
     # the recovery removes that core, and its log with it: read until then
@@ -809,9 +827,10 @@ for k in "ends $PINXE 240" "mute $PINXM 600"; do
     [ "$v" = "core upgrade REFUSED — it was cut off — restored ${C}1" ] && ok "who followed the upgrade is told what serves again, $(( $(date +%s) - t0 ))s after the kill" || bad "verdict: ${v:-none}"
   fi
   back_on $PIN1 ${C}1
+  fi
 done
 
-step "a new core that never reaches its own code, its upgrader gone: the command CLAUDE.md names, given by hand"
+if asked by-hand "a new core that never reaches its own code, its upgrader gone: the command CLAUDE.md names, given by hand"; then
 if cut_with_new_core $PINX $T/hand.out; then
   # past intake's five-minute look: with a core under the name, nothing puts the old one back
   sleep 330
@@ -830,8 +849,9 @@ if cut_with_new_core $PINX $T/hand.out; then
   [ "$v" = "core upgrade REFUSED — it was cut off — restored ${C}1" ] && ok "and that core recovered the rest, and gave the upgrade its verdict" || bad "verdict: ${v:-none}"
 fi
 back_on $PIN1 ${C}1
+fi
 
-step "an upgrader past its limit ends by itself, nothing of it left, and what it had set aside is put back"
+if asked limit "an upgrader past its limit ends by itself, nothing of it left, and what it had set aside is put back"; then
 # the limit is the running release's, whose image the upgrader runs from: so the clutch is moved onto
 # the short one first. The recovery is started from the new release's image, whose limit is the usual one.
 no_upgrader
@@ -865,6 +885,7 @@ n=0; until [ "$(runs)" = "true $PIN1" ]; do
 done
 [ $n -gt 0 ] && echo "  | back onto ${C}1 in $n upgrade(s)"
 back_on $PIN1 ${C}1
+fi
 
 # --- the readings' data (layer 13), as review/layer13-must-hold.md settles it. What a unit test shows is not
 # asked here: a store half made gone on from, one deleted before the swap, room on the disk, the three verdicts.
@@ -881,7 +902,7 @@ whole_in() { docker exec $P-cli sh -c "cd $HOME_IN/core/$1 2>/dev/null && for f 
 says() { docker exec $P-cli bb -e "(println (get (clojure.edn/read-string (slurp \"$HOME_IN/core/$1.edn\")) $2))" 2>/dev/null | tail -1; }
 onto() { no_upgrader; nido core:upgrade :image $1 > $T/onto.out 2>&1 || true; back_on $1 $2; }   # <image> <release>
 
-step "an upgrade onto a release with other readings: their data is made beside the core that runs, a maker killed is followed by one more, and the new core goes on from it"
+if asked readings "an upgrade onto a release with other readings: their data is made beside the core that runs, a maker killed is followed by one more, and the new core goes on from it"; then
 hold; own=$(whole_in readings); id0=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core); no_upgrader
 (nido core:upgrade :image $PINXO > $T/other.out 2>&1 &)
 if maker_not none $T/other.out; then m1=$m
@@ -899,21 +920,27 @@ if maker_not none $T/other.out; then m1=$m
   [ $i -le 60 ] && ok "the upgrade over, its store alone is left" || bad "stores left: '$new' and, beside them, '$(whole_in readings-next)'"
 else bad "no maker was seen: $(upgrade_said $T/other.out)"; go; follow $T/other.out 900 || true; fi
 onto $PIN1 ${C}1
+fi
 
-step "two upgrades by hand at once: the making keeps no other out, and the one it held up takes nothing back"
+if asked together "two upgrades by hand at once: the making keeps no other out, and the one it held up takes nothing back"; then
 hold; (nido core:upgrade :image $PINXO > $T/late.out 2>&1 &)
 if maker_not none $T/late.out; then
+  # its own log, the newest there: whoever asked follows it from the cli, which the other upgrade replaces under them
+  lf=$(docker exec $P-cli sh -c "ls -t $HOME_IN/core/upgrades/*.log | head -1")
+  late_said() { docker exec $P-cli cat $lf > $T/late.log 2>/dev/null || true; upgrade_said $T/late.log; }
   nido core:upgrade :image $PIN2 > $T/early.out 2>&1 || true
-  grep -q "core upgraded: release ${C}2 is live" $T/early.out && [ -z "$(upgrade_said $T/late.out)" ] && ok "${C}2 went live while the other's data was being made" || bad "the upgrade beside the making: $(upgrade_said $T/early.out); the other: $(upgrade_said $T/late.out)"
+  grep -q "core upgraded: release ${C}2 is live" $T/early.out && [ -z "$(late_said)" ] && ok "${C}2 went live while the other's data was being made" || bad "the upgrade beside the making: $(upgrade_said $T/early.out); the other: $(late_said)"
   # its upgrader goes on after its verdict, with the cli: while it runs, that is why the other is refused
   no_upgrader
-  go; follow $T/late.out 900 || true; v=$(upgrade_said $T/late.out); echo "  | $v"
+  go; i=0; until v=$(late_said); [ -n "$v" ]; do i=$((i+1)); [ $i -gt 450 ] && break; sleep 2; done
+  echo "  | $v"; echo "  | who asked for it was told: $(upgrade_said $T/late.out | grep . || echo nothing, the cli they followed it from was replaced)"
   case "$v" in "core upgrade REFUSED — "*"another upgrade moved the services meanwhile"*) ok "the later one is refused, and says why";; *) bad "verdict: ${v:-none}";; esac
   back_on $PIN2 ${C}2
 else bad "no maker was seen: $(upgrade_said $T/late.out)"; go; follow $T/late.out 900 || true; fi
 onto $PIN1 ${C}1
+fi
 
-step "the container that has the data made killed: who asked is told so, and nothing was stopped"
+if asked maker-killed "the container that has the data made killed: who asked is told so, and nothing was stopped"; then
 hold; id0=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core); (nido core:upgrade :image $PINXO > $T/lost.out 2>&1 &)
 if maker_not none $T/lost.out; then
   mk=$(of_role make); t0=$(date +%s)
@@ -925,8 +952,9 @@ if maker_not none $T/lost.out; then
   # what it had started waits for this script's file, and would for a quarter of an hour
   docker kill $m >/dev/null 2>&1 || true
 else bad "no maker was seen: $(upgrade_said $T/lost.out)"; go; follow $T/lost.out 900 || true; fi
+fi
 
-step "the core restarted while an upgrade's data is made: the making goes on, and the upgrade after it"
+if asked core-restarted "the core restarted while an upgrade's data is made: the making goes on, and the upgrade after it"; then
 hold; (nido core:upgrade :image $PINXO > $T/across.out 2>&1 &)
 if maker_not none $T/across.out; then
   m1=$m; docker restart -t 10 $P-core >/dev/null
@@ -936,8 +964,9 @@ if maker_not none $T/across.out; then
   case "$v" in "core upgraded: release $C-other is live"*) ok "the upgrade went on after it, and is live"; back_on $PINXO $C-other;; *) bad "verdict: ${v:-none}: $(grep -v launcher $T/across.out | tail -2)";; esac
 else bad "no maker was seen: $(upgrade_said $T/across.out)"; go; follow $T/across.out 900 || true; fi
 onto $PIN1 ${C}1
+fi
 
-step "a new core that serves and never says whether it has its data: the words of the core before it are not taken for its own"
+if asked silent "a new core that serves and never says whether it has its data: the words of the core before it are not taken for its own"; then
 no_upgrader; pid0=$(says release :pid); at0=$(says derivation :at)
 if until_new_core $PINXQ $T/silent.out; then
   i=0; until [ "$(says release :rev)" = "$C-silent" ] || [ -n "$(upgrade_said $T/silent.out)" ]; do i=$((i+1)); [ $i -gt 180 ] && break; sleep 1; done
@@ -950,8 +979,9 @@ if until_new_core $PINXQ $T/silent.out; then
   case "$v" in "core upgrade REFUSED — "*"release $C-silent did not say within 180 s whether it has the board's data"*" — restored ${C}1") ok "it is given up for saying nothing, and ${C}1 put back";; *) bad "verdict: ${v:-none}";; esac
 fi
 back_on $PIN1 ${C}1; engine "the core put back"
+fi
 
-step "a release that can make no data stops nothing; asked for without data, it goes live all the same"
+if asked no-data "a release that can make no data stops nothing; asked for without data, it goes live all the same"; then
 no_upgrader; id0=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)
 nido core:upgrade :image $PINXU > $T/no-data.out 2>&1 && bad "it exited 0" || ok "the upgrade exits non-zero"
 v=$(upgrade_said $T/no-data.out); echo "  | $v"
@@ -961,6 +991,7 @@ nido core:upgrade :image $PINXU :without-data true > $T/without.out 2>&1 || true
 grep -q "core upgraded: release $C-no-data is live" $T/without.out && ok "with :without-data true it is live" || bad "without data: $(grep -v launcher $T/without.out | tail -2)"
 back_on $PINXU $C-no-data; engine "the core that went without"
 onto $PIN1 ${C}1; hold
+fi
 
 fi
 
@@ -1471,7 +1502,8 @@ trap - EXIT
 [ -z "$(docker images -q "nido:$C*")" ] && ok "no nido:$C image left" || bad "images left"
 left=""; for id in $PIN0 ${GPIN:-} $PIN1 $PIN2 $PINX ${PINXD:-} ${LPIN:-} ${BPIN:-} ${WPIN:-} ${CPIN:-} ${TPIN:-} ${PINXN:-} ${PINXP:-} ${PINXH:-} ${PINXM:-} ${PINXR:-} ${PINXE:-} ${PINXS:-} ${PINXO:-} ${PINXQ:-} ${PINXU:-}; do case "$id" in sha256:*) docker image inspect "nido-pin:${id#sha256:}" >/dev/null 2>&1 && left="$left $id";; esac; done
 [ -z "$left" ] && ok "no anchor of this run's releases left" || bad "anchors left:$left"
+[ -z "$NOTRUN" ] || { echo; cat $T/not-run; }
 rm -rf "$T"
-echo; echo "$(uname -n) $(uname -m)${PART:+ part $PART}: $pass passed, $fail failed, $pend pending"
+echo; echo "$(uname -n) $(uname -m)${PART:+ part $PART}: $pass passed, $fail failed, $pend pending${NOTRUN:+; NOT A WHOLE RUN: only $ONLY, and not$NOTRUN}"
 [ "$fail" = 0 ]
 }
