@@ -78,6 +78,8 @@
            "an escape cut off" "POST /build?a=%2 HTTP/1.1\r\nHost: d\r\n\r\n"
            "an escape that is not UTF-8" "POST /build?a=%ff HTTP/1.1\r\nHost: d\r\n\r\n"
            "an escaped line feed" "POST /build?a=%0a HTTP/1.1\r\nHost: d\r\n\r\n"
+           "a parameter with no =" "GET /containers/json?all HTTP/1.1\r\nHost: d\r\n\r\n"
+           "one beside another that has it" "POST /build?t=a&nocache HTTP/1.1\r\nHost: d\r\n\r\n"
            "an empty parameter" "POST /build?a=1&&b=2 HTTP/1.1\r\nHost: d\r\n\r\n"
            "a parameter twice" "POST /build?t=a&t=b HTTP/1.1\r\nHost: d\r\n\r\n"
            "a parameter twice, once escaped" "POST /build?t=a&%74=b HTTP/1.1\r\nHost: d\r\n\r\n"

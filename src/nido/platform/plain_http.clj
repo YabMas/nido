@@ -91,15 +91,17 @@
     (if-not (re-matches #"[A-Za-z0-9._~:/@!$'()*,+=&%?\[\]{}\"-]+" q)
       {:refused "the request's query holds a character that must be escaped"}
       (let [pairs (for [kv (str/split q #"&" -1) :let [[k v] (str/split kv #"=" 2)]]
-                    [(decoded k) (decoded (or v ""))])
+                    [(decoded k) (some-> v decoded) v])
             twice (keep (fn [[k n]] (when (< 1 n) k)) (frequencies (map first pairs)))]
         (cond
+          ;; a server reads `?flag` as an empty value, as true, or as none given
+          (some #(nil? (peek %)) pairs) {:refused "the request's query holds a parameter with no ="}
           (some #(or (nil? (first %)) (nil? (second %))) pairs)
           {:refused "the request's query holds an escape that cannot be read"}
           (some #(not (re-matches #"[A-Za-z][A-Za-z0-9_-]*" (first %))) pairs)
           {:refused "the request's query holds a parameter with no plain name"}
           (seq twice) {:refused (str "a request repeats its parameter " (str/join "," (sort twice)))}
-          :else {:params (into {} pairs)})))))
+          :else {:params (into {} (map pop) pairs)})))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   query-string

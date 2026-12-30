@@ -39,11 +39,11 @@
   {:evidence "round" :owner runtime/upgrade-dashboard! :reads [runtime/upgrade-dashboard!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-keeps-a-release-only-once-it-serves
-  "The dashboard keeps the release a Surface-only landing (or nido core:upgrade :only dashboard) moved it onto only once it serves there; otherwise the dashboard container set aside is put back and must serve again. The move is recorded set aside before the dashboard is stopped, so one cut off is put back by the recovery that puts back any cut-off upgrade. Once it has begun the move, upgrade-dashboard! does not return before the dashboard serves on one of the two, or answers that it serves on neither."
+  "The dashboard keeps the release a Surface-only landing (or nido core:upgrade :only dashboard) moved it onto only once it serves there; otherwise the dashboard container set aside is put back and must serve again. The move is recorded set aside before the dashboard is stopped, so one cut off is put back by the recovery that puts back any cut-off upgrade. Once it has begun the move, upgrade-dashboard! does not return before the dashboard serves on one of the two, or answers that it serves on neither, or that whether the one put back serves could not be asked."
   {:evidence "round" :owner runtime/upgrade-dashboard! :reads [runtime/upgrade-dashboard!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-keeps-a-release-only-once-it-serves-printed
-  "Where the dashboard did not keep the release, upgrade-run's verdict line says it was not moved and why: `dashboard move REFUSED — <why> — nothing was stopped` where the move never began, `dashboard move REFUSED — <why> — restored <previous>` only where the one set aside serves again, and `dashboard move FAILED — <why> — previous <previous> not restored` where it serves on neither, or where that is not known, <previous> then being `unknown`."
+  "Where the dashboard did not keep the release, upgrade-run's verdict line says it was not moved and why: `dashboard move REFUSED — <why> — nothing was stopped` where the move never began, `dashboard move REFUSED — <why> — restored <previous>` only where the one set aside serves again, and `dashboard move FAILED — <why> — previous <previous> not restored` where it serves on neither, or where that is not known: <previous> is the release put back, <why> saying where it could not be asked whether it serves, or `unknown` where the move broke off without an answer."
   {:evidence "round" :owner nido-container/upgrade-run :reads [nido-container/upgrade-run] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-moves-all-three

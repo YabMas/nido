@@ -8,7 +8,8 @@
    Two answers. What lies on the control volume is kept without a write bit between writes, its
    directory's and its own (`unsealed`), so a write a link leads there is refused, whichever of
    nido's it is. And a write where Jobs write is led nowhere: made under a name nobody can guess and moved into
-   place (`write-new!`), and, below a root, through no link on the way (`write-below!`). What a Job
+   place (`write-new!`), and, below a root, through no link found on the way (`write-below!`, which says
+   what is left to a Job that puts one there in the instant after). What a Job
    wrote is read through no link either (`read-text`).
 
    HIDES how a directory is sealed, who takes turns at writing it, and how a link is kept from being
@@ -124,9 +125,11 @@
   write-below!
   "Write `text` to `f`, below directory `root`, making the directories between. No link below `root`
    is followed: one in `f`'s place is replaced, and one in a directory's is refused
-   (`make-parents-below!`). Written in `root` first and moved into place, so a directory a Job swaps
-   for a link after it was looked at leads nowhere either: a rename does not leave the volume `root`
-   is on, and the control volume is another."
+   (`make-parents-below!`). That look and the write are apart: a directory a Job swaps for a link in the
+   instant between leads the file into another directory of the volume `root` is on, or an empty
+   directory made on the way to anywhere. Never the file onto the control volume: it is written in
+   `root` first and moved into place, and a rename does not leave its volume. To part them no more takes
+   a rename relative to a directory held open (renameat), which bb does not offer."
   [root f text]
   (make-parents-below! root f)
   ;; named as what nido writes into a worktree and the image's git ignore keeps from every commit
