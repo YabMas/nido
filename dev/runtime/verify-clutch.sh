@@ -203,10 +203,18 @@ PIN1=$(pin $R1); PIN2=$(pin $R2); PINX=$(pin $RX); PINXD=$(pin $RXD)
 # --- what both parts use
 A=/nido/ctl/upgrades/aside.edn   # on the control volume, which every role but the Jobs' mounts
 # an upgrade builds its runtime image and release with no cached layer (round 6, decision 2): minutes
-# one that has ended is still there by its name for a moment, until the runtime has removed it: who looks for the
-# next upgrader by that name would find this one
-no_upgrader() { i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 2; done
-  i=0; while docker inspect $P-upgrade >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 0.5; done; }
+# no upgrader is there any more: not one that runs, nor one that has ended and is not removed yet, which who looks
+# by its name next would take for the next one. LASTUP is the last one seen. One that runs on for twenty minutes, or
+# lies there ended for one, is said
+LASTUP=
+no_upgrader() { _t=$(date +%s); _e=
+  while _u=$(docker inspect -f '{{.Id}} {{.State.Status}}' $P-upgrade 2>/dev/null); do
+    [ "${_u% *}" = "$LASTUP" ] || { LASTUP=${_u% *}; _e=; }
+    case "$_u" in
+      *" exited"|*" dead"|*" removing") _e=${_e:-$(date +%s)}
+        [ $(( $(date +%s) - _e )) -lt 60 ] || { bad "$P-upgrade has ended and is not removed after 60s: $_u"; return 0; };;
+      *) _e=; [ $(( $(date +%s) - _t )) -lt 1200 ] || { bad "$P-upgrade still there after 20 minutes: $_u"; return 0; };; esac
+    sleep 0.5; done; }
 settled() { docker exec $P-core sh -c "test ! -f $A" 2>/dev/null; }   # a core that cannot be asked has settled nothing
 # releases made of the first by editing its source, each its own way
 # mute: takes connections on its command socket and answers none, its store never opened; mute-reads:
@@ -788,6 +796,7 @@ cut_with_new_core() { # <image> <file>
   # so what recovers it is its look five minutes on
   [ "$1" != "$PINXM" ] || { i=0; until docker logs $P-core 2>&1 | grep -q '^stand-in: takes'; do i=$((i+1)); [ $i -gt 120 ] && break; sleep 0.5; done; }
   docker kill $P-upgrade >/dev/null 2>&1 || true
+  # not no_upgrader: the recovery may start under the same name within seconds, and is not to be waited for
   i=0; while docker inspect $P-upgrade >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 30 ] && break; sleep 0.5; done
   [ -z "$(upgrade_said $2)" ] && [ "$(docker inspect -f '{{.State.Running}}' $P-core-prev 2>/dev/null)" = false ] && kept_aside | grep -q ':core' \
     && ok "the upgrader is killed with the new core in place, the old one set aside and recorded so" \
@@ -862,8 +871,10 @@ nido core:upgrade :image $PINXS > $T/to-short.out 2>&1 || true
 if grep -q "core upgraded: release $C-short is live" $T/to-short.out && ok "the clutch runs $C-short, whose upgraders end after 170s" || { bad "onto $C-short: $(grep -v launcher $T/to-short.out | tail -3)"; false; }; then
   no_upgrader
   (nido core:upgrade :image $PINXE > $T/limit.out 2>&1 &)
-  i=0; until u=$(docker inspect -f '{{.Id}}' $P-upgrade 2>/dev/null) || [ -n "$(upgrade_said $T/limit.out)" ]; do i=$((i+1)); [ $i -gt 1200 ] && break; sleep 0.5; done
+  # never the one that brought the clutch here, should it be listed still
+  i=0; until u=$(docker inspect -f '{{.Id}}' $P-upgrade 2>/dev/null) && [ "$u" != "$LASTUP" ] || [ -n "$(upgrade_said $T/limit.out)" ]; do i=$((i+1)); [ $i -gt 1200 ] && break; sleep 0.5; done
   t0=$(date +%s)
+  if [ -z "$u" ] || [ "$u" = "$LASTUP" ]; then bad "the upgrader of this upgrade was not seen, only ${u:-none}: $(upgrade_said $T/limit.out)"; else
   (docker wait $u > $T/limit.code 2>&1 &)
   uid=$(docker inspect -f '{{json .Config.Cmd}}' $u 2>/dev/null | sed -n 's/.*":id","\([^"]*\)".*/\1/p')
   i=0; while docker inspect $u >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 300 ] && break; sleep 1; done
@@ -878,6 +889,7 @@ if grep -q "core upgraded: release $C-short is live" $T/to-short.out && ok "the 
   follow $T/limit.out 480 || true
   v=$(upgrade_said $T/limit.out); echo "  | $v"
   [ "$v" = "core upgrade REFUSED — it was cut off — restored $C-short" ] && ok "the recovery put the core back and gave the verdict, $(( $(date +%s) - t0 ))s after the upgrade began" || bad "verdict: ${v:-none}"
+  fi
   back_on $PINXS $C-short
 fi
 # back onto the release the steps after this one start from. This upgrade has the short limit too, so
@@ -1030,8 +1042,7 @@ no_upgrader
 i=0; until docker inspect $P-dashboard-prev >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 300 ] && break; sleep 0.5; done
 docker kill $P-upgrade >/dev/null 2>&1 || true
 docker exec $P-core cat $A 2>/dev/null | grep -q ':dashboard' && ok "killed with the dashboard recorded set aside" || bad "no aside record at the kill: $(docker exec $P-core cat $A 2>&1)"
-gone_upgrader2() { i=0; while docker inspect $P-upgrade >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 30 ] && break; sleep 1; done; }
-gone_upgrader2
+i=0; while docker inspect $P-upgrade >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 30 ] && break; sleep 1; done
 r=$(docker exec $P-cli bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :upgrade {:id \"recover-dash\" :recover true}))" 2>&1 | grep -v launcher | tail -1)
 case "$r" in *":started"*|*"an upgrade of clutch $C runs"*) ok "the same recovery an upgrade cut off gets started";; *) bad "recover request: $r";; esac
 put_back dashboard "$PIN2" && ok "the dashboard move cut off is put back: $P-dashboard runs ${C}2 again, the record settled" \
@@ -1179,11 +1190,9 @@ case "$LANDED $EVIL" in [0-9a-f]*" "[0-9a-f]*) docker exec $P-cli sh -c 'test -x
 (probe $P-cli sleep 5400 lander > $T/lander.out 2>&1 &)
 i=0; until aj=$(docker ps --filter label=nido.enclosure --filter label=nido.clutch=$C --format '{{.Names}}' | head -1) && [ -n "$aj" ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 2; done
 land() { docker exec $aj bb --config /opt/nido/src/bb.edn -e "(require '[nido.core.client :as c]) (prn (c/runtime! :land-upgrade $1))" 2>&1 | grep -v launcher | tail -1; }
-# the upgrader's container is gone (--rm), not only stopped, before the next landing is asked
-gone_upgrader() { no_upgrader; i=0; while docker inspect $P-upgrade >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 30 ] && break; sleep 1; done; }
 # an upgrade replaces the cli last (set aside, then started anew): read only once a cli runs again
 cli_back() { i=0; until [ "$(docker inspect -f '{{.State.Running}}' $P-cli 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 60 ] && break; sleep 1; done; }
-verdict() { gone_upgrader; cli_back; docker exec $P-cli cat /nido/machine/homes/$C/core/upgrades/${1:-none}.edn 2>&1 || true; }
+verdict() { no_upgrader; cli_back; docker exec $P-cli cat /nido/machine/homes/$C/core/upgrades/${1:-none}.edn 2>&1 || true; }
 # what a landing goes onto made first, and said to stand, as the verb of an owed upgrade does (tasks.nido-land/prepare-owed!):
 # the maker's verdict in $v, the name of its log in $mid
 cat > $T/stands.clj <<'E'
@@ -1221,10 +1230,10 @@ r=$(land "{:commit \"$BASEC\"}"); echo "  | $r"
 case "$r" in *":refused"*"release ${C}1 holds the landing"*"could not be read in the store of nido's main"*"core:upgrade"*) ok "a landing onto a clutch whose release nido's main does not hold is refused, naming the way out";; *) bad "a landing on a release built by hand: $r";; esac
 [ "$(docker inspect -f '{{.Id}}' $P-core)" = "$cid" ] && ! docker inspect $P-upgrade >/dev/null 2>&1 && ok "nothing started, nothing moved" || bad "the core was replaced by it, or an upgrader started"
 nido core:upgrade > $T/base.out 2>&1 || true
-gone_upgrader; cli_back
+no_upgrader; cli_back
 grep -q "core upgraded: release $(echo $BASEC | cut -c1-12) is live" $T/base.out && ok "that way out, core:upgrade by hand, puts the whole clutch onto nido's main ($BASEIMG)" || bad "onto the base: $(grep -v launcher $T/base.out | tail -3)"
 BPIN=$(docker image inspect -f '{{.Id}}' $BASEIMG 2>/dev/null || echo none)
-gone_upgrader
+no_upgrader
 dcid0=$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' ')
 # asked for the dashboard alone, as a Surface-only landing is: nothing is made first, and the upgrader compares the
 # release with the core's itself
@@ -1241,7 +1250,7 @@ case "$v" in *":dashboard-moved"*) [ "$(docker inspect -f '{{.Config.Image}}' $P
 [ -z "$(docker exec $P-cli ls /nido/ctl/exports 2>/dev/null)" ] && ok "its export is gone once built" || bad "exports left: $(docker exec $P-cli ls /nido/ctl/exports)"
 
 t0=$(date +%s)
-gone_upgrader
+no_upgrader
 # a core change, asked as Surface-only: the asker's word is not taken for it
 # SETTLE(widen): once an owed one is widened to a whole upgrade, whether this ask is, or is refused as here
 origin_main $CORECH
@@ -1250,13 +1259,13 @@ v=$(verdict $lid); echo "  | $v"
 WPIN=$(docker image inspect -f '{{.Id}}' $COREIMG 2>/dev/null || echo none)   # what that one built: the maker below builds the commit again
 case "$v" in *":failed"*"differs from the running core"*"outside the dashboard: nido.core.release"*) ok "a core change asked as Surface-only is refused, by the upgrader's own comparison, which names it";; *) bad "a core change asked as Surface-only: $r / $v";; esac
 [ "$(docker inspect -f '{{.Config.Image}}' $P-dashboard)" = "$LPIN" ] && [ "$(for r in core intake cli; do docker inspect -f '{{.Id}}' $P-$r; done | tr '\n' ' ')" = "$dcid0" ] && ok "and moved nothing" || bad "a role was moved by it"
-gone_upgrader
+no_upgrader
 r=$(land "{:commit \"$CORECH\"}"); echo "  | $r"
 case "$r" in *":refused"*"does not stand"*) ok "a landing whose release has no data made is refused, nothing started";; *) bad "a landing nothing was made for: $r";; esac
 prepared $CORECH && ok "its release is built and its data made, by a maker a Job's token may ask for" || bad "making the core change's data: $v"
 r=$(land "{:commit \"$CORECH\"}"); lid=$(echo "$r" | grep -o 'land-[0-9a-f]*' | head -1); echo "  | $r"
 [ -n "$lid" ] && ok "the core started it" || bad "the core started no upgrade for it (the asking Job: $(docker inspect -f '{{.State.Status}}' $aj 2>&1 | tail -1)): $r"
-i=0; while [ "$(docker inspect -f '{{.State.Running}}' $P-upgrade 2>/dev/null)" = true ]; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 3; done
+no_upgrader
 v=$(docker exec $P-cli cat /nido/machine/homes/$C/core/upgrades/$lid.edn 2>&1 || true); echo "  | $v"
 docker exec $P-cli sh -c "cd /nido/machine/homes/$C/core/upgrades && grep -hE 'fetching|exporting|building the release|core upgraded|REFUSED|FAILED' ${mid:-none}.log ${lid:-none}.log" 2>/dev/null | sed 's/^/  | /' || true
 case "$v" in *":upgraded"*) ok "asked for whole, it upgraded the whole clutch, $(( $(date +%s) - t0 ))s after the first ask";; *) bad "landing upgrade: $v";; esac
@@ -1280,7 +1289,7 @@ step "a clutch that is not the mothership follows release tags, never main (reba
 docker exec $P-cli bb -e '(let [f "/nido/machine/clutches.edn" r (clojure.edn/read-string (slurp f))]
   (spit f (pr-str (assoc r :mothership {:host "nido-build-mothership.invalid" :home "/nowhere"}))))' >/dev/null 2>&1 \
   && ok "the machine names a mothership elsewhere: $C follows releases" || bad "could not make $C a follower"
-gone_upgrader
+no_upgrader
 cid=$(docker inspect -f '{{.Id}}' $P-core)
 # only the mothership lands (core I1, round 6): a Job of this follower asks the core to put it onto
 # a landing of main — refused, nothing started, nothing moved
@@ -1308,14 +1317,14 @@ docker exec -e MARKT="$MARKT" -e MARK2="$MARK2" $P-cli sh -c 'set -e; cd /nido/c
   git push -q origin main --tags; cd ..; rm -rf seed' > $T/tags.out 2>&1 || bad "seeding the release tags: $(cat $T/tags.out)"
 REL2=$(docker exec $P-cli git --git-dir=/nido/ctl/verify-origin.git rev-parse 'release/2026-12-20-2^{commit}' 2>/dev/null || echo none)
 TIMG=nido:$(echo $REL2 | cut -c1-12)
-gone_upgrader
+no_upgrader
 nido core:upgrade > $T/follow.out 2>&1 || true
 grep -E "fetching|exporting|building the release|core upgraded|REFUSED|FAILED" $T/follow.out | grep -v launcher | sed 's/^/  | /'
 grep -q "core upgraded" $T/follow.out && ok "the follower upgraded" || bad "follower upgrade: $(tail -3 $T/follow.out)"
 grep -q "exporting $(echo $REL2 | cut -c1-12) (the release release/2026-12-20-2)" $T/follow.out \
   && ok "onto the newest release tag, release/2026-12-20-2, not main's tip" || bad "what it exported: $(grep exporting $T/follow.out)"
 # the cli is replaced last, once the verdict is read: what runs is read once the upgrader is gone
-gone_upgrader
+no_upgrader
 TPIN=$(docker image inspect -f '{{.Id}}' $TIMG 2>/dev/null || echo none)
 for r in core intake dashboard cli; do
   img=$(docker inspect -f '{{.Image}}' $P-$r 2>/dev/null || echo missing)
@@ -1348,13 +1357,13 @@ E
     $TIMG $C "$(base64 < $T/new-op.clj | tr -d '\n')"; } | image_build --label nido.build=$P -t $RXN - \
   || { image_failed "$RXN, the release with a new value"; exit 1; }
 PINXN=$(pin $RXN)
-gone_upgrader
+no_upgrader
 nido core:upgrade :image $PINXN > $T/newop.out 2>&1 || true
 grep -v launcher $T/newop.out | tail -6 | cut -c1-600 | sed 's/^/  | /'
 grep -q "may write what .* core cannot read (review-claim peeked)" $T/newop.out \
   && ok "the upgrade says at its start what the previous core cannot read, and that it is not put back once the new one served" || bad "not said at the start: $(head -5 $T/newop.out)"
 grep -q "core upgrade MIXED .* the core stays on $C-new-op" $T/newop.out && ok "its verdict names the mix" || bad "verdict: $(tail -3 $T/newop.out)"
-gone_upgrader
+no_upgrader
 [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXN" ] && ok "the core stays on the new release" || bad "$P-core: $(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>&1)"
 for r in intake dashboard; do
   [ "$(docker inspect -f '{{.State.Running}} {{.Image}}' $P-$r)" = "true $TPIN" ] && ok "$P-$r is back on the release it ran" || bad "$P-$r: $(docker inspect -f '{{.State.Running}} {{.Image}}' $P-$r 2>&1)"
@@ -1391,7 +1400,7 @@ E
     $RXN $C "$(base64 < $T/newer-op.clj | tr -d '\n')"; } | image_build --label nido.build=$P -t $RXP - \
   || { image_failed "$RXP, the release with one value more"; exit 1; }
 PINXP=$(pin $RXP)
-gone_upgrader
+no_upgrader
 others() { for r in intake dashboard; do docker inspect -f '{{.Id}} {{.State.Running}}' $P-$r; done; }
 was=$(others)
 # without data: asked here is which core is left, not what its board shows
@@ -1411,7 +1420,7 @@ i=0; until grep -q "core upgrade [A-Z]" $T/newer-op.out; do i=$((i+1)); [ $i -gt
 grep -v launcher $T/newer-op.out | tail -4 | cut -c1-900 | sed 's/^/  | /'
 grep "core upgrade MIXED" $T/newer-op.out | grep "it was cut off once its core had served" | grep -q "the core stays on $C-newer-op" \
   && ok "the verdict is MIXED: the new core, found serving, stays" || bad "verdict: $(grep 'core upgrade' $T/newer-op.out | cut -c1-600)"
-gone_upgrader; kill $UP 2>/dev/null || true; wait $UP 2>/dev/null || true
+no_upgrader; kill $UP 2>/dev/null || true; wait $UP 2>/dev/null || true
 [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXP" ] && [ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $P-core)" = "$new0" ] && ok "the core runs the new release, never stopped" || bad "$P-core: $(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>&1)"
 st=$(status); case "$st" in *"serving:  yes"*) ok "and serves";; *) bad "status: $st";; esac
 [ "$(others)" = "$was" ] && ok "intake and the dashboard, never replaced, are the containers they were" || bad "intake or the dashboard was replaced: $(others)"
@@ -1440,7 +1449,7 @@ E
     $RXP $C "$(base64 < $T/held-op.clj | tr -d '\n')"; } | image_build --label nido.build=$P -t $RXH - \
   || { image_failed "$RXH, the release whose core stops at its first start"; exit 1; }
 PINXH=$(pin $RXH)
-gone_upgrader
+no_upgrader
 was=$(others)
 nido core:upgrade :image $PINXH :without-data true > $T/held-op.out 2>&1 &
 UP=$!
@@ -1458,7 +1467,7 @@ case "$rec" in *"$C-held-op"*) ok "the record still names the release it went on
 i=0; until grep -q "core upgrade [A-Z]" $T/held-op.out; do i=$((i+1)); [ $i -gt 540 ] && break; sleep 2; done
 grep -v launcher $T/held-op.out | tail -4 | cut -c1-900 | sed 's/^/  | /'
 grep "core upgrade MIXED" $T/held-op.out | grep -q "the core stays on $C-held-op" && ok "it is recovered: the verdict is MIXED, and the new core stays" || bad "verdict: $(grep 'core upgrade' $T/held-op.out | cut -c1-600)"
-gone_upgrader; kill $UP 2>/dev/null || true; wait $UP 2>/dev/null || true
+no_upgrader; kill $UP 2>/dev/null || true; wait $UP 2>/dev/null || true
 [ "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core)" = "true $PINXH" ] && status | grep -q "serving:  yes" && ok "it runs and serves" || bad "$P-core: $(docker inspect -f '{{.State.Running}} {{.Config.Image}}' $P-core 2>&1) $(status | head -3)"
 [ "$(others)" = "$was" ] && ok "intake and the dashboard are the containers they were" || bad "intake or the dashboard was replaced: $(others)"
 [ -z "$(docker ps -aq --filter name=^/$P-core-prev\$)" ] && settled && ok "nothing is kept to be put back, and the record settled" || bad "left: $(docker ps -a --filter name=-prev --format '{{.Names}}') / $(docker exec $P-core cat $A 2>&1)"
