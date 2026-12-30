@@ -614,6 +614,66 @@
             (is (= ["pg"] (declared/provision! well where decl "s1" state)))
             (is (= [(str "DROP DATABASE \"" sid "\"") (str "CREATE DATABASE \"" sid "\"")] (ran)))))))))
 
+(deftest what-the-clutchs-gate-says-for-a-runtime-that-did-not-answer-is-no-end
+  (doseq [[err over?] {"unable to upgrade to tcp, received 502" false
+                       "Error response from daemon: nido gate: the runtime closed the connection without an answer" false
+                       "Error response from daemon: nido gate: exec 5f0c could not be read, so nothing was done to it: the runtime did not answer" false
+                       "Error response from daemon: nido gate: container i1 could not be read, so nothing was done to it: the runtime answered 500" false
+                       "Error response from daemon: nido gate: the runtime did not say which clutches it holds, so whose a name is cannot be told: ask again" false
+                       "Error response from daemon: nido gate: the clutch's gate answers only a container of its clutch on its API network" false
+                       ;; refused before it was started
+                       "unable to upgrade to tcp, received 403" true
+                       "Error response from daemon: nido gate: container i1 is not one the gate acts on" true
+                       "Error response from daemon: No such container: i1" true
+                       "psql: error: could not connect" true}]
+    (testing err
+      (with-homes
+        (fn [_ state]
+          (let [calls (atom []) rt (atom {:start "t1" :execs #{}}) where {:clutch "b" :project "brian"}
+                call  (outliving calls rt "DROP" (constantly {:exit 1 :out "" :err err}))
+                mark  (str (#'declared/owed-file where "pg" (declared/session-id "s1")) ".running")]
+            (declared/release! call where decl "s1" state)
+            (is (= over? (not (fs/exists? mark))))
+            (reset! calls [])
+            (is (= [] (#'declared/pay-owed-releases! call where "pg")) "it stays owed")
+            (is (= (if over? 1 0) (count (execs @calls))) "tried again beside none that may still run")))))))
+
+(deftest a-release-cut-off-between-its-commands-is-made-at-the-services-next-bring-up
+  (doseq [cut ["DROP" "ROLE"]]
+    (with-homes
+      (fn [_ state]
+        (let [calls (atom []) rt (atom {:start "t1" :execs #{}}) where {:clutch "b" :project "brian"}
+              two   (assoc-in pg-decl [:services 0 :session :release] [["psql" "DROP"] ["psql" "ROLE"]])
+              stops (outliving calls rt cut #(throw (ex-info "stopped" {})))
+              well  (outliving calls rt "nothing" nil)
+              f     (#'declared/owed-file where "pg" (declared/session-id "s1"))
+              up!   #(with-redefs [declared/service-image! (fn [& _] "pgvector/pgvector:0.8.7-pg18") declared/await-healthy! (constantly true)]
+                       (reset! calls [])
+                       (declared/services-up! well where two)
+                       (mapv last (execs @calls)))]
+          (declared/provision! well where two "s1" state)
+          (is (thrown-with-msg? Exception #"stopped" (declared/release! stops where two "s1" state)))
+          (is (= [] (up!)) "not beside the one that may still run")
+          (swap! rt assoc :execs #{})
+          (is (= ["DROP" "ROLE"] (up!)))
+          (is (not-any? fs/exists? [f (str f ".running")]))
+          (is (= [] (up!))))))))
+
+(deftest a-bring-up-leaves-a-release-under-way-to-the-destroy-that-makes-it
+  (with-homes
+    (fn [_ state]
+      (let [calls (atom []) stub (runtime-stub calls) where {:clutch "b" :project "brian"} begun (promise) go (promise)
+            slow  (fn [argv o] (when (and (= "exec" (second argv)) (not (realized? begun))) (deliver begun true) @go) (stub argv o))
+            one   (future (declared/release! slow where decl "s1" state))]
+        (try
+          @begun
+          (is (= [] (deref (future (#'declared/pay-owed-releases! stub where "pg")) 5000 :waits)))
+          (is (= [] (execs @calls)))
+          (finally (deliver go true)))
+        (is (= ["pg"] (deref one 5000 :waits)))
+        (is (= 1 (count (execs @calls))))
+        (is (not (fs/exists? (#'declared/owed-file where "pg" (declared/session-id "s1")))))))))
+
 (deftest a-list-of-commands-under-way-that-does-not-read-is-not-taken-for-none
   (with-homes
     (fn [_ state]

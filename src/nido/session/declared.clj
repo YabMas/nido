@@ -549,10 +549,11 @@
   "Run `f` holding the record of what is owed of session `sid`'s copy of service `svc`, from reading it until
    the releases it names were run and it says what is left: so none is made over a copy a provision makes
    meanwhile. Only where there is such a record, since only its own session, one verb at a time, ever makes
-   one: with nothing owed nobody else touches that copy. Held by another process or thread, it is waited
+   one: with nothing owed nobody else touches that copy. With `:always?` also where there is none, for one
+   who writes it and then runs what it names. Held by another process or thread, it is waited
    for, or, `:unless-held?`, left: nil."
-  [where svc sid {:keys [unless-held?]} f]
-  (if-not (presence/present? (owed-file where svc sid))
+  [where svc sid {:keys [unless-held? always?]} f]
+  (if-not (or always? (presence/present? (owed-file where svc sid)))
     (f)
     (let [p (fs/path (str (owed-dir where) ".locks") (str svc "--" sid))
           ^ReentrantLock l (get (swap! owed-locks update (str p) #(or % (ReentrantLock.))) (str p))]
@@ -619,15 +620,26 @@
                    (if container (str " in " container ": wait for it, or end it with " (cli where) " restart " container) "")
                    " (" f (when (instance? Throwable now) (str "; " (ex-message now))) ")")))))))
 
+(def ^:private end-unseen
+  "What the client says where it lost the runtime, or where the clutch's gate (`nido.platform.docker-gate`)
+   answered it instead of a runtime that did not: to the start of a command the client names the status alone,
+   to its look at how the command ended the gate's words. The gate says the same words before a command
+   starts, so one that never began may be taken for one that did."
+  (re-pattern (str "(?i)error during connect|cannot connect to the docker daemon|unexpected eof|connection reset|broken pipe"
+                   "|unable to upgrade to \\S+, received 502"
+                   "|nido gate: (the runtime closed the connection without an answer"
+                   "|(exec|container) \\S+ could not be read"
+                   "|the runtime did not say which clutches it holds"
+                   ;; it knows its caller by asking the runtime
+                   "|the clutch's gate answers only a container of its clutch)")))
+
 (defn- seen-to-end?
   "Whether result `r` of a command says that it ended, or never began: not where its client was ended, by its
-   deadline or a signal, or lost the runtime."
+   deadline or a signal, or did not hear from the runtime (`end-unseen`)."
   [r]
   (or (:not-started r)
       (and (int? (:exit r)) (<= 0 (:exit r) 127)
-           (not (and (pos? (:exit r))
-                     (re-find #"(?i)error during connect|cannot connect to the docker daemon|unexpected eof|connection reset|broken pipe"
-                              (str (:err r))))))))
+           (not (and (pos? (:exit r)) (re-find end-unseen (str (:err r))))))))
 
 (defn- run-on-copy!
   "Run `argvs` in service `svc`'s container `n`, on session `sid`'s copy of it, in order, up to one that fails:
@@ -901,7 +913,7 @@
         owed  (for [f (when (fs/exists? (owed-dir where)) (fs/list-dir (owed-dir where) (str "*" end)))]
                 (str/replace (str (fs/file-name f)) end ""))]
     (vec (for [svc (sort (distinct (concat owed (keys recorded) (keys declared))))]
-           (with-owed where svc sid {}
+           (with-owed where svc sid {:always? true}
              (fn []
                (let [f    (owed-file where svc sid)
                      was  (owed-release f)
@@ -936,8 +948,11 @@
                    ;; A release that fails stays owed, like one whose service did not answer: the copy
                    ;; is no longer the session's (its record goes, so the next up provisions again,
                    ;; paying the release first), and the verb that released it is not wedged.
+                   ;; They are recorded owed before the first is run, so nido stopped in between leaves them so;
+                   ;; a record that does not read is kept, and its words are said once, below.
                    :else
-                   (let [failed (failed-releases call where svc sid container releases)
+                   (let [_      (when-not lost (owe! releases))
+                         failed (failed-releases call where svc sid container releases)
                          still  (when (seq failed) (may-run call where svc sid))]
                      (owe! failed)
                      (when (seq failed)
