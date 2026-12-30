@@ -112,8 +112,20 @@
       (is (before? "retry-connrefused" "curl -fsSL"))
       (is (not (str/includes? runtime "retry-delay"))))
     (testing "brian's session image runs under another HOME, so its downloads say it themselves"
-      (is (= 3 (count (re-seq #"\bcurl " brian))
+      (is (= 7 (count (re-seq #"\bcurl " brian))
              (count (re-seq #"\bcurl --retry 8 --retry-connrefused " brian)))))))
+
+;; cljfmt was fetched with `|| echo` behind it: an arm64 image went without it, and only its build's output said so
+(deftest brians-session-image-has-every-tool-it-names-or-is-not-built
+  (let [brian (str/replace (slurp "cutover/brian/brian/session.Dockerfile") #"(?m)^\s*#.*\n" "")
+        steps (filter #(str/starts-with? % "RUN") (str/split brian #"\n(?=[A-Z]+ )"))]
+    (is (= [] (filter #(re-find #"\|\| *(echo|true|:)" %) steps)) "no step passes over what failed in it")
+    (doseq [tool ["CLJFMT" "CLJ_KONDO" "ALLIUM" "SHELLCHECK"] arch ["arm64" "amd64"]
+            :let [arg (str tool "_SHA256_" arch)]]
+      (is (re-find (re-pattern (str "(?m)^ARG " arg "=[0-9a-f]{64}$")) brian) arg)
+      (is (str/includes? brian (str "=$" arg)) (str arg " is what the file is held to")))
+    (doseq [s steps :when (re-find #"github\.com|registry\.npmjs" s)]
+      (is (str/includes? s "sha256sum -c -") (subs s 0 (min 200 (count s)))))))
 
 (deftest the-toolchains-version-is-of-every-file-it-is-built-from
   (fs/with-temp-dir [d {}]
