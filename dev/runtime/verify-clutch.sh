@@ -905,6 +905,8 @@ hold; (nido core:upgrade :image $PINXO > $T/late.out 2>&1 &)
 if maker_not none $T/late.out; then
   nido core:upgrade :image $PIN2 > $T/early.out 2>&1 || true
   grep -q "core upgraded: release ${C}2 is live" $T/early.out && [ -z "$(upgrade_said $T/late.out)" ] && ok "${C}2 went live while the other's data was being made" || bad "the upgrade beside the making: $(upgrade_said $T/early.out); the other: $(upgrade_said $T/late.out)"
+  # its upgrader goes on after its verdict, with the cli: while it runs, that is why the other is refused
+  no_upgrader
   go; follow $T/late.out 900 || true; v=$(upgrade_said $T/late.out); echo "  | $v"
   case "$v" in "core upgrade REFUSED — "*"another upgrade moved the services meanwhile"*) ok "the later one is refused, and says why";; *) bad "verdict: ${v:-none}";; esac
   back_on $PIN2 ${C}2
