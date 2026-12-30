@@ -1220,9 +1220,9 @@
 
 (defn- own-unit
   "The unit every process this one sees runs in: the container it runs in, by its hostname — a role
-   container's name — else \"host\"."
+   container's name — else \"host\", as outside nido's runtime, where HOSTNAME names the machine."
   []
-  (or (not-empty (System/getenv "HOSTNAME")) "host"))
+  (or (when (= "1" (System/getenv "NIDO_RUNTIME")) (not-empty (System/getenv "HOSTNAME"))) "host"))
 
 (def ^:private runtime-cli
   (delay (or (System/getenv "NIDO_CONTAINER_RUNTIME") "docker")))

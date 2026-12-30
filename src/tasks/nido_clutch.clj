@@ -2159,6 +2159,19 @@
   [v]
   (when (and (map? v) (:host v) (:home v)) {:host (str (:host v)) :home (str (:home v))}))
 
+(defn- asked-mothership-refusal
+  "Why the mothership `asked`, which an import of manifest `man` names (`remote-of`), cannot be the one
+   its clutch phones on a machine whose mothership is `here` (`clutch/mothership`), or nil."
+  [asked man here]
+  (let [to (remote-of asked)]
+    (cond
+      (not (and to (not (str/blank? (:host to))) (str/starts-with? (:home to) "/")))
+      (str ":mothership is {:host <ssh host> :home <its home there>}, not " (pr-str asked))
+      (:mothership? man)
+      (str (:clutch man) " was the mothership where it came from and phones no other: leave :mothership out")
+      (and here (not= here [:remote to]))
+      (str "this machine already has a mothership (" (pr-str here) "), which every clutch here phones: leave :mothership out"))))
+
 (defn ^{:malli/schema [:=> [:cat :map [:map-of :string :string] :string] :map]}
   cutover-casualties
   "The casualty record an import writes for the sessions registry `sessions` an export carried
@@ -2269,7 +2282,7 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   import-cmd
   "`bb nido:clutch:import :from <dir> :claim <id> [:name <c>] [:band [lo hi]] [:projects {<p> <checkout> …}]
-   [:declarations <dir>] [:remote-host <ssh host>]`: the step of `bb nido:runtime:import` that runs in a
+   [:declarations <dir>] [:mothership {:host :home}] [:remote-host <ssh host>]`: the step of `bb nido:runtime:import` that runs in a
    container of the clutch, refused unless handed as :claim what that verb took for this one import
    (`claim-import!`): that verb alone sees that one import writes at a time and that the old home was not
    used since its export. Run here a clutch another machine's
@@ -2279,7 +2292,9 @@
    machine's (`moves-for`; each checkout here is given, else the source's under this user's home),
    the clutch registered with its band and sources — as the mothership where it was one and this
    machine has none — its credentials stored in this machine's backend; its services are brought up as
-   containers by the person (`bb nido:runtime:up`), as it says. With :remote-host, the host this machine reaches the
+   containers by the person (`bb nido:runtime:up`), as it says. With :mothership, a clutch that was none
+   phones that one, on another machine, instead of the one its export names; one that cannot be is refused
+   (`asked-mothership-refusal`). With :remote-host, the host this machine reaches the
    source by, an imported mothership lists the source machine as one whose clutches phone it home.
    A core on its Murmur log is carried whole and its rows relocated (`relocate-log!`). With
    :declarations (`declarations-dir`: the cutover's cutover/<clutch>, committed with nido's
@@ -2346,6 +2361,9 @@
             (refuse! (str "no checkout here for " (str/join ", " missing) " — clone it, or name it with :projects {<p> <dir>}")))
           (when (and (:mothership? man) adopted? (clutch/mothership) (not (registered? nm)))
             (refuse! (str "this machine already has a mothership (" (pr-str (clutch/mothership)) ")")))
+          (when-let [why (when (some? (:mothership opts))
+                           (asked-mothership-refusal (:mothership opts) man (when adopted? (clutch/mothership))))]
+            (refuse! why))
           (when (and decl (not (fs/directory? decl)))
             (refuse! (str "no declarations at " decl " — :declarations cutover/<clutch> (nido's source) or an absolute directory")))
           (when-let [why (when-not resume?
@@ -2357,6 +2375,10 @@
             (refuse! why))
           (when-not (registered? nm)
             (clutch/check-registration! {:name nm :band band :sources (set (:sources man))} m))
+          (when (and check? (not (or (:mothership? man) (:mothership opts) (:remote-mothership man)
+                                     (and adopted? (clutch/mothership)))))
+            (println "import · NOTE" nm "was no mothership where it came from and becomes this machine's, the first clutch here:"
+                     "to have it phone one on another machine, stop this and name it, :mothership {:host <ssh host> :home <its home there>}"))
           (if check?
           (println "import check ok ·" nm "can be imported here")
           (let [strs  (fn [m] (into {} (map (fn [[k v]] [(str k) (str v)])) m))
@@ -2417,7 +2439,7 @@
             (let [c (if-let [c (registered? nm)] c (clutch/register! (cond-> {:name nm :band band :sources (set (:sources man))}
                                         ;; one that phoned a mothership on another machine keeps
                                         ;; phoning it, never made this machine's by coming first
-                                        (and (not (:mothership? man)) (:remote-mothership man))
+                                        (and (not (:mothership? man)) (or (:mothership opts) (:remote-mothership man)))
                                         (assoc :remote-mothership (or (some-> (:mothership opts) remote-of)
                                                                       (:remote-mothership man))))
                                       m))]

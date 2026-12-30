@@ -1673,6 +1673,51 @@
           (is (= remote (:mothership reg)) "the first clutch imported keeps phoning its remote mothership")
           (is (not (:mothership? (first (#'clutch/clutches-in dst-m))))))))))
 
+(deftest an-import-phones-the-mothership-it-is-told-or-is-refused-before-anything-moves
+  (let [asked {:host "mac" :home "/nido/machine/homes/mothership"}
+        other {:host "elsewhere" :home "/h/mothership"}
+        ;; the import of a clutch exported beside a mothership of its own machine, unless `man` says more
+        run   (fn [man registry & args]
+                (with-parent
+                  (fn [parent]
+                    (let [m (str (fs/create-dirs (fs/path parent "machine"))) out (str parent "/export")]
+                      (put-file! out "manifest.edn" (pr-str (merge {:clutch "b" :band [12800 16799] :mothership? false
+                                                                    :projects {} :source {:user-home "/u" :machine "/u/m" :home "/u/m/homes/b"}} man)))
+                      (put-file! out "home" "projects.edn" "{}")
+                      (when registry (put-file! m "clutches.edn" (pr-str registry)))
+                      (with-redefs [nc/machine (constantly m) clutch/machine-dir (constantly m) clutch/current (constantly [:legacy m])
+                                    nc/run-child! (fn [_ _ _] "")
+                                    nc/exit! (fn [c] (throw (ex-info "exited" {:code c})))]
+                        (let [said (with-out-str (try (apply nc/import-cmd ":from" out ":claim" "c1" args)
+                                                      (catch clojure.lang.ExceptionInfo e (when-not (:code (ex-data e)) (throw e)))))]
+                          {:said said :moved? (not (fs/exists? (fs/path out "home" "projects.edn")))
+                           :mothership (when (fs/exists? (fs/path m "clutches.edn")) (:mothership (edn-at m "clutches.edn")))}))))))
+        here  {:mothership "m" :clutches [{:name "m" :band [8800 12799]}]}
+        there {:mothership asked :clutches [{:name "m" :band [8800 12799]}]}]
+    (testing "told one, whether or not its export names one, it is the one phoned"
+      (doseq [[man registry] [[{} nil] [{:remote-mothership other} nil] [{} there]]]
+        (let [r (run man registry ":mothership" (pr-str asked))]
+          (is (str/includes? (:said r) "import ok") (:said r))
+          (is (= asked (:mothership r))))))
+    (testing "one that cannot be is refused, by the check too, and nothing is moved"
+      (doseq [[why man registry to] [[#"already has a mothership" {} here asked]
+                                     [#"already has a mothership" {} there other]
+                                     [#"was the mothership where it came from" {:mothership? true} nil asked]
+                                     [#":mothership is \{:host" {} nil {:host "mac"}]
+                                     [#":mothership is \{:host" {} nil {:host "mac" :home "homes/m"}]]
+              check [[] [":check" "true"]]]
+        (let [r (apply run man registry ":mothership" (pr-str to) check)]
+          (is (re-find why (:said r)) (:said r))
+          (is (str/includes? (:said r) "import REFUSED"))
+          (is (not (:moved? r)))
+          (is (= (:mothership registry) (:mothership r))))))
+    (testing "told none, it becomes the machine's by coming first, and the check says so while it can be stopped"
+      (let [note #"b was no mothership where it came from and becomes this machine's"]
+        (is (re-find note (:said (run {} nil ":check" "true"))))
+        (is (= "b" (:mothership (run {} nil))))
+        (doseq [[man registry] [[{:mothership? true} nil] [{:remote-mothership other} nil] [{} here]]]
+          (is (not (re-find note (:said (run man registry ":check" "true"))))))))))
+
 (deftest an-import-relocates-the-core-s-store-through-the-release-which-holds-its-lock
   ;; [one-process-writes-the-store]
   (let [ran (atom nil)]

@@ -4,6 +4,7 @@
    host. sample! is exercised over the same fixtures with its tools answered from recordings."
   (:require
    [babashka.fs :as fs]
+   [babashka.process :as p]
    [clojure.set :as set]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
@@ -296,6 +297,14 @@
          (is (= #{svc-unit} (:covered r)) "103 has no hsperfdata: read, but yields nothing")
          (is (= 7 (v (:points r) svc-unit :jvm/threads "101")))
          (is (= 2 (v (:points r) "host" :jvm/live-count)))))))
+
+(deftest a-hostname-names-the-unit-only-in-nido-s-runtime
+  (doseq [[env unit] {{"NIDO_RUNTIME" "1" "HOSTNAME" "nido-c-core"} "nido-c-core"
+                      {"HOSTNAME" "somebodys-machine"} "host"
+                      {"NIDO_RUNTIME" "1"} "host"}
+          :let [{:keys [out err]} (p/sh {:env (merge (dissoc (into {} (System/getenv)) "NIDO_RUNTIME" "HOSTNAME") env)}
+                                        "bb" "-e" "(require 'nido.metrology.sample) (print (#'nido.metrology.sample/own-unit))")]]
+    (is (= unit out) (str (pr-str env) " " err))))
 
 (deftest a-dirs-pass-reads-each-directory-under-the-nido-home
   (let [tmp (str (fs/create-temp-dir)) calls (atom [])]
