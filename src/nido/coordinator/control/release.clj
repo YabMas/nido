@@ -150,7 +150,7 @@
 
 (def ^:private untold-line #"^core upgrade UNKNOWN — (.*)$")
 (def ^:private upgraded-line #"^core upgraded: release (\S+) is live")
-(def ^:private refused-line #"^core upgrade REFUSED — (.*) — nothing was stopped$")
+(def ^:private refused-line #"^core upgrade REFUSED — (.*) — (?:nothing was stopped|this upgrade itself stopped nothing)$")
 (def ^:private restored-line #"^core upgrade REFUSED — (.*) — restored (\S+)$")
 (def ^:private unrestored-line #"^core upgrade FAILED — (.*) — previous (\S+) not restored$")
 (def ^:private mixed-line #"^core upgrade MIXED — (.*) — the core stays on (\S+), .* are on (\S+) — repair")

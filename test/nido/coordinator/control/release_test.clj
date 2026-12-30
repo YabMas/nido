@@ -122,6 +122,8 @@
            (o ["core upgraded: release abc is live, with the intake host and the dashboard"] 0 5)))
     (is (= {:outcome :refused :log "/u/x.log" :why "an upgrade runs"}
            (o ["core upgrade REFUSED — an upgrade runs — nothing was stopped"] 1 5)))
+    (is (= {:outcome :refused :log "/u/x.log" :why "an earlier upgrade was cut off; it is put back now"}
+           (o ["core upgrade REFUSED — an earlier upgrade was cut off; it is put back now — this upgrade itself stopped nothing"] 1 5)))
     (is (= {:outcome :restored :log "/u/x.log" :release "old" :why "it did not serve"}
            (o ["core upgrade REFUSED — it did not serve — restored old"] 1 5)))
     (is (= {:outcome :unrestored :log "/u/x.log" :release nil :why "boom"}

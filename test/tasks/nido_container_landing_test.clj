@@ -113,13 +113,14 @@
   [stubs]
   (let [dir (str (fs/create-temp-dir {:prefix "nido-maker"}))
         r   {:fetch nil :reading {:commit base} :unread nil :onto base :export nil :core "sha256:00" :build {:exit 1} :code 1
-             :gate (fn [_] {:id "lease"}) :held (atom []) :args [":landed" "0123456789ab" ":make" "true" ":prepare" "true"]}
-        {:keys [fetch reading unread onto export core build lines served? code gate held args pin]} (merge r stubs)]
+             :dashboard (constantly "sha256:00") :gate (fn [_] {:id "lease"}) :held (atom []) :args [":landed" "0123456789ab" ":make" "true" ":prepare" "true"]}
+        {:keys [fetch reading unread onto export core build lines served? code gate held args pin dashboard]} (merge r stubs)]
     (try
       (spit (str (fs/path dir "u1.seen")) "")
       (with-redefs [c/upgrade-dir (constantly dir)
                     c/exit! (fn [code] (throw (ex-info "exit" {:code code})))
                     runtime/core-image (constantly core)
+                    runtime/dashboard-image (fn [& _] (dashboard))
                     runtime/origin-url (constantly "url")
                     runtime/fetch-origin! (fn [_] (if (fn? fetch) (fetch) fetch))
                     runtime/follows-releases? (constantly false)
@@ -202,6 +203,38 @@
         (is (str/includes? said "core upgrade REFUSED"))
         (is (str/includes? said "nothing was stopped")))
       (is (str/includes? (maker-says {:gate full :args [":only" "dashboard"]}) "nido core:upgrade :image sha256:<id> :only dashboard\n")))))
+
+(deftest what-the-services-ran-goes-with-an-upgrade-to-its-upgrader
+  ;; [a-maker-notes-what-it-upgrades-from]
+  (let [pin   (str "sha256:" (apply str (repeat 64 "a")))
+        told  (atom nil)
+        noted #(select-keys % [:from :from-dashboard])
+        both  {:from "sha256:00" :from-dashboard "sha256:d1"}]
+    (with-redefs [release/make-readings!    (fn [& _] {:ready "g"})
+                  release/while-swapping    (fn [_ f] (f))
+                  runtime/start-upgrader!   (fn [_ o] (reset! told [:upgrader (noted o)]) {:started "u"})
+                  runtime/start-maker!      (fn [_ o] (swap! told conj [:maker (noted o)]) {:started "m"})
+                  runtime/upgrade!          (fn [_ o] (reset! told [(noted o)]) {:refused "gone" :unprepared? true :again? true})]
+      (testing "the maker notes both before it reads what the upgrade goes onto"
+        (let [runs (atom "sha256:d1")]
+          (maker-says {:args [":make" "true"] :code 0 :pin pin :build {:exit 0} :lines [(str "built nido:abc as " pin)]
+                       :dashboard #(deref runs) :fetch (fn [] (reset! runs "sha256:d2") nil)})
+          (is (= [:upgrader both] @told))))
+      (testing "one that makes the data a second time hands on what it was told"
+        (maker-says {:args [":make" "true" ":image" pin ":remade" "true" ":from" "sha256:00" ":from-dashboard" "sha256:d1"]
+                     :code 0 :pin pin :core "sha256:01" :dashboard (constantly "sha256:d2")})
+        (is (= [:upgrader both] @told)))
+      (testing "the upgrader hands both to upgrade!, and to the second making where the data is gone"
+        (maker-says {:args [":image" pin ":readings" "g" ":from" "sha256:00" ":from-dashboard" "sha256:d1"] :code 0 :pin pin})
+        (is (= [both [:maker both]] @told))))
+    (testing "they reach it as the words of its command"
+      (let [argv (runtime/upgrader-argv {:clutch "b" :image "i" :user "1:1" :volumes {}} (assoc both :id "u1"))]
+        (is (= [":from" "sha256:00" ":from-dashboard" "sha256:d1"] (take-last 4 argv)))))))
+
+(deftest a-verdict-says-nothing-was-stopped-only-where-nothing-was
+  (let [ends #(re-find #"— [^—]*$" (#'c/verdict-line %))]
+    (is (= "— nothing was stopped" (ends {:refused "x"})))
+    (is (= "— this upgrade itself stopped nothing" (ends {:refused "one cut off is put back now" :put-back? true})))))
 
 (deftest an-upgrade-s-time-covers-what-it-waits-for
   (let [build (* 60 60 1000) room @#'c/room-wait-ms]

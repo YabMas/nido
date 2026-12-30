@@ -339,6 +339,10 @@
   (Operation core-image
     "The content id of the image the clutch's core runs, or nil where it is not read."
     {:signature [:=> [:catn [:call fn?]] [:maybe :string]]})
+  (Operation dashboard-image
+    "The image the clutch's dashboard runs, or the one a bring-up would start it on where there is none
+     or it is not read."
+    {:signature [:=> [:catn [:call fn?] [:clutch :string] [:core [:maybe :string]]] [:maybe :string]]})
   (Operation start-maker!
     "Start the making of what an upgrade goes onto, the release's image and the data its readings go
      on from, in a container of its own that stops nothing and counts as no upgrade under way, once what

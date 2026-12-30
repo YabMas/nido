@@ -624,6 +624,8 @@
     (and (:dashboard-only r) (:refused r)) (str "dashboard move REFUSED — " (:refused r) " — nothing was stopped")
     (and (:dashboard-only r) (contains? r :restored)) (str "dashboard move REFUSED — " (:why r) " — restored " (:restored r))
     (:dashboard-only r) (str "dashboard move FAILED — " (:why r) " — previous " (or (:unrestored r) "none") " not restored")
+    ;; what became of the one cut off is in its why: putting it back stops and starts containers
+    (:put-back? r) (str "core upgrade REFUSED — " (:refused r) " — this upgrade itself stopped nothing")
     (:refused r) (str "core upgrade REFUSED — " (:refused r) " — nothing was stopped")
     (:mixed r) (runtime/mixed-line r)
     (contains? r :restored) (str "core upgrade REFUSED — " (:why r) " — restored " (:restored r))
@@ -832,7 +834,7 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   upgrade-run
   "bb nido:runtime:upgrade:run :id <id> [:image sha256:<id> | :commit <c>] [:only dashboard]
-   [:landed <c>] [:make true [:prepare true] | :readings <store> :from <image>] [:without-data true] — the upgrade itself, run in its own container (`nido.platform.runtime/start-upgrader!`):
+   [:landed <c>] [:make true [:prepare true] | :readings <store> :from <image> :from-dashboard <image>] [:without-data true] — the upgrade itself, run in its own container (`nido.platform.runtime/start-upgrader!`):
    where no image is named, fetch nido's main and its release tags from the URL this release's image carries into the
    store on the control volume (`runtime/fetch-origin!` — never a checkout on the code volume, its
    configuration or the projects registry) and build the release image of a clean export
@@ -881,6 +883,9 @@
         dashboard-only (= "dashboard" (some-> (:only o) name))
         ;; the image the core runs as this begins: what is made now is an upgrade from that one
         from   (or (some-> (:from o) str not-empty) (when make? (runtime/core-image launch/call!)))
+        ;; and the one the dashboard runs, which a Surface-only landing may move while this is made
+        from-dashboard (or (some-> (:from-dashboard o) str not-empty)
+                           (when (and make? from) (runtime/dashboard-image launch/call! (str (System/getenv "NIDO_CLUTCH")) from)))
         decided (atom nil)
         release-name (atom nil)
         decide! (fn [r]
@@ -1003,7 +1008,8 @@
                                             stood? (assoc :stood? true))
                                        true))
                   :else
-                  (let [r (runtime/start-upgrader! launch/call! (cond-> {:id id :image pinned :release release-named :from from :remade (:remade o)}
+                  (let [r (runtime/start-upgrader! launch/call! (cond-> {:id id :image pinned :release release-named :from from
+                                                                   :from-dashboard from-dashboard :remade (:remade o)}
                                                                   ready (assoc :readings ready)))]
                     (if (:started r)
                       (say "the board's data is ready · starting the upgrade")
@@ -1025,11 +1031,13 @@
                                                               :serving? core-serves? :others-serve others-serve
                                                               :log say :before-cli decide!}
                                                        from (assoc :from from)
+                                                       from-dashboard (assoc :from-dashboard from-dashboard)
                                                        readings (assoc :readings readings))))
                  (catch Exception e (swap-failed e "the upgrade failed: "))))
         ;; deleted between its making and now, nothing stopped: made once more. A landing's is the core's to
         ;; have made again, which counts how often it was
-        again (made-again! r {:id id :image image :release release-named :from from} {:landed landed :remade (:remade o)} say)]
+        again (made-again! r {:id id :image image :release release-named :from from :from-dashboard from-dashboard}
+                           {:landed landed :remade (:remade o)} say)]
     (when (:started again) (exit! 0))
     (decide! r)
     (when-let [c (:cli r)] (say (str "cli: " c)))

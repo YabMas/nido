@@ -646,7 +646,7 @@
    removed once it ends: on the API network and the clutch's, as the clutch's user with its
    volumes, the gate as DOCKER_HOST, from the image `settings` names — the release that runs —
    working in its own source, running `bb nido:runtime:upgrade:run` with `opts` {:id :image :commit
-   :recover :landed :only :release :readings :from :without-data}, ended after `upgrade-limit-ms`. With
+   :recover :landed :only :release :readings :from :from-dashboard :without-data}, ended after `upgrade-limit-ms`. With
    :make in `opts`, the maker's (`start-maker!`) instead, under a name of the upgrade's own, so it is no
    upgrade under way: labelled nido.role=make, ended after `make-limit-ms`, and with no history bound,
    which nothing it does reads. Pure."
@@ -664,7 +664,7 @@
         (into ["-e" (str "DOCKER_HOST=" (::gate env)) "-w" release-src image
                "timeout" "-k" "30" (str (quot (if make make-limit-ms upgrade-limit-ms) 1000))
                "bb" "--config" (str release-src "/bb.edn") "nido:runtime:upgrade:run" ":id" (str id)])
-        (into (mapcat (fn [k] (when-let [v (get opts k)] [(str k) (str v)])) [:image :commit :recover :landed :only :release :readings :from :without-data :make :prepare :remade])))))
+        (into (mapcat (fn [k] (when-let [v (get opts k)] [(str k) (str v)])) [:image :commit :recover :landed :only :release :readings :from :from-dashboard :without-data :make :prepare :remade])))))
 
 (def ^{:malli/schema :int} data-memory
   "The memory cap of a container that makes what a release's readings go on from (`run-release!`), and
@@ -1921,6 +1921,16 @@
                           v (sort (remove (set (get old family)) values))]
                       (str (name family) " " (name v)))))))
 
+(defn ^{:malli/schema [:=> [:cat fn? :string [:maybe :string]] [:maybe :string]]}
+  dashboard-image
+  "The image clutch `clutch`'s dashboard runs, or ran where it is stopped. Where there is none, or it is
+   not read, the one a bring-up would start it on: what a dashboard-only move recorded
+   (`dashboard-release`), else `core`, the image the core runs."
+  [call clutch core]
+  (or (try (not-empty (get-in (inspect call (:dashboard (names clutch))) ["Config" "Image"])) (catch Exception _ nil))
+      (:image (dashboard-release call))
+      core))
+
 (defn ^{:malli/schema [:=> [:cat fn? :map] :map]}
   upgrade!
   "Move the clutch this container belongs to onto release image `:image`, keeping today's gates:
@@ -1938,6 +1948,7 @@
      :log           (fn [line]) says each step
      :from          the image the core ran when what this upgrade goes onto was made; where it runs another
                     by now, nothing is stopped
+     :from-dashboard  the image the dashboard ran then (`dashboard-image`), held to the same
      :readings      where the release has data its readings go on from: {:stands? (fn []) :why (fn [tag])
                     :forget! (fn [])}. Not standing, nothing is stopped; :why, asked once the core
                     serves and before anything else is replaced, answers why its core does not go on
@@ -1950,12 +1961,13 @@
    does not serve, the new release's core, which may have written what it cannot read, is started once
    more and stays where it serves (`serve-again!`).
    Answers {:live tag :cli what-became-of-it}, {:refused why} where nothing was stopped (with
-   `:unprepared?` where the data is what is missing, and `:again?` where what refused it says nothing of the release and may be gone at the next try), {:restored
+   `:unprepared?` where the data is what is missing, `:put-back?` where one cut off was put back first,
+   which stops and starts containers, and `:again?` where what refused it says nothing of the release and may be gone at the next try), {:restored
    tag :why} where the previous release serves again, {:mixed tag :others tag :why} where the core
    stays on the new release and intake and the dashboard are back on theirs, or {:unrestored tag
    :why} — a core that did not serve said with the last lines of its log. Job containers are never touched, and neither are the gates: their
    code never comes from inside the clutch, and only the person replaces them, from the runtime's host (`replace-gates!`)."
-  [call {:keys [image serving? others-serve log before-cli from readings] :as opts}]
+  [call {:keys [image serving? others-serve log before-cli from from-dashboard readings] :as opts}]
   (let [clutch  (or (:clutch opts) (System/getenv "NIDO_CLUTCH"))
         ns      (names (str clutch))
         ;; one cut off is recovered before anything of this upgrade's own is looked for
@@ -1964,7 +1976,12 @@
         old     (settings-of core-i)
         ;; the image must be there before anything is stopped, and is run by its content from here
         ;; on: a retag of its tag meanwhile changes nothing this upgrade starts
-        pinned  (when-not cut-off (try (pin-image call image) (catch Exception _ nil)))]
+        pinned  (when-not cut-off (try (pin-image call image) (catch Exception _ nil)))
+        ;; which of the two runs another image than when what this goes onto was made
+        moved   (when old
+                  (cond-> []
+                    (and from (not= from (:image old))) (conj "the core")
+                    (and from-dashboard (not= from-dashboard (dashboard-image call clutch (:image old)))) (conj "the dashboard")))]
     (cond
       (::failed core-i) {:again? true :refused (str "the running core could not be read: " (::failed core-i))}
       ;; this upgrader holds the clutch's upgrade (its container's name): it puts back what one cut
@@ -1972,7 +1989,7 @@
       cut-off      (let [was   (aside-words cut-off)
                          rec   (try (recover! call (assoc (select-keys opts [:serving? :others-serve]) :clutch clutch :log log))
                                     (catch Exception e {:failed (ex-message e)}))]
-                     {:again? true
+                     {:again? true :put-back? true
                       :refused (str "an earlier upgrade was cut off with " was "; "
                                     (cond
                                       (:failed rec)   (str "putting it back failed (" (:failed rec) ")")
@@ -1982,8 +1999,8 @@
                                       :else           "it is put back now, so run the upgrade again"))})
       (nil? old) {:refused (str "no core of clutch " clutch " carries the settings an upgrade replaces it with")}
       (nil? pinned) {:refused (str "there is no image " image " to upgrade onto")}
-      (and from (not= from (:image old)))
-      {:again? true :refused "another upgrade moved the services meanwhile; run it again"}
+      (seq moved)
+      {:again? true :refused (str "another upgrade moved the services meanwhile (" (str/join " and " moved) "); run it again")}
       (and readings (not ((:stands? readings))))
       {:again? true :unprepared? true :refused "the board's data for it does not stand"}
       :else

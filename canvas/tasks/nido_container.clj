@@ -118,7 +118,7 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [runtime/upgrade! runtime/upgrade-dashboard! runtime/pin-image release/serving?
                  runtime/fetch-origin! runtime/origin-commit runtime/origin-reading runtime/export-origin! runtime/landing-onto runtime/landing-unread
-                 runtime/landing-served? runtime/core-image runtime/run-release! runtime/start-maker! runtime/start-upgrader!
+                 runtime/landing-served? runtime/core-image runtime/dashboard-image runtime/run-release! runtime/start-maker! runtime/start-upgrader!
                  runtime/release-target runtime/follows-releases? runtime/tag-naming clutch/current
                  release/make-readings! release/readings-stand? release/readings-prepared! release/readings-refusal
                  release/forget-readings! release/while-swapping]})

@@ -40,7 +40,7 @@
    dashboard alone and the release the core still runs; :restored with the previous release, serving again, and the upgrade's why;
    :mixed with the release the core stays on, since the previous one may not read what it wrote, the
    one intake and the dashboard are back on, and why; :unrestored with the previous release, which the upgrade could not bring back to serving, and
-   why; :refused with why, when nothing was stopped; :unknown with why, when the file cannot be
+   why; :refused with why, when it stopped nothing itself; :unknown with why, when the file cannot be
    read, the upgrade went silent without an exit, or it exited without any verdict line — never
    read as upgraded."
   [:or

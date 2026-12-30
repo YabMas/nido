@@ -439,6 +439,58 @@
           (is (= [true unprepared? false #{"nido:one"}] [(:again? r) (:unprepared? r) stopped? images])))))
     (is (= "two" (:live (:r (run nil :from "nido:one")))))))
 
+;; [an-upgrade-that-waited-takes-no-service-back]: it looked at the core alone, so a dashboard a
+;; Surface-only landing had moved while its data was made went back onto older code
+(deftest an-upgrade-that-waited-takes-the-dashboard-back-no-more-than-the-core
+  (let [run (fn [before! opts & [deaf]]
+              (with-aside
+                (let [{:keys [ctrs call log]} (fake-runtime "nido:one")
+                      _ (before! {:ctrs ctrs :call call})
+                      _ (reset! log [])
+                      was @ctrs
+                      r (runtime/upgrade! (if deaf (deaf call) call)
+                                          (merge {:clutch "b" :image "nido:dash" :serving? (constantly true)
+                                                  :others-serve (constantly nil) :log (fn [_])} opts))]
+                  {:r r :same? (= was @ctrs)
+                   :stopped? (boolean (some #(#{"stop" "rename" "rm"} (second %)) @log))})))
+        move!  (fn [{:keys [call]}]
+                 (is (:live (runtime/upgrade-dashboard! call {:clutch "b" :image "nido:two" :dashboard-serves (constantly nil) :log (fn [_])}))))
+        still  (fn [_])
+        one    {:from "nido:one" :from-dashboard "nido:one"}
+        two    (assoc one :from-dashboard (pinned "nido:two"))
+        refused (fn [who] {:again? true :refused (str "another upgrade moved the services meanwhile (" who "); run it again")})]
+    (testing "the dashboard moved alone meanwhile: nothing is stopped, and it says which moved"
+      (is (= {:r (refused "the dashboard") :same? true :stopped? false} (run move! one))))
+    (testing "so does one put back onto the core's meanwhile, and a core, or both, that moved"
+      (is (= {:r (refused "the dashboard") :same? true :stopped? false} (run still two)))
+      (is (= (refused "the core") (:r (run still (assoc one :from "nido:zero")))))
+      (is (= (refused "the core and the dashboard") (:r (run move! (assoc one :from "nido:zero"))))))
+    (testing "run again, it notes what the dashboard runs now, and goes on"
+      (is (= "dash" (:live (:r (run move! two)))))
+      (is (= "dash" (:live (:r (run still one))))))
+    (testing "told of the core alone, or of neither, it asks nothing of the dashboard"
+      (is (= "dash" (:live (:r (run move! {:from "nido:one"})))))
+      (is (= "dash" (:live (:r (run move! {}))))))
+    (testing "a dashboard that is stopped, gone or not read holds no upgrade back for ever"
+      (let [stop! (fn [{:keys [ctrs]}] (swap! ctrs assoc-in ["nido-b-dashboard" :running] false))
+            unread (fn [call] (let [asked (atom 0)]
+                                (fn [argv o]
+                                  (if (and (= ["inspect" "nido-b-dashboard"] [(second argv) (last argv)]) (= 1 (swap! asked inc)))
+                                    {:exit 1 :err "Cannot connect to the Docker daemon"}
+                                    (call argv o)))))]
+        (is (= "dash" (:live (:r (run stop! one)))))
+        (is (= "dash" (:live (:r (run still one unread)))))
+        (is (= "dash" (:live (:r (run move! two unread)))) "what was recorded of its move stands in")
+        (is (= (refused "the dashboard") (:r (run move! one unread)))))
+      (with-aside
+        (let [{:keys [ctrs call]} (fake-runtime "nido:one")
+              noted #(runtime/dashboard-image call "b" "nido:one")]
+          (is (= "nido:one" (noted)))
+          (move! {:call call})
+          (is (= (pinned "nido:two") (noted)))
+          (swap! ctrs dissoc "nido-b-dashboard")
+          (is (= (pinned "nido:two") (noted)) "gone, it is the one a bring-up starts it on"))))))
+
 (deftest an-upgrade-cut-off-once-its-core-stays-is-told-as-it-is
   ;; r11-core 5: the recovery said "restored one" over a core on two, or, cut off before intake was
   ;; recorded, found no record and gave no verdict
@@ -814,7 +866,9 @@
           (is (not-any? #(= ["image" "nido:two"] [(second %) (last %)]) @log) "it does not look for its own image"))
         (testing "and with the core read, but its image gone"
           (left)
-          (is (re-find #"put back now" (str (:refused (upgrade call #{"one" "two"}))))))
+          (let [r (upgrade call #{"one" "two"})]
+            (is (re-find #"put back now" (str (:refused r))))
+            (is (true? (:put-back? r)) "which stopped and started containers")))
         (is (not (fs/exists? *aside*)))))))
 
 (deftest a-bring-up-that-cannot-read-what-it-goes-by-makes-and-starts-nothing
