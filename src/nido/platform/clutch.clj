@@ -759,6 +759,21 @@
   "`path-goes-on` in a URL, where `#` and `?` begin what is no more of the path."
   (-> path-goes-on (str/replace "=#$" "=$") (str/replace "|[.!?]+(?!" "|[.!]+(?!")))
 
+(defn- relocation
+  "What `relocator` finds the directories `moves` names by, and gives those a file URL names: {:re, whose
+   first group is a key of :urls, a directory as a URL writes it, and whose second one of `moves`}."
+  [moves]
+  (let [quoted (fn [ks] (str/join "|" (map #(java.util.regex.Pattern/quote %) (sort-by (comp - count) ks))))
+        urls   (into (into {} (remove #(str/includes? (key %) "%")) moves)
+                     (map (fn [[from to]] [(url-form from) (url-form to)])) moves)]
+    {:urls urls
+     ;; either alternative begins by taking one of `written-forms` right where it stands, so the
+     ;; lookahead in front changes no match: without it every lookbehind is tried at every character
+     :re   (re-pattern (str "(?=" (quoted (written-forms moves)) ")(?:"
+                            file-url "(" (quoted (keys urls)) ")(?!" url-path-goes-on ")"
+                            "|(?<![\\p{L}\\p{N}\\p{M}_.~/-])(?<![\\p{L}\\p{N}\\p{M}_.~/-][+@%])(?<!(?<![\\p{L}\\p{N}_])file:)"
+                            "(" (quoted (keys moves)) ")(?!" path-goes-on "))"))}))
+
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :string]] fn?]}
   relocator
   "A function answering a string with every path under a key of `moves` ({old directory → new
@@ -774,17 +789,11 @@
    comma) is read up to it. The longest matching key wins, so a key may map a directory inside
    another key's to itself and keep what lies there. Anything not a string is answered as it is."
   [moves]
-  (let [ks (sort-by (comp - count) (keys moves))]
-    (if (empty? ks)
-      identity
-      (let [any   (fn [ks] (str "(" (str/join "|" (map #(java.util.regex.Pattern/quote %) (sort-by (comp - count) ks))) ")"))
-            urls  (into (into {} (remove #(str/includes? (key %) "%")) moves)
-                        (map (fn [[from to]] [(url-form from) (url-form to)])) moves)
-            forms (written-forms moves)
-            re  (re-pattern (str file-url (any (keys urls)) "(?!" url-path-goes-on ")"
-                                 "|(?<![\\p{L}\\p{N}\\p{M}_.~/-])(?<![\\p{L}\\p{N}\\p{M}_.~/-][+@%])(?<!(?<![\\p{L}\\p{N}_])file:)"
-                                 (any ks) "(?!" path-goes-on ")"))]
-        (fn [s]
-          (if (and (string? s) (some #(str/includes? s %) forms))
-            (str/replace s re (fn [[_ url plain]] (if url (get urls url) (get moves plain))))
-            s))))))
+  (if (empty? moves)
+    identity
+    (let [{:keys [re urls]} (relocation moves)
+          forms (written-forms moves)]
+      (fn [s]
+        (if (and (string? s) (some #(str/includes? s %) forms))
+          (str/replace s re (fn [[_ url plain]] (if url (get urls url) (get moves plain))))
+          s)))))

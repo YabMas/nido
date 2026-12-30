@@ -2394,6 +2394,7 @@
             (when (and (:home opts) (= ".imports" (str (fs/file-name (fs/parent (fs/parent ehome))))))
               (fs/delete-tree (fs/parent ehome)))
             (println "import ·" (:clutch man) "moved to" home "(a run again resumes only once it is also relocated and registered)")
+            (println "import · relocating the paths in the files under" (str home))
             (println "import · relocated" (relocate-files! home moves) "file(s)")
             (when-let [ss (some-> (fs/path from "sessions.edn") (as-> f (when (fs/exists? f) (edn/read-string (slurp (str f))))))]
               (let [rec (cutover-casualties ss moves (or (:exported-at man) (str (java.time.Instant/now))))

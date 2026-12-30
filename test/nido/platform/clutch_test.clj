@@ -488,6 +488,66 @@
       (is (= ["/c/lit%20app/a" "file:///c/lit%2520app/a" "file:///c/spaced%20app/a"]
              (map r ["/w/my%20app/a" "file:///w/my%2520app/a" "file:///w/my%20app/a"]))))))
 
+(def ^:private relocated-dirs
+  "Directories nested in one another, and with what a pattern, a URL or a path's end is read by in their names."
+  {"/x" "/n/x" "/x/nido" "/n/nido" "/x/nido-worktrees" "/n/wt" "/x/nido/sub" "/x/nido/sub"
+   "/x/my app" "/n/my app" "/x/my%20app" "/n/lit%20app" "/x/é 漢" "/n/é" "/y/a+b(c)[d].e$^" "/n/marks"
+   "/y/q\\Ez" "/n/q\\Ez" "rel/dir" "/n/rel" "😀/z" "/n/😀"})
+
+(defn- unguarded-relocator
+  "`relocator` by its pattern as it was before the lookahead in front of it, each alternative tried
+   at every character."
+  [moves]
+  (let [any  (fn [ks] (str "(" (str/join "|" (map #(java.util.regex.Pattern/quote %) (sort-by (comp - count) ks))) ")"))
+        urls (:urls (#'clutch/relocation moves))
+        re   (re-pattern (str @#'clutch/file-url (any (keys urls)) "(?!" @#'clutch/url-path-goes-on ")"
+                              "|(?<![\\p{L}\\p{N}\\p{M}_.~/-])(?<![\\p{L}\\p{N}\\p{M}_.~/-][+@%])(?<!(?<![\\p{L}\\p{N}_])file:)"
+                              (any (keys moves)) "(?!" @#'clutch/path-goes-on ")"))]
+    {:re re
+     :relocate (fn [s] (str/replace s re (fn [[_ url plain]] (if url (get urls url) (get moves plain)))))}))
+
+(deftest a-relocator-finds-what-its-pattern-found-without-its-guard
+  (let [now    (clutch/relocator relocated-dirs)
+        before (:relocate (unguarded-relocator relocated-dirs))
+        forms  (clutch/written-forms relocated-dirs)
+        fronts (into ["" "a" "Z" "7" "é" "漢" "\u0301" "_" "." "~" "/" "-" "+" "@" "%" "a+" "a@" "a%" " +" "=" "#" "$" "^" "*" "(" "[" "{" "<"
+                      " " "\n" "\t" "\"" "'" "`" "," ";" ":" "|" "\\" "&" "!" "?" "😀" "//" "https://h" "ssh://h" "https://file" "git://file" "file://host"]
+                     (for [u ["file:" "file://" "file://localhost" "vscode://file" "vscode-insiders://file" "vscodium://file"
+                              "cursor://file" "windsurf://file" "zed://file"]
+                           b ["" "git+" "my" "see "]]
+                       (str b u)))
+        backs  ["" "a" "Z" "7" "é" "漢" "\u0301" "😀" "_" "~" "-" "+" "@" "%" "%20" "=" "#" "#m" "$" "^" "*" "(" ")" "[" "]" "{" "}" "<" ">"
+                " " "\n" "\t" "\"" "'" "`" "," ";" ":" "|" "\\" "\\ b" "\\n" "&" "&&" "& " "&b" "&amp;" "." ".." ". " ".bak" ".\"" "!" "!b" "?" "?b" "? "
+                "…" "”" "»" "/" "/a" "/a b" "//"]
+        same   (fn [s] (when (not= (before s) (now s)) [s (before s) (now s)]))]
+    (testing "every form a directory is written in, between everything that can stand beside it"
+      (let [ss (for [f fronts, k forms, b backs] (str f k b))]
+        (is (= [] (vec (take 3 (keep same ss)))))
+        (is (< 1000 (count (remove #(= % (before %)) ss))) "many of which are relocated")
+        (is (< 1000 (count (filter #(= % (before %)) ss))) "and many of which are left")))
+    (testing "and strings of many of them, one running into the next"
+      (let [rnd  (java.util.Random. 20261230)
+            pick (fn [xs] (nth xs (.nextInt rnd (count xs))))
+            ss   (vec (repeatedly 3000 #(apply str (repeatedly (inc (.nextInt rnd 8)) (fn [] (pick [(pick fronts) (pick forms) (pick forms) (pick backs)]))))))]
+        (is (= [] (vec (take 3 (keep same ss)))))))))
+
+(deftest a-relocator-looks-a-few-times-at-a-character-that-begins-no-directory
+  ;; counted, not timed: a home of gigabytes is read through this pattern
+  (let [text  (str/join (repeat 200 "{:at 1700000000000, :said \"nothing here, or there\"}\n"))
+        looks (fn [re]
+                (let [n (atom 0)]
+                  (re-find (re-matcher re (reify CharSequence
+                                            (charAt [_ i] (swap! n inc) (.charAt ^String text i))
+                                            (length [_] (count text))
+                                            (subSequence [_ a b] (subs text a b))
+                                            (toString [_] text))))
+                  (/ @n (double (count text)))))
+        moves (dissoc relocated-dirs "rel/dir" "😀/z")
+        now    (looks (:re (#'clutch/relocation moves)))
+        before (looks (:re (unguarded-relocator moves)))]
+    (is (<= now (* 2 (count (clutch/written-forms moves)))) "no more than each directory's first character asks")
+    (is (< (* 4 now) before) (str now " looks a character, where it was " before))))
+
 (deftest a-registry-that-cannot-be-looked-at-is-never-read-as-none
   ;; .isFile answers false behind an ancestor that denies search: read as no registry, every home
   ;; would resolve to the legacy one, and the spend model would read the wrong store as complete.
